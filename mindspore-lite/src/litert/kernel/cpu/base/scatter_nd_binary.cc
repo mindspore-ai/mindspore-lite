@@ -32,7 +32,7 @@ int ScatterNDBinaryCPUKernel::Prepare() {
 }
 
 int ScatterNDBinaryCPUKernel::ReSize() {
-  auto input = in_tensors_.at(kScatterUpdateInputIndex);
+  auto input = in_tensors_.at(kScatterInputIndex);
   auto indices = in_tensors_.at(kScatterIndicesIndex);
   auto update = in_tensors_.at(kScatterUpdateIndex);
   auto input_shape = input->shape();

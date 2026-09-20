@@ -29,6 +29,10 @@ PrimitiveCPtr OnnxScatterElementsParser::Parse(const onnx::GraphProto &onnx_grap
     const auto &attribute_name = onnx_node_attr.name();
     if (attribute_name == "axis") {
       prim->set_axis(onnx_node_attr.i());
+    } else if (attribute_name == "reduction" && onnx_node_attr.s() != "none") {
+      MS_LOG(ERROR) << "Unsupported reduction: " << onnx_node_attr.s().c_str()
+                    << ", ScatterElements only supports reduction=none.";
+      return nullptr;
     }
   }
   return prim->GetPrim();

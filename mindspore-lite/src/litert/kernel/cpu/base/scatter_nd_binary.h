@@ -22,7 +22,7 @@
 #include "nnacl_c/base/scatter_nd_binary.h"
 
 namespace mindspore::kernel {
-constexpr int kScatterUpdateInputIndex = 0;
+constexpr int kScatterInputIndex = 0;
 constexpr int kScatterIndicesIndex = 1;
 constexpr int kScatterUpdateIndex = 2;
 

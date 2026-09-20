@@ -269,6 +269,8 @@ fi
 ./lite-test --gtest_filter=TestReverseSequenceFp32*
 ./lite-test --gtest_filter=TestScatterNdAdd*
 ./lite-test --gtest_filter=TestScatterNdFp32*
+./lite-test --gtest_filter=TestScatterElementsFp32*
+./lite-test --gtest_filter=TestGatherNegAxis*
 ./lite-test --gtest_filter=TestSkipGramFp32*
 ./lite-test --gtest_filter=TestSparseToDenseFp32*
 ./lite-test --gtest_filter=TestUniformRealFp32*
