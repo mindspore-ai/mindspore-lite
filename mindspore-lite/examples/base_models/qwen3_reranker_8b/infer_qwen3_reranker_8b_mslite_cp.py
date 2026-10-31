@@ -33,7 +33,7 @@ Contract:
 
 Usage:
   python infer_qwen3_reranker_8b_mslite_cp.py \\
-    --device-ids 2,3 \\
+    --device-ids 0,1 \\
     --model-id /path/to/Qwen3-Reranker-8B \\
     --mindir-root <dir with rank{0,1}/{prefix,suffix}/..._graph.mindir> \\
     --cfg-dir <dir with qwen3_reranker_8b_{prefix,suffix}.config> \\
@@ -218,7 +218,9 @@ def _combined_worker(cfg, job_q, out_q, ready_q, p_bucket, pids, pmask, ppos,
                         dtype=mslite.DataType.FLOAT16, device=dev)
     feeds_p = _cast_feed(pre, [pids, pmask, ppos])
     pre.predict(feeds_p, outputs=[t_k, t_v])   # warmup (fixed shape, fast)
+    start_time = time.time()
     pre.predict(feeds_p, outputs=[t_k, t_v])   # real pass
+    print("prefix predict time: ", time.time() - start_time)
     print(f"[rank{cfg['rank']}] prefix KV on device {t_k.shape} {t_k.dtype}",
           flush=True)
     # Pre-allocate logits output buffer padded to 32-aligned size.
@@ -246,8 +248,10 @@ def _combined_worker(cfg, job_q, out_q, ready_q, p_bucket, pids, pmask, ppos,
                             outputs=[t_logits])
             warm_done.add(s_bucket)
         t0 = time.perf_counter()
+        start_time = time.time()
         suf.predict(_zc_feed(suf, [sids, smask, spos], t_k, t_v),
                     outputs=[t_logits])
+        print("suffix predict time: ", time.time() - start_time)
         el = (time.perf_counter() - t0) * 1000.0
         lg = np.ascontiguousarray(t_logits.get_data_to_numpy()).reshape(-1)[
              :vocab_size]
@@ -307,7 +311,7 @@ def _run_pair(worker, cfgs, devices, tag, kwargs, n_put=1):
 def _parse_args():
     """Parse command-line arguments."""
     ap = argparse.ArgumentParser()
-    ap.add_argument("--device-ids", default="2,3")
+    ap.add_argument("--device-ids", default="0,1")
     ap.add_argument("--model-id", required=True)
     ap.add_argument("--mindir-root", required=True)
     ap.add_argument("--cfg-dir", required=True,
