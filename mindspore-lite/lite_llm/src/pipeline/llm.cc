@@ -26,14 +26,10 @@
 
 #include "llm/llm.h"
 
-#include <sys/stat.h>
-
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <cstring>
-#include <fstream>
-#include <future>
+#include <functional>
 #include <mutex>
 #include <memory>
 #include <string>
@@ -47,51 +43,20 @@
 #include "sampler/sampler.h"
 #include "backend/common/backend.h"
 #include "include/securec.h"
+#include "pipeline/engine_internal.h"
 // Internal Engine
 
 namespace {
 
+using mslite_llm::pipeline::BuildEngine;
+using mslite_llm::pipeline::EngineState;
+using mslite_llm::pipeline::InternalEngine;
+using mslite_llm::pipeline::SetError;
+using mslite_llm::pipeline::ToPublicStatus;
+
 // Defaults applied when the caller leaves generation knobs at their zero
-// value (see ToInternalGenConfig / DefaultGenConfig).
+// value (see ToInternalGenConfig).
 constexpr int kDefaultMaxNewTokens = 256;
-constexpr int kDefaultNumThreads = 2;
-
-struct EngineState {
-  enum class Value { kCreated = 0, kReady, kGenerating };
-};
-
-struct InternalEngine {
-  // ── Lifecycle ───────────────────────────────────────────────────────
-  std::atomic<EngineState::Value> state{EngineState::Value::kCreated};
-
-  // ── Model ───────────────────────────────────────────────────────────
-  std::unique_ptr<mslite_llm::ModelInstance> model;
-  mslite_llm::ModelResources resources;
-  mslite_llm::ModelManifest manifest;
-
-  // ── Tokenizer / Sampler ─────────────────────────────────────────────
-  std::unique_ptr<mslite_llm::TokenizerBase> tokenizer;
-  std::unique_ptr<mslite_llm::Sampler> sampler;
-
-  // ── Generation config ───────────────────────────────────────────────
-  static_assert(sizeof(MSLLMGenerationConfig) == 64,
-                "MSLLMGenerationConfig size must remain 64 bytes for ABI stability");
-  MSLLMGenerationConfig gen_config = {};
-  std::mutex config_mutex;
-
-  // ── Concurrency ─────────────────────────────────────────────────────
-  std::mutex engine_mutex;
-  std::atomic<bool> abort_flag{false};
-
-  // ── Error ───────────────────────────────────────────────────────────
-  std::string last_error;
-  std::mutex error_mutex;
-};
-
-void SetError(InternalEngine *e, const std::string &msg) {
-  std::lock_guard<std::mutex> lock(e->error_mutex);
-  e->last_error = msg;
-}
 
 // ─── Config conversion ──────────────────────────────────────────────────────
 
@@ -106,26 +71,7 @@ MSLlmGenerateConfig ToInternalGenConfig(const MSLLMGenerationConfig &c) {
   return gc;
 }
 
-MSLlmGenerateConfig DefaultGenConfig() {
-  MSLlmGenerateConfig gc = {};
-  gc.max_new_tokens = kDefaultMaxNewTokens;
-  gc.temperature = 0.0f;
-  gc.top_k = 1;
-  gc.top_p = 1.0f;
-  gc.repetition_penalty = 1.0f;
-  gc.override_sampler = 1;
-  return gc;
-}
-
 // ─── Helpers ────────────────────────────────────────────────────────────────
-
-bool PathDoesNotExist(const std::string &path) {
-  struct stat path_stat {};
-  if (::stat(path.c_str(), &path_stat) == 0) {
-    return false;
-  }
-  return errno == ENOENT || errno == ENOTDIR;
-}
 
 int32_t GetMaxSeqLen(const InternalEngine *e) {
   if (e->model && e->model->IsLoaded()) {
@@ -152,7 +98,7 @@ struct GenContext {
 
 /// Run one forward step: prefill on the first call, decode on subsequent calls.
 /// Returns false on error.
-bool StepForward(GenContext *ctx, std::vector<int32_t> &token_ids, int32_t position,
+bool StepForward(GenContext *ctx, const std::vector<int32_t> &token_ids, int32_t position,
                  mslite_llm::BackendOutput *output) {
   auto *model = ctx->engine->model.get();
   if (model == nullptr || output == nullptr) {
@@ -175,80 +121,6 @@ bool StepForward(GenContext *ctx, std::vector<int32_t> &token_ids, int32_t posit
 
   auto status = model->Execute(token_ids, position_ids, phase, output);
   return status == MSLLM_SUCCESS;
-}
-
-MSLLMStatus LoadEngineResources(InternalEngine *e, const std::string &path) {
-  std::string error;
-  auto status = mslite_llm::LoadModelResources(path, &e->resources, MSLLM_BACKEND_NNRT, &error);
-  if (status != MSLLM_SUCCESS) {
-    SetError(e, "resource load: " + error);
-    return kMSLLM_ERROR_MODEL_LOAD;
-  }
-  if (e->resources.single_file) {
-    status = mslite_llm::BuildModelManifestFromKv(*e->resources.package_reader, &e->manifest, &error);
-  } else {
-    status = mslite_llm::LoadModelManifest(path + "/manifest.json", &e->manifest, &error);
-  }
-  if (status != MSLLM_SUCCESS) {
-    SetError(e, "manifest load: " + error);
-    return kMSLLM_ERROR_MODEL_LOAD;
-  }
-  return kMSLLM_SUCCESS;
-}
-
-MSLLMStatus LoadEngineModel(InternalEngine *e, const std::string &path) {
-  MSLlmModelConfig model_cfg = {};
-  model_cfg.max_context_len =
-    e->manifest.npu.present ? e->manifest.npu.max_length : e->manifest.architecture.max_position_embeddings;
-  model_cfg.max_batch_size = 1;
-  MSLlmEngineConfig engine_cfg = {};
-  engine_cfg.backend_type = MSLLM_BACKEND_NNRT;
-  engine_cfg.num_threads = kDefaultNumThreads;
-  e->model = std::make_unique<mslite_llm::ModelInstance>();
-  auto status = e->resources.single_file ? e->model->Load(path, e->manifest, model_cfg, engine_cfg)
-                                         : e->model->Load(path, model_cfg, engine_cfg);
-  if (status != MSLLM_SUCCESS) {
-    SetError(e, "model load failed");
-    e->model.reset();
-    return kMSLLM_ERROR_MODEL_LOAD;
-  }
-  mslite_llm::BackendConfig backend_cfg;
-  backend_cfg.resources = &e->resources;
-  backend_cfg.manifest = &e->manifest;
-  backend_cfg.num_threads = kDefaultNumThreads;
-  if (e->model->InitBackend(backend_cfg) != MSLLM_SUCCESS) {
-    SetError(e, "backend init failed");
-    e->model.reset();
-    return kMSLLM_ERROR_MODEL_LOAD;
-  }
-  return kMSLLM_SUCCESS;
-}
-
-// Starts the background tokenizer parse; the pending future is owned by this Build call.
-MSLLMStatus LoadEngineTokenizer(InternalEngine *e, const std::string &path,
-                                std::future<std::unique_ptr<mslite_llm::TokenizerBase>> *out_future) {
-  if (e->resources.single_file) {
-    std::vector<uint8_t> vocab;
-    if (!e->resources.package_reader || !e->resources.package_reader->Read(e->resources.tokenizer_path, &vocab)) {
-      SetError(e, "tokenizer entry not found in .msl");
-      return kMSLLM_ERROR_MODEL_LOAD;
-    }
-    *out_future = mslite_llm::CreateTokenizerFromBufferAsync(std::move(vocab));
-  } else {
-    std::string vocab_path = e->resources.tokenizer_path;
-    if (vocab_path.empty()) {
-      vocab_path = path + "/vocab.bin";
-    }
-    // Fallback: look for tokenizer.model (SentencePiece).
-    {
-      std::ifstream test(vocab_path, std::ios::binary);
-      if (!test.good()) {
-        vocab_path = path + "/tokenizer.model";
-      }
-    }
-    *out_future = mslite_llm::CreateTokenizerAsync(vocab_path);
-  }
-  return kMSLLM_SUCCESS;
 }
 
 void FinishGeneration(InternalEngine *e) {
@@ -285,7 +157,10 @@ MSLLMStatus PrepareGeneration(InternalEngine *e, const char *prompt, std::vector
     FinishGeneration(e);
     return kMSLLM_ERROR_CONTEXT_OVERFLOW;
   }
-  e->model->ResetGenerationState();
+  if (e->model->ResetGenerationState() != MSLLM_SUCCESS) {
+    FinishGeneration(e);
+    return kMSLLM_ERROR_INFERENCE;
+  }
   e->sampler->Reset();
   return kMSLLM_SUCCESS;
 }
@@ -297,73 +172,84 @@ MSLLMFinishReason GenerationLimit(int32_t max_new, int32_t generated_count, int3
   return kMSLLM_RUNNING;
 }
 
-MSLLMStatus GenerateText(InternalEngine *e, std::vector<int32_t> &token_ids, int32_t max_new, std::string *output) {
-  GenContext ctx{e, true};
-  mslite_llm::BackendOutput backend_output;
-  if (!StepForward(&ctx, token_ids, 0, &backend_output)) return kMSLLM_ERROR_INFERENCE;
-  int32_t token_id = SampleStepLogits(e->sampler.get(), backend_output);
-  int32_t position = static_cast<int32_t>(token_ids.size());
-  int32_t generated_count = 1;
-  const int32_t max_seq_len = GetMaxSeqLen(e);
-  std::vector<int32_t> generated_ids;
-  // Non-streaming generation is not abortable (D8).
-  while (!IsEosToken(token_id, e)) {
-    generated_ids.push_back(token_id);
-    *output = e->tokenizer->Decode(generated_ids);
-    if (GenerationLimit(max_new, generated_count, max_seq_len, position) != kMSLLM_RUNNING) {
-      break;
-    }
-    std::vector<int32_t> single_token = {token_id};
-    if (!StepForward(&ctx, single_token, position, &backend_output)) return kMSLLM_ERROR_INFERENCE;
-    token_id = SampleStepLogits(e->sampler.get(), backend_output);
-    ++position;
-    ++generated_count;
-  }
-  return kMSLLM_SUCCESS;
-}
+struct GenerationOutcome {
+  MSLLMStatus status = kMSLLM_SUCCESS;
+  MSLLMFinishReason reason = kMSLLM_FINISHED_BY_EOS;
+  bool emitted_token = false;
+};
 
-MSLLMStatus GenerateStream(InternalEngine *e, std::vector<int32_t> &token_ids, int32_t max_new,
-                           MSLLMStreamCallback callback, void *user_data) {
+// A generation task owns the prefill/decode and sampling sequence. The token
+// observer may collect ids or deliver text without changing that sequence.
+GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &input_ids, int32_t max_new,
+                                const std::atomic<bool> *cancel, const std::function<void(int32_t)> &on_token) {
   GenContext ctx{e, true};
   mslite_llm::BackendOutput backend_output;
-  if (!StepForward(&ctx, token_ids, 0, &backend_output)) {
-    callback(nullptr, kMSLLM_FINISHED_BY_ERROR, user_data);
-    return kMSLLM_ERROR_INFERENCE;
+  if (!StepForward(&ctx, input_ids, 0, &backend_output)) {
+    return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR};
   }
   int32_t token_id = SampleStepLogits(e->sampler.get(), backend_output);
-  int32_t position = static_cast<int32_t>(token_ids.size());
+  int32_t position = static_cast<int32_t>(input_ids.size());
   int32_t generated_count = 1;
   const int32_t max_seq_len = GetMaxSeqLen(e);
-  MSLLMFinishReason finish_reason = kMSLLM_FINISHED_BY_EOS;
+  bool emitted_token = false;
   while (!IsEosToken(token_id, e)) {
-    std::string delta = e->tokenizer->DecodeIncremental(token_id);
-    callback(delta.c_str(), kMSLLM_RUNNING, user_data);
-    if (e->abort_flag.load()) {
-      finish_reason = kMSLLM_STOPPED_BY_USER;
-      break;
+    emitted_token = true;
+    on_token(token_id);
+    if (cancel != nullptr && cancel->load()) {
+      return {kMSLLM_SUCCESS, kMSLLM_STOPPED_BY_USER, emitted_token};
     }
-    finish_reason = GenerationLimit(max_new, generated_count, max_seq_len, position);
-    if (finish_reason != kMSLLM_RUNNING) {
-      break;
+    const auto limit = GenerationLimit(max_new, generated_count, max_seq_len, position);
+    if (limit != kMSLLM_RUNNING) {
+      return {kMSLLM_SUCCESS, limit, emitted_token};
     }
     std::vector<int32_t> single_token = {token_id};
     if (!StepForward(&ctx, single_token, position, &backend_output)) {
-      finish_reason = kMSLLM_FINISHED_BY_ERROR;
-      break;
+      return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR, emitted_token};
     }
     token_id = SampleStepLogits(e->sampler.get(), backend_output);
     ++position;
     ++generated_count;
   }
-  if (IsEosToken(token_id, e)) finish_reason = kMSLLM_FINISHED_BY_EOS;
+  return {kMSLLM_SUCCESS, kMSLLM_FINISHED_BY_EOS, emitted_token};
+}
+
+MSLLMStatus GenerateText(InternalEngine *e, const std::vector<int32_t> &input_ids, int32_t max_new,
+                         std::string *output) {
+  std::vector<int32_t> generated_ids;
+  const auto result = RunGeneration(e, input_ids, max_new, nullptr,
+                                    [&generated_ids](int32_t token_id) { generated_ids.push_back(token_id); });
+  if (result.status == kMSLLM_SUCCESS && !generated_ids.empty()) {
+    *output = e->tokenizer->Decode(generated_ids);
+  }
+  return result.status;
+}
+
+MSLLMStatus GenerateStream(InternalEngine *e, const std::vector<int32_t> &input_ids, int32_t max_new,
+                           MSLLMStreamCallback callback, void *user_data) {
+  const auto result = RunGeneration(e, input_ids, max_new, &e->abort_flag, [e, callback, user_data](int32_t token_id) {
+    const std::string delta = e->tokenizer->DecodeIncremental(token_id);
+    callback(delta.c_str(), kMSLLM_RUNNING, user_data);
+  });
+  if (result.status != kMSLLM_SUCCESS && !result.emitted_token) {
+    callback(nullptr, kMSLLM_FINISHED_BY_ERROR, user_data);
+    return result.status;
+  }
   // Flush buffered incomplete UTF-8 before the terminal callback (#17).
   std::string tail = e->tokenizer->FlushDecode();
   if (!tail.empty()) callback(tail.c_str(), kMSLLM_RUNNING, user_data);
-  callback(nullptr, finish_reason, user_data);
+  callback(nullptr, result.reason, user_data);
+  // Once a token was delivered, the legacy streaming API reports a later
+  // decode failure through the terminal callback rather than its status.
   return kMSLLM_SUCCESS;
 }
 
 }  // namespace
+
+using mslite_llm::pipeline::BuildEngine;
+using mslite_llm::pipeline::EngineState;
+using mslite_llm::pipeline::InternalEngine;
+using mslite_llm::pipeline::SetError;
+using mslite_llm::pipeline::ToPublicStatus;
 
 // Public C API Implementation
 
@@ -384,6 +270,7 @@ MSLLMModelHandle MSLLMCreateModel(void) {
 MSLLMStatus MSLLMDestroyModel(MSLLMModelHandle *llm_model) {
   if (llm_model == nullptr || *llm_model == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
   auto *e = reinterpret_cast<InternalEngine *>(*llm_model);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
 
   // Refuse to destroy while a generation is in-flight. Caller sequence:
   // Abort -> wait for StreamGenerate to return -> Destroy.
@@ -394,45 +281,14 @@ MSLLMStatus MSLLMDestroyModel(MSLLMModelHandle *llm_model) {
   return kMSLLM_SUCCESS;
 }
 
-MSLLMStatus MSLLMBuildModel(MSLLMModelHandle llm_model, const char *model_path) {
-  if (llm_model == nullptr || model_path == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
-  auto *e = reinterpret_cast<InternalEngine *>(llm_model);
-
-  std::lock_guard<std::mutex> lock(e->engine_mutex);
-  if (e->state.load() == EngineState::Value::kGenerating) return kMSLLM_ERROR_BUSY;
-  if (e->state.load() == EngineState::Value::kReady) return kMSLLM_ERROR_NOT_SUPPORTED;
-  if (e->state.load() != EngineState::Value::kCreated) return kMSLLM_ERROR_INVALID_ARGS;
-
-  const std::string path(model_path);
-  if (path.empty()) return kMSLLM_ERROR_INVALID_ARGS;
-  if (PathDoesNotExist(path)) return kMSLLM_ERROR_INVALID_ARGS;
-
-  auto status = LoadEngineResources(e, path);
-  if (status != kMSLLM_SUCCESS) return status;
-  // The tokenizer parse overlaps the model load; consumed below.
-  std::future<std::unique_ptr<mslite_llm::TokenizerBase>> tokenizer_future;
-  status = LoadEngineTokenizer(e, path, &tokenizer_future);
-  if (status != kMSLLM_SUCCESS) return status;
-  status = LoadEngineModel(e, path);
-  if (status != kMSLLM_SUCCESS) return status;
-  // Join the background tokenizer parse and move the result into e->tokenizer.
-  auto async_tokenizer = tokenizer_future.get();
-  if (async_tokenizer != nullptr) {
-    e->tokenizer = std::move(async_tokenizer);
-  } else {
-    SetError(e, "tokenizer creation failed");
-    e->model.reset();
-    return kMSLLM_ERROR_MODEL_LOAD;
-  }
-  e->sampler = std::make_unique<mslite_llm::Sampler>(DefaultGenConfig());
-
-  e->state.store(EngineState::Value::kReady);
-  return kMSLLM_SUCCESS;
+MSLLMStatus MSLLMBuildModel(MSLLMModelHandle model, const char *path) {
+  return BuildEngine(reinterpret_cast<InternalEngine *>(model), path, mslite_llm::pipeline::EngineTask::kGeneration);
 }
 
 MSLLMStatus MSLLMSetGenerationConfig(MSLLMModelHandle llm_model, const MSLLMGenerationConfig config) {
   if (llm_model == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
 
   // Boundary validation (#3/#4/#5/#6): only the parameters actually used by
   // the sampling strategy are validated (whitelist); out-of-range values are
@@ -467,6 +323,7 @@ MSLLMStatus MSLLMSetGenerationConfig(MSLLMModelHandle llm_model, const MSLLMGene
 MSLLMStatus MSLLMGetGenerationConfig(MSLLMModelHandle llm_model, MSLLMGenerationConfig *config) {
   if (llm_model == nullptr || config == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
 
   std::lock_guard<std::mutex> lock(e->config_mutex);
   *config = e->gen_config;
@@ -480,6 +337,7 @@ MSLLMStatus MSLLMApplyChatTemplate(MSLLMModelHandle llm_model, const MSLLMChatMe
     return kMSLLM_ERROR_INVALID_ARGS;
   }
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
 
   std::vector<MSLlmChatMessage> msgs;
   msgs.reserve(static_cast<size_t>(num_messages));
@@ -533,6 +391,8 @@ MSLLMStatus MSLLMGenerate(MSLLMModelHandle llm_model, const char *prompt, char *
     return kMSLLM_ERROR_INVALID_ARGS;
   }
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
+
   std::vector<int32_t> input_ids;
   MSLLMGenerationConfig cfg = {};
   auto status = PrepareGeneration(e, prompt, &input_ids, &cfg);
@@ -557,6 +417,8 @@ MSLLMStatus MSLLMStreamGenerate(MSLLMModelHandle llm_model, const char *prompt, 
     return kMSLLM_ERROR_INVALID_ARGS;
   }
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
+
   std::vector<int32_t> input_ids;
   MSLLMGenerationConfig cfg = {};
   auto status = PrepareGeneration(e, prompt, &input_ids, &cfg);
@@ -569,6 +431,7 @@ MSLLMStatus MSLLMStreamGenerate(MSLLMModelHandle llm_model, const char *prompt, 
 MSLLMStatus MSLLMAbort(MSLLMModelHandle llm_model) {
   if (llm_model == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
 
   // Only affect an in-flight streaming generation; otherwise no-op (#13).
   if (e->state.load() == EngineState::Value::kGenerating) {

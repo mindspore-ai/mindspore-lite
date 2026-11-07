@@ -14,52 +14,63 @@
  * limitations under the License.
  */
 
-#ifndef MSLLM_NNRT_EXECUTOR_H
-#define MSLLM_NNRT_EXECUTOR_H
+#ifndef MSLLM_NNRT_MODELS_SINGLE_GRAPH_DECODER_H
+#define MSLLM_NNRT_MODELS_SINGLE_GRAPH_DECODER_H
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 #include "backend/common/backend.h"
 #include "backend/nnrt/nnrt_config.h"
 #include "backend/nnrt/nnrt_embedding.h"
+#include "backend/nnrt/nnrt_graph.h"
 #include "backend/nnrt/nnrt_kvcache.h"
-
-struct OH_NNCompilation;
-struct OH_NNExecutor;
-struct NN_TensorDesc;
-struct NN_Tensor;
+#include "backend/nnrt/nnrt_wrapper.h"
+#include "manifest/msl_package_reader.h"
 
 namespace mslite {
 namespace backend {
 namespace nnrt {
 
-struct NNRTFunctions;  // function-pointer table, defined in nnrt_wrapper.h
+struct NnrtChunkContext {
+  int chunk_size = 0;
+  int hidden_size = 0;
+  int head_dim = 0;
+  int64_t vocab_size = 0;
+  size_t device_id = 0;
+  const uint16_t *cos_table = nullptr;
+  const uint16_t *sin_table = nullptr;
+  std::function<bool(int, uint16_t *)> embedding_row;
+  std::function<bool(size_t, const uint16_t *, size_t)> write_auxiliary;
+};
 
-class NnrtExecutor {
+struct NnrtChunkPlan {
+  std::function<bool(int, int, std::vector<uint16_t> *, std::vector<uint16_t> *, std::vector<uint16_t> *)> prepare_rows;
+  std::function<bool(int, int, std::vector<uint16_t> *)> write_auxiliary;
+};
+
+class SingleGraphDecoder {
  public:
-  NnrtExecutor() = default;
-  ~NnrtExecutor();
+  SingleGraphDecoder() = default;
+  ~SingleGraphDecoder();
 
   bool Build(const NnrtConfig &config);
-  // Run prefill or decode and expose a read-only view of the ION-backed logits
-  // tensor. The view remains valid until the next Executor_RunSync call.
-  bool Forward(const std::vector<int> &input_ids, bool is_prefill, mslite_llm::BackendOutput *output);
+  // Caller must reset generation state before starting a new sequence.
+  bool Prefill(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output);
+  bool Decode(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output);
   bool Reset();
+  NnrtChunkContext ChunkContext();
+  bool EmbedWithPlan(const std::vector<int> &input_ids, const NnrtChunkPlan &plan, std::vector<float> *embedding_out);
 
  private:
+  bool WriteDecodeInputs(int history, int last);
+  void LogDecodeInputs() const;
   bool InitConfig(const NnrtConfig &config);
   void InitDeviceId();
   bool BuildModel();
-  bool ConstructCompilation();
-  bool MapOfflineModelFile(const std::string &path);
-  void ReclaimOfflineModelPages() const;
-  bool LoadExternalWeights();
-  bool ExtractExternalWeightFile();
-  bool WriteExternalWeightFile(const std::string &path, const uint8_t *data, size_t size);
   // Read an asset either from the single-file package reader (entry name) or
   // from a filesystem path, into a raw byte buffer.
   bool ReadAsset(const std::string &path_or_entry, std::vector<uint8_t> *out) const;
@@ -82,12 +93,13 @@ class NnrtExecutor {
   // Copy an fp16 bin of count elements into dst; a missing path is not an error.
   bool LoadFp16Bin(const std::string &path, const char *what, std::vector<uint16_t> *dst, size_t count) const;
   bool CreateTensors();  // prefill/decode input groups + logits output
+  bool CreateEmbeddingTensors();
+  bool CreateEmbeddingOutput();
+  bool CreateGenerationInputs();
+  void AssembleGenerationIo(std::vector<NN_Tensor *> &in, std::vector<NN_Tensor *> &out,
+                            const std::vector<NN_Tensor *> &non_kv);
   NN_Tensor *CreateInputTensor(size_t index, const int32_t *shape, size_t dim_count, int32_t dtype,
                                size_t expected_bytes = 0);
-  // Record the byte capacity of a created tensor for the WriteTensor overflow
-  // guard. Degrades to no guard (with a warning) when the NNRT cannot report
-  // the byte size.
-  void RecordTensorCapacity(NN_Tensor *tensor, const NN_TensorDesc *desc, size_t index);
   // Copy data into a tensor's buffer. Returns false on invalid arguments, when
   // the write exceeds the recorded capacity, or when the data buffer is
   // unavailable.
@@ -95,8 +107,14 @@ class NnrtExecutor {
   // Publish the final ION-backed logits buffer as a step-scoped read-only view.
   bool ReadLogits(mslite_llm::BackendOutput *output) const;
 
-  bool Prefill(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output);
-  bool Decode(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output);
+  bool RunChunks(const std::vector<int> &input_ids, const NnrtChunkPlan *plan);
+  // Chunked pooled-output run with fresh KV state.
+  bool RunEmbedChunks(const std::vector<int> &input_ids, const NnrtChunkPlan *plan, std::vector<float> *embedding_out);
+  // Write one chunk's common inputs. The optional plan prepares model-specific
+  // rows and auxiliary inputs; staging buffers are reused across chunks.
+  bool WriteChunkInputs(int start, int valid, const std::vector<int> &input_ids, std::vector<uint16_t> *embed_buf,
+                        std::vector<uint16_t> *cos_buf, std::vector<uint16_t> *sin_buf,
+                        const NnrtChunkPlan *plan = nullptr);
 
   // model info
   int64_t vocab_size_{0};   // tokenizer/sampling vocab (NnrtConfig.vocab_size, cropped)
@@ -109,6 +127,7 @@ class NnrtExecutor {
   // advanced one per decode step (the .omc KV scatter/rope/mask offsets are
   // absolute).
   int64_t history_{0};
+  bool sequence_ready_{false};
   int hidden_size_{0};
   int num_key_value_heads_{0};
   int num_layers_{0};
@@ -116,9 +135,10 @@ class NnrtExecutor {
   size_t non_kv_inputs_{0};    // six dynamic inputs plus the shared embedding inputs
   bool has_kv_outputs_{true};  // false for operators that mutate persistent input caches
   NnrtEmbedding embedding_;
+  bool is_embedding_{false};  // NnrtConfig.task == "embedding": pooled-hidden output, no decode gear
+  std::vector<std::string> auxiliary_input_names_;
 
   // NNRT handles
-  OH_NNCompilation *nn_compilation_{nullptr};
   OH_NNExecutor *nn_executor_{nullptr};
 
   // CPU-side lookup buffers
@@ -129,9 +149,14 @@ class NnrtExecutor {
   // ION tensors — created once in Build, reused every step.
   // input index order: 0 valid_seq_len, 1 lmhead_idx, 2 rope_cos, 3 rope_sin,
   //                    4 input_embeds, 5 attn_mask, 6 embedding_weight, optional 7 embedding_scale, then K/V
+  //                    (pooled-output graph: auxiliary inputs follow the mask)
   std::vector<NN_Tensor *> prefill_inputs_;  // 7 or 8 non-KV (chunk_size shape)
   std::vector<NN_Tensor *> decode_inputs_;   // 7 or 8 non-KV (1 shape)
   NN_Tensor *logits_tensor_{nullptr};        // output [1,1,1,model_vocab] fp32
+  // Embedding task: output 0 is the pooled hidden row instead of logits.
+  NN_Tensor *embedding_tensor_{nullptr};
+  int64_t embedding_dim_{0};    // element count of embedding_tensor_
+  int32_t embedding_dtype_{0};  // NNRT dtype code (kOhNnFloat16 expected)
 
   // Assembled I/O arrays (prefill_inputs + KV / decode_inputs + KV, etc.)
   std::vector<NN_Tensor *> prefill_in_;
@@ -139,25 +164,19 @@ class NnrtExecutor {
   std::vector<NN_Tensor *> decode_in_;
   std::vector<NN_Tensor *> decode_out_;
 
-  // Byte capacity of each created ION tensor, used by WriteTensor to prevent
-  // overwrites.
-  std::unordered_map<NN_Tensor *, size_t> tensor_byte_sizes_;
-
-  KVCacheManager kv_cache_manager_;
+  NnrtGraph graph_;
+  KVCacheManager kv_cache_manager_;  // destroyed before graph_ releases the NNRT executor
   std::string omc_path_;
-  void *omc_mapping_{nullptr};
-  size_t omc_mapping_size_{0};
 
   std::string om_weight_dir_;
   std::string external_weight_entry_ = "SubGraph_0.weight";
   bool has_external_weights_{false};
   std::string package_root_;
-  std::string temp_weight_dir_;
 
   // Single-file .msl container support. package_reader_ owns the reader so its
   // .msl mmap stays alive for the executor's lifetime (the .omc is handed to
   // NNRT via the offline-model buffer API, which may reference the region).
-  std::shared_ptr<MslPackageReader> package_reader_;
+  std::shared_ptr<mslite_llm::MslPackageReader> package_reader_;
   bool single_file_{false};
 };
 
@@ -165,4 +184,4 @@ class NnrtExecutor {
 }  // namespace backend
 }  // namespace mslite
 
-#endif  // MSLLM_NNRT_EXECUTOR_H
+#endif  // MSLLM_NNRT_MODELS_SINGLE_GRAPH_DECODER_H

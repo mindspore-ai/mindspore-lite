@@ -174,6 +174,53 @@ TEST(ManifestAssets, HandlesMissingAssetsSection) {
   std::filesystem::remove_all(root);
 }
 
+TEST(ManifestVision, RectangularGridGeometry) {
+  const std::string manifest_json = R"({
+    "model_name": "rect", "version": "1.0.0",
+    "architecture": {
+      "vision": {"image_size": 224, "image_width": 448, "patch_size": 16,
+                 "spatial_merge_size": 2}
+    }
+  })";
+  ModelManifest manifest;
+  ASSERT_EQ(ParseManifest(manifest_json, &manifest), MSLLM_SUCCESS);
+  EXPECT_TRUE(manifest.vision.present);
+  EXPECT_EQ(manifest.vision.image_size, 224);
+  EXPECT_EQ(manifest.vision.image_width, 448);
+  EXPECT_EQ(manifest.vision.Width(), 448);
+  EXPECT_EQ(manifest.vision.GridH(), 7);
+  EXPECT_EQ(manifest.vision.GridW(), 14);
+  EXPECT_EQ(manifest.vision.ImageTokenCount(), 98);
+}
+
+TEST(ManifestVision, RejectsZeroPatchAndUnrepresentableGraphShapes) {
+  for (const std::string fields :
+       {R"("patch_size":0)", R"("temporal_patch_size":0)", R"("image_size":1048576,"patch_size":1)",
+        R"("image_size":131072,"patch_size":65536)"}) {
+    const std::string json = R"({"model_name":"invalid","version":"1.0.0","architecture":{"vision":{)" + fields + "}}}";
+    ModelManifest manifest;
+    std::string error;
+    EXPECT_EQ(ParseManifest(json, &manifest, &error), MSLLM_ERROR_INVALID_ARGS) << fields;
+    EXPECT_EQ(error, "invalid vision geometry");
+  }
+}
+
+TEST(ManifestVision, SquareFallbackWhenWidthAbsent) {
+  const std::string manifest_json = R"({
+    "model_name": "square", "version": "1.0.0",
+    "architecture": {
+      "vision": {"image_size": 448, "patch_size": 16, "spatial_merge_size": 2}
+    }
+  })";
+  ModelManifest manifest;
+  ASSERT_EQ(ParseManifest(manifest_json, &manifest), MSLLM_SUCCESS);
+  EXPECT_EQ(manifest.vision.image_width, 0);
+  EXPECT_EQ(manifest.vision.Width(), 448);
+  EXPECT_EQ(manifest.vision.GridH(), 14);
+  EXPECT_EQ(manifest.vision.GridW(), 14);
+  EXPECT_EQ(manifest.vision.ImageTokenCount(), 196);
+}
+
 // Resource Loader Tests
 
 TEST(ModelResourceLoader, LoadsValidNpuPackage) {
@@ -578,6 +625,41 @@ TEST(ModelResourceLoader, LoadsSingleFileNpuPackage) {
   EXPECT_EQ(resources.rope_sin_path, "assets/rope_sin.bin");
   EXPECT_EQ(resources.attention_mask_path, "assets/attention_mask.bin");
   EXPECT_EQ(resources.tokenizer_path, "vocab/vocab.bin");
+  std::filesystem::remove(path);
+}
+
+TEST(BuildModelManifestFromKv, RejectsUnsupportedIdentity) {
+  for (const auto &entry : {std::make_pair("model.task", "ranking"), std::make_pair("model.format_version", "9.0")}) {
+    SCOPED_TRACE(entry.first);
+    const auto path = std::filesystem::temp_directory_path() / ("test_msl_identity_" + MakeStamp() + ".msl");
+    WriteSingleFileMslV1(path, {{entry.first, {msl_format::kTypeString, StrVal(entry.second)}}},
+                         {{"npu_offline/x.omc", "omc"}});
+    MslPackageReader reader;
+    std::string error;
+    ASSERT_TRUE(reader.Open(path.string(), &error)) << error;
+    ModelManifest manifest;
+    EXPECT_EQ(BuildModelManifestFromKv(reader, &manifest, &error), MSLLM_ERROR_NOT_SUPPORTED);
+    EXPECT_NE(error.find(entry.second), std::string::npos);
+    std::filesystem::remove(path);
+  }
+}
+
+TEST(BuildModelManifestFromKv, ParsesEmbeddingArchitectureAndInstruction) {
+  const uint32_t kTypeString = mslite_llm::msl_format::kTypeString;
+
+  auto path = std::filesystem::temp_directory_path() / ("test_msl_style_" + MakeStamp() + ".msl");
+  WriteSingleFileMslV1(path,
+                       {{"model.name", {kTypeString, StrVal("t")}},
+                        {"arch.name", {kTypeString, StrVal("qwen3_vl")}},
+                        {"arch.embedding_instruction", {kTypeString, StrVal("Represent the user's input.")}}},
+                       {{"npu_offline/x.omc", "omc"}});
+  MslPackageReader reader;
+  std::string err;
+  ASSERT_TRUE(reader.Open(path.string(), &err)) << err;
+  mslite_llm::ModelManifest m;
+  ASSERT_EQ(mslite_llm::BuildModelManifestFromKv(reader, &m, &err), MSLLM_SUCCESS) << err;
+  EXPECT_EQ(m.architecture.name, "qwen3_vl");
+  EXPECT_EQ(m.embedding_instruction, "Represent the user's input.");
   std::filesystem::remove(path);
 }
 

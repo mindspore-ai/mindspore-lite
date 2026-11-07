@@ -40,10 +40,21 @@ struct BackendConfig {
   int32_t npu_device_id = 0;
 };
 
+/// One image region inside BackendInput::input_ids for multimodal embedding.
+struct EmbedImageSpan {
+  int32_t start = 0;  // first image token index in input_ids
+  int32_t len = 0;    // image token count (merged grid², e.g. 196)
+};
+
 struct BackendInput {
   std::vector<int32_t> input_ids;
   int32_t valid_seq_len = 0;  // length of valid input (excludes padding)
   bool is_prefill = false;
+  // Multimodal embedding: image token spans (into input_ids) and the
+  // preprocessed pixel_values to run through the vision graph (IEEE fp16
+  // bits, [patch_rows, in_dim] row-major, e.g. [784,1536] for 448×448).
+  std::vector<EmbedImageSpan> image_spans;
+  std::vector<uint16_t> pixel_values;
 };
 
 struct BackendOutput {
@@ -53,6 +64,8 @@ struct BackendOutput {
   const float *logits_view = nullptr;
   size_t logits_view_size = 0;
   int32_t next_token_id = -1;  // argmax of logits, set by caller or backend
+  // Embedding-task output: the pooled (not yet L2-normalized) hidden row.
+  std::vector<float> embedding;
 };
 
 class Backend {
@@ -62,11 +75,16 @@ class Backend {
   /// One-time initialisation with backend configuration and resource references.
   virtual MSLlmStatus Init(const BackendConfig & /* config */) = 0;
 
-  /// Run a prefill step: feed the full prompt, produce logits for the next token.
+  /// Start a fresh sequence with the full prompt and return logits for the next token.
   virtual MSLlmStatus Prefill(const BackendInput &input, BackendOutput *output) = 0;
 
   /// Run a decode step: feed a single token, produce logits for the next token.
   virtual MSLlmStatus Decode(const BackendInput &input, BackendOutput *output) = 0;
+
+  /// Evaluate an independent sample with fresh sequence state, returning the pooled hidden row
+  /// (output->embedding, not L2-normalized). Generation-task backends may
+  /// return MSLLM_ERROR_NOT_SUPPORTED.
+  virtual MSLlmStatus Embed(const BackendInput &input, BackendOutput *output) = 0;
 
   /// Reset per-request state (KV cache, sequence length, etc.).
   virtual MSLlmStatus Reset() = 0;

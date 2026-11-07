@@ -57,8 +57,10 @@ NN_Tensor *CreateKvTensor(size_t device_id, OH_NNExecutor *executor, size_t inpu
 
 bool KVCacheManager::Alloc(int num_layers, int kv_heads, int max_len, int head_dim, size_t device_id,
                            OH_NNExecutor *executor, size_t fixed_inputs) {
-  if (num_layers <= 0 || kv_heads <= 0 || max_len <= 0 || head_dim <= 0 || executor == nullptr ||
-      (fixed_inputs != 7 && fixed_inputs != 8)) {
+  // Generation graphs carry 7/8 fixed inputs (6 base + embedding_weight
+  // [+embedding_scale]); the embedding task has 6 base + K deepstack inputs
+  // instead. Any offset >= 6 lays out the interleaved KV tail identically.
+  if (num_layers <= 0 || kv_heads <= 0 || max_len <= 0 || head_dim <= 0 || executor == nullptr || fixed_inputs < 6) {
     MS_LOG(ERROR) << "KVCacheManager::Alloc invalid params";
     return false;
   }

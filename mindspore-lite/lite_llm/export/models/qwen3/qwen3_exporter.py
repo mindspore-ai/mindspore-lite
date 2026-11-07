@@ -16,7 +16,7 @@
 
 Mirror of the Qwen2.5 exporter (``models/qwen2_5/qwen2_5_exporter.py``)
 adapted to the Qwen3 architecture and writable-cache operator contract consumed
-by the NNRT executor (``lite_llm/src/backend/nnrt/nnrt_executor.cc``):
+by the NNRT executor (``lite_llm/src/backend/nnrt/models/single_graph_decoder.cc``):
 
     inputs:  [valid_seq_len, lmhead_idx, rope_cos, rope_sin, inputs_embeds,
               attention_mask, embedding_weight] + past_key_i/past_val_i (per layer)

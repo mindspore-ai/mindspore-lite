@@ -406,10 +406,29 @@ ARCH_U32_KEYS = {
     "vocab_size": "arch.vocab_size",
     "max_position_embeddings": "arch.max_position_embeddings",
     "tie_word_embeddings": "arch.tie_word_embeddings",
+    "num_deepstack": "arch.num_deepstack",
 }
 ARCH_F32_KEYS = {
     "rope_theta": "arch.rope_theta",
     "norm_eps": "arch.norm_eps",
+}
+ARCH_STRING_KEYS = {
+    # Default system instruction for embedding inputs.
+    "embedding_instruction": "arch.embedding_instruction",
+}
+# Nested ``architecture["vision"]`` block (multimodal embedding packages):
+# grid geometry for the runtime position table + the special token ids the
+# MSLLMEmbed prompt expansion detects.
+ARCH_VISION_U32_KEYS = {
+    "image_size": "arch.vision.image_size",
+    "image_width": "arch.vision.image_width",
+    "patch_size": "arch.vision.patch_size",
+    "temporal_patch_size": "arch.vision.temporal_patch_size",
+    "spatial_merge_size": "arch.vision.spatial_merge_size",
+    "in_channels": "arch.vision.in_channels",
+    "image_token_id": "arch.vision.image_token_id",
+    "vision_start_token_id": "arch.vision.vision_start_token_id",
+    "vision_end_token_id": "arch.vision.vision_end_token_id",
 }
 ASSET_KEYS = {
     "tokenizer": "asset.tokenizer",
@@ -438,6 +457,10 @@ def _add_litert_kv(litert: Dict[str, Any], kv: Dict[str, Any]) -> None:
     """Append graph paths, sequence lengths, and decode variants in wire order."""
     if isinstance(litert.get("prefill"), str):
         kv["litert.prefill.path"] = litert["prefill"]
+    if isinstance(litert.get("vision"), str):
+        kv["litert.vision.path"] = litert["vision"]
+    if isinstance(litert.get("vision_weight"), str):
+        kv["litert.vision.weight.path"] = litert["vision_weight"]
     if "prefill_seq_len" in litert:
         kv["litert.prefill.seq_len"] = int(litert["prefill_seq_len"])
     decode = litert.get("decode")
@@ -468,6 +491,28 @@ def _add_npu_kv(npu: Dict[str, Any], kv: Dict[str, Any]) -> None:
             kv[dst] = str(npu[src])
 
 
+def _add_architecture_kv(arch, kv):
+    """Add decoder and vision architecture metadata to the runtime manifest."""
+    if "name" in arch:
+        kv["arch.name"] = arch["name"]
+    for src, dst in ARCH_U32_KEYS.items():
+        if src in arch:
+            kv[dst] = int(arch[src])
+    for src, dst in ARCH_F32_KEYS.items():
+        if src in arch:
+            kv[dst] = float(arch[src])
+    for src, dst in ARCH_STRING_KEYS.items():
+        if arch.get(src):
+            kv[dst] = str(arch[src])
+    vision = arch.get("vision") or {}
+    for src, dst in ARCH_VISION_U32_KEYS.items():
+        if src in vision:
+            kv[dst] = int(vision[src])
+    mrope_section = arch.get("mrope_section")
+    if isinstance(mrope_section, (list, tuple)) and len(mrope_section) == 3:
+        kv["arch.mrope_section"] = ",".join(str(int(v)) for v in mrope_section)
+
+
 def manifest_to_kv(manifest: Dict[str, Any]) -> Dict[str, Any]:
     """Map an export manifest dict (the ``build_manifest`` shape) to v1 KV.
 
@@ -481,6 +526,8 @@ def manifest_to_kv(manifest: Dict[str, Any]) -> Dict[str, Any]:
     kv: Dict[str, Any] = {}
     if "model_name" in manifest:
         kv["model.name"] = manifest["model_name"]
+    if "task" in manifest:
+        kv["model.task"] = manifest["task"]
     if "version" in manifest:
         kv["model.version"] = manifest["version"]
     if "format_version" in manifest:
@@ -489,15 +536,7 @@ def manifest_to_kv(manifest: Dict[str, Any]) -> Dict[str, Any]:
     if "precision" in pipeline:
         kv["model.dtype"] = pipeline["precision"]
 
-    arch = manifest.get("architecture") or {}
-    if "name" in arch:
-        kv["arch.name"] = arch["name"]
-    for src, dst in ARCH_U32_KEYS.items():
-        if src in arch:
-            kv[dst] = int(arch[src])
-    for src, dst in ARCH_F32_KEYS.items():
-        if src in arch:
-            kv[dst] = float(arch[src])
+    _add_architecture_kv(manifest.get("architecture") or {}, kv)
 
     litert = manifest.get("litert") or {}
     _add_litert_kv(litert, kv)
@@ -670,6 +709,12 @@ class SingleFileMslRequest:
     output_path: str
     external_weight_path: Optional[str] = None
     external_weight_dir: str = "weights"
+    #: Dual-graph (multimodal embedding) packages: second mmap'd omc + its
+    #: external weight blob.
+    vision_omc_path: Optional[str] = None
+    vision_external_weight_path: Optional[str] = None
+    vision_external_weight_dir: str = "vision_weights"
+    task: Optional[str] = None
 
 
 def build_single_file_msl(req):
@@ -677,6 +722,12 @@ def build_single_file_msl(req):
 
     The .omc graph is mmap'd at runtime (access 0); tokenizer/rope/mask
     assets are read (access 1); the quantized embedding is mmap'd too.
+    ``req.vision_omc_path`` (dual-graph multimodal packages) adds a second
+    mmap'd omc under ``npu_offline/`` referenced by the ``litert.vision.path``
+    KV; ``req.vision_external_weight_path`` adds the vision graph's weight
+    blob under ``req.vision_external_weight_dir`` (referenced by
+    ``litert.vision.weight.path``, consumed by the runtime embed pipeline);
+    ``req.task`` is stored as ``model.task`` when specified.
     """
     omc_name = os.path.basename(req.omc_path)
     effective_npu_config = dict(req.npu_config)
@@ -685,7 +736,8 @@ def build_single_file_msl(req):
         validate_resource_name(req.external_weight_dir)
         effective_npu_config["om_weight_dir"] = req.external_weight_dir
     manifest = build_manifest(req.package_name, req.architecture, effective_npu_config, req.generation_policy, omc_name)
-    kv = manifest_to_kv(manifest)
+    if req.task is not None:
+        manifest["task"] = req.task
 
     resources = [
         (f"npu_offline/{omc_name}", req.omc_path, ACCESS_MMAP),
@@ -697,6 +749,16 @@ def build_single_file_msl(req):
     ]
     if req.external_weight_path:
         resources.append(("SubGraph_0.weight", req.external_weight_path, ACCESS_MMAP))
+    if req.vision_omc_path is not None:
+        vision_name = f"npu_offline/{os.path.basename(req.vision_omc_path)}"
+        resources.append((vision_name, req.vision_omc_path, ACCESS_MMAP))
+        manifest["litert"]["vision"] = vision_name
+    if req.vision_external_weight_path:
+        validate_resource_name(req.vision_external_weight_dir)
+        vision_weight_name = f"{req.vision_external_weight_dir}/SubGraph_0.weight"
+        resources.append((vision_weight_name, req.vision_external_weight_path, ACCESS_MMAP))
+        manifest["litert"]["vision_weight"] = vision_weight_name
+    kv = manifest_to_kv(manifest)
 
     logger.info("packing %d resources, %d KV entries -> %s", len(resources), len(kv), req.output_path)
     return pack(req.output_path, kv, resources)

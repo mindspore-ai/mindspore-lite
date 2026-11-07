@@ -21,6 +21,7 @@ import pytest
 
 # utils/models are registered by tests/py/conftest.py before collection.
 from mslite_llm_ops import MsQuant4N0Group32  # pylint: disable=wrong-import-position
+from models.qwen3_vl_embedding import export_helpers
 from utils import msl_pack, omc_compiler, export_quant  # pylint: disable=wrong-import-position
 
 
@@ -38,6 +39,35 @@ def _architecture():
         "vocab_size": 64,
         "max_position_embeddings": 128,
     }
+
+
+def test_omg_external_weight_flag_and_output_contract(monkeypatch, tmp_path):
+    """Text and vision compilers share the external-weight omg contract."""
+    calls = []
+    monkeypatch.setattr(omc_compiler.subprocess, "run", lambda command, check, env: calls.append((command, check)))
+    monkeypatch.setattr(omc_compiler, "resolve_omg", lambda: "omg")
+    # omg is mocked, so no .omc exists; the padding cleanup has its own tests
+    # (test_omc_kernel_pads.py).
+    monkeypatch.setattr(omc_compiler, "sanitize_omc_kernel_pads", lambda path: None)
+
+    text_out = tmp_path / "model"
+    result = omc_compiler.compile_omc(
+        "input.onnx", _architecture(), omc_path=str(text_out),
+        save_external_weights=True,
+    )
+    assert calls[0][1] is True
+    assert "--save_weights_as_external_data=true" in calls[0][0]
+    assert result == str(text_out / "model.omc")
+
+    monkeypatch.setattr(export_helpers, "resolve_omg", lambda: "omg")
+    vision_out = tmp_path / "vision_model"
+    result = export_helpers.compile_vision_omc(
+        "vision.onnx", n_patches=784, patch_bytes=1536, omc_path=str(vision_out),
+        save_external_weights=True,
+    )
+    assert calls[1][1] is True
+    assert "--save_weights_as_external_data=true" in calls[1][0]
+    assert result == str(vision_out / "vision_model.omc")
 
 
 @pytest.mark.parametrize("n,k", [(16, 32), (48, 896), (80, 1056)])

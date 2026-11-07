@@ -187,6 +187,52 @@ MSLlmStatus ModelInstance::ExecuteTensor(const std::vector<float> &input_tensor,
   return MSLLM_SUCCESS;
 }
 
+MSLlmStatus ModelInstance::Embed(const std::vector<int32_t> &input_ids, std::vector<float> &embedding) {
+  if (!loaded_ || !backend_) {
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+  if (input_ids.empty()) {
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+
+  BackendInput input;
+  input.input_ids = input_ids;
+  input.valid_seq_len = static_cast<int32_t>(input_ids.size());
+  input.is_prefill = true;
+  BackendOutput output;
+  MSLlmStatus status = backend_->Embed(input, &output);
+  if (status != MSLLM_SUCCESS) {
+    return status;
+  }
+  embedding = std::move(output.embedding);
+  return MSLLM_SUCCESS;
+}
+
+MSLlmStatus ModelInstance::EmbedMultimodal(const std::vector<int32_t> &input_ids,
+                                           const std::vector<mslite_llm::EmbedImageSpan> &image_spans,
+                                           std::vector<uint16_t> pixel_values, std::vector<float> &embedding) {
+  if (!loaded_ || !backend_) {
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+  if (input_ids.empty() || image_spans.empty() || pixel_values.empty()) {
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+
+  BackendInput input;
+  input.input_ids = input_ids;
+  input.valid_seq_len = static_cast<int32_t>(input_ids.size());
+  input.is_prefill = true;
+  input.image_spans = image_spans;
+  input.pixel_values = std::move(pixel_values);
+  BackendOutput output;
+  MSLlmStatus status = backend_->Embed(input, &output);
+  if (status != MSLLM_SUCCESS) {
+    return status;
+  }
+  embedding = std::move(output.embedding);
+  return MSLLM_SUCCESS;
+}
+
 const ModelWeights &ModelInstance::GetWeights() const { return weights_; }
 
 Backend *ModelInstance::GetBackend() { return backend_.get(); }
@@ -201,10 +247,7 @@ bool ModelInstance::IsLoaded() const { return loaded_; }
 
 MSLlmStatus ModelInstance::ResetGenerationState() {
   if (backend_) {
-    auto status = backend_->Reset();
-    if (status != MSLLM_SUCCESS) {
-      return status;
-    }
+    return backend_->Reset();
   }
   return MSLLM_SUCCESS;
 }

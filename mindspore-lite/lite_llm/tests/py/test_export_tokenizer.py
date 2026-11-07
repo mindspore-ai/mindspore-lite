@@ -22,8 +22,10 @@ bytes embedded in a fixed program.
 
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
+
 from types import SimpleNamespace
 
 import mslite_llm_quant
@@ -36,6 +38,8 @@ jinja2 = pytest.importorskip("jinja2")
 # module load, so a missing jinja2 should skip instead of erroring collection.
 from utils.export_tokenizer import (  # pylint: disable=wrong-import-position
     _bpe_merges,
+    _export_bpe,
+    _load_merges,
     MAGIC,
     VERSION,
     UnsupportedTemplateError,
@@ -148,6 +152,88 @@ def test_compiler_rejects_message_index_access():
         )
 
 
+# ── merges packing (vocab.bin must carry the merge table) ────────────────────
+
+
+
+class _StubTokenizer:
+    """Minimal BPE tokenizer facade: fast-style (no .merges/.merges_file)."""
+
+    def __init__(self, merges=None, backend_merges=None):
+        self.merges = merges
+        self.merges_file = None
+        self.vocab_file = None
+        self.bos_token_id = None
+        self.eos_token_id = 1
+        self.pad_token_id = None
+        self.unk_token_id = None
+        self.chat_template = None
+        self._vocab = {"a": 0, "b": 1, "ab": 2, "c": 3, "d": 4, "cd": 5}
+        if backend_merges is not None:
+            class _Model:
+                pass
+
+            class _Backend:
+                model = _Model()
+
+            _Backend.model.merges = backend_merges
+            self.backend_tokenizer = _Backend()
+
+    def get_vocab(self):
+        """Get vocab."""
+        return dict(self._vocab)
+
+
+def _read_num_merges(vocab_path):
+    """Read merge count and the first entry from a serialized vocabulary."""
+    data = Path(vocab_path).read_bytes()
+    off = 16 + 16 + 4  # magic/version/codec/vocab_size + ids + chat type
+    vocab_size = struct.unpack_from("<I", data, 12)[0]
+    for _ in range(vocab_size):
+        (ln,) = struct.unpack_from("<I", data, off)
+        off += 4 + ln + 4
+    (num_merges,) = struct.unpack_from("<I", data, off)
+    first = None
+    if num_merges:
+        (ln,) = struct.unpack_from("<I", data, off + 4)
+        first = data[off + 8:off + 8 + ln].decode("utf-8")
+    return num_merges, first
+
+
+def test_load_merges_fallback_chain(tmp_path):
+    """Try attribute, model directory and backend merges, then return empty."""
+    assert _load_merges(_StubTokenizer(merges=["a b"])) == ["a b"]
+
+    (tmp_path / "merges.txt").write_text("#version: 0.2\na b\nc d\n", encoding="utf-8")
+    assert _load_merges(_StubTokenizer(), str(tmp_path)) == ["a b", "c d"]
+
+    tok = _StubTokenizer(backend_merges=[("a", "b"), ("c", "d")])
+    assert _load_merges(tok) == ["a b", "c d"]
+
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    assert _load_merges(_StubTokenizer(), str(empty_dir)) == []
+
+
+def test_export_bpe_packs_merges_from_model_dir(tmp_path):
+    """Serialize merge ranks from the model directory."""
+    (tmp_path / "merges.txt").write_text("a b\nc d\n", encoding="utf-8")
+    out = tmp_path / "vocab.bin"
+    _export_bpe(_StubTokenizer(), out, str(tmp_path))
+    num_merges, first = _read_num_merges(out)
+    assert num_merges == 2
+    assert first == "a b"
+
+
+def test_export_bpe_without_merges_still_zero(tmp_path):
+    """Serialize an empty merge table when no merges are available."""
+    out = tmp_path / "vocab.bin"
+    _export_bpe(_StubTokenizer(), out, str(tmp_path))
+    num_merges, first = _read_num_merges(out)
+    assert num_merges == 0
+    assert first is None
+
+
 @pytest.mark.parametrize("merges", [["a b", "ab c"], [["a", "b"], ["ab", "c"]]])
 def test_fast_bpe_merges_preserve_rank(merges):
     """Fast tokenizers store merge rules in backend JSON, in rank order."""
@@ -163,8 +249,9 @@ def test_explicit_bpe_merges_take_precedence():
 def test_bpe_merges_file(tmp_path):
     """Read the legacy merges.txt path and ignore its header."""
     path = tmp_path / "merges.txt"
-    path.write_text("#version: 0.2\na b\n\nab c\n", encoding="utf-8")
-    assert _bpe_merges(SimpleNamespace(merges_file=path)) == ["a b", "ab c"]
+    path.write_text("#version: 0.2\na b\n# #\n\nab c\n", encoding="utf-8")
+    assert _bpe_merges(SimpleNamespace(merges_file=path)) == ["a b", "# #", "ab c"]
+
 
 
 @pytest.mark.parametrize("merges", [["abc"], [["a", "b", "c"]], [["a", 1]], [["", "b"]]])
@@ -273,3 +360,32 @@ def test_type41_tokenizer_export_in_fresh_process(tmp_path, hf_policy_tokenizer)
     assert json.loads((output_dir / "generation_policy.json").read_text(encoding="utf-8")) == {
         "stop_token_ids": [2, 3], "suppress_token_ids": [4],
     }
+
+
+@pytest.mark.parametrize("instruction", ["Represent the user's input.", "Retrieve similar images."])
+def test_embedding_template_matches_official_conversation(instruction):
+    """Exported IR retains roles and ends at the assistant newline, not EOS."""
+    import ast
+    tree = ast.parse((Path(__file__).parents[2] / "export/mslite_llm_export.py").read_text())
+    entry = None
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        if any(isinstance(target, ast.Name) and target.id == "MODEL_TYPES" for target in node.targets):
+            entry = node
+            break
+    assert entry is not None, "MODEL_TYPES assignment missing"
+    template = None
+    for node in ast.walk(entry.value):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and key.value == "embedding_retrieval_template":
+                    template = ast.literal_eval(value)
+    assert template is not None
+    body = "<|vision_start|><|image_pad|><|vision_end|>a"
+    messages = [{"role": 0, "content": instruction}, {"role": 1, "content": body}]
+    expected = ("<|im_start|>system\n" + instruction + "<|im_end|>\n"
+                + "<|im_start|>user\n" + body + "<|im_end|>\n<|im_start|>assistant\n")
+    ir = compile_chat_template_ir(template)
+    assert render_ir(ir, messages, True) == expected
+    assert render_ir(ir, messages, False) == expected.removesuffix("<|im_start|>assistant\n")

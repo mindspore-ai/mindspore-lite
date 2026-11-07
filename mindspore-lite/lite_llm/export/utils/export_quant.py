@@ -26,6 +26,7 @@ Merges the former ``quantize`` / ``packing`` / ``quant_config`` modules:
 
 import os
 from dataclasses import dataclass
+import logging
 from typing import Optional
 
 import numpy as np
@@ -38,6 +39,8 @@ from utils.quantization import EmbeddingFormat, QuantType, get_quant_preset
 from mslite_llm_quant.q3_0 import quantize_q3_0_blocks
 
 S16S4_ACTIVATION_SCALE = 1024.0
+
+logger = logging.getLogger(__name__)
 
 
 # ─── quantization configuration ────────────────────────────────────────────
@@ -99,6 +102,9 @@ class ModelConfig:
     eos_id: int
     embedding_quant: QuantizationConfig
     decoder_quant: QuantizationConfig
+    #: Allow encoder graphs without lm_head. Their standalone embedding
+    #: tables are quantized separately by the model exporter.
+    require_lm_head: bool = True
     # Some architectures use a projected head width that differs from
     # hidden_size / num_attention_heads.
     head_dim: int = 0
@@ -344,14 +350,77 @@ def _set_custom_output_shape(graph, value_infos, name, shape):
         value_infos[name] = [graph.value_info[-1]]
 
 
+def _quantized_linear_output_shape(node, shape):
+    """Resolve a linear's output width only when its input width agrees."""
+    weight_shape = next((attr.s.decode() for attr in node.attribute
+                         if attr.name == "input1_shape"), None)
+    if weight_shape is None:
+        return None
+    weight_in, weight_out = map(int, weight_shape.split(","))
+    return shape[:-1] + [weight_out] if shape[-1] == weight_in else None
+
+
+def _quantized_graph_shapes(graph):
+    """Collect existing value metadata and concrete shapes from the graph."""
+    value_infos = {}
+    for value_info in (*graph.input, *graph.value_info, *graph.output):
+        value_infos.setdefault(value_info.name, []).append(value_info)
+    known_shapes = {initializer.name: list(initializer.dims) for initializer in graph.initializer}
+    for name, entries in value_infos.items():
+        dimensions = entries[0].type.tensor_type.shape.dim
+        if dimensions and all(dimension.HasField("dim_value") for dimension in dimensions):
+            known_shapes[name] = [dimension.dim_value for dimension in dimensions]
+    return value_infos, known_shapes
+
+
+def _annotate_quantized_linear_shapes(graph):
+    """Annotate concrete MsQuant outputs and their directly connected bias Adds.
+
+    A linear maps [..., K] to [..., N]. Resolve only that rule here; standard
+    ONNX inference handles other operators. Pending nodes allow quantized
+    graphs whose nodes have not yet been sorted topologically.
+    """
+    value_infos, known_shapes = _quantized_graph_shapes(graph)
+    quant_outputs = {node.output[0] for node in graph.node if node.op_type == "MsQuant4N0Group32"}
+    pending = []
+    for node in graph.node:
+        if node.op_type == "MsQuant4N0Group32":
+            pending.append(node)
+        elif node.op_type == "Add" and node.input[0] in quant_outputs and node.output[0] not in known_shapes:
+            pending.append(node)
+    while pending:
+        unresolved = []
+        for node in pending:
+            shape = known_shapes.get(node.input[0])
+            if not shape:
+                unresolved.append(node)
+                continue
+            if node.op_type == "Add":
+                other = known_shapes.get(node.input[1])
+                if other is None:
+                    continue
+                shape = list(np.broadcast_shapes(shape, other))
+            else:
+                shape = _quantized_linear_output_shape(node, shape)
+            if shape is None:
+                continue
+            known_shapes[node.output[0]] = shape
+            _set_custom_output_shape(graph, value_infos, node.output[0], shape)
+        if len(unresolved) == len(pending):
+            break
+        pending = unresolved
+
+
 def custom_op_infer_shape(graph, chunk_size, max_seq_len, num_kv_heads, num_q_heads, dim, is_prefill):
-    """Infer shapes for the custom operators before quantization."""
+    """Infer shapes for the custom operators before and after quantization."""
+    _annotate_quantized_linear_shapes(graph)
     value_infos = {}
     for value_info in (*graph.input, *graph.value_info, *graph.output):
         value_infos.setdefault(value_info.name, []).append(value_info)
     seq_len = chunk_size if is_prefill else 1
     query_shape = [1, num_q_heads, seq_len, dim]
     cache_shape = [1, num_kv_heads, max_seq_len, dim]
+
     for node in graph.node:
         if node.op_type == "MsScatterND":
             shapes = [cache_shape]
@@ -401,9 +470,9 @@ def load_q2_constant():
 
 
 def get_shape_info(graph):
-    """Collect shape info from graph value_info."""
+    """Collect shapes from graph inputs and intermediate tensors."""
     shape_info = {}
-    for value_info in graph.value_info:
+    for value_info in [*graph.input, *graph.value_info]:
         tensor_type = value_info.type.tensor_type
         shape = []
         for dim in tensor_type.shape.dim:
@@ -433,7 +502,10 @@ def quant_node_4bit_gp32(shape_info, origin_node, initializers):
 
     input_name = origin_node.input[0]
     if input_name not in shape_info:
-        raise ValueError(f"Can not get input shape of {origin_node.name}.")
+        # Oversized skeletons quantize without prior shape inference; the
+        # activation shape is not consumed here (weight shapes come from the
+        # initializer), so this is advisory only.
+        logger.warning("No shape info for %s input; quantizing on weight shape", origin_node.name)
 
     quant_linear_node = helper.make_node(
         get_quant_preset(QuantType.Q4_0).operator,
@@ -490,7 +562,7 @@ def quant_node_4bit(shape_info, origin_node, initializers):
     new_node_list.append(quant_act_node)
 
     if input_name not in shape_info:
-        raise ValueError(f"Can not get input shape of {origin_node.name}.")
+        logger.warning("No shape info for %s input; quantizing on weight shape", origin_node.name)
 
     quant_linear_node = helper.make_node(
         get_quant_preset(QuantType.W4A8).operator,
@@ -522,7 +594,10 @@ def quant_node_2bit(shape_info, origin_node, initializers, q2_v):
 
     input_name = origin_node.input[0]
     if input_name not in shape_info:
-        raise ValueError(f"Can not get input shape of {origin_node.name}.")
+        # Oversized skeletons quantize without prior shape inference; the
+        # activation shape is not consumed here (weight shapes come from the
+        # initializer), so this is advisory only.
+        logger.warning("No shape info for %s input; quantizing on weight shape", origin_node.name)
 
     quant_linear_node = helper.make_node(
         get_quant_preset(QuantType.W2A16).operator,
@@ -682,88 +757,84 @@ def apply_shared_weight(model):
     raise ValueError(f"lm_head weight initializer '{weight_name}' not found")
 
 
-def quantize_linear_ops(model, embedding_quant_config, decoder_quant_config):
-    """Quantize decoder Linear weights and the lm_head, retaining weight initializers."""
-    graph = model.graph
+def _quantize_linear_node(node, config, shape_info, initializers, q2_constant):
+    """Pack the weight initializer for one static MatMul."""
+    method = config.quant_method
+    if method == QuantType.W4A8:
+        return quant_node_4bit(shape_info, node, initializers)
+    if method == QuantType.W2A16:
+        return quant_node_2bit(shape_info, node, initializers, q2_constant)
+    if method == QuantType.Q4_0:
+        return quant_node_4bit_gp32(shape_info, node, initializers)
+    if method == QuantType.Q3_0:
+        return quant_node_3bit_gp32(shape_info, node, initializers)
+    if method == QuantType.S16S4:
+        return quant_node_s16s4(node, initializers, config.activation_scale)
+    raise RuntimeError(f"quant method: {method} not supported")
 
+
+def _collect_quantized_linears(graph, lmhead, embedding_config, decoder_config):
+    """Quantize static decoder MatMuls and track missing activation shapes."""
     shape_info = get_shape_info(graph)
-
-    new_initializers = []
-    new_nodes = []
-
-    linear_nodes = []
-    lmhead_node = _find_lmhead_matmul(graph)
-    for node in graph.node:
-        if node.op_type not in ["MatMul"] or node is lmhead_node:
-            continue
-        linear_nodes.append(node)
-
     initializers = {init.name: init for init in graph.initializer}
-    q2_v = None
-    if getattr(embedding_quant_config, "quant_method", None) == QuantType.W2A16 or getattr(
-        decoder_quant_config, "quant_method", None
-    ) == QuantType.W2A16:
-        q2_v = load_q2_constant()
+    q2_constant = None
+    methods = (getattr(embedding_config, "quant_method", None), getattr(decoder_config, "quant_method", None))
+    if QuantType.W2A16 in methods:
+        q2_constant = load_q2_constant()
 
-    if lmhead_node is None:
+    nodes = []
+    weights = []
+    replaced = set()
+    skip_slim = False
+    if lmhead is not None and embedding_config.is_quant:
+        if embedding_config.quant_method == QuantType.Q3_0:
+            raise RuntimeError(f"quant method: {embedding_config.quant_method} not supported")
+        head_nodes, head_weights = _quantize_linear_node(
+            lmhead, embedding_config, shape_info, initializers, q2_constant
+        )
+        nodes.extend(head_nodes)
+        weights.extend(head_weights)
+        replaced.add(id(lmhead))
+
+    # Keep these references alive so protobuf wrapper identities stay stable.
+    original_nodes = list(graph.node)
+    for node in original_nodes:
+        if node.op_type != "MatMul" or node is lmhead:
+            continue
+        if node.input[1] not in initializers:
+            # Preserve the original order of dynamic attention MatMuls.
+            nodes.append(node)
+        else:
+            quant_nodes, quant_weights = _quantize_linear_node(
+                node, decoder_config, shape_info, initializers, q2_constant
+            )
+            nodes.extend(quant_nodes)
+            weights.extend(quant_weights)
+            skip_slim = skip_slim or node.input[0] not in shape_info
+        replaced.add(id(node))
+
+    nodes.extend(node for node in original_nodes if id(node) not in replaced)
+    return nodes, weights, skip_slim
+
+
+def quantize_linear_ops(model, embedding_quant_config, decoder_quant_config, require_lm_head=True):
+    """Quantize decoder Linear weights and the lm_head (tied embedding).
+
+    With ``require_lm_head=False`` (embedding-task graphs, vision tower), a
+    missing lm_head skips its quantization while ordinary Linears still quantize.
+    """
+    graph = model.graph
+    lmhead = _find_lmhead_matmul(graph)
+    if lmhead is None and require_lm_head:
         raise ValueError("lm_head MatMul node not found for quantization")
 
-    if embedding_quant_config.is_quant:
-        if embedding_quant_config.quant_method == QuantType.W4A8:
-            new_node_list, new_initializer_list = quant_node_4bit(shape_info, lmhead_node, initializers)
-        elif embedding_quant_config.quant_method == QuantType.W2A16:
-            new_node_list, new_initializer_list = quant_node_2bit(shape_info, lmhead_node, initializers, q2_v)
-        elif embedding_quant_config.quant_method == QuantType.Q4_0:
-            new_node_list, new_initializer_list = quant_node_4bit_gp32(shape_info, lmhead_node, initializers)
-        elif embedding_quant_config.quant_method == QuantType.S16S4:
-            new_node_list, new_initializer_list = quant_node_s16s4(
-                lmhead_node, initializers, embedding_quant_config.activation_scale
-            )
-        else:
-            raise RuntimeError(f"quant method: {embedding_quant_config.quant_method} not supported")
-        new_nodes.extend(new_node_list)
-        new_initializers.extend(new_initializer_list)
-
-    for node in linear_nodes:
-        if node.input[1] not in initializers:
-            # Dynamic MatMul (e.g. attention score products): keep as-is.
-            new_nodes.append(node)
-            continue
-        if decoder_quant_config.quant_method == QuantType.W4A8:
-            new_node_list, new_initializer_list = quant_node_4bit(shape_info, node, initializers)
-        elif decoder_quant_config.quant_method == QuantType.W2A16:
-            new_node_list, new_initializer_list = quant_node_2bit(shape_info, node, initializers, q2_v)
-        elif decoder_quant_config.quant_method == QuantType.Q4_0:
-            new_node_list, new_initializer_list = quant_node_4bit_gp32(shape_info, node, initializers)
-        elif decoder_quant_config.quant_method == QuantType.Q3_0:
-            new_node_list, new_initializer_list = quant_node_3bit_gp32(shape_info, node, initializers)
-        elif decoder_quant_config.quant_method == QuantType.S16S4:
-            new_node_list, new_initializer_list = quant_node_s16s4(
-                node, initializers, decoder_quant_config.activation_scale
-            )
-        else:
-            raise RuntimeError(f"quant method: {decoder_quant_config.quant_method} not supported")
-        new_nodes.extend(new_node_list)
-        new_initializers.extend(new_initializer_list)
-
-    linear_ids = {id(n) for n in linear_nodes}
-    lmhead_id = id(lmhead_node) if lmhead_node is not None else None
-    for node in graph.node:
-        if id(node) in linear_ids:
-            continue
-        # The original lm_head MatMul is replaced by its MsQuant node when quantized.
-        if lmhead_id is not None and id(node) == lmhead_id and embedding_quant_config.is_quant:
-            continue
-        new_nodes.append(node)
-
-    for ori_init in graph.initializer:
-        is_quanted = any(ori_init.name + "_quant" == new_init.name for new_init in new_initializers)
-        if not is_quanted:
-            new_initializers.append(ori_init)
-
+    nodes, weights, skip_slim = _collect_quantized_linears(
+        graph, lmhead, embedding_quant_config, decoder_quant_config
+    )
+    quantized_names = {weight.name for weight in weights}
+    weights.extend(init for init in graph.initializer if f"{init.name}_quant" not in quantized_names)
     new_graph = helper.make_graph(
-        new_nodes, graph.name, graph.input, graph.output, new_initializers,
-        value_info=graph.value_info,
+        nodes, graph.name, graph.input, graph.output, weights, value_info=graph.value_info,
     )
     new_model = onnx.ModelProto()
     new_model.CopyFrom(model)
@@ -771,11 +842,7 @@ def quantize_linear_ops(model, embedding_quant_config, decoder_quant_config):
     if not any(opset.domain == "custom" for opset in new_model.opset_import):
         new_model.opset_import.append(helper.make_opsetid("custom", 1))
 
-    # Remove redundant MsFloatCastInt nodes and duplicate shared initializers.
-    from onnxslim import slim
-
-    slimmed_model = slim(new_model, no_shape_infer=True)
-    new_model.graph.CopyFrom(slimmed_model.graph)
+    new_model = _optimize_quantized_graph(new_model, skip_slim=skip_slim)
     duplicate_shared_initializers(new_model)
     return new_model
 
@@ -792,24 +859,61 @@ def _has_external_data(model):
     return any(initializer.data_location == TensorProto.EXTERNAL for initializer in model.graph.initializer)
 
 
+def _optimize_quantized_graph(model, skip_slim=False):
+    """Run optional slim without losing traced I/O or intermediate shapes.
+
+    Missing activation shapes can make slim delete live bias Adds. Keep such
+    graphs intact, and fall back to the original graph if slim fails or empties it.
+    """
+    from onnxslim import slim
+
+    if skip_slim:
+        logger.warning("Missing quantized Linear input shapes; skipping post-quant slim")
+        return model
+    inputs = [value.SerializeToString() for value in model.graph.input]
+    outputs = [value.SerializeToString() for value in model.graph.output]
+    shapes = {value.name: value.SerializeToString() for value in model.graph.value_info}
+    try:
+        optimized = slim(model, no_shape_infer=True)
+        if not optimized.graph.node:
+            logger.warning("onnxslim returned an empty graph; keeping pre-slim graph")
+            return model
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning("onnxslim failed (%s); keeping pre-slim graph", exc)
+        return model
+
+    model.graph.CopyFrom(optimized.graph)
+    # Public I/O is a traced contract, not an optimization result.
+    del model.graph.input[:]
+    del model.graph.output[:]
+    for blob in inputs:
+        model.graph.input.add().ParseFromString(blob)
+    for blob in outputs:
+        model.graph.output.add().ParseFromString(blob)
+    for value in model.graph.value_info:
+        if not value.type.tensor_type.shape.dim and value.name in shapes:
+            value.ParseFromString(shapes[value.name])
+    return model
+
+
 def apply_quant(input_model, output_model, model_config: ModelConfig):
     """Quantize and save weights + lm_head; callers then apply shared weights.
 
     Shape inference runs before external tensor payloads are loaded so large
-    models do not exceed protobuf's in-memory size limit during inference.
+    models do not exceed protobuf's in-memory size limit during inference
+    (oversized fp16 skeletons are always saved with external data, so the
+    structure-only proto stays small).  A second inference pass after
+    quantization annotates the MsQuant outputs on the now-small graph.
     """
     model = onnx.load(input_model, load_external_data=False)
 
+    kv_heads = model_config.num_key_value_heads
+    q_heads = model_config.num_attention_heads
     head_dim = getattr(model_config, "head_dim", 0) or (
         model_config.hidden_size // model_config.num_attention_heads
     )
     model = infer_shape(
-        model,
-        model_config.chunk_size,
-        model_config.max_length,
-        model_config.num_key_value_heads,
-        model_config.num_attention_heads,
-        head_dim,
+        model, model_config.chunk_size, model_config.max_length, kv_heads, q_heads, head_dim
     )
 
     if _has_external_data(model):
@@ -817,7 +921,18 @@ def apply_quant(input_model, output_model, model_config: ModelConfig):
             model, os.path.dirname(os.path.abspath(input_model))
         )
 
-    model = quantize_linear_ops(model, model_config.embedding_quant, model_config.decoder_quant)
+    model = quantize_linear_ops(
+        model, model_config.embedding_quant, model_config.decoder_quant,
+        getattr(model_config, "require_lm_head", True)
+    )
+    # The second inference pass annotates the MsQuant outputs (omg's engine
+    # cannot infer custom-op shapes); only a quantized graph carries them.
+    quant_configs = (c for c in (model_config.embedding_quant, model_config.decoder_quant)
+                     if c is not None)
+    if any(getattr(cfg, "is_quant", False) for cfg in quant_configs):
+        model = infer_shape(
+            model, model_config.chunk_size, model_config.max_length, kv_heads, q_heads, head_dim
+        )
 
     _save_onnx(model, output_model)
     return output_model

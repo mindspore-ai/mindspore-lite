@@ -222,9 +222,9 @@ class Tokenizer : public TokenizerBase {
       }
     }
 
-    if (!LoadSpecialTokenPolicy(data, offset, data_size)) {
-      MarkDefaultSpecialTokenPolicy();
-    }
+    // Recognize template markers during encoding while honoring the package's generation policy.
+    const bool has_policy = LoadSpecialTokenPolicy(data, offset, data_size);
+    RegisterDefaultSpecialTokens(has_policy);
     MarkSpecialTokenId(bos_token_id_, false);
     MarkSpecialTokenId(eos_token_id_, true);
     MarkSpecialTokenId(pad_token_id_, true);
@@ -265,25 +265,41 @@ class Tokenizer : public TokenizerBase {
   }
 
   bool LoadQwenRules(const uint8_t *data, size_t size, size_t *offset) {
-    if (*offset > size || size - *offset < sizeof(uint32_t)) return false;
+    constexpr size_t kQwenRuleFields = 3;
+    constexpr uint32_t kQwenRuleFirstKind = 1;
+    constexpr uint32_t kQwenRuleLastKind = 3;
+    if (*offset > size || size - *offset < sizeof(uint32_t)) {
+      return false;
+    }
     uint32_t count = ReadU32(data, *offset, size);
-    if (count == 0 || count > (size - *offset) / (3 * sizeof(uint32_t))) return false;
-    std::vector<std::array<uint32_t, 3>> rules;
+    if (count == 0 || count > (size - *offset) / (kQwenRuleFields * sizeof(uint32_t))) {
+      return false;
+    }
+    std::vector<std::array<uint32_t, kQwenRuleFields>> rules;
     uint32_t previous_end = 0;
     for (uint32_t i = 0; i < count; ++i) {
       uint32_t begin = ReadU32(data, *offset, size);
       uint32_t end = ReadU32(data, *offset, size);
       uint32_t kind = ReadU32(data, *offset, size);
-      if (begin > end || end > 0x10FFFF || kind < 1 || kind > 3 || (i > 0 && begin <= previous_end)) return false;
+      if (begin > end || end > 0x10FFFF || kind < kQwenRuleFirstKind || kind > kQwenRuleLastKind ||
+          (i > 0 && begin <= previous_end)) {
+        return false;
+      }
       rules.push_back({begin, end, kind});
       previous_end = end;
     }
-    if (size - *offset < sizeof(uint32_t)) return false;
+    if (size - *offset < sizeof(uint32_t)) {
+      return false;
+    }
     count = ReadU32(data, *offset, size);
-    if (count > (size - *offset) / sizeof(uint32_t)) return false;
+    if (count > (size - *offset) / sizeof(uint32_t)) {
+      return false;
+    }
     for (uint32_t i = 0; i < count; ++i) {
       uint32_t id = ReadU32(data, *offset, size);
-      if (id >= vocabulary_.id_to_token.size() || vocabulary_.id_to_token[id].empty()) return false;
+      if (id >= vocabulary_.id_to_token.size() || vocabulary_.id_to_token[id].empty()) {
+        return false;
+      }
       // Added input tokens need not stop or suppress generated output.
       special_tokens_[vocabulary_.id_to_token[id]] = static_cast<int32_t>(id);
     }
@@ -300,7 +316,9 @@ class Tokenizer : public TokenizerBase {
     if (codec_type == kCodecBPE || codec_type == kCodecQwenBPE) {
       bpe_codec_ = std::make_unique<BPECodec>();
       bpe_codec_->SetVocab(vocabulary_);
-      if (!bpe_codec_->Load(data, data_size, *offset)) return false;
+      if (!bpe_codec_->Load(data, data_size, *offset)) {
+        return false;
+      }
       return codec_type != kCodecQwenBPE || LoadQwenRules(data, data_size, offset);
     }
     if (codec_type == kCodecSentencePiece) {
@@ -419,12 +437,16 @@ class Tokenizer : public TokenizerBase {
     MarkSpecialTokenId(it->second, stop);
   }
 
-  void MarkDefaultSpecialTokenPolicy() {
+  void RegisterDefaultSpecialTokens(bool has_policy) {
     for (const auto &entry : vocabulary_.token_to_id) {
       if (!IsDefaultSpecialToken(entry.first)) {
         continue;
       }
-      MarkSpecialTokenString(entry.first, IsDefaultStopToken(entry.first));
+      if (has_policy) {
+        special_tokens_[std::string(entry.first)] = entry.second;
+      } else {
+        MarkSpecialTokenString(entry.first, IsDefaultStopToken(entry.first));
+      }
     }
   }
 

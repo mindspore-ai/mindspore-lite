@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "manifest/model_manifest.h"
 #include "manifest/msl_package_reader.h"
@@ -44,9 +45,31 @@ struct NnrtConfig {
   int32_t max_position_embeddings = 0;
   int32_t max_length = 0;
 
+  // ── Task contract (from manifest.task) ───────────────────────────────
+  // "embedding": no in-graph lm_head, K num_deepstack dense inputs after
+  // attention_mask, output 0 is the pooled hidden row; prefill gears only.
+  std::string task = "generation";
+  int32_t num_deepstack = 0;
+  std::vector<std::string> auxiliary_input_names;
+  // Interleaved MRoPE section split [t, h, w] of the head half-dimension.
+  int32_t mrope_section[3] = {24, 20, 20};
+
+  // ── Vision tower (dual-graph multimodal packages; optional) ───────────
+  // Grid geometry (drives the position table and the pixel_values shape) and
+  // the special token ids of the multimodal prompt format.
+  bool has_vision = false;
+  int32_t vision_image_size = 448;
+  int32_t vision_image_width = 0;  // 0 = square (image_size both sides)
+  int32_t vision_patch_size = 16;
+  int32_t vision_temporal_patch_size = 2;
+  int32_t vision_spatial_merge_size = 2;
+  int32_t vision_in_channels = 3;
+
   // ── Graph paths (from ModelResources) ────────────────────────────────
-  std::string prefill_path;  // .omc prefill graph
-  std::string decode_path;   // .omc decode graph
+  std::string prefill_path;        // .omc prefill graph
+  std::string decode_path;         // .omc decode graph
+  std::string vision_path;         // .omc vision tower graph (dual-graph packages)
+  std::string vision_weight_path;  // vision external weight entry/path
 
   // ── Asset paths (from ModelResources) ────────────────────────────────
   std::string embedding_path;

@@ -17,14 +17,12 @@
 #define MSLLM_NNRT_BACKEND_H
 
 #include <memory>
-#include <string>
-#include <vector>
 
 #include "backend/common/backend.h"
-#include "backend/nnrt/nnrt_executor.h"
+#include "backend/nnrt/models/qwen3_vl_embedding_model.h"
+#include "backend/nnrt/models/single_graph_decoder.h"
+#include "backend/nnrt/nnrt_config.h"
 
-// ModelManifest / ModelResources come in via backend/common/backend.h, which
-// includes manifest/model_manifest.h.
 namespace mslite {
 namespace backend {
 namespace nnrt {
@@ -33,55 +31,40 @@ using ::mslite_llm::Backend;
 using ::mslite_llm::BackendConfig;
 using ::mslite_llm::BackendInput;
 using ::mslite_llm::BackendOutput;
-using ::mslite_llm::ModelManifest;
-using ::mslite_llm::ModelResources;
 
-}  // namespace nnrt
-}  // namespace backend
-}  // namespace mslite
-
-/// @brief NNRT backend that delegates all inference to the NNRT executor.
-///
-/// This backend implements the unified Backend contract (Init / Prefill / Decode /
-/// Reset) and adapts the generic BackendConfig + ModelManifest into
-/// the NNRT-specific NnrtConfig consumed by NnrtExecutor.
-///
-/// NNRT (Neural Network Runtime) loads a single .omc model and uses gear-based
-/// dynamic batching (chunk_size vs seq=1 shapes) to distinguish prefill from
-/// decode — validated on Kirin NPU.
-namespace mslite {
-namespace backend {
-namespace nnrt {
+/// Selects the NNRT generation or embedding implementation when the package is loaded.
 class NNRTBackend : public Backend {
  public:
-  NNRTBackend() = default;
+  NNRTBackend();
   ~NNRTBackend() override;
 
   // ── Unified Backend interface ─────────────────────────────────────────
 
-  /// Build executor from manifest and resource paths in config.
+  /// Build the selected NNRT model from the manifest and resource paths in config.
   MSLlmStatus Init(const BackendConfig &config) override;
 
-  /// Prefill: feed the full prompt, return the next token via output->next_token_id.
+  /// Start a sequence and return logits for sampling the first generated token.
   MSLlmStatus Prefill(const BackendInput &input, BackendOutput *output) override;
 
-  /// Decode: feed a single token, return the next token via output->next_token_id.
+  /// Append the sampled token and return logits for the next step.
   MSLlmStatus Decode(const BackendInput &input, BackendOutput *output) override;
+
+  /// Evaluate text and optional images, returning the pooled hidden row in
+  /// output->embedding (L2 normalization stays with the caller).
+  MSLlmStatus Embed(const BackendInput &input, BackendOutput *output) override;
 
   /// Reset per-request KV cache state.
   MSLlmStatus Reset() override;
 
  private:
   /// Populate NnrtConfig from BackendConfig.resources and BackendConfig.manifest.
-  static bool BuildNnrtConfig(const BackendConfig &config, backend::nnrt::NnrtConfig *nnrt);
+  static bool BuildNnrtConfig(const BackendConfig &config, NnrtConfig *nnrt);
 
-  std::unique_ptr<backend::nnrt::NnrtExecutor> executor_;
+  std::unique_ptr<SingleGraphDecoder> text_model_;
+  std::unique_ptr<Qwen3VlEmbeddingModel> vl_embedding_model_;
   bool built_ = false;
 };
 
-/// Factory: keeps NnrtExecutor's complete type out of translation units that
-/// only hold a unique_ptr<Backend> (GCC requires the member's complete type at
-/// make_unique instantiation points).
 std::unique_ptr<Backend> CreateNNRTBackend();
 
 }  // namespace nnrt

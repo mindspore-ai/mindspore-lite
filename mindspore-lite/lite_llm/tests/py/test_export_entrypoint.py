@@ -26,6 +26,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from models.qwen3_vl_embedding.export_helpers import embedding_input_shapes, parse_vision_image_size
+
 
 _EXPORT_DIR = Path(__file__).resolve().parents[2] / "export"
 
@@ -520,6 +522,111 @@ def test_unsupported_target_rejected(export_module,  # pylint: disable=redefined
         export_module.main(["--target", "foo", "--model", str(gguf), "--output", "out.msl"])
 
 
+def test_detect_model_type_qwen3_vl_nested(export_module,  # pylint: disable=redefined-outer-name
+    tmp_path):
+    """qwen3_vl HF configs carry the layer count in nested text_config."""
+    hf_dir = tmp_path / "qwen3vl_dir"
+    hf_dir.mkdir()
+    (hf_dir / "config.json").write_text(
+        '{"model_type": "qwen3_vl", "text_config": {"num_hidden_layers": 28}}'
+    )
+    assert export_module.detect_model_type(str(hf_dir)) == ("qwen3_vl_embedding", 28)
+
+    (hf_dir / "config.json").write_text(
+        '{"model_type": "qwen3_vl", "text_config": {"num_hidden_layers": 36}}'
+    )
+    with pytest.raises(ValueError, match="unsupported model size"):
+        export_module.detect_model_type(str(hf_dir))
+
+
+@pytest.mark.parametrize("model_kind", ["hf", "gguf"])
+def test_embedding_pipeline_delegates_to_model_helper(export_module, monkeypatch, tmp_path, model_kind):
+    """The CLI passes model metadata and source kind to the model-owned pipeline."""
+    calls = []
+    args = SimpleNamespace(model="model", output="out.msl")
+    monkeypatch.setattr(export_module, "detect_model_kind", lambda _: model_kind)
+    monkeypatch.setattr(export_module, "detect_model_type", lambda _: ("qwen3_vl_embedding", 28))
+
+    def fake_pipeline(*arguments):
+        calls.append(arguments)
+        return args.output
+
+    monkeypatch.setattr(export_module, "run_embedding_pipeline", fake_pipeline)
+    assert export_module.run_pipeline(args, str(tmp_path)) == args.output
+    assert calls == [(args, str(tmp_path), export_module.MODEL_TYPES["qwen3_vl_embedding"], model_kind)]
+
+
+def test_parser_multimodal_options(export_module):  # pylint: disable=redefined-outer-name
+    """--vision-image-size / --mmproj wire up with their defaults."""
+    args = export_module.build_parser().parse_args(
+        ["--model", "m.gguf", "--output", "out.msl"]
+    )
+    assert args.vision_image_size == "256x256"
+    assert parse_vision_image_size(args.vision_image_size) == (256, 256)
+    assert args.mmproj is None
+    assert args.quant_type == "q4_0"
+
+    with pytest.raises(ValueError, match="HxW"):
+        parse_vision_image_size("512")
+
+    args = export_module.build_parser().parse_args(
+        ["--model", "m.gguf", "--output", "out.msl",
+         "--vision-image-size", "448x576", "--mmproj", "mmproj.gguf"]
+    )
+    assert args.vision_image_size == "448x576"
+    assert parse_vision_image_size(args.vision_image_size) == (448, 576)
+    assert args.mmproj == "mmproj.gguf"
+
+    args = export_module.build_parser().parse_args(
+        ["--model", "m.gguf", "--output", "out.msl", "--vision-image-size", "256x1024"]
+    )
+    assert parse_vision_image_size(args.vision_image_size) == (256, 1024)
+    with pytest.raises(ValueError, match="multiples of 64"):
+        parse_vision_image_size("224x448")
+    with pytest.raises(ValueError, match="576"):
+        parse_vision_image_size("640x640")
+    assert parse_vision_image_size("576x576") == (576, 576)
+    with pytest.raises(ValueError):
+        parse_vision_image_size("0x448")
+    with pytest.raises(ValueError):
+        parse_vision_image_size("abc")
+
+
+def test_embedding_omg_command_shape():
+    """The embedding-task omg command drops embedding_weight, adds deepstack."""
+
+    spec = importlib.util.spec_from_file_location(
+        "omc_compiler", str(_EXPORT_DIR / "utils" / "omc_compiler.py")
+    )
+    omc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(omc)
+
+    config = {
+        "vocab_size": 1000, "num_layers": 2, "hidden_size": 64,
+        "num_kv_heads": 2, "num_heads": 4, "head_dim": 16,
+    }
+    cmd = omc.build_omg_command(
+        "m.onnx", "out", config, max_seq_len=64, chunk_sizes=(32,),
+        embedding_quant=None, omg="/fake/omg", input_shapes=embedding_input_shapes({**config, "num_deepstack": 1}, 64),
+    )
+    shape = [part for part in cmd if part.startswith("--input_shape=")][0]
+    assert "embedding_weight" not in shape
+    assert "deepstack_embeds_0:1,-1,64" in shape
+    assert "past_key_1:1,2,64,16" in shape
+    dims = [part for part in cmd if part.startswith("--dynamic_dims=")][0]
+    # prefill gear only (no decode); 5 values per gear = 4 base dynamic dims
+    # (rope x2, embeds, mask) + K=1 deepstack inputs.
+    assert dims == "--dynamic_dims=" + ",".join(["32"] * 5)
+
+    generation_cmd = omc.build_omg_command(
+        "m.onnx", "out", config, max_seq_len=64, chunk_sizes=(32,),
+        embedding_quant=None, omg="/fake/omg",
+    )
+    gen_shape = [part for part in generation_cmd if part.startswith("--input_shape=")][0]
+    assert "embedding_weight:64000" in gen_shape  # fp16: 1000 * 64
+    assert "deepstack_embeds_0" not in gen_shape
+
+
 @pytest.mark.parametrize("layers", [8, 36])
 def test_s16s4_requires_9030(export_module, monkeypatch, tmp_path, layers):  # pylint: disable=redefined-outer-name
     """Reject unsupported targets before loading an S16S4 model."""
@@ -529,13 +636,6 @@ def test_s16s4_requires_9030(export_module, monkeypatch, tmp_path, layers):  # p
     with pytest.raises(ValueError, match="kirin9030"):
         export_module.run_pipeline(args, str(tmp_path))
 
-
-def test_decoder_quant_option_removed(export_module):  # pylint: disable=redefined-outer-name
-    """The old decoder-only switch is not a supported alias for quant_type."""
-    with pytest.raises(SystemExit):
-        export_module.build_parser().parse_args(
-            ["--model", "model.gguf", "--output", "out.msl", "--decoder-quant", "S16S4"]
-        )
 
 
 @pytest.mark.parametrize("option", ["--quant-type", "--quant_type"])

@@ -41,7 +41,6 @@ extern "C" {
 
 /** LLM model handle (lifecycle: Create → Build → Generate* → Destroy). */
 typedef struct MSLLMModel *MSLLMModelHandle;
-
 typedef enum {
   kMSLLM_SUCCESS = 0,
   /** invalid handle, null pointer, invalid path, or out-of-range parameter. */

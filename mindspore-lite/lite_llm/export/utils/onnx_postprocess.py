@@ -19,7 +19,7 @@ Shared by all model exporters:
 * ``fuse_add_rmsnorm`` — fuse ``Add -> MsRmsNorm`` into ``MsAddRmsNorm``
 * ``duplicate_shared_initializers`` — deep-copy initializers shared by
   multiple nodes so each node owns an independent copy
-* ``validate_contract`` — verify the ONNX matches ``nnrt_executor.cc``
+* ``validate_contract`` — verify the ONNX matches ``single_graph_decoder.cc``
   ``ValidateModelContract`` (7 non-KV inputs in fixed order + interleaved
   past_key_i/past_val_i per layer; outputs logits + out_key_i/out_val_i).
 """
@@ -165,63 +165,47 @@ NNRT_NON_KV_INPUTS = [
 ]
 
 
-def validate_contract(
-    model_path: str,
-    num_layers: int,
-    embedding_quant: bool = False,
-    embedding_format: str = EmbeddingFormat.W4A16,
-    inplace_cache: bool = False,
-):
-    """Verify the exported ONNX matches the NNRT executor's I/O contract.
-
-    Contract (see ``nnrt_executor.cc`` ``ValidateModelContract``):
-      7 or 8 non-KV inputs (embedding_weight at index 6, S16S4 embedding_scale at 7) + interleaved
-      past_key_i/past_val_i per layer; outputs logits, optionally followed by
-      interleaved out_key_i/out_val_i for operators with explicit cache outputs.
-
-    Raises:
-        ValueError: on any contract mismatch.
-    """
-    model = onnx.load(model_path)
+def validate_io_names(model, expected_inputs, expected_outputs):
+    """Check ordered graph input/output names against a model-specific contract."""
     inputs = [vi.name for vi in model.graph.input]
-    outputs = [out.name for out in model.graph.output]
-
-    expected_inputs = list(NNRT_NON_KV_INPUTS)
-    if embedding_format == EmbeddingFormat.S16S4:
-        expected_inputs.append("embedding_scale")
-    for i in range(num_layers):
-        expected_inputs.append(f"past_key_{i}")
-        expected_inputs.append(f"past_val_{i}")
-    expected_outputs = ["logits"]
-    if not inplace_cache:
-        for i in range(num_layers):
-            expected_outputs.append(f"out_key_{i}")
-            expected_outputs.append(f"out_val_{i}")
-
+    outputs = [vi.name for vi in model.graph.output]
     if inputs != expected_inputs:
-        raise ValueError(
-            f"NNRT contract mismatch: inputs {inputs} != expected {expected_inputs}"
-        )
+        raise ValueError(f"NNRT contract mismatch: inputs {inputs} != expected {expected_inputs}")
     if outputs != expected_outputs:
-        raise ValueError(
-            f"NNRT contract mismatch: outputs {outputs} != expected {expected_outputs}"
-        )
+        raise ValueError(f"NNRT contract mismatch: outputs {outputs} != expected {expected_outputs}")
 
+
+def _validate_embedding_weight_dtype(model, embedding_quant, embedding_format):
+    """Check the generation graph's tied embedding/LM-head weight input types."""
     from onnx import TensorProto
 
-    embedding = model.graph.input[6]
     expected_dtype = TensorProto.UINT8 if embedding_quant else TensorProto.FLOAT16
     if embedding_format == EmbeddingFormat.S16S4:
         expected_dtype = TensorProto.INT8
         if model.graph.input[7].type.tensor_type.elem_type != TensorProto.INT8:
             raise ValueError("embedding_scale must be INT8")
-    if embedding.type.tensor_type.elem_type != expected_dtype:
+    actual_dtype = model.graph.input[6].type.tensor_type.elem_type
+    if actual_dtype != expected_dtype:
         raise ValueError(
-            f"embedding_weight dtype {embedding.type.tensor_type.elem_type} != expected "
+            f"embedding_weight dtype {actual_dtype} != expected "
             f"{expected_dtype} (embedding_quant={embedding_quant})"
         )
+    return TensorProto.DataType.Name(expected_dtype)
 
-    embedding_dtype = TensorProto.DataType.Name(expected_dtype)
-    logger.info("NNRT contract OK: %d inputs / %d outputs (embedding_weight %s)",
-                len(inputs), len(outputs), embedding_dtype)
+
+def validate_contract(model_path: str, num_layers: int, embedding_quant: bool = False,
+                      embedding_format: str = EmbeddingFormat.W4A16, inplace_cache: bool = False):
+    """Verify generation graph I/O order and tied embedding/LM-head weight types."""
+    model = onnx.load(model_path)
+    expected_inputs = list(NNRT_NON_KV_INPUTS)
+    if embedding_format == EmbeddingFormat.S16S4:
+        expected_inputs.append("embedding_scale")
+    expected_inputs += [f"past_{kind}_{i}" for i in range(num_layers) for kind in ("key", "val")]
+    expected_outputs = ["logits"]
+    if not inplace_cache:
+        expected_outputs += [f"out_{kind}_{i}" for i in range(num_layers) for kind in ("key", "val")]
+    validate_io_names(model, expected_inputs, expected_outputs)
+    embedding_dtype = _validate_embedding_weight_dtype(model, embedding_quant, embedding_format)
+    logger.info("NNRT generation contract OK: %d inputs / %d outputs (embedding_weight %s)",
+                len(expected_inputs), len(expected_outputs), embedding_dtype)
     return True

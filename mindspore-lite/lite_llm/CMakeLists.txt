@@ -95,6 +95,14 @@ include("${TOP_DIR}/cmake/external_libs/securec.cmake")
 unset(BUILD_LITE)
 unset(TOOLCHAIN_NAME)
 
+set(MSLITE_LLM_IMAGE_DECODE OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    # ImageSource/PixelMap use public NDK headers and are resolved with dlopen.
+    # System zlib preserves Pillow's grayscale PNG conversion semantics.
+    set(MSLITE_LLM_IMAGE_LIBS ${CMAKE_DL_LIBS} z)
+    set(MSLITE_LLM_IMAGE_DECODE ON)
+endif()
+
 # ─── Sub-modules ──────────────────────────────────────────────────────────
 # src/      — mslite_llm static library (engine)
 # examples/ — public API sample CLI (mslite-chat), always built; also the

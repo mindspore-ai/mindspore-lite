@@ -45,7 +45,7 @@ response = client.chat.completions.create(
 print(response.choices[0].message.content)
 # 预期输出: "是的，温度适宜，推荐去公园慢跑。"
 
-```text
+```
 
 在端侧可以提取3种Chat场景：
 **场景1**：单用户多轮对话。由Model内部KVCache基于线性规则匹配命中，实现历史KVCache的复用，同时Model不用维护推理轮次的状态机。
@@ -113,7 +113,7 @@ typedef struct {
     const char *content; // 消息内容
 } MSLLMChatMessage;
 
-```text
+```
 
 消息类型的形态：
 
@@ -143,7 +143,7 @@ typedef struct {
  */
 MSLLMModelHandle MSLLMCreateModel(void);
 
-```text
+```
 
 ##### 销毁LLM模型
 
@@ -161,7 +161,7 @@ MSLLMModelHandle MSLLMCreateModel(void);
  */
 MSLLMStatus MSLLMDestroyModel(MSLLMModelHandle *llm_model);
 
-```text
+```
 
 ##### 加载模型到LLM模型
 
@@ -186,7 +186,7 @@ MSLLMStatus MSLLMDestroyModel(MSLLMModelHandle *llm_model);
  */
 MSLLMStatus MSLLMBuildModel(MSLLMModelHandle llm_model, const char *model_path);
 
-```text
+```
 
 ##### LLM文本生成配置
 
@@ -208,7 +208,7 @@ typedef struct {
     uint8_t reserved[39];        // 预留扩展字节（结构体总大小固定 64B），需零初始化
 } MSLLMGenerationConfig;
 
-```text
+```
 
 设置选项：
 
@@ -228,7 +228,7 @@ typedef struct {
  */
 MSLLMStatus MSLLMSetGenerationConfig(MSLLMModelHandle llm_model, const MSLLMGenerationConfig config);
 
-```text
+```
 
 查询配置（#7）：
 
@@ -245,7 +245,7 @@ MSLLMStatus MSLLMSetGenerationConfig(MSLLMModelHandle llm_model, const MSLLMGene
 MSLLMStatus MSLLMGetGenerationConfig(MSLLMModelHandle llm_model,
                                   MSLLMGenerationConfig *config);
 
-```text
+```
 
 ##### 应用 Chat template（渲染完整 prompt）
 
@@ -279,7 +279,7 @@ MSLLMStatus MSLLMApplyChatTemplate(MSLLMModelHandle llm_model,
     const MSLLMChatMessage *messages, int num_messages,
     char *generated_prompt, int prompt_size);
 
-```text
+```
 
 ##### 使用LLM模型生成文本
 
@@ -321,7 +321,7 @@ MSLLMStatus MSLLMGenerate(MSLLMModelHandle llm_model,
     const char *prompt,
     char *generated_text, int text_size);
 
-```text
+```
 
 > **说明**
 > 涉及到采样：采样模块入NPU图时，无法动态改，运行时会报错提示。导出时manifest.json需要说明TopK不能修改。
@@ -375,7 +375,7 @@ MSLLMStatus MSLLMStreamGenerate(MSLLMModelHandle llm_model,
     const char *prompt,
     MSLLMStreamCallback callback, void *callback_data);
 
-```text
+```
 
 `MSLLMStreamGenerate`参考实现：
 
@@ -404,7 +404,7 @@ void MSLLMStreamGenerate(llm_model) {
     return;
 }
 
-```text
+```
 
 ###### **中止流式生成接口**
 
@@ -427,7 +427,72 @@ void MSLLMStreamGenerate(llm_model) {
  */
 MSLLMStatus MSLLMAbort(MSLLMModelHandle llm_model);
 
-```text
+```
+
+###### **Embedding 接口（MSLLMEmbed / MSLLMCosineSimilarity）**
+
+通过公开头文件 `llm/embed.h` 使用 embedding API。用 `MSLLMCreateEmbedder` 创建独立的
+`MSLLMEmbedderHandle`，然后用 `MSLLMBuildEmbedder` 加载 `task=embedding` 模型包。
+生成和 embedding 包使用各自的 Build 接口，任务不匹配时返回 `kMSLLM_ERROR_NOT_SUPPORTED`。
+
+- 每个 `MSLLMEmbedInput` 对应一个向量。`items` 按数组顺序处理，相邻文本直接拼接。
+  文本是以 NUL 结尾的 UTF-8 字符串，图片通过 `value.image` 传入 JPEG、PNG、BMP 或 GIF
+  文件的编码字节和长度。运行时解码图片并插入图像标记。输入缓冲区须在调用返回前保持有效。
+  `instruction=NULL` 使用包内默认指令，空白指令无效。
+- `MSLLMSetEmbedConfig` 整体替换配置。默认启用 L2 归一化，`truncate_dim=0` 使用完整
+  输出维度。设置正数时，先保留前若干维，再按配置归一化。
+- 输出是行主序 FP32 矩阵，包含 `input_count × 有效维度` 个元素。
+  `output_capacity` 以 float 元素计。维度查询要求正数 `input_count`、空输出缓冲区、
+  零容量和非空 `embedding_dim`，此时无需提供样本。容量不足返回
+  `kMSLLM_ERROR_BUFFER_TOO_SMALL`。参数或容量错误不写输出，推理失败时整批结果无效。
+- 编码期间，同实例上的编码（含维度查询）、Build 和 Set 返回 `kMSLLM_ERROR_BUSY`，
+  Get 仍可读取配置。调用方须等待所有针对该实例的调用返回，并阻止后续调用，再执行
+  `MSLLMDestroyEmbedder`。这也适用于句柄副本。销毁成功后，传入的句柄变量被置空。
+- `MSLLMCosineSimilarity` 在 CPU 计算两组向量的两两余弦相似度，输出行主序
+  `[count1,count2]` 矩阵，容量以 float 元素计。零向量得分为 0。两组输入可以
+  共用内存，输出缓冲区须与输入分离。
+
+```cpp
+#include <cstdio>
+#include <vector>
+
+#include "llm/embed.h"
+
+int main(int argc, char **argv) {
+  if (argc != 2) {
+    return 1;
+  }
+  MSLLMEmbedderHandle embedder = MSLLMCreateEmbedder();
+  if (embedder == nullptr) {
+    return 1;
+  }
+  auto status = MSLLMBuildEmbedder(embedder, argv[1]);
+  int dim = 0;
+  if (status == kMSLLM_SUCCESS) {
+    status = MSLLMEmbed(embedder, nullptr, 1, nullptr, 0, &dim);
+  }
+  if (status == kMSLLM_SUCCESS) {
+    MSLLMContent text{};
+    text.type = MSLLM_CONTENT_TEXT;
+    text.value.text = "Example text";
+    const MSLLMEmbedInput sample{&text, 1, nullptr};
+    std::vector<float> embedding(dim);
+    status = MSLLMEmbed(embedder, &sample, 1, embedding.data(), embedding.size(), &dim);
+    if (status == kMSLLM_SUCCESS) {
+      std::printf("embedding dimension: %d\n", dim);
+    }
+  }
+  const auto destroy_status = MSLLMDestroyEmbedder(&embedder);
+  return status == kMSLLM_SUCCESS && destroy_status == kMSLLM_SUCCESS ? 0 : 1;
+}
+```
+
+命令行入口为 `mslite-embed MODEL --input samples.json [--out FILE.npy]`。
+JSON 可传入一个样本数组，或通过 `queries` 和 `documents` 提供两组样本计算相似度。
+样本对象支持 `text`、`image`（文件路径）或两者（图像在前），也可用对象数组指定顺序。
+`--out` 保存 FP32 NumPy 矩阵。
+
+双图包与视觉图输出见 [导出指南](EXPORTER-GUIDE.md)。
 
 #### **错误码设计**
 
@@ -457,7 +522,7 @@ enum MSLLMStatus {
     kMSLLM_ERROR_BUFFER_TOO_SMALL = 10,
 };
 
-```text
+```
 
 `kMSLLM_ERROR_CONTEXT_OVERFLOW` 是「接口边界」决策的直接产物：由于 tokenize 不开放，调用方无法在请求前自行判断 prompt 长度，因此库**必须**把"prompt 本身已超出上下文窗口"作为一个同步返回的独立错误码明确报出，不能静默截断 prompt。
 
@@ -590,7 +655,7 @@ int main() {
     return 0;
 }
 
-```text
+```
 
 #### **示例：流式推理**
 
@@ -664,7 +729,7 @@ int main() {
     return 0;
 }
 
-```text
+```
 
 UI 场景下，阻塞式调用必须放在 Task/Worker 中发起，避免冻结 UI 线程：
 
@@ -674,7 +739,7 @@ UI 场景下，阻塞式调用必须放在 Task/Worker 中发起，避免冻结 
 worker.postMessage({ prompt: prompt_text });
 // worker.onexit 或回调内再通知主线程刷新 UI。
 
-```text
+```
 
 流式场景提前终止：从任意线程（含回调内部）调用 `MSLLMAbort`，解码循环在下一步检查到中止标志，函数随即返回（`kMSLLM_SUCCESS`），最终回调的 `reason` 为 `kMSLLM_STOPPED_BY_USER`。`MSLLMAbort` 仅对 `MSLLMStreamGenerate` 生效；`MSLLMGenerate`（非流式）期间调用被忽略——非流式没有回调通道上报中止原因，因此不可中止；需要"停止按钮"打断长生成时请使用流式接口。
 
@@ -682,7 +747,7 @@ worker.postMessage({ prompt: prompt_text });
 
 MSLLMAbort(llm_model);  // 非阻塞接口，通知流式推理结束，执行完立即返回；被阻塞的 MSLLMStreamGenerate 随后自行返回
 
-```text
+```
 
 由于并发发起第二个生成会返回 `kMSLLM_ERROR_BUSY`，"打断当前生成并立即重新提问"的正确序列是：
 
@@ -692,7 +757,7 @@ MSLLMAbort(llm_model);  // 请求中止，非阻塞
 // 等待进行中的 MSLLMStreamGenerate 返回（它在 Abort 后自行收敛），
 // 回到 READY 后再发起新请求，此时不会返回 BUSY。
 
-```cpp
+```
 
 ---
 
@@ -809,7 +874,7 @@ Chat template 的应用位置是此边界的直接推论：由于 tokenizer 不�
 
 | 曾待定项                     | 结论                                                                                                                                                   |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 是否需要 `MSLLMResetModel    | **不需要**。没有"清空历史"的操作，因为从不保留历史。会话是资源容器，其状态只由 `MSLLMSModelonConfig` 等配置接口改变                                                                             |
+| 是否需要 `MSLLMResetModel`    | **不需要**。没有"清空历史"的操作，因为从不保留历史。会话是资源容器，其状态只由 `MSLLMSModelonConfig` 等配置接口改变                                                                             |
 | `max_context_len` 耗尽时的行为 | 单次生成内触及上限即正常终止：`kMSLLM_FINISHED_BY_MAX_CONTEXT_LENGTH`（生成中）/ `kMSLLM_ERROR_CONTEXT_OVERFLOW`（prompt 本身超限）。无滑窗淘汰，每次调用都是新窗口（层 2 显式保活开启时除外，见「多轮对话的高效性」） |
 | 第二次调用是否延续上一轮             | **否**。独立生成，调用方需将历史拼入 prompt。历史前缀的 KV 由缓存加速（见「多轮对话的高效性」）；显式保活（层 2）属预留配置，默认关闭                                                                          |
 
