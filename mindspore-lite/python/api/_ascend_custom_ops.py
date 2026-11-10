@@ -16,7 +16,7 @@
 
 The vendor ships as a folder (``custom_ops_vendor/<unit>/mslite_custom_ops/``),
 one per SoC. On first ``import mindspore_lite`` (see ``__init__.py``) we detect
-the host NPU via ``npu-smi`` and prepend the matching vendor folder to
+the host NPU via ``npu-smi`` and append the matching vendor folder to
 ``ASCEND_CUSTOM_OPP_PATH``. CANN discovers the op from there at convert *and*
 execution time -- no files are copied to ``$ASCEND_HOME_PATH``, no extraction,
 no stamp. Failures are logged but never raise, so they cannot break
@@ -30,13 +30,13 @@ Design notes (why this is conflict-safe vs. a copy-to-$ASCEND_HOME_PATH flow)
   untouched and keep working alongside ours. We only *add a path entry* -- we
   never write into ``$ASCEND_HOME_PATH/vendors/`` and never overwrite anything.
 
-* **Prepend, never overwrite.** Our folder goes to the *front* of the list, so
-  if a stale ``mslite_custom_ops`` is already present elsewhere (e.g. a previous
-  install of an older version), *ours* takes precedence -- behaviour is
-  deterministic, and duplicate same-named vendors are tolerated (the first-listed
-  wins).
+* **Append, never prepend.** Our folder goes to the *back* of the list, so the
+  entries already configured by the user keep their read order and take
+  precedence on same-name duplicates. If a stale ``mslite_custom_ops`` is present
+  in an earlier entry (e.g. an older version installed elsewhere), that one wins;
+  remove the stale entry when the shipped vendor is the one that should be used.
 
-* **Dedup.** ``_prepend_env`` skips a path already in the list, so repeated
+* **Dedup.** ``_append_env`` skips a path already in the list, so repeated
   imports don't grow ``ASCEND_CUSTOM_OPP_PATH``.
 
 * **Process-local, not persistent.** We only touch the in-process environment
@@ -82,14 +82,20 @@ def _detect_npu_units():
     return {unit for needle, unit in _NPU_UNIT_MAP if needle in text} or None
 
 
-def _prepend_env(var, path):
-    # Prepend (so our vendor wins on same-name duplicates) but skip if already
-    # present (dedup). Never overwrites or removes existing entries -- other
-    # vendors stay in the list and keep working.
+def _append_env(var, path):
+    """Append ``path`` to the ``os.pathsep``-separated environment variable ``var``.
+
+    Entries already configured by the user keep their order and take precedence on
+    same-name duplicates; ``path`` is skipped if it is already present. Empty
+    entries are dropped while rebuilding the value, so a trailing separator in the
+    original value (e.g. ``"A:"``) never turns into ``"A::<path>"``.
+    """
     existing = os.environ.get(var, "")
-    parts = [p for p in existing.split(":") if p]
-    if path not in parts:
-        os.environ[var] = path + ((":" + existing) if existing else "")
+    parts = [p for p in existing.split(os.pathsep) if p]
+    if path in parts:
+        return
+    parts.append(path)
+    os.environ[var] = os.pathsep.join(parts)
 
 
 def _log(message):
@@ -97,9 +103,10 @@ def _log(message):
 
 
 def ensure_installed():
-    """Prepend the matching shipped vendor folder(s) to ASCEND_CUSTOM_OPP_PATH.
+    """Append the matching shipped vendor folder(s) to ASCEND_CUSTOM_OPP_PATH.
 
-    Idempotent (skips paths already present) and never raises.
+    Existing entries keep their order and take precedence on same-name
+    duplicates. Idempotent (skips paths already present) and never raises.
     """
     root = _vendor_root()
     if not os.path.isdir(root):
@@ -117,7 +124,7 @@ def ensure_installed():
         # and the user's other vendors are never touched.
         vendor_dir = os.path.join(root, unit, _VENDOR_NAME)
         if os.path.isdir(vendor_dir):
-            _prepend_env("ASCEND_CUSTOM_OPP_PATH", vendor_dir)
+            _append_env("ASCEND_CUSTOM_OPP_PATH", vendor_dir)
         elif unit not in available:
             _log("no shipped AscendC vendor for NPU unit '%s' (available: %s); skipping.\n"
                  % (unit, sorted(available)))
