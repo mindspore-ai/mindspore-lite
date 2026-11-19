@@ -28,6 +28,7 @@ from mindspore_lite.model import (
     ModelType, Model, ModelParallelRunner, ModelGroup, ModelGroupFlag, MultiModelRunner, ModelExecutor
 )
 from mindspore_lite.tensor import DataType, Format, Tensor, TensorMeta
+from mindspore_lite.profiler import Profiler
 from mindspore_lite.lite_infer import LiteInfer
 from mindspore_lite import lite_infer
 
@@ -82,6 +83,7 @@ __all__.extend(context.__all__)
 __all__.extend(converter.__all__)
 __all__.extend(model.__all__)
 __all__.extend(tensor.__all__)
+__all__.extend(profiler.__all__)
 
 # Add the AscendC custom-op vendor folder(s) shipped in this wheel to
 # ASCEND_CUSTOM_OPP_PATH on first import: appended after the entries the user

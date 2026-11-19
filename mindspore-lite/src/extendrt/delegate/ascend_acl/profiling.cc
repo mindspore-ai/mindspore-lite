@@ -18,6 +18,7 @@
 #include <iostream>
 #include <memory>
 #include <map>
+#include <set>
 #include <nlohmann/json.hpp>
 #include "src/common/file_utils.h"
 #include "plugin/ascend/res_manager/symbol_interface/acl_prof_symbol.h"
@@ -32,6 +33,83 @@ std::map<std::string, aclprofAicoreMetrics> kAicMetrics{{"ArithmeticUtilization"
                                                         {"ResourceConflictRatio", ACL_AICORE_RESOURCE_CONFLICT_RATIO},
                                                         {"MemoryUB", ACL_AICORE_MEMORY_UB},
                                                         {"None", ACL_AICORE_NONE}};
+// The only value that enables a switch, matching the schema documented for the profiling config file.
+constexpr auto kSwitchOn = "on";
+constexpr auto kProfilerNode = "profiler";
+// "msprofix" is a typo of "msproftx" that this file accepted for a long time. It is still honored so that
+// config files written against the old spelling keep working, but a warning asks the user to rename it.
+constexpr auto kMsprofTxKey = "msproftx";
+constexpr auto kMsprofTxLegacyKey = "msprofix";
+// Switches understood by the ACL backend. Unknown keys used to be dropped without any trace, which made a
+// misspelled switch look like it worked (it simply collected less data), so they are reported now.
+const std::set<std::string> kProfilerKeys{"switch", "output", "aic_metrics", "training_trace",  "aicpu",
+                                          "hccl",   "l2",     kMsprofTxKey,  kMsprofTxLegacyKey};
+
+bool GetProfilingSwitch(const nlohmann::json &profiling_info, const std::string &key,
+                        const std::string &legacy_key = "") {
+  auto item = profiling_info.find(key);
+  if (item == profiling_info.end() && !legacy_key.empty()) {
+    item = profiling_info.find(legacy_key);
+    if (item != profiling_info.end()) {
+      MS_LOG(WARNING) << "The key \"" << legacy_key << "\" in the profiling config file is a typo of \"" << key
+                      << "\", please rename it. It is still honored for compatibility.";
+    }
+  }
+  if (item == profiling_info.end()) {
+    return false;
+  }
+  if (!item->is_string()) {
+    MS_LOG(WARNING) << "The value of \"" << key << "\" in the profiling config file should be a string, ignore it.";
+    return false;
+  }
+  return item->get<std::string>() == kSwitchOn;
+}
+
+std::string GetProfilingString(const nlohmann::json &profiling_info, const std::string &key) {
+  auto item = profiling_info.find(key);
+  if (item == profiling_info.end()) {
+    return "";
+  }
+  if (!item->is_string()) {
+    MS_LOG(WARNING) << "The value of \"" << key << "\" in the profiling config file should be a string, ignore it.";
+    return "";
+  }
+  return item->get<std::string>();
+}
+
+void WarnUnknownProfilingKeys(const nlohmann::json &profiling_info) {
+  for (auto item = profiling_info.begin(); item != profiling_info.end(); ++item) {
+    if (kProfilerKeys.count(item.key()) == 0) {
+      MS_LOG(WARNING) << "The key \"" << item.key() << "\" is not supported by the ACL profiling backend, ignore it.";
+    }
+  }
+}
+
+// Mask collected when the profiler is switched on without any additional switch.
+const uint64_t kDefaultProfilingMask =
+  ACL_PROF_ACL_API | ACL_PROF_TASK_TIME | ACL_PROF_AICORE_METRICS | ACL_PROF_RUNTIME_API;
+
+uint64_t GetProfilingMask(const nlohmann::json &profiling_info) {
+  WarnUnknownProfilingKeys(profiling_info);
+  uint64_t mask = kDefaultProfilingMask;
+  if (GetProfilingSwitch(profiling_info, "training_trace")) {
+    mask |= ACL_PROF_TRAINING_TRACE;
+  }
+  if (GetProfilingSwitch(profiling_info, "aicpu")) {
+    mask |= ACL_PROF_AICPU;
+  }
+  if (GetProfilingSwitch(profiling_info, "hccl")) {
+    mask |= ACL_PROF_HCCL_TRACE;
+  }
+  if (GetProfilingSwitch(profiling_info, "l2")) {
+    mask |= ACL_PROF_L2CACHE;
+  }
+  if (GetProfilingSwitch(profiling_info, kMsprofTxKey, kMsprofTxLegacyKey)) {
+    mask |= ACL_PROF_MSPROFTX;
+  }
+  return mask;
+}
+
 std::string RealPath(const char *path) {
   if (path == nullptr) {
     MS_LOG(ERROR) << "path is nullptr";
@@ -74,40 +152,27 @@ bool Profiling::Init(const std::string &profiling_file, uint32_t device_id) {
     MS_LOG(ERROR) << "parse json file failed, please check your file.";
     return false;
   }
-  if (profiling_json_["profiler"] == nullptr) {
+  auto profiler_item = profiling_json_.find(kProfilerNode);
+  if (profiler_item == profiling_json_.end() || !profiler_item->is_object()) {
     MS_LOG(ERROR) << "profiler is required in profiling json file.";
     return false;
   }
-  auto profiling_info = profiling_json_["profiler"];
-  if (profiling_info["switch"] == "on") {
+  const auto &profiling_info = *profiler_item;
+  if (GetProfilingSwitch(profiling_info, "switch")) {
     is_profiling_open_ = true;
-    profiling_mask_ = ACL_PROF_ACL_API | ACL_PROF_TASK_TIME | ACL_PROF_AICORE_METRICS | ACL_PROF_RUNTIME_API;
+    profiling_mask_ = GetProfilingMask(profiling_info);
   }
-  if (profiling_info["output"] != nullptr) {
-    output_path_ = profiling_info["output"].get<std::string>();
+  auto output_path = GetProfilingString(profiling_info, "output");
+  if (!output_path.empty()) {
+    output_path_ = output_path;
   }
-  if (profiling_info["aic_metrics"] != nullptr) {
-    auto aic_metrics_key = profiling_info["aic_metrics"].get<std::string>();
+  auto aic_metrics_key = GetProfilingString(profiling_info, "aic_metrics");
+  if (!aic_metrics_key.empty()) {
     if (kAicMetrics.find(aic_metrics_key) != kAicMetrics.end()) {
       aic_metrics_ = kAicMetrics.at(aic_metrics_key);
     } else {
       MS_LOG(WARNING) << "The value of aic_metrics is invalid";
     }
-  }
-  if (profiling_info["training_trace"] == "on") {
-    profiling_mask_ |= ACL_PROF_TRAINING_TRACE;
-  }
-  if (profiling_info["aicpu"] == "on") {
-    profiling_mask_ |= ACL_PROF_AICPU;
-  }
-  if (profiling_info["hccl"] == "on") {
-    profiling_mask_ |= ACL_PROF_HCCL_TRACE;
-  }
-  if (profiling_info["l2"] == "on") {
-    profiling_mask_ |= ACL_PROF_L2CACHE;
-  }
-  if (profiling_info["msprofix"] == "on") {
-    profiling_mask_ |= ACL_PROF_MSPROFTX;
   }
   return true;
 }

@@ -577,10 +577,23 @@ python3 infer_qwen3_8b_mslite_tp.py \
 
 ## 7. profiling 采集（infer_qwen3_8b_mslite_tp_prof.py）
 
-基于真实推理流程（多图 build + 真实输入 + decode 自回归）包裹 aclprof：
+基于真实推理流程（多图 build + 真实输入 + decode 自回归）包裹采集窗口。采集能力由
+[`mslite.Profiler`](../../../python/api/profiler.py) 提供，不再需要 profiling json 配置文件，也不需要用
+`[ascend_context] profiling_config_file`：
+
+```python
+profiler = mslite.Profiler(output="./prof_data", aic_metrics="PipeUtilization", hccl=True)
+profiler.set_device_ids([device_id])
+profiler.start()          # 窗口内可以覆盖任意多个模型、任意多轮推理
+model.predict(inputs)
+profiler.stop()           # 返回时数据已落盘，可直接 msprof --export
+```
+
+本示例的窗口划分：
 
 - timed prefill predict 前后启停 → `<prof_dir>/bucket_<seq>/prefill_r<rank>/`
 - decode 循环前后启停 → `decode_r<rank>/`（build/warmup 不进数据）
+- 输出目录在构造 `Profiler` 时固定，因此 prefill / decode 各用一个对象
 - 采集后自动 `msprof --export=on` 解析 → `op_summary_*.csv`（算子耗时/占比）等
 
 > 注意：`infer_qwen3_8b_mslite_tp_prof.py` 仍基于旧版 prefill/decode 双图流程，公共前缀三图流程的 profiling 请以其为模板改造。
@@ -595,8 +608,7 @@ python3 infer_qwen3_8b_mslite_tp.py \
 | `export_qwen3_8b_onnx.py` | 统一导出脚本（`--tp-size 1/2`、`--common-prefix` 三图、2p 加 `--tp-dynamic`） |
 | `infer.sh` | 一键推理启动器：`bash infer.sh --device-ids 0[,1] [options]`（透传参数，自动选模型目录） |
 | `infer_qwen3_8b_mslite_tp.py` | 1p/2p 公共前缀推理脚本（按设备数自动派发；`CommonPrefixRunner`） |
-| `infer_qwen3_8b_mslite_tp_prof.py` | profiling 采集（真实推理包裹 aclprof + 自动解析，旧版双图流程） |
-| `prof_ctrl.py` | aclprof ctypes 封装（profiling 启停控制） |
+| `infer_qwen3_8b_mslite_tp_prof.py` | profiling 采集（真实推理包裹 `mslite.Profiler` 窗口 + 自动解析，旧版双图流程） |
 | `configs/` | 1p 动态分档配置（prefix/suffix/decode + 旧版 prefill） |
 | `configs/tp2/` | 2p 动态分档配置（KV 4 头/rank） |
 

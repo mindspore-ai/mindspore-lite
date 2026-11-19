@@ -300,25 +300,50 @@ class _DecodeZeroCopyIO:
         return outs
 
 
-def _worker_prof_init(prof_dir, rank_id):
-    """Init aclprof for the prefill phase (best-effort; None disables it)."""
-    # ---- aclprof profiling (enabled when prof_dir is set) ----
-    # Capture windows align with the real inference flow:
-    #   * around the timed prefill predict -> prefill_r{rank}/ dir
-    #   * around the decode-loop predicts  -> decode_r{rank}/ dir
-    # (warmup/compile are not profiled; each rank gets its own output dir)
-    prof = None
-    if prof_dir:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import prof_ctrl
-        prof = prof_ctrl
-        try:
-            prof.prof_init(os.path.join(prof_dir, "prefill_r%d" % rank_id))
-        except Exception as e:
-            print(f"[rank{rank_id}] prof_init(prefill) FAIL, continue without prof: {e}",
-                  flush=True)
-            prof = None
-    return prof
+def _make_profiler(prof_dir, phase, rank_id):
+    """Create the Profiler of one phase of one rank, or None to skip collection.
+
+    Capture windows follow the real inference flow:
+      * the timed prefill predict -> <prof_dir>/prefill_r{rank}/
+      * the decode loop           -> <prof_dir>/decode_r{rank}/
+    Build and warmup are outside the windows. The output directory is fixed when a Profiler is
+    created, so each phase gets its own object. Any failure degrades to "collect nothing".
+    """
+    if not prof_dir:
+        return None
+    try:
+        profiler = mslite.Profiler(output=os.path.join(prof_dir, "%s_r%d" % (phase, rank_id)),
+                                   aic_metrics="PipeUtilization", profiler_level=0, hccl=True)
+        # Historical mask of this script: TASK_TIME | AICORE_METRICS | HCCL_TRACE | TASK_TIME_L0
+        # (no ACL API, no runtime API). It decides the data volume, so keep it explicitly.
+        profiler.set_mask(acl_api=False, task_time=True, aicore_metrics=True, task_time_l0=True)
+        return profiler
+    # Only an environment failure (missing CANN library) degrades to "collect nothing". A usage
+    # error such as a bad aic_metrics value or a misspelled set_mask switch must surface instead of
+    # silently producing an empty profiling directory.
+    except RuntimeError as e:
+        print(f"[rank{rank_id}] create Profiler({phase}) FAIL, continue without prof: {e}",
+              flush=True)
+        return None
+
+
+def _start_profiler(profiler, device_id, rank_id):
+    """Open the capture window; return False when collection had to be skipped."""
+    try:
+        profiler.set_device_ids([device_id])
+        profiler.start()
+    except RuntimeError as e:
+        print(f"[rank{rank_id}] prof start FAIL, continue without prof: {e}", flush=True)
+        return False
+    return True
+
+
+def _stop_profiler(profiler, rank_id):
+    """Close the capture window and flush its data to disk."""
+    try:
+        profiler.stop()
+    except RuntimeError as e:
+        print(f"[rank{rank_id}] prof stop FAIL: {e}", flush=True)
 
 
 def _worker_build(prefill_path, decode_path, device_id, rank_id, pf_config_file,
@@ -445,10 +470,11 @@ def _worker_prefill_bucket(pf, pf_in_dtypes, pf_out_dtypes, pf_kv_dtype, dc_in_d
                       dtype=pf_kv_dtype, device=dev),
     ]
     pf_outs = pf.predict(pf_inputs, pf_outputs)
-    if prof:
-        _cfg = prof.prof_start(device_id)
-        pf_outs = pf.predict(pf_inputs, pf_outputs)
-        prof.prof_stop(_cfg)
+    if prof and _start_profiler(prof, device_id, rank_id):
+        try:
+            pf_outs = pf.predict(pf_inputs, pf_outputs)
+        finally:
+            _stop_profiler(prof, rank_id)
         print(f"[rank{rank_id}] prof prefill done", flush=True)
     pf_logits = pf_outs[0].get_data_to_numpy()
     first_token = int(np.argmax(pf_logits.reshape(-1)))
@@ -487,27 +513,19 @@ def _worker_decode_loop(dc, step_q, decode_out_q, zc_io):
         decode_out_q.put(logits)
 
 
-def _worker_decode_prof(dc, step_q, decode_out_q, zc_io, prof, prof_dir, rank_id,
-                        device_id):
-    """Decode loop wrapped in aclprof (switch to the decode output dir first)."""
-    # Decode capture window: switch to the decode output dir, then wrap the
-    # whole decode loop
-    if prof:
-        try:
-            prof.prof_finalize()
-            prof.prof_init(os.path.join(prof_dir, "decode_r%d" % rank_id))
-            _dcfg = prof.prof_start(device_id)
-        except Exception as e:
-            print(f"[rank{rank_id}] prof decode init FAIL, continue without prof: {e}",
-                  flush=True)
-            _dcfg = None
-    else:
-        _dcfg = None
-    _worker_decode_loop(dc, step_q, decode_out_q, zc_io)
-    if _dcfg is not None:
-        prof.prof_stop(_dcfg)
-        prof.prof_finalize()
-        print(f"[rank{rank_id}] prof decode done", flush=True)
+def _worker_decode_prof(dc, step_q, decode_out_q, zc_io, prof_dir, rank_id, device_id):
+    """Decode loop wrapped in a capture window (decode data goes to its own directory)."""
+    # The decode data goes to another output directory, which a Profiler fixes at creation,
+    # so the prefill object is replaced instead of re-pointed.
+    profiler = _make_profiler(prof_dir, "decode", rank_id)
+    if profiler is not None and not _start_profiler(profiler, device_id, rank_id):
+        profiler = None
+    try:
+        _worker_decode_loop(dc, step_q, decode_out_q, zc_io)
+    finally:
+        if profiler is not None:
+            _stop_profiler(profiler, rank_id)
+            print(f"[rank{rank_id}] prof decode done", flush=True)
 
 
 def _worker_perf_sweep(pf, pf_in_dtypes, pf_out_dtypes, pf_kv_dtype, dc, dc_in_dtypes,
@@ -542,8 +560,7 @@ def _worker_single_bucket(pf, pf_in_dtypes, pf_out_dtypes, pf_kv_dtype, dc,
         zc_io = _worker_prefill_bucket(pf, pf_in_dtypes, pf_out_dtypes, pf_kv_dtype,
                                        dc_in_dtypes, device_id, rank_id, kv_per,
                                        kv_len, prompt_q, prefill_logits_q, tp_size, prof)
-    _worker_decode_prof(dc, step_q, decode_out_q, zc_io, prof, prof_dir, rank_id,
-                        device_id)
+    _worker_decode_prof(dc, step_q, decode_out_q, zc_io, prof_dir, rank_id, device_id)
 
 
 def _tp_unified_worker(prefill_path, decode_path, device_id, rank_id,
@@ -574,7 +591,7 @@ def _tp_unified_worker(prefill_path, decode_path, device_id, rank_id,
     # to the default NPU adapter port (16666) — forked workers occasionally miss
     # the shell env, and 16666 collides with other TP sessions on the shared NPU.
     os.environ.setdefault("HCCL_NPU_SOCKET_PORT_RANGE", "21500-21600")
-    prof = _worker_prof_init(prof_dir, rank_id)
+    prof = _make_profiler(prof_dir, "prefill", rank_id)
     pf, pf_in_dtypes, dc, dc_in_dtypes, pf_out_dtypes, pf_kv_dtype = _worker_build(
         prefill_path, decode_path, device_id, rank_id, pf_config_file, dc_config_file,
         bucket_seq, kv_len, decode_only)

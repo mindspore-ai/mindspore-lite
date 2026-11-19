@@ -14,7 +14,7 @@ description: MindSpore Lite（Ascend）模型性能优化总攻略。做基线/p
 ## 何时调用
 
 - 用户要求做模型性能优化（降时延 / 提吞吐 / 降显存 / 降拷贝）
-- 需要做基线、benchmark、msprof profiling、精度对齐与归档
+- 需要做基线、benchmark、profiling 采集（`mslite.Profiler` / JSON 配置 / `msprof`）、精度对齐与归档
 - 通过修改 ONNX 模型实现自定义融合算子适配（让图中出现可被 Custom Parser 接入的 `Custom` 节点）
 - 优化推理链路的 Host↔Device 拷贝（多模型流水线 / 自回归 decode / KV cache）
 - 对模型做 PTQ int8 量化导出，走低比特推理
@@ -44,6 +44,7 @@ MindSpore Lite（Ascend）的性能优化可以从两个角度切入，二者互
 | 3 | **PTQ Int8 量化导出** | 导出 / 图改写 | 访存密集型大线性层（LLM decode 等）需低比特推理减带宽/显存 | 减半带宽、降显存 | [references/torch_ptq_int8.md](references/torch_ptq_int8.md) |
 | 4 | **Profiling 驱动的运行时调优** | 运行 / Profiling | 已有可跑模型，需定位热点算子并尝试精度模式 / 融合开关 / 算子替换（PFA、QKV 合并、MatMul 选型、混合精度、解融合等） | 针对热点算子的定向加速 | [references/other_opt_methods.md](references/other_opt_methods.md) |
 | 5 | **公共前缀（prefix+suffix）适配** | 导出 / 图改写 | LLM 推理有固定公共前缀（system prompt、文档片段），需要复用 prefix KV cache、避免每次重算 | 后续请求只跑 suffix，省掉 prefix 重算 | [references/common_prefix_adapt.md](references/common_prefix_adapt.md) |
+| 6 | **Profiling 数据采集（`mslite.Profiler`）** | 运行 / 采集（非优化手段） | 只采某段业务（如只采 decode）、多模型共用一个窗口、按轮次反复开关；或不想手写 JSON 配置 | 无直接收益，为「定位热点」提供依据 | [references/profiling.md](references/profiling.md) |
 
 > ⚠️ **动手前必读（强制）**：上表就是「任务 → 细化文档」的匹配表。`references/` **不会随 skill 自动加载**——确定要做哪类优化后，**必须先用 `Read` 工具读对应的 `references/` 文档，再动手改代码/模型**。Custom 属性规范、PTQ 校准流程、免拷贝 I/O 模板、profiling/精度对齐命令等关键细节**只存在于细化文档中**；只读本文件就动手，必然遗漏这些步骤、导致转换失败或返工。
 >
@@ -53,7 +54,7 @@ MindSpore Lite（Ascend）的性能优化可以从两个角度切入，二者互
 
 无论用哪种优化手段，都按下面这个闭环推进。具体的命令模板（`$Benchmark` / `msprof` / 精度对齐脚本）见 [references/other_opt_methods.md](references/other_opt_methods.md)。
 
-```
+```text
 固定口径 ─► 跑基线 ─► profiling 定位热点 ─► 提假设、改一处 ◄────────┐
                                               │                   │
                                               ▼                   │ 下一项
@@ -67,7 +68,7 @@ MindSpore Lite（Ascend）的性能优化可以从两个角度切入，二者互
 
 1. **固定口径**：固定输入 shape、`$Benchmark` 参数、精度对齐基线（推荐 non-fuse ONNXRuntime CPU）。
 2. **跑基线**：开 `GLOG_v=1`，从日志抓 `Model execute in ... us` 与 `AclrtMemcpy [H2D]/[D2H] ... us`。
-3. **profiling 定位**：用 `msprof` 包裹 `$Benchmark`，导出 `op_statistic_*.csv` / `op_summary_*.csv`，找出热点算子与副作用（Transpose/TransData/Cast 是否暴涨）。
+3. **profiling 定位**：进程内采集优先用 `mslite.Profiler`（窗口可控、可多模型合采，用法与坑见 [references/profiling.md](references/profiling.md)）；不改代码时仍用 `msprof` 包裹 `$Benchmark`。导出 `op_statistic_*.csv` / `op_summary_*.csv`，找出热点算子与副作用（Transpose/TransData/Cast 是否暴涨）。
 4. **提假设、改一处**：对照「策略总览」选定手段后，**必须先 `Read` 对应的 `references/` 细化文档**（严格按其中的属性规范 / 校准流程 / I/O 模板 / 命令执行），**每次只改一个点**。
 5. **重新量测**：同口径 benchmark，记录 execute / H2D / D2H。
 6. **精度对齐**：与基线比 max_abs_diff / mean_abs_diff / rmse / cosine，确认 top-k 排序一致。
@@ -100,3 +101,4 @@ MindSpore Lite（Ascend）的性能优化可以从两个角度切入，二者互
 - [torch_ptq_int8.md](references/torch_ptq_int8.md) — Torch PTQ int8 量化导出六步法
 - [other_opt_methods.md](references/other_opt_methods.md) — 基线 / msprof profiling / 精度对齐命令模板 + 运行时优化手段清单（PFA、QKV 合并、MatMul 选型、混合精度、解融合等）+ 转换失败定位
 - [common_prefix_adapt.md](references/common_prefix_adapt.md) — LLM 公共前缀（prefix+suffix）适配：模型拆分、InnerPromptFlashAttention 使能与运行时安装、推理侧 KV 复用
+- [profiling.md](references/profiling.md) — `mslite.Profiler` 采集接口：三种采集方式怎么选、最小用法、掩码映射、设备与窗口语义、五个高频坑、msprof 取数、示例脚本对照
