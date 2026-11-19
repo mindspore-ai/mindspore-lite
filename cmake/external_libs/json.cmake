@@ -18,23 +18,10 @@ else()
     set(INCLUDE "./include")
 endif()
 
-set(ENABLE_NATIVE_JSON "off")
-if(EXISTS ${TOP_DIR}/mindspore-lite/providers/json/native_json.cfg)
-    set(ENABLE_NATIVE_JSON "on")
-endif()
-if(ENABLE_NATIVE_JSON)
-    file(STRINGS ${TOP_DIR}/mindspore-lite/providers/json/native_json.cfg native_json_path)
-    mindspore_add_pkg(nlohmann_json3120
-            VER 3.12.0
-            HEAD_ONLY ${INCLUDE}
-            DIR ${native_json_path})
-    add_library(mindspore::json ALIAS nlohmann_json3120)
-else()
-    mindspore_add_pkg(nlohmann_json3120
-            VER 3.12.0
-            HEAD_ONLY ${INCLUDE}
-            URL ${REQ_URL}
-            SHA256 ${SHA256})
-    include_directories(${nlohmann_json3120_INC})
-    add_library(mindspore::json ALIAS nlohmann_json3120)
-endif()
+mindspore_add_pkg(nlohmann_json3120
+        VER 3.12.0
+        HEAD_ONLY ${INCLUDE}
+        URL ${REQ_URL}
+        SHA256 ${SHA256})
+include_directories(${nlohmann_json3120_INC})
+add_library(mindspore::json ALIAS nlohmann_json3120)

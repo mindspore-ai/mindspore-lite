@@ -281,6 +281,8 @@ class MS_API NetTrainBase {
 
   nlohmann::json dump_cfg_json_;
   std::string dump_file_output_dir_;
+  // Buffers come from new[] (GenerateInputData or ReadFile), so they need an explicit array deleter.
+  // shared_ptr<char[]> would say that directly, but the libc++ in NDK r21e predates its specialization.
   std::vector<std::shared_ptr<char>> inputs_buf_;
   std::vector<size_t> inputs_size_;
   size_t batch_num_ = 0;

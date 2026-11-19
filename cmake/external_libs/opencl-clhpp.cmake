@@ -1,5 +1,5 @@
 # Note: OpenCL-CLHPP depends on OpenCL-Headers
-if(ENABLE_GITEE_EULER)
+if(ENABLE_GITEE_EULER AND NOT DEFINED ENV{MSLITE_LOCAL_THIRDPARTY_SRC})
     # Already downloaded in opencl-header.cmake
 elseif(ENABLE_GITEE)
     set(REQ_URL "https://gitee.com/mirrors/OpenCL-CLHPP/repository/archive/v2.0.12.tar.gz")# VER 2.0.12

@@ -1,9 +1,4 @@
 set(protobuf_USE_STATIC_LIBS ON)
-set(ENABLE_NATIVE_PROTOBUF "off")
-if(EXISTS ${TOP_DIR}/mindspore-lite/providers/protobuf/native_protobuf.cfg)
-    set(ENABLE_NATIVE_PROTOBUF "on")
-    file(STRINGS ${TOP_DIR}/mindspore-lite/providers/protobuffer/native_protobuffer.cfg native_protobuffer_path)
-endif()
 if(BUILD_LITE)
     if(MSVC)
         set(protobuf_CXXFLAGS "${CMAKE_CXX_FLAGS}")
@@ -50,6 +45,18 @@ else()
     set(protobuf_LDFLAGS "-Wl,-z,relro,-z,now,-z,noexecstack")
 endif()
 
+# ASan flavor must not link the non-instrumented prebuilt package: instrumented
+# .pb.cc code and non-instrumented libprotobuf share containers through COMDAT
+# inline symbols, tripping container-overflow false positives. These flags are
+# also part of the .mslib cache key, so asan builds compile protobuf (and its
+# in-tree FetchContent absl) from source while other flavors keep the package.
+# -fsanitize=address is GCC/Clang syntax; cl.exe needs /fsanitize=address (no
+# -fno-omit-frame-pointer), so only instrument on non-MSVC toolchains. CXXFLAGS
+# already reaches the link line, so no separate (never-forwarded) LDFLAGS needed.
+if(ENABLE_ASAN AND NOT MSVC)
+    set(protobuf_CXXFLAGS "${protobuf_CXXFLAGS} -fsanitize=address -fno-omit-frame-pointer")
+endif()
+
 set(_ms_tmp_CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
 set(CMAKE_CXX_FLAGS ${_ms_tmp_CMAKE_CXX_FLAGS})
 string(REPLACE " -Wall" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
@@ -79,13 +86,17 @@ endif()
 set(absl_for_protobuf_sha256 "9b7a064305e9fd94d124ffa6cc358592eb42b5da588fb4e07d09254aa40086db")
 # Use __download_pkg which supports LOCAL_LIBS_SERVER mirror (tools.mindspore.cn).
 __download_pkg(absl_for_protobuf ${absl_for_protobuf_url} ${absl_for_protobuf_sha256})
-# Git archives create a single top-level directory; strip it.
-file(GLOB _absl_entries "${absl_for_protobuf_SOURCE_DIR}/*")
-list(LENGTH _absl_entries _absl_entry_count)
-if(_absl_entry_count EQUAL 1 AND IS_DIRECTORY "${_absl_entries}")
-    file(GLOB _absl_subdir_contents "${_absl_entries}/*")
-    file(COPY ${_absl_subdir_contents} DESTINATION "${absl_for_protobuf_SOURCE_DIR}")
-    file(REMOVE_RECURSE "${_absl_entries}")
+if(NOT DEFINED ENV{MSLITE_LOCAL_THIRDPARTY_SRC})
+    # Git archives create a single top-level directory; strip it. Skipped under
+    # MSLITE_LOCAL_THIRDPARTY_SRC: the pre-downloaded local source must stay
+    # read-only (provide it already extracted/flattened).
+    file(GLOB _absl_entries "${absl_for_protobuf_SOURCE_DIR}/*")
+    list(LENGTH _absl_entries _absl_entry_count)
+    if(_absl_entry_count EQUAL 1 AND IS_DIRECTORY "${_absl_entries}")
+        file(GLOB _absl_subdir_contents "${_absl_entries}/*")
+        file(COPY ${_absl_subdir_contents} DESTINATION "${absl_for_protobuf_SOURCE_DIR}")
+        file(REMOVE_RECURSE "${_absl_entries}")
+    endif()
 endif()
 set(absl_for_protobuf_dir "${absl_for_protobuf_SOURCE_DIR}")
 
@@ -196,18 +207,6 @@ if(MSVC)
     set(CMAKE_STATIC_LIBRARY_PREFIX, ${_ms_tmp_CMAKE_STATIC_LIBRARY_PREFIX})
 endif()
 
-if(ENABLE_NATIVE_PROTOBUF)
-    find_program(PROTOC protoc PATHS ${native_protobuffer_path}/bin NO_DEFAULT_PATH)
-    find_library(PROTOBUF_LIB protobuf
-        PATHS ${native_protobuffer_path}/lib ${native_protobuffer_path}/lib64
-        NO_DEFAULT_PATH)
-    set(protobuf_LIBPATH ${native_protobuffer_path}/lib)
-    set(protobuf_INC ${native_protobuffer_path}/include)
-
-    include_directories(${protobuf_INC})
-    message("protobuf_INC : ${protobuf_INC}")
-    set(CMAKE_CXX_FLAGS  ${_ms_tmp_CMAKE_CXX_FLAGS})
-endif()
 function(common_protobuf_generate path c_var h_var)
     if(NOT ARGN)
         message(SEND_ERROR "Error: ms_protobuf_generate() called without any proto files")
@@ -230,26 +229,6 @@ function(common_protobuf_generate path c_var h_var)
 
         list(APPEND ${c_var} "${_ms_proto_out_cc}")
         list(APPEND ${h_var} "${_ms_proto_out_h}")
-        if(ENABLE_NATIVE_PROTOBUF)
-            if(WIN32 AND NOT MSVC)
-                add_custom_command(
-                OUTPUT "${_ms_proto_out_cc}" "${_ms_proto_out_h}"
-                WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-                COMMAND ${CMAKE_COMMAND} -E make_directory "${_ms_proto_out_dir}"
-                COMMAND ${CMAKE_COMMAND} -E env "LD_LIBRARY_PATH=${protobuf_LIBPATH}" ${PROTOC} -I${file_dir}
-                --cpp_out=${_ms_proto_out_dir} ${_ms_proto_input}
-                COMMENT "Running C++ protocol buffer compiler on ${file}" VERBATIM)
-            else()
-                add_custom_command(
-                OUTPUT "${_ms_proto_out_cc}" "${_ms_proto_out_h}"
-                WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-                COMMAND ${CMAKE_COMMAND} -E make_directory "${_ms_proto_out_dir}"
-                COMMAND ${CMAKE_COMMAND} -E env "LD_LIBRARY_PATH=${protobuf_LIBPATH}" ${PROTOC} -I${file_dir}
-                --cpp_out=${_ms_proto_out_dir} ${_ms_proto_input}
-                DEPENDS ${PROTOC} ${abs_file}
-                COMMENT "Running C++ protocol buffer compiler on ${file}" VERBATIM)
-            endif()
-        else()
         if(WIN32 AND NOT MSVC)
             add_custom_command(
                     OUTPUT "${_ms_proto_out_cc}" "${_ms_proto_out_h}"
@@ -265,7 +244,6 @@ function(common_protobuf_generate path c_var h_var)
                     COMMAND protobuf::protoc -I${file_dir} --cpp_out=${_ms_proto_out_dir} ${_ms_proto_input}
                     DEPENDS protobuf::protoc ${abs_file}
                     COMMENT "Running C++ protocol buffer compiler on ${file}" VERBATIM)
-        endif()
         endif()
     endforeach()
 

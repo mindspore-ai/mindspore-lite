@@ -31,6 +31,18 @@ else()
     set(protobuf_arm_LDFLAGS "-Wl,-z,relro,-z,now,-z,noexecstack")
 endif()
 
+# ASan flavor must not link the non-instrumented prebuilt package: instrumented
+# .pb.cc code and non-instrumented libprotobuf share containers through COMDAT
+# inline symbols, tripping container-overflow false positives. These flags are
+# also part of the .mslib cache key, so asan builds compile protobuf (and its
+# in-tree FetchContent absl) from source while other flavors keep the package.
+# -fsanitize=address is GCC/Clang syntax; cl.exe needs /fsanitize=address (no
+# -fno-omit-frame-pointer), so only instrument on non-MSVC toolchains. CXXFLAGS
+# already reaches the link line, so no separate (never-forwarded) LDFLAGS needed.
+if(ENABLE_ASAN AND NOT MSVC)
+    set(protobuf_arm_CXXFLAGS "${protobuf_arm_CXXFLAGS} -fsanitize=address -fno-omit-frame-pointer")
+endif()
+
 set(_ms_tmp_CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
 set(CMAKE_CXX_FLAGS ${_ms_tmp_CMAKE_CXX_FLAGS})
 string(REPLACE " -Wall" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
@@ -60,13 +72,17 @@ endif()
 set(absl_for_protobuf_arm_sha256 "9b7a064305e9fd94d124ffa6cc358592eb42b5da588fb4e07d09254aa40086db")
 # Use __download_pkg which supports LOCAL_LIBS_SERVER mirror (tools.mindspore.cn).
 __download_pkg(absl_for_protobuf_arm ${absl_for_protobuf_arm_url} ${absl_for_protobuf_arm_sha256})
-# Git archives create a single top-level directory; strip it.
-file(GLOB _absl_entries "${absl_for_protobuf_arm_SOURCE_DIR}/*")
-list(LENGTH _absl_entries _absl_entry_count)
-if(_absl_entry_count EQUAL 1 AND IS_DIRECTORY "${_absl_entries}")
-    file(GLOB _absl_subdir_contents "${_absl_entries}/*")
-    file(COPY ${_absl_subdir_contents} DESTINATION "${absl_for_protobuf_arm_SOURCE_DIR}")
-    file(REMOVE_RECURSE "${_absl_entries}")
+# Git archives create a single top-level directory; strip it. Skipped under
+# MSLITE_LOCAL_THIRDPARTY_SRC: the pre-downloaded local source must stay
+# read-only (provide it already extracted/flattened).
+if(NOT DEFINED ENV{MSLITE_LOCAL_THIRDPARTY_SRC})
+    file(GLOB _absl_entries "${absl_for_protobuf_arm_SOURCE_DIR}/*")
+    list(LENGTH _absl_entries _absl_entry_count)
+    if(_absl_entry_count EQUAL 1 AND IS_DIRECTORY "${_absl_entries}")
+        file(GLOB _absl_subdir_contents "${_absl_entries}/*")
+        file(COPY ${_absl_subdir_contents} DESTINATION "${absl_for_protobuf_arm_SOURCE_DIR}")
+        file(REMOVE_RECURSE "${_absl_entries}")
+    endif()
 endif()
 set(absl_for_protobuf_arm_dir "${absl_for_protobuf_arm_SOURCE_DIR}")
 

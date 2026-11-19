@@ -580,6 +580,8 @@ endif()
 
 if(MSLITE_ENABLE_RUNTIME_GLOG)
     target_link_libraries(mindspore-lite mindspore::glog)
+    # Shared glog as in baseline: lite_static only records transitive deps (STATIC has no link step);
+    # static integration links the .so via DT_NEEDED; direct glog users take the bundled fallback .a.
     target_link_libraries(mindspore-lite_static mindspore::glog)
 endif()
 

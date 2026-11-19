@@ -330,8 +330,14 @@ if(PLATFORM_ARM64)
         __install_micro_wrapper()
     endif()
     if(MSLITE_ENABLE_RUNTIME_GLOG)
+        # The .so is required at runtime by lite's DT_NEEDED; always shipped, not gated by profile.
         install(FILES ${glog_LIBPATH}/${glog_name} DESTINATION ${GLOG_DIR} RENAME libmindspore_glog.so.0
                 COMPONENT ${RUNTIME_COMPONENT_NAME})
+        if(MSLITE_TARGET_SITEAI)
+            # SAIE fallback .a: for direct glog use only; lite.a pulls in the .so through transitive deps.
+            install(FILES ${glog_static_LIBPATH}/libmindspore_glog.a DESTINATION ${GLOG_DIR}
+                    COMPONENT ${RUNTIME_COMPONENT_NAME})
+        endif()
     endif()
     if(MSLITE_ENABLE_TOOLS)
         if(NOT MSLITE_COMPILE_TWICE)
@@ -394,8 +400,13 @@ if(PLATFORM_ARM64)
                     DESTINATION ${CONVERTER_ROOT_DIR}/lib COMPONENT ${RUNTIME_COMPONENT_NAME})
             install(DIRECTORY ${TOP_DIR}/third_party/proto/ DESTINATION ${CONVERTER_ROOT_DIR}/third_party/proto
                     COMPONENT ${RUNTIME_COMPONENT_NAME})
+            # converter_lite and mindspore_core.so both depend on shared glog, so the .so is always shipped.
             install(FILES ${glog_LIBPATH}/${glog_name} DESTINATION ${CONVERTER_ROOT_DIR}/lib
                     RENAME libmindspore_glog.so.0 COMPONENT ${RUNTIME_COMPONENT_NAME})
+            if(MSLITE_TARGET_SITEAI)
+                install(FILES ${glog_static_LIBPATH}/libmindspore_glog.a DESTINATION ${CONVERTER_ROOT_DIR}/lib
+                        COMPONENT ${RUNTIME_COMPONENT_NAME})
+            endif()
             install(TARGETS mindspore_core mindspore_ops DESTINATION ${CONVERTER_ROOT_DIR}/lib
                     COMPONENT ${RUNTIME_COMPONENT_NAME})
             if(MSLITE_ENABLE_OPENCV)
@@ -437,8 +448,13 @@ if(PLATFORM_ARM64)
             if(MSLITE_ENABLE_RUNTIME_GLOG)
                 install(DIRECTORY ${glog_LIBPATH}/../include/glog/ DESTINATION ${RUNTIME_INC_DIR}/third_party/glog
                         COMPONENT ${RUNTIME_COMPONENT_NAME} FILES_MATCHING PATTERN "*.h")
+                # The .so is required at runtime by lite's DT_NEEDED; always shipped, not gated by profile.
                 install(FILES ${glog_LIBPATH}/${glog_name} DESTINATION ${GLOG_DIR}
                         RENAME libmindspore_glog.so.0 COMPONENT ${RUNTIME_COMPONENT_NAME})
+                if(MSLITE_TARGET_SITEAI)
+                    install(FILES ${glog_static_LIBPATH}/libmindspore_glog.a DESTINATION ${GLOG_DIR}
+                            COMPONENT ${RUNTIME_COMPONENT_NAME})
+                endif()
             endif()
             if(MSLITE_ENABLE_RUNTIME_CONVERT)
                 install(FILES ${BUILD_DIR}/tools/converter/registry/libmslite_converter_plugin.so
@@ -572,6 +588,16 @@ elseif(PLATFORM_ARM32)
             COMPONENT ${RUNTIME_COMPONENT_NAME} FILES_MATCHING PATTERN "*.h")
     if(ANDROID_NDK_TOOLCHAIN_INCLUDED OR MSLITE_ENABLE_CONVERTER OR TARGET_OHOS_LITE OR TARGET_HIMIX)
         __install_micro_wrapper()
+    endif()
+    if(MSLITE_ENABLE_RUNTIME_GLOG)
+        # The .so is required at runtime by lite's DT_NEEDED; always shipped, not gated by profile.
+        install(FILES ${glog_LIBPATH}/${glog_name} DESTINATION ${GLOG_DIR} RENAME libmindspore_glog.so.0
+                COMPONENT ${RUNTIME_COMPONENT_NAME})
+        if(MSLITE_TARGET_SITEAI)
+            # SAIE fallback .a: for direct glog use only; lite.a pulls in the .so through transitive deps.
+            install(FILES ${glog_static_LIBPATH}/libmindspore_glog.a DESTINATION ${GLOG_DIR}
+                    COMPONENT ${RUNTIME_COMPONENT_NAME})
+        endif()
     endif()
     if(MSLITE_ENABLE_TOOLS AND NOT TARGET_OHOS_LITE)
         if(NOT MSLITE_COMPILE_TWICE)
@@ -764,8 +790,14 @@ else()
         endif()
     endif()
     if(MSLITE_ENABLE_RUNTIME_GLOG)
+        # The .so is required at runtime by lite's DT_NEEDED; always shipped, not gated by profile.
         install(FILES ${glog_LIBPATH}/${glog_name} DESTINATION ${GLOG_DIR} RENAME libmindspore_glog.so.0
                 COMPONENT ${RUNTIME_COMPONENT_NAME})
+        if(MSLITE_TARGET_SITEAI)
+            # SAIE fallback .a: for direct glog use only; lite.a pulls in the .so through transitive deps.
+            install(FILES ${glog_static_LIBPATH}/libmindspore_glog.a DESTINATION ${GLOG_DIR}
+                    COMPONENT ${RUNTIME_COMPONENT_NAME})
+        endif()
         install(DIRECTORY ${glog_LIBPATH}/../include/glog/ DESTINATION ${RUNTIME_INC_DIR}/third_party/glog
                 COMPONENT ${RUNTIME_COMPONENT_NAME} FILES_MATCHING PATTERN "*.h")
     endif()
@@ -799,8 +831,13 @@ else()
                 DESTINATION ${CONVERTER_ROOT_DIR}/lib COMPONENT ${RUNTIME_COMPONENT_NAME})
         install(FILES ${BUILD_DIR}/tools/converter/registry/libmslite_converter_plugin.so
                 DESTINATION ${CONVERTER_ROOT_DIR}/lib COMPONENT ${RUNTIME_COMPONENT_NAME})
+        # converter_lite and mindspore_core.so both depend on shared glog, so the .so is always shipped.
         install(FILES ${glog_LIBPATH}/${glog_name} DESTINATION ${CONVERTER_ROOT_DIR}/lib
                 RENAME libmindspore_glog.so.0 COMPONENT ${RUNTIME_COMPONENT_NAME})
+        if(MSLITE_TARGET_SITEAI)
+            install(FILES ${glog_static_LIBPATH}/libmindspore_glog.a DESTINATION ${CONVERTER_ROOT_DIR}/lib
+                    COMPONENT ${RUNTIME_COMPONENT_NAME})
+        endif()
         install(TARGETS mindspore_core mindspore_ops DESTINATION ${CONVERTER_ROOT_DIR}/lib
                 COMPONENT ${RUNTIME_COMPONENT_NAME})
         if(MSLITE_ENABLE_OPENCV)
@@ -843,8 +880,14 @@ else()
         if(MSLITE_ENABLE_RUNTIME_GLOG)
             install(DIRECTORY ${glog_LIBPATH}/../include/glog/ DESTINATION ${RUNTIME_INC_DIR}/third_party/glog
                     COMPONENT ${RUNTIME_COMPONENT_NAME} FILES_MATCHING PATTERN "*.h")
+            # The .so is required at runtime by lite's DT_NEEDED; always shipped, not gated by profile.
             install(FILES ${glog_LIBPATH}/${glog_name}
                     DESTINATION ${GLOG_DIR} RENAME libmindspore_glog.so.0 COMPONENT ${RUNTIME_COMPONENT_NAME})
+            if(MSLITE_TARGET_SITEAI)
+                # SAIE fallback .a: for direct glog use only; lite.a pulls in the .so through transitive deps.
+                install(FILES ${glog_static_LIBPATH}/libmindspore_glog.a DESTINATION ${GLOG_DIR}
+                        COMPONENT ${RUNTIME_COMPONENT_NAME})
+            endif()
         endif()
         if(MSLITE_ENABLE_RUNTIME_CONVERT)
             install(FILES ${BUILD_DIR}/tools/converter/registry/libmslite_converter_plugin.so
@@ -944,7 +987,7 @@ if(MSLITE_ENABLE_KERNEL_EXECUTOR)
     install(TARGETS kernel_executor DESTINATION ${RUNTIME_LIB_DIR} COMPONENT ${RUNTIME_COMPONENT_NAME})
     install(TARGETS mindspore_core mindspore_ops DESTINATION ${RUNTIME_LIB_DIR} COMPONENT ${RUNTIME_COMPONENT_NAME})
     install(FILES ${glog_LIBPATH}/${glog_name} DESTINATION ${RUNTIME_LIB_DIR}
-        RENAME libmindspore_glog.so.0 COMPONENT ${RUNTIME_COMPONENT_NAME})
+            RENAME libmindspore_glog.so.0 COMPONENT ${RUNTIME_COMPONENT_NAME})
 endif()
 
 if(CMAKE_SYSTEM_NAME MATCHES "Windows")

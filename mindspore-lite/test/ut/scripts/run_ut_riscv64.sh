@@ -40,14 +40,8 @@ SYSROOT="$(riscv64-unknown-linux-gnu-gcc -print-sysroot)"
 #######################################
 #rm -rf build
 
-#TARGET_FILE="mindspore-lite/providers/flatbuffer/native_flatbuffer.cfg"
-#rm -f "${TARGET_FILE}"
-#echo "/opt/flatbuffers" > "${TARGET_FILE}"
-
 #export MSLITE_CROSS_RISCV=on
 #./build.sh -I x86_64 -j$(nproc)
-
-#rm -f "${TARGET_FILE}"
 
 #######################################
 # Helper Functions

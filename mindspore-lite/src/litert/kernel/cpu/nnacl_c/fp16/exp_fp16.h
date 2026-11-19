@@ -16,6 +16,7 @@
 #ifndef NNACL_FP16_EXP_FP16_H_
 #define NNACL_FP16_EXP_FP16_H_
 
+#include <string.h>
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/kernel/exp.h"
 #include "nnacl_c/exp_parameter.h"
@@ -53,8 +54,9 @@ static inline void single_exp_fp16(float16_t src, float16_t *dst) {
   int int_exp = (integer + bias) << shift;
   const float decimal_exp =
     1.0f + decimal * (1.0f + decimal * (0.5f + decimal * (param[3] + decimal * (param[2] + decimal * param[1]))));
-  float *tmp = (float *)(&int_exp);
-  *dst = (float16_t)(*(tmp)*decimal_exp * factor);
+  float tmp = 0.0f;
+  memcpy(&tmp, &int_exp, sizeof(tmp));
+  *dst = (float16_t)(tmp * decimal_exp * factor);
 }
 
 #ifdef __cplusplus

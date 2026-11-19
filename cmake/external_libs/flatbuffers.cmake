@@ -1,18 +1,4 @@
-set(ENABLE_NATIVE_FLATBUFFER "off")
-if(EXISTS ${TOP_DIR}/mindspore-lite/providers/flatbuffer/native_flatbuffer.cfg)
-    set(ENABLE_NATIVE_FLATBUFFER on)
-endif()
-if(ENABLE_NATIVE_FLATBUFFER)
-    file(STRINGS ${TOP_DIR}/mindspore-lite/providers/flatbuffer/native_flatbuffer.cfg native_flatbuffer_path)
-    #set the flatc path
-    set(FLATC "${native_flatbuffer_path}/bin/flatc")
-    set(FLAT_BUFFERS "")
-    #set the include dir
-    set(flatbuffers_INC "${native_flatbuffer_path}/include")
-    include_directories(${flatbuffers_INC})
-
-else()
-    if(MSVC)
+if(MSVC)
         set(flatbuffers_CXXFLAGS "/DWIN32 /D_WINDOWS /W3 /GR /EHsc")
         set(flatbuffers_CFLAGS "${CMAKE_C_FLAGS}")
         set(flatbuffers_LDFLAGS "${CMAKE_SHARED_LINKER_FLAGS}")
@@ -27,7 +13,7 @@ else()
     if(WIN32)
         set(flatbuffers_USE_STATIC_LIBS ON)
     endif()
-    if(ENABLE_GITEE_EULER)
+    if(ENABLE_GITEE_EULER AND NOT DEFINED ENV{MSLITE_LOCAL_THIRDPARTY_SRC})
         set(GIT_REPOSITORY "https://atomgit.com/src-openeuler/flatbuffers.git")
         set(GIT_TAG "openEuler-22.03-LTS")
         set(SHA256 "6d45acd08897f141ccc2edff1d6717d6e48128fce79e547b01ddfbbcf8605bf7")
@@ -89,7 +75,6 @@ else()
     include_directories(${flatbuffers_INC})
     add_library(mindspore::flatbuffers ALIAS flatbuffers::flatbuffers)
     add_executable(mindspore::flatc ALIAS flatbuffers::flatc)
-endif()
 
 # recover original value
 if(MSVC)
@@ -136,56 +121,7 @@ function(ms_build_flatbuffers source_schema_files
     endif()
 endfunction()
 
-if(ENABLE_NATIVE_FLATBUFFER)
-    function(ms_build_flatbuffers_lite
-            source_schema_files source_schema_dirs custom_target_name generated_output_dir if_inner)
-        set(total_schema_dirs "")
-        set(total_generated_files "")
-        foreach(schema_dir ${source_schema_dirs})
-            set(total_schema_dirs -I ${schema_dir} ${total_schema_dirs})
-        endforeach()
-        file(MAKE_DIRECTORY ${generated_output_dir})
-        foreach(schema IN LISTS ${source_schema_files})
-            get_filename_component(filename ${schema} NAME_WE)
-            if(NOT ${generated_output_dir} STREQUAL "")
-                set(generated_file ${generated_output_dir}/${filename}_generated.h)
-                if(if_inner MATCHES "inner")
-                    add_custom_command(
-                            OUTPUT ${generated_file}
-                            COMMAND ${FLATC} --gen-mutable
-                            --reflect-names --gen-object-api -o ${generated_output_dir}
-                            ${total_schema_dirs}
-                            -c -b --reflect-types ${schema}
-                            DEPENDS ${FLATC} ${schema}
-                            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-                            COMMENT "Running C++ flatbuffers compiler on ${schema}" VERBATIM)
-                else()
-                    add_custom_command(
-                            OUTPUT ${generated_file}
-                            COMMAND ${FLATC} --gen-mutable
-                            --reflect-names --gen-object-api -o ${generated_output_dir}
-                            ${total_schema_dirs}
-                            -c -b --reflect-types ${schema}
-                            DEPENDS ${FLATC} ${schema}
-                            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-                            COMMENT "Running C++ flatbuffers compiler on ${schema}" VERBATIM)
-                endif()
-                list(APPEND total_generated_files ${generated_file})
-            endif()
-        endforeach()
-
-        add_custom_target(${custom_target_name} ALL
-                DEPENDS ${total_generated_files})
-
-        if(NOT ${generated_output_dir} STREQUAL "")
-            include_directories(${generated_output_dir})
-            set_property(TARGET ${custom_target_name}
-                    PROPERTY GENERATED_OUTPUT_DIR
-                    ${generated_output_dir})
-        endif()
-    endfunction()
-else()
-    function(ms_build_flatbuffers_lite
+function(ms_build_flatbuffers_lite
       source_schema_files source_schema_dirs custom_target_name generated_output_dir if_inner)
 
         set(total_schema_dirs "")
@@ -233,4 +169,3 @@ else()
                     ${generated_output_dir})
         endif()
     endfunction()
-endif()
