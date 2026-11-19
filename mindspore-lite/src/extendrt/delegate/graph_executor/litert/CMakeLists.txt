@@ -236,7 +236,8 @@ if(MSLITE_ENABLE_MINDRT)
     target_link_libraries(msplugin-ge-litert mindrt_mid)
 endif()
 
-if(PLATFORM_ARM32 OR PLATFORM_ARM64 AND NOT TARGET_HIMIX
+if(PLATFORM_ARM32 AND NOT MACHINE_LINUX_ARM32
+        OR PLATFORM_ARM64 AND NOT TARGET_HIMIX
         AND NOT TARGET_MIX210 AND NOT TARGET_OHOS_LITE AND NOT MACHINE_LINUX_ARM64)
     target_link_libraries(msplugin-ge-litert log)
 endif()

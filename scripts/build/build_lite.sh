@@ -419,7 +419,7 @@ build_lite() {
     machine=`uname -m`
     echo "machine:${machine}."
     if [[ "${local_lite_platform}" == "arm32" ]]; then
-      LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DPLATFORM_ARM32=on -DENABLE_NEON=on"
+      LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DPLATFORM_ARM32=on -DENABLE_NEON=${ARM_SIMD:-on}"
       if [ "$(uname)" == "Darwin" ]; then
         # CPU : iOS-aarch32
         pkg_name=mindspore-lite-${VERSION_STR}-ios-aarch32
@@ -444,6 +444,8 @@ build_lite() {
         CMAKE_TOOLCHAIN_FILE=${LITE_BASEPATH}/cmake/cortex-a15.toolchain.cmake
         LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DTOOLCHAIN_NAME=cortex-a15"
         LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DMSLITE_ENABLE_FP16=off -DMSLITE_ENABLE_TRAIN=off -DMSLITE_GPU_BACKEND=off"
+      elif [[ "X$TOOLCHAIN_FILE" != "X" ]]; then
+        CMAKE_TOOLCHAIN_FILE=${TOOLCHAIN_FILE}
       else
         # CPU : Android-aarch32
         checkndk
@@ -457,7 +459,7 @@ build_lite() {
         LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DANDROID_NATIVE_API_LEVEL=19 -DANDROID_NDK=${ANDROID_NDK} -DANDROID_ABI=armeabi-v7a -DANDROID_TOOLCHAIN_NAME=clang -DANDROID_STL=${MSLITE_ANDROID_STL}"
       fi
     elif [[ "${local_lite_platform}" == "arm64" ]]; then
-      LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DPLATFORM_ARM64=on -DENABLE_NEON=on"
+      LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DPLATFORM_ARM64=on -DENABLE_NEON=${ARM_SIMD:-on}"
       if [ "$(uname)" == "Darwin" ]; then
         # CPU : iOS-aarch64
         pkg_name=mindspore-lite-${VERSION_STR}-ios-aarch64
@@ -478,6 +480,13 @@ build_lite() {
         CMAKE_TOOLCHAIN_FILE=${OHOS_NDK}/build/cmake/ohos.toolchain.cmake
         LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DCMAKE_OHOS_NDK=${OHOS_NDK} -DOHOS_ARCH=arm64-v8a -DOHOS_STL=c++_static -DTOOLCHAIN_NAME=${TOOLCHAIN_NAME}"
         LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DMSLITE_ENABLE_FP16=on -DMSLITE_ENABLE_TRAIN=off -DMSLITE_GPU_BACKEND=off"
+      elif [[ "X$TOOLCHAIN_FILE" != "X" ]]; then
+        CMAKE_TOOLCHAIN_FILE=${TOOLCHAIN_FILE}
+        if [[ "${machine}" == "aarch64" ]]; then
+          # native arm-Linux build: same profile as the preset native path
+          LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DMACHINE_LINUX_ARM64=on"
+          LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DMSLITE_ENABLE_TRAIN=off -DMSLITE_GPU_BACKEND=off"
+        fi
       elif [[ "${AOS_SDK}" ]]; then
         LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DTARGET_AOS_ARM=on"
         if [[ "${TOOLCHAIN_NAME}" == "gcc" ]]; then
@@ -524,7 +533,9 @@ build_lite() {
         # CPU : Linux-x86_64
         LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DPLATFORM_X86_64=on"
         #At x86_64 platform cross compile riscv arch
-        if [[ "${MSLITE_CROSS_RISCV}" == "rv64" ]]; then
+        if [[ "X$TOOLCHAIN_FILE" != "X" ]]; then
+          CMAKE_TOOLCHAIN_FILE=${TOOLCHAIN_FILE}
+        elif [[ "${MSLITE_CROSS_RISCV}" == "rv64" ]]; then
           CMAKE_TOOLCHAIN_FILE=${LITE_BASEPATH}/cmake/riscv.toolchain.cmake
           LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
           LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DMSLITE_TARGET_SITEAI=on -DMSLITE_ENABLE_TRAIN=off -DMSLITE_ENABLE_CONVERTER=off -DMSLITE_ENABLE_TOOLS=off"
@@ -605,7 +616,7 @@ build_lite() {
             echo -e "\e[31mJAVA_HOME is not set, so jni and jar packages will not be compiled \e[0m"
             echo -e "\e[31mIf you want to compile the JAR package, please set $JAVA_HOME. For example: export JAVA_HOME=/usr/lib/jvm/java-1.8.0-openjdk-amd64 \e[0m"
         fi
-      elif [[ "${local_lite_platform}" == "arm64" ]] && [[ "${machine}" == "aarch64" ]]; then
+      elif [[ "${local_lite_platform}" == "arm64" ]] && [[ "${machine}" == "aarch64" ]] && [[ "X$CMAKE_TOOLCHAIN_FILE" == "X" ]]; then
         if [[ "${package_wheel}" == "on" ]]; then
           build_python_wheel_package "aarch64"
         fi

@@ -43,6 +43,7 @@ inline bool PlatformInstructionSetSupportCheck() {
 }
 
 #ifdef ENABLE_ARM
+#include <cstdint>
 #include <string>
 
 namespace mindspore::lite {

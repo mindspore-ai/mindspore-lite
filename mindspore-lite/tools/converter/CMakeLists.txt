@@ -412,7 +412,7 @@ target_link_libraries(mindspore_converter
         mslite_primitive_mid
         )
 
-if(NOT MSLITE_SIMPLEST_CLOUD_INFERENCE)
+if(NOT MSLITE_TARGET_SITEAI)
     target_link_libraries(mindspore_converter decomposer_mid)
 endif()
 

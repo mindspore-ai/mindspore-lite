@@ -38,7 +38,7 @@ init_default_options()
   export ENABLE_VERBOSE="off"
   export MSLITE_ENABLE_GITEE_MIRROR="off"
   export X86_64_SIMD="off"
-  export ARM_SIMD="off"
+  export ARM_SIMD="on"
   export USER_ENABLE_DUMP_IR=false
   export ENABLE_FAST_HASH_TABLE="on"
   export BUILD_OPTIONAL_TARGET="off"
