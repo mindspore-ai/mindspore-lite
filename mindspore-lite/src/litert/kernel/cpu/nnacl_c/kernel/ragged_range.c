@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/ragged_range.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/fp32/ragged_range_fp32.h"
@@ -60,7 +61,7 @@ int RaggedRangeResize(KernelBase *self) {
 }
 
 KernelBase *CreateRaggedRange(OpParameter *param, int data_type) {
-  RaggedRangeStruct *ragged_range = (RaggedRangeStruct *)malloc(sizeof(RaggedRangeStruct));
+  RaggedRangeStruct *ragged_range = (RaggedRangeStruct *)MSLiteMalloc(sizeof(RaggedRangeStruct));
   NNACL_CHECK_NULL_RETURN_NULL(ragged_range);
   ragged_range->base_.Release = DefaultRelease;
   ragged_range->base_.Prepare = DefaultPrepare3In2Out;

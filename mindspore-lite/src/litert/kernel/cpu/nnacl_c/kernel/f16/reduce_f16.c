@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/f16/reduce_f16.h"
 #include "nnacl_c/fp16/reduce_fp16.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -96,7 +97,7 @@ int CalculateReduceF16CoeffOutput(KernelBase *base) {
 }
 
 KernelBase *CreateReduceF16(OpParameter *param, int data_type) {
-  ReduceF16Struct *reduce_f16 = (ReduceF16Struct *)malloc(sizeof(ReduceF16Struct));
+  ReduceF16Struct *reduce_f16 = (ReduceF16Struct *)MSLiteMalloc(sizeof(ReduceF16Struct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(reduce_f16);
   memset(reduce_f16, 0, sizeof(ReduceF16Struct));
 

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/lsh_projection_parameter.h"
 #include "infer/lsh_projection.h"
@@ -30,7 +31,7 @@ OpParameter *PopulateLshProjectionOpParameter(const BaseOperatorPtr &base_operat
   auto op = dynamic_cast<ops::LshProjection *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "operator is not LshProjection.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->lsh_type_ = static_cast<int>(op->get_type());

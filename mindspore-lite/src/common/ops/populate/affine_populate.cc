@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/affine_parameter.h"
@@ -26,21 +27,21 @@ void DestroyAffineParas(OpParameter *parameter) {
   MS_LOG(INFO) << "Destroy affine paras";
   auto param = reinterpret_cast<AffineParameter *>(parameter);
   if (param->matmul_parameter_ != nullptr) {
-    free(param->matmul_parameter_);
+    MSLiteFree(param->matmul_parameter_);
     param->matmul_parameter_ = nullptr;
   }
   if (param->context_ != nullptr) {
-    free(param->context_);
+    MSLiteFree(param->context_);
     param->context_ = nullptr;
   }
 }
 
 static void ReleaseParam(AffineParameter *affine, MatMulParameter *matmul) {
   if (affine != nullptr) {
-    free(affine);
+    MSLiteFree(affine);
   }
   if (matmul != nullptr) {
-    free(matmul);
+    MSLiteFree(matmul);
   }
 }
 
@@ -52,14 +53,14 @@ OpParameter *PopulateAffineParameter(const void *prim) {
     MS_LOG(ERROR) << "cast affine_primitive to value failed";
     return nullptr;
   }
-  auto *affine_param = reinterpret_cast<AffineParameter *>(malloc(sizeof(AffineParameter)));
+  auto *affine_param = static_cast<AffineParameter *>(MSLiteMalloc(sizeof(AffineParameter)));
   if (affine_param == nullptr) {
     MS_LOG(ERROR) << "malloc Affine Parameter failed.";
     return nullptr;
   }
   memset(affine_param, 0, sizeof(AffineParameter));
   affine_param->op_parameter_.destroy_func_ = DestroyAffineParas;
-  auto *matmul_param = reinterpret_cast<MatMulParameter *>(malloc(sizeof(MatMulParameter)));
+  auto *matmul_param = static_cast<MatMulParameter *>(MSLiteMalloc(sizeof(MatMulParameter)));
   if (matmul_param == nullptr) {
     MS_LOG(ERROR) << "malloc MatMulParameter failed.";
     ReleaseParam(affine_param, nullptr);
@@ -85,7 +86,7 @@ OpParameter *PopulateAffineParameter(const void *prim) {
   affine_param->context_size_ = static_cast<int>(context.size());
 
   // malloc && memset for context
-  affine_param->context_ = reinterpret_cast<int *>(malloc(context.size() * sizeof(int)));
+  affine_param->context_ = static_cast<int *>(MSLiteMalloc(context.size() * sizeof(int)));
   if (affine_param->context_ == nullptr) {
     MS_LOG(ERROR) << "malloc param context_ for affine layer failed!";
     ReleaseParam(affine_param, matmul_param);

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/init_exec_env.h"
 
 #define NNACLMaxAllocSize (2000 * 1024 * 1024)
@@ -23,10 +24,10 @@ void *NNACLDefaultAlloc(void *allocator, size_t sz) {
   if (sz == 0 || sz > NNACLMaxAllocSize) {
     return NULL;
   }
-  return malloc(sz);
+  return MSLiteMalloc(sz);
 }
 
-void NNACLDefaultFree(void *allocator, void *ptr) { return free(ptr); }
+void NNACLDefaultFree(void *allocator, void *ptr) { return MSLiteFree(ptr); }
 
 int NNACLDefaultParallelLunch(void *threadPool, void *task, void *param, int taskNr) {
   int (*function)(void *cdata, int task_id, float l, float r) = task;

@@ -15,6 +15,7 @@
  */
 
 #ifdef ENABLE_ARM64
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_winograd_arm64.h"
 #include "nnacl_c/kernel/convolution_winograd_base.h"
 
@@ -44,7 +45,7 @@ int ConvWinoARM64ConfigInputOutput(ConvolutionWinogradBaseStruct *winograd) {
 
 ConvolutionWinogradBaseStruct *CreateConvWinogradARM64(ConvParameter *conv_param) {
   ConvolutionWinogradBaseStruct *winograd =
-    (ConvolutionWinogradBaseStruct *)malloc(sizeof(ConvolutionWinogradBaseStruct));
+    (ConvolutionWinogradBaseStruct *)MSLiteMalloc(sizeof(ConvolutionWinogradBaseStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(winograd);
   memset(winograd, 0, sizeof(ConvolutionWinogradBaseStruct));
 

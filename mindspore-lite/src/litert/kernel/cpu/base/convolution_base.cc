@@ -18,6 +18,7 @@
 #include <cfloat>
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -28,7 +29,7 @@ using mindspore::schema::ActivationType;
 namespace mindspore::kernel {
 void *ConvolutionBaseCPUKernel::MallocAlignedData(size_t alignment, size_t size) {
   MS_CHECK_TRUE_RET(size + alignment < MAX_MALLOC_SIZE, nullptr);
-  auto ptr = malloc(size + alignment);
+  auto ptr = MSLiteMalloc(size + alignment);
   if (ptr == nullptr) {
     MS_LOG(ERROR) << "MallocAlignedData failed!";
     return nullptr;
@@ -40,7 +41,9 @@ void *ConvolutionBaseCPUKernel::MallocAlignedData(size_t alignment, size_t size)
 
 void ConvolutionBaseCPUKernel::FreeAlignedData(void **ptr) {
   if (*ptr != nullptr && addr_map[reinterpret_cast<uintptr_t>(*ptr)] != nullptr) {
-    free(addr_map[reinterpret_cast<uintptr_t>(*ptr)]);
+    // the base block came from MSLiteMalloc; release through the same dispatch so
+    // takeover alloc/free counting stays paired.
+    MSLiteFree(addr_map[reinterpret_cast<uintptr_t>(*ptr)]);
     addr_map[reinterpret_cast<uintptr_t>(*ptr)] = nullptr;
     *ptr = nullptr;
   }
@@ -51,7 +54,7 @@ ConvolutionBaseCPUKernel::~ConvolutionBaseCPUKernel() {
     FreeAlignedData(reinterpret_cast<void **>(&packed_weight_));
   } else if (!op_parameter_->is_train_session_) {
     if (!is_sharing_pack_) {
-      free(packed_weight_);
+      MSLiteFree(packed_weight_);
     } else {
       lite::PackWeightManager::GetInstance()->Free(packed_weight_);
     }
@@ -60,7 +63,7 @@ ConvolutionBaseCPUKernel::~ConvolutionBaseCPUKernel() {
   if (addr_map.find(reinterpret_cast<uintptr_t>(bias_data_)) != addr_map.end()) {
     FreeAlignedData(reinterpret_cast<void **>(&bias_data_));
   } else if (bias_data_ != nullptr) {
-    free(bias_data_);
+    MSLiteFree(bias_data_);
     bias_data_ = nullptr;
   }
 }
@@ -70,39 +73,39 @@ void ConvolutionBaseCPUKernel::FreeQuantParam() {
     return;
   }
   if (conv_quant_arg_->real_multiplier_ != nullptr) {
-    free(conv_quant_arg_->real_multiplier_);
+    MSLiteFree(conv_quant_arg_->real_multiplier_);
     conv_quant_arg_->real_multiplier_ = nullptr;
   }
   if (conv_quant_arg_->left_shift_ != nullptr) {
-    free(conv_quant_arg_->left_shift_);
+    MSLiteFree(conv_quant_arg_->left_shift_);
     conv_quant_arg_->left_shift_ = nullptr;
   }
   if (conv_quant_arg_->right_shift_ != nullptr) {
-    free(conv_quant_arg_->right_shift_);
+    MSLiteFree(conv_quant_arg_->right_shift_);
     conv_quant_arg_->right_shift_ = nullptr;
   }
   if (conv_quant_arg_->quant_multiplier_ != nullptr) {
-    free(conv_quant_arg_->quant_multiplier_);
+    MSLiteFree(conv_quant_arg_->quant_multiplier_);
     conv_quant_arg_->quant_multiplier_ = nullptr;
   }
   if (conv_quant_arg_->out_act_min_ != nullptr) {
-    free(conv_quant_arg_->out_act_min_);
+    MSLiteFree(conv_quant_arg_->out_act_min_);
     conv_quant_arg_->out_act_min_ = nullptr;
   }
   if (conv_quant_arg_->out_act_max_ != nullptr) {
-    free(conv_quant_arg_->out_act_max_);
+    MSLiteFree(conv_quant_arg_->out_act_max_);
     conv_quant_arg_->out_act_max_ = nullptr;
   }
   if (conv_quant_arg_->input_quant_args_ != nullptr) {
-    free(conv_quant_arg_->input_quant_args_);
+    MSLiteFree(conv_quant_arg_->input_quant_args_);
     conv_quant_arg_->input_quant_args_ = nullptr;
   }
   if (conv_quant_arg_->filter_quant_args_ != nullptr) {
-    free(conv_quant_arg_->filter_quant_args_);
+    MSLiteFree(conv_quant_arg_->filter_quant_args_);
     conv_quant_arg_->filter_quant_args_ = nullptr;
   }
   if (conv_quant_arg_->output_quant_args_ != nullptr) {
-    free(conv_quant_arg_->output_quant_args_);
+    MSLiteFree(conv_quant_arg_->output_quant_args_);
     conv_quant_arg_->output_quant_args_ = nullptr;
   }
 }
@@ -307,19 +310,19 @@ int ConvolutionBaseCPUKernel::MallocQuantParam() {
   conv_quant_arg_->output_arg_num_ = output_arg_num;
 
   MS_CHECK_TRUE_RET(input_arg_num > 0 && input_arg_num <= MAX_MALLOC_SIZE, RET_ERROR);
-  conv_quant_arg_->input_quant_args_ = reinterpret_cast<QuantArg *>(malloc(input_arg_num * sizeof(QuantArg)));
+  conv_quant_arg_->input_quant_args_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(input_arg_num * sizeof(QuantArg)));
   if (conv_quant_arg_->input_quant_args_ == nullptr) {
     MS_LOG(ERROR) << "malloc input_quant_args_ failed.";
     return RET_MEMORY_FAILED;
   }
   MS_CHECK_TRUE_RET(filter_arg_num > 0 && filter_arg_num <= MAX_MALLOC_SIZE, RET_ERROR);
-  conv_quant_arg_->filter_quant_args_ = reinterpret_cast<QuantArg *>(malloc(filter_arg_num * sizeof(QuantArg)));
+  conv_quant_arg_->filter_quant_args_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(filter_arg_num * sizeof(QuantArg)));
   if (conv_quant_arg_->filter_quant_args_ == nullptr) {
     MS_LOG(ERROR) << "malloc filter_quant_args_ failed.";
     return RET_MEMORY_FAILED;
   }
   MS_CHECK_TRUE_RET(output_arg_num > 0 && output_arg_num <= MAX_MALLOC_SIZE, RET_ERROR);
-  conv_quant_arg_->output_quant_args_ = reinterpret_cast<QuantArg *>(malloc(output_arg_num * sizeof(QuantArg)));
+  conv_quant_arg_->output_quant_args_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(output_arg_num * sizeof(QuantArg)));
   if (conv_quant_arg_->output_quant_args_ == nullptr) {
     MS_LOG(ERROR) << "malloc output_quant_args_ failed.";
     return RET_MEMORY_FAILED;
@@ -382,32 +385,32 @@ int ConvolutionBaseCPUKernel::SetQuantMultiplier() {
   if (conv_quant_arg_->per_channel_ & FILTER_PER_CHANNEL) {
     weight_arg_num = static_cast<int>(conv_quant_arg_->filter_arg_num_);
   }
-  conv_quant_arg_->real_multiplier_ = reinterpret_cast<double *>(malloc(weight_arg_num * sizeof(double)));
+  conv_quant_arg_->real_multiplier_ = reinterpret_cast<double *>(MSLiteMalloc(weight_arg_num * sizeof(double)));
   if (conv_quant_arg_->real_multiplier_ == nullptr) {
     MS_LOG(ERROR) << "malloc conv_quant_arg_->real_multiplier_ failed.";
     return RET_MEMORY_FAILED;
   }
-  conv_quant_arg_->left_shift_ = reinterpret_cast<int32_t *>(malloc(weight_arg_num * sizeof(int32_t)));
+  conv_quant_arg_->left_shift_ = reinterpret_cast<int32_t *>(MSLiteMalloc(weight_arg_num * sizeof(int32_t)));
   if (conv_quant_arg_->left_shift_ == nullptr) {
     MS_LOG(ERROR) << "malloc conv_quant_arg_->left_shift_ failed.";
     return RET_MEMORY_FAILED;
   }
-  conv_quant_arg_->right_shift_ = reinterpret_cast<int32_t *>(malloc(weight_arg_num * sizeof(int32_t)));
+  conv_quant_arg_->right_shift_ = reinterpret_cast<int32_t *>(MSLiteMalloc(weight_arg_num * sizeof(int32_t)));
   if (conv_quant_arg_->right_shift_ == nullptr) {
     MS_LOG(ERROR) << "malloc conv_quant_arg_->right_shift_ failed.";
     return RET_MEMORY_FAILED;
   }
-  conv_quant_arg_->quant_multiplier_ = reinterpret_cast<int32_t *>(malloc(weight_arg_num * sizeof(int32_t)));
+  conv_quant_arg_->quant_multiplier_ = reinterpret_cast<int32_t *>(MSLiteMalloc(weight_arg_num * sizeof(int32_t)));
   if (conv_quant_arg_->quant_multiplier_ == nullptr) {
     MS_LOG(ERROR) << "malloc conv_quant_arg_->quant_multiplier_ failed.";
     return RET_MEMORY_FAILED;
   }
-  conv_quant_arg_->out_act_min_ = reinterpret_cast<int32_t *>(malloc(sizeof(int32_t)));
+  conv_quant_arg_->out_act_min_ = reinterpret_cast<int32_t *>(MSLiteMalloc(sizeof(int32_t)));
   if (conv_quant_arg_->out_act_min_ == nullptr) {
     MS_LOG(ERROR) << "malloc conv_quant_arg_->out_act_min_ failed.";
     return RET_MEMORY_FAILED;
   }
-  conv_quant_arg_->out_act_max_ = reinterpret_cast<int32_t *>(malloc(sizeof(int32_t)));
+  conv_quant_arg_->out_act_max_ = reinterpret_cast<int32_t *>(MSLiteMalloc(sizeof(int32_t)));
   if (conv_quant_arg_->out_act_max_ == nullptr) {
     MS_LOG(ERROR) << "malloc conv_quant_arg_->out_act_max_ failed.";
     return RET_MEMORY_FAILED;
@@ -562,11 +565,14 @@ void *ConvolutionBaseCPUKernel::GetConvPackWeightData(size_t data_size) {
       MS_LOG(ERROR) << "data size is zero.";
       return nullptr;
     }
-    data = malloc(data_size);
+    data = MSLiteMalloc(data_size);
     weight_is_packed_ = false;
     is_sharing_pack_ = false;
   } else {
     data = lite::PackWeightManager::GetInstance()->GetPackData(in_tensors_[1]->data(), data_size, &weight_is_packed_);
+    // The manager served this buffer (aligned dispatch); arm the flag so the destructor
+    // releases it through the manager instead of the plain dispatch.
+    is_sharing_pack_ = true;
   }
   if (data == nullptr) {
     MS_LOG(ERROR) << "pack weight is nullptr.";

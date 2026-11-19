@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp16/convolution_1x1_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/base/conv1x1_base.h"
 #include "nnacl_c/fp16/conv_fp16.h"
 #include "nnacl_c/fp16/cast_fp16.h"
@@ -70,7 +71,8 @@ int Convolution1x1FP16CPUKernel::InitConv1x1Param() {
   matmul_param_->op_parameter_.thread_num_ = thread_count_;
 
   if (pre_trans_input_) {
-    input_ptr_ = reinterpret_cast<float16_t *>(malloc(matmul_param_->row_ * matmul_param_->deep_ * sizeof(float16_t)));
+    input_ptr_ =
+      reinterpret_cast<float16_t *>(MSLiteMalloc(matmul_param_->row_ * matmul_param_->deep_ * sizeof(float16_t)));
     if (input_ptr_ == nullptr) {
       MS_LOG(ERROR) << "Conv1x1 Malloc input_ptr_ error!";
       return RET_MEMORY_FAILED;
@@ -89,7 +91,7 @@ int Convolution1x1FP16CPUKernel::MallocWeightBiasData() {
   if (!op_parameter_->is_train_session_) {
     if (packed_weight_ == nullptr) {
       CHECK_LESS_RETURN(MAX_MALLOC_SIZE, size);
-      packed_weight_ = malloc(size);
+      packed_weight_ = MSLiteMalloc(size);
       if (packed_weight_ == nullptr) {
         MS_LOG(ERROR) << "Conv1x1 Malloc packed_weight_ error!";
         return RET_ERROR;
@@ -102,7 +104,7 @@ int Convolution1x1FP16CPUKernel::MallocWeightBiasData() {
     size = UP_ROUND(output_channel, col_tile_) * sizeof(float16_t);
     if (bias_data_ == nullptr) {
       CHECK_LESS_RETURN(MAX_MALLOC_SIZE, size);
-      bias_data_ = malloc(size);
+      bias_data_ = MSLiteMalloc(size);
       if (bias_data_ == nullptr) {
         MS_LOG(ERROR) << "Conv1x1 Malloc bias_ptr_ error!";
         return RET_ERROR;
@@ -173,7 +175,7 @@ int Convolution1x1FP16CPUKernel::Prepare() {
 
 void Convolution1x1FP16CPUKernel::FreeTmpBuffer() {
   if (pre_trans_input_ && input_ptr_ != nullptr) {
-    free(input_ptr_);
+    MSLiteFree(input_ptr_);
     input_ptr_ = nullptr;
   }
   return;

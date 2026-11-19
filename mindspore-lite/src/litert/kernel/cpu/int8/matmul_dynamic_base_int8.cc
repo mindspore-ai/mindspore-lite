@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/matmul_dynamic_base_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/int8/dynamic_matmul_int8.h"
 
 using mindspore::lite::kCHWDimNumber;
@@ -41,20 +42,20 @@ MatmulDynamicBaseInt8CPUKernel::~MatmulDynamicBaseInt8CPUKernel() {
 void MatmulDynamicBaseInt8CPUKernel::FreeQuantParam() {
   if (quant_param_ != nullptr) {
     if (quant_param_->filter_scale_ != nullptr) {
-      free(quant_param_->filter_scale_);
+      MSLiteFree(quant_param_->filter_scale_);
       quant_param_->filter_scale_ = nullptr;
     }
     if (quant_param_->filter_zp_ != nullptr) {
-      free(quant_param_->filter_zp_);
+      MSLiteFree(quant_param_->filter_zp_);
       quant_param_->filter_zp_ = nullptr;
     }
-    free(quant_param_);
+    MSLiteFree(quant_param_);
     quant_param_ = nullptr;
   }
 }
 
 int MatmulDynamicBaseInt8CPUKernel::MallocQuantParam() {
-  quant_param_ = reinterpret_cast<MatmulDynamicQuantParameter *>(malloc(sizeof(MatmulDynamicQuantParameter)));
+  quant_param_ = reinterpret_cast<MatmulDynamicQuantParameter *>(MSLiteMalloc(sizeof(MatmulDynamicQuantParameter)));
   if (quant_param_ == nullptr) {
     MS_LOG(ERROR) << "Malloc MatmulDynamicQuantParameter for Matmul int8 op failed!";
     return RET_ERROR;
@@ -65,11 +66,11 @@ int MatmulDynamicBaseInt8CPUKernel::MallocQuantParam() {
 
 int MatmulDynamicBaseInt8CPUKernel::InitFilterQuantParam() {
   if (quant_param_->filter_scale_ != nullptr) {
-    free(quant_param_->filter_scale_);
+    MSLiteFree(quant_param_->filter_scale_);
     quant_param_->filter_scale_ = nullptr;
   }
   if (quant_param_->filter_zp_ != nullptr) {
-    free(quant_param_->filter_zp_);
+    MSLiteFree(quant_param_->filter_zp_);
     quant_param_->filter_zp_ = nullptr;
   }
 
@@ -95,10 +96,10 @@ int MatmulDynamicBaseInt8CPUKernel::InitFilterQuantParam() {
                   << " != channel_num:" << channel_num;
     return RET_ERROR;
   }
-  quant_param_->filter_scale_ = reinterpret_cast<float *>(malloc(channel_num * sizeof(float)));
+  quant_param_->filter_scale_ = reinterpret_cast<float *>(MSLiteMalloc(channel_num * sizeof(float)));
   CHECK_NULL_RETURN(quant_param_->filter_scale_);
   (void)memset(quant_param_->filter_scale_, 0, sizeof(channel_num));
-  quant_param_->filter_zp_ = reinterpret_cast<int32_t *>(malloc(channel_num * sizeof(int32_t)));
+  quant_param_->filter_zp_ = reinterpret_cast<int32_t *>(MSLiteMalloc(channel_num * sizeof(int32_t)));
   CHECK_NULL_RETURN(quant_param_->filter_zp_);
   (void)memset(quant_param_->filter_zp_, 0, sizeof(channel_num));
 
@@ -130,15 +131,15 @@ void MatmulDynamicBaseInt8CPUKernel::ResizeMatrixBParameter() {
 void MatmulDynamicBaseInt8CPUKernel::FreeTmpBuffer() {
   FreeMatrixABuffer();
   if (pack_b_ptr_ != nullptr && !weight_is_packed_) {
-    free(pack_b_ptr_);
+    MSLiteFree(pack_b_ptr_);
     pack_b_ptr_ = nullptr;
   }
   if (weight_sums_ != nullptr && !weight_is_packed_) {
-    free(weight_sums_);
+    MSLiteFree(weight_sums_);
     weight_sums_ = nullptr;
   }
   if (bias_ptr_ != nullptr) {
-    free(bias_ptr_);
+    MSLiteFree(bias_ptr_);
     bias_ptr_ = nullptr;
   }
 }
@@ -207,7 +208,7 @@ int MatmulDynamicBaseInt8CPUKernel::InitMatrixABuffer() {
   if (ms_context_ != nullptr && ms_context_->allocator != nullptr) {
     pack_a_ptr_ = reinterpret_cast<int8_t *>(ms_context_->allocator->Malloc(pack_a_size + sum_a_size));
   } else {
-    pack_a_ptr_ = reinterpret_cast<int8_t *>(malloc(pack_a_size + sum_a_size));
+    pack_a_ptr_ = reinterpret_cast<int8_t *>(MSLiteMalloc(pack_a_size + sum_a_size));
   }
   if (pack_a_ptr_ == nullptr) {
     MS_LOG(ERROR) << "alloc run-buffer for matrix-a failed.";
@@ -225,7 +226,7 @@ void MatmulDynamicBaseInt8CPUKernel::FreeMatrixABuffer() {
   if (ms_context_ != nullptr && ms_context_->allocator != nullptr) {
     ms_context_->allocator->Free(pack_a_ptr_);
   } else {
-    free(pack_a_ptr_);
+    MSLiteFree(pack_a_ptr_);
   }
   pack_a_ptr_ = nullptr;
   input_sums_ = nullptr;
@@ -237,20 +238,20 @@ int MatmulDynamicBaseInt8CPUKernel::InitMatrixBBuffer() {
   }
 
   if (pack_b_ptr_ != nullptr) {
-    free(pack_b_ptr_);
+    MSLiteFree(pack_b_ptr_);
     pack_b_ptr_ = nullptr;
   }
   pack_b_ptr_ =
-    reinterpret_cast<int8_t *>(malloc(b_batch_ * param_->col_align_ * param_->deep_align_ * sizeof(int8_t)));
+    reinterpret_cast<int8_t *>(MSLiteMalloc(b_batch_ * param_->col_align_ * param_->deep_align_ * sizeof(int8_t)));
   if (pack_b_ptr_ == nullptr) {
     FreeTmpBuffer();
     return RET_ERROR;
   }
   if (weight_sums_ != nullptr) {
-    free(weight_sums_);
+    MSLiteFree(weight_sums_);
     weight_sums_ = nullptr;
   }
-  weight_sums_ = reinterpret_cast<int *>(malloc(b_batch_ * param_->col_align_ * sizeof(int)));
+  weight_sums_ = reinterpret_cast<int *>(MSLiteMalloc(b_batch_ * param_->col_align_ * sizeof(int)));
   if (weight_sums_ == nullptr) {
     FreeTmpBuffer();
     return RET_ERROR;
@@ -267,7 +268,7 @@ int MatmulDynamicBaseInt8CPUKernel::CopyBias() {
     auto bias_shape = bias_tensor->shape();
     MS_CHECK_TRUE_MSG(bias_shape.size() == 1, lite::RET_INPUT_TENSOR_ERROR, "bias is not 1D.");
     size_t bias_pack_size = UP_ROUND(bias_shape.back(), col_tile_) * lite::DataTypeSize(bias_tensor->data_type());
-    bias_ptr_ = malloc(bias_pack_size);
+    bias_ptr_ = MSLiteMalloc(bias_pack_size);
     if (bias_ptr_ == nullptr) {
       MS_LOG(ERROR) << "Memory allocation failed";
       FreeTmpBuffer();

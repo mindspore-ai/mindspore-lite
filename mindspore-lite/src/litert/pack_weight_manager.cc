@@ -18,11 +18,10 @@
 #include <map>
 #include <string>
 #include "src/common/graph_util.h"
+#include "src/litert/allocator_dispatch.h"
 namespace mindspore::lite {
 namespace {
-#ifndef __ANDROID__
 constexpr size_t kMemAlignSize = 64;
-#endif
 
 #ifdef SHARING_MODEL_WEIGHT
 std::string ParseNumaId(const std::map<std::string, std::map<std::string, std::string>> *config_info) {
@@ -206,28 +205,20 @@ void *PackWeightManager::MallocData(size_t size) {
     MS_LOG(ERROR) << "malloc size is wrong.";
     return nullptr;
   }
+  // Route packed-weight buffers through the global allocator dispatch so a user-injected
+  // custom Allocator (SAIE full takeover) owns this memory. The dispatch falls back to the
+  // platform aligned allocator when no global allocator is registered (default behavior).
   void *data = nullptr;
-#ifdef _WIN32
   size_t round_size = (size + kMemAlignSize - 1) & (~(kMemAlignSize - 1));
-  data = _aligned_malloc(round_size, kMemAlignSize);
-  if (data == nullptr) {
-    MS_LOG(ERROR) << "malloc failed.";
+  if (round_size < size) {
+    MS_LOG(ERROR) << "round size overflow.";
     return nullptr;
   }
-#elif defined(__ANDROID__)
-  data = malloc(size);
-  if (data == nullptr) {
-    MS_LOG(ERROR) << "malloc failed.";
+  auto ret = MSLiteMallocAlign(&data, kMemAlignSize, round_size);
+  if (ret != 0 || data == nullptr) {
+    MS_LOG(ERROR) << "MSLiteMallocAlign failed.";
     return nullptr;
   }
-#else
-  size_t round_size = (size + kMemAlignSize - 1) & (~(kMemAlignSize - 1));
-  auto ret = posix_memalign(&data, kMemAlignSize, round_size);
-  if (ret != 0) {
-    MS_LOG(ERROR) << "posix_memalign failed.";
-    return nullptr;
-  }
-#endif
   return data;
 }
 
@@ -247,11 +238,7 @@ void *PackWeightManager::GetPackData(const void *tensor_data, const size_t size,
 
 void PackWeightManager::FreeData(void *tensor_data) {
   if (tensor_data != nullptr) {
-#ifdef _WIN32
-    _aligned_free(tensor_data);
-#else
-    free(tensor_data);
-#endif
+    MSLiteFreeAlign(tensor_data);
     tensor_data = nullptr;
   }
 }

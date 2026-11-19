@@ -19,6 +19,7 @@
 #include "nnacl/nnacl_kernel.h"
 #include "nnacl_c/kernel/matmul_struct.h"
 #include "common/string_utils.h"
+#include "src/litert/allocator_dispatch.h"
 
 using RecoveryWeightFunc = void (*)(void *, void *, int, int, bool);
 namespace mindspore {
@@ -93,7 +94,7 @@ void PackedNodePass::Run(Model *model, const std::vector<Tensor *> &tensors) {
       static_cast<schema::ActivationType>(std::stoi(attr_map[kActivationType])));
     auto prim_offset = schema::CreatePrimitive(fbb, schema::PrimitiveType_MatMulFusion, val_offset.o);
     fbb.Finish(prim_offset);
-    void *prim = malloc(fbb.GetSize());
+    void *prim = MSLiteMalloc(fbb.GetSize());
     if (prim == nullptr) {
       MS_LOG(ERROR) << "malloc primitive failed.";
       return;
@@ -103,7 +104,7 @@ void PackedNodePass::Run(Model *model, const std::vector<Tensor *> &tensors) {
     fbb.Clear();
     PackInfo *pack_info = new (std::nothrow) PackInfo();
     if (pack_info == nullptr) {
-      free(prim);
+      MSLiteFree(prim);
       MS_LOG(ERROR) << "new PackInfo failed.";
       return;
     }
@@ -304,7 +305,7 @@ int RecoveryPackedWeight(Tensor *weight, const int quant_type, const TypeId data
     MS_LOG(ERROR) << "unsupported recovery func.";
     return RET_NULL_PTR;
   }
-  void *unpack_data = malloc(weight->Size());
+  void *unpack_data = MSLiteMalloc(weight->Size());
   if (unpack_data == nullptr) {
     MS_LOG(ERROR) << "malloc unpack_data failed.";
     return RET_NULL_PTR;
@@ -322,7 +323,7 @@ int RecoveryPackedWeight(Tensor *weight, const int quant_type, const TypeId data
       current_b_pack =
         static_cast<void *>(static_cast<float *>(pack_b_ptr) + i * pack_info.col_align_ * pack_info.deep_);
     } else {
-      free(unpack_data);
+      MSLiteFree(unpack_data);
       MS_LOG(ERROR) << "unsupported data type.";
       return RET_ERROR;
     }

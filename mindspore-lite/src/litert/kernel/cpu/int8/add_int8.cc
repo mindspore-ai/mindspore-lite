@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/add_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/errorcode.h"
 #include "nnacl_c/int8/quantize.h"
 #include "nnacl_c/int8/arithmetic_int8.h"
@@ -91,7 +92,7 @@ int UpdateAddBroadcastInfo(ArithmeticParameter *param, int *in_size, int *out_si
 
 QuantizedAddCPUKernel::~QuantizedAddCPUKernel() {
   if (para_ != nullptr) {
-    free(para_);
+    MSLiteFree(para_);
     para_ = nullptr;
   }
 }
@@ -109,7 +110,7 @@ int QuantizedAddCPUKernel::Prepare() {
                   << in_tensors_[1]->data_type() << ", output data_type is " << out_tensors_[0]->data_type();
     return RET_ERROR;
   }
-  para_ = reinterpret_cast<AddQuantParameter *>(malloc(sizeof(AddQuantParameter)));
+  para_ = reinterpret_cast<AddQuantParameter *>(MSLiteMalloc(sizeof(AddQuantParameter)));
   if (para_ == nullptr) {
     MS_LOG(ERROR) << "Malloc AddQuantParameter for add int8 op failed!";
     return RET_ERROR;

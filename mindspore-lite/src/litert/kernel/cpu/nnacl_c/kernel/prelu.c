@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/prelu.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -96,7 +97,7 @@ int PReluCompute(KernelBase *self) {
 }
 
 KernelBase *CreatePRelu(OpParameter *param, int data_type) {
-  PReluStruct *prelu = (PReluStruct *)malloc(sizeof(PReluStruct));
+  PReluStruct *prelu = (PReluStruct *)MSLiteMalloc(sizeof(PReluStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(prelu);
   memset(prelu, 0, sizeof(PReluStruct));
   prelu->data_type_ = data_type;

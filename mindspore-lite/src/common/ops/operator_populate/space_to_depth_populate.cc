@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/space_to_depth_parameter.h"
 #include "infer/space_to_depth.h"
@@ -37,12 +38,12 @@ OpParameter *PopulateSpaceToDepthOpParameter(const BaseOperatorPtr &base_operato
   param->block_size_ = static_cast<int32_t>(op->get_block_size());
   if (param->block_size_ < C2NUM) {
     MS_LOG(ERROR) << "invalid block_size value: " << param->block_size_;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (op->get_format() != NHWC) {
     MS_LOG(ERROR) << "Currently only NHWC format is supported.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

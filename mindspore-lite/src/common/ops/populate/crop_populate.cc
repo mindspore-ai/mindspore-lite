@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/crop_parameter.h"
 using mindspore::schema::PrimitiveType_Crop;
@@ -28,7 +29,7 @@ OpParameter *PopulateCropParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<CropParameter *>(malloc(sizeof(CropParameter)));
+  auto *param = reinterpret_cast<CropParameter *>(MSLiteMalloc(sizeof(CropParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc CropParameter failed.";
     return nullptr;
@@ -38,12 +39,12 @@ OpParameter *PopulateCropParameter(const void *prim) {
   auto param_offset = value->offsets();
   if (param_offset == nullptr) {
     MS_LOG(ERROR) << "param_offset is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (param_offset->size() > COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "param offset size(" << param_offset->size() << ") should <= " << COMM_SHAPE_SIZE;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
@@ -54,7 +55,7 @@ OpParameter *PopulateCropParameter(const void *prim) {
     param->offset_[i] = *(param_offset->begin() + i);
     if (param->offset_[i] < 0) {
       MS_LOG(ERROR) << "param offset(" << param->offset_[i] << ") should be >= 0";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
   }

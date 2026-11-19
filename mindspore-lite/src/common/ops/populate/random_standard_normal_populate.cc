@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/random_parameter.h"
 using mindspore::schema::PrimitiveType_RandomStandardNormal;
@@ -30,7 +31,7 @@ OpParameter *PopulateRandomStandardNormalParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<RandomNormalParam *>(malloc(sizeof(RandomNormalParam)));
+  auto *param = reinterpret_cast<RandomNormalParam *>(MSLiteMalloc(sizeof(RandomNormalParam)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc RandomParam failed.";
     return nullptr;

@@ -23,6 +23,7 @@
 #include "include/errorcode.h"
 #include "src/litert/lite_kernel.h"
 #include "nnacl_c/kernel/concat.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::kernel {
 class ConcatInt8CPUKernel : public LiteKernel {
@@ -35,15 +36,15 @@ class ConcatInt8CPUKernel : public LiteKernel {
   }
   ~ConcatInt8CPUKernel() override {
     if (input_data_ != nullptr) {
-      free(input_data_);
+      MSLiteFree(input_data_);
       input_data_ = nullptr;
     }
     if (input_shapes_ != nullptr) {
-      free(input_shapes_);
+      MSLiteFree(input_shapes_);
       input_shapes_ = nullptr;
     }
     if (concat_param_->quant_arg_.in_args_ != nullptr) {
-      free(concat_param_->quant_arg_.in_args_);
+      MSLiteFree(concat_param_->quant_arg_.in_args_);
     }
   }
 

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/concat_parameter.h"
 using mindspore::schema::PrimitiveType_Concat;
@@ -28,7 +29,7 @@ OpParameter *PopulateConcatParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ConcatParameter *>(malloc(sizeof(ConcatParameter)));
+  auto *param = reinterpret_cast<ConcatParameter *>(MSLiteMalloc(sizeof(ConcatParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ConcatParameter failed.";
     return nullptr;

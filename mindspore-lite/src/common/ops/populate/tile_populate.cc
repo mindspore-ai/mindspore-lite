@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/base/tile_base.h"
 using mindspore::schema::PrimitiveType_TileFusion;
@@ -28,7 +29,7 @@ OpParameter *PopulateTileParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<TileParameter *>(malloc(sizeof(TileParameter)));
+  auto *param = reinterpret_cast<TileParameter *>(MSLiteMalloc(sizeof(TileParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc TileParameter failed.";
     return nullptr;
@@ -40,12 +41,12 @@ OpParameter *PopulateTileParameter(const void *prim) {
   if (dims != nullptr) {
     if (dims->size() > MAX_SHAPE_SIZE) {
       MS_LOG(ERROR) << "Invalid dims size " << dims->size();
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     for (size_t i = 0; i < dims->size(); ++i) {
       if (static_cast<int>(dims->Get(i)) < 0) {
-        free(param);
+        MSLiteFree(param);
         return nullptr;
       }
       param->dims_[i] = static_cast<int>(dims->Get(i));

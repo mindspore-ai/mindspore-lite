@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/l2_norm_parameter.h"
 using mindspore::schema::PrimitiveType_L2NormalizeFusion;
@@ -28,7 +29,7 @@ OpParameter *PopulateL2NormParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<L2NormParameter *>(malloc(sizeof(L2NormParameter)));
+  auto *param = reinterpret_cast<L2NormParameter *>(MSLiteMalloc(sizeof(L2NormParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc L2NormParameter failed.";
     return nullptr;
@@ -39,14 +40,14 @@ OpParameter *PopulateL2NormParameter(const void *prim) {
   auto axis_vec = value->axis();
   if (axis_vec == nullptr) {
     MS_LOG(ERROR) << "axis_vec is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->axis_num_ = axis_vec->size();
 
   if (axis_vec->size() > MAX_SHAPE_SIZE) {
     MS_LOG(ERROR) << "axis_vec size " << axis_vec->size() << " is invalid!";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   for (size_t i = 0; i < axis_vec->size(); i++) {

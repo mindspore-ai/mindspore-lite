@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/biasadd.h"
 #include "nnacl_c/tensor_c.h"
 #include "nnacl_c/op_base.h"
@@ -119,7 +120,7 @@ int BiasAddCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateBiasAdd(OpParameter *param, int data_type) {
-  BiasAddStruct *bias_add = (BiasAddStruct *)malloc(sizeof(BiasAddStruct));
+  BiasAddStruct *bias_add = (BiasAddStruct *)MSLiteMalloc(sizeof(BiasAddStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(bias_add);
   bias_add->base_.Prepare = DefaultPrepare2In1Out;
   bias_add->base_.Resize = BiasAddResize;

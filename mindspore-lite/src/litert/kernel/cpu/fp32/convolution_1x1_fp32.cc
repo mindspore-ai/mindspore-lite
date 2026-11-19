@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32/convolution_1x1_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/pack_weight_manager.h"
 using mindspore::lite::RET_ERROR;
 using mindspore::lite::RET_MEMORY_FAILED;
@@ -32,7 +33,7 @@ Convolution1x1CPUKernel::~Convolution1x1CPUKernel() {
 
 void Convolution1x1CPUKernel::FreeTmpBuffer() {
   if (pre_trans_input_ && input_ptr_ != nullptr) {
-    free(input_ptr_);
+    MSLiteFree(input_ptr_);
     input_ptr_ = nullptr;
   }
   return;
@@ -93,7 +94,7 @@ int Convolution1x1CPUKernel::InitConv1x1Param() {
                       conv_param_->stride_w_ != 1);
   if (pre_trans_input_) {
     MS_CHECK_INT_MUL_NOT_OVERFLOW(matmul_param_->row_, matmul_param_->deep_, RET_ERROR);
-    input_ptr_ = reinterpret_cast<float *>(malloc(matmul_param_->row_ * matmul_param_->deep_ * sizeof(float)));
+    input_ptr_ = reinterpret_cast<float *>(MSLiteMalloc(matmul_param_->row_ * matmul_param_->deep_ * sizeof(float)));
     if (input_ptr_ == nullptr) {
       MS_LOG(ERROR) << "Conv1x1 Malloc input_ptr_ error!";
       return RET_MEMORY_FAILED;
@@ -357,7 +358,7 @@ int Convolution1x1CPUKernel::MallocWeightBiasData() {
     size = UP_ROUND(output_channel, col_tile_) * sizeof(float);
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, size);
     if (bias_data_ == nullptr) {
-      bias_data_ = malloc(size);
+      bias_data_ = MSLiteMalloc(size);
       if (bias_data_ == nullptr) {
         MS_LOG(ERROR) << "Conv1x1 Malloc bias_ptr_ error!";
         return RET_ERROR;

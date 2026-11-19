@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/fp32_grad/layernormgrad_parameter.h"
 #include "src/common/ops/populate/populate_register.h"
 using mindspore::schema::PrimitiveType_LayerNormGrad;
@@ -29,7 +30,7 @@ OpParameter *PopulateLayerNormGradParameter(const void *prim) {
     return nullptr;
   }
 
-  auto param = reinterpret_cast<LayerNormGradParameter *>(malloc(sizeof(LayerNormGradParameter)));
+  auto param = reinterpret_cast<LayerNormGradParameter *>(MSLiteMalloc(sizeof(LayerNormGradParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc LayerNormParameter failed.";
     return nullptr;

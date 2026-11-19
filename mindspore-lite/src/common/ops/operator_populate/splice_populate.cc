@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/splice_parameter.h"
@@ -27,11 +28,11 @@ void DestroySpliceOpParameter(OpParameter *parameter) {
   MS_CHECK_PTR_IF_NULL(parameter);
   auto param = reinterpret_cast<SpliceParameter *>(parameter);
   if (param->context_ != nullptr) {
-    free(param->context_);
+    MSLiteFree(param->context_);
     param->context_ = nullptr;
   }
   if (param->forward_indexes_ != nullptr) {
-    free(param->forward_indexes_);
+    MSLiteFree(param->forward_indexes_);
     param->forward_indexes_ = nullptr;
   }
 }
@@ -51,16 +52,16 @@ OpParameter *PopulateSpliceOpParameter(const BaseOperatorPtr &base_operator) {
   std::vector<int> primitive_context(context.begin(), context.end());
   if (primitive_context.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
     MS_LOG(ERROR) << "size is too big.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->context_dim_ = static_cast<int>(primitive_context.size());
 
   // malloc && memset for context
-  param->context_ = reinterpret_cast<int *>(malloc(primitive_context.size() * sizeof(int)));
+  param->context_ = reinterpret_cast<int *>(MSLiteMalloc(primitive_context.size() * sizeof(int)));
   if (param->context_ == nullptr) {
     MS_LOG(ERROR) << "malloc param context_ error";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->op_parameter_.destroy_func_ = DestroySpliceOpParameter;
@@ -77,17 +78,17 @@ OpParameter *PopulateSpliceOpParameter(const BaseOperatorPtr &base_operator) {
   if (primitive_forward_indexes.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
     MS_LOG(ERROR) << "size is too big.";
     DestroySpliceOpParameter(reinterpret_cast<OpParameter *>(param));
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->forward_indexes_dim_ = static_cast<int>(primitive_forward_indexes.size());
 
   // malloc && memset for forward_indexes
-  param->forward_indexes_ = reinterpret_cast<int *>(malloc(primitive_forward_indexes.size() * sizeof(int)));
+  param->forward_indexes_ = reinterpret_cast<int *>(MSLiteMalloc(primitive_forward_indexes.size() * sizeof(int)));
   if (param->forward_indexes_ == nullptr) {
     MS_LOG(ERROR) << "malloc param forward_indexes_ error";
     DestroySpliceOpParameter(reinterpret_cast<OpParameter *>(param));
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   (void)memset(param->forward_indexes_, 0, primitive_forward_indexes.size() * sizeof(int));

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/reverse.h"
 #include "nnacl_c/tensor_c_utils.h"
 #include "nnacl_c/reverse_parameter.h"
@@ -152,7 +153,7 @@ int ReverseResize(KernelBase *self) {
 }
 
 KernelBase *CreateReverse(OpParameter *param, int data_type) {
-  ReverseStruct *reverse = (ReverseStruct *)malloc(sizeof(ReverseStruct));
+  ReverseStruct *reverse = (ReverseStruct *)MSLiteMalloc(sizeof(ReverseStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(reverse);
   memset(reverse, 0, sizeof(ReverseStruct));
   reverse->base_.Release = ReverseRelease;

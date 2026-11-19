@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/pass/format_pass/format_pass.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/pass/format_pass/insert_transpose.h"
 #include "src/litert/pass/format_pass/eliminate_transpose.h"
 #ifdef ENABLE_MULTI_LAYOUT
@@ -27,7 +28,7 @@ namespace {
 kernel::KernelExec *DefaultCreateFormatTransFunc(Tensor *input, Tensor *output, const TransInfoPair &trans_info,
                                                  const std::string &name, const lite::InnerContext *ctx,
                                                  const kernel::KernelKey &desc) {
-  auto param = reinterpret_cast<FormatTransposeParameter *>(malloc(sizeof(FormatTransposeParameter)));
+  auto param = reinterpret_cast<FormatTransposeParameter *>(MSLiteMalloc(sizeof(FormatTransposeParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "Malloc FormatTransposeParameter failed.";
     return nullptr;
@@ -46,7 +47,7 @@ kernel::KernelExec *DefaultCreateFormatTransFunc(Tensor *input, Tensor *output, 
                                                                   reinterpret_cast<OpParameter *>(param));
   if (lite_kernel == nullptr) {
     MS_LOG(ERROR) << "Create format-transpose lite-kernel failed.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   kernel_impl = lite_kernel;

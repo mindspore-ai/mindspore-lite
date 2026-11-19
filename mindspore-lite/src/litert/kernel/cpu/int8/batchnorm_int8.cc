@@ -20,6 +20,7 @@
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
 #include "nnacl_c/batchnorm_parameter.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -38,11 +39,11 @@ constexpr int kNumInput4 = 4;
 namespace mindspore::kernel {
 BatchnormInt8CPUKernel::~BatchnormInt8CPUKernel() {
   if (alpha_addr_ != nullptr) {
-    free(alpha_addr_);
+    MSLiteFree(alpha_addr_);
     alpha_addr_ = nullptr;
   }
   if (beta_addr_ != nullptr) {
-    free(beta_addr_);
+    MSLiteFree(beta_addr_);
     beta_addr_ = nullptr;
   }
 }
@@ -63,14 +64,14 @@ int BatchnormInt8CPUKernel::InitConstTensor() {
   CHECK_NULL_RETURN(var_ptr);
   MS_CHECK_GT(mean->ElementsNum(), 0, RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(mean->ElementsNum()) * sizeof(float));
-  alpha_addr_ = reinterpret_cast<float *>(malloc(static_cast<size_t>(mean->ElementsNum()) * sizeof(float)));
+  alpha_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(mean->ElementsNum()) * sizeof(float)));
   if (alpha_addr_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;
   }
   MS_CHECK_GT(variance->ElementsNum(), 0, RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(variance->ElementsNum()) * sizeof(float));
-  beta_addr_ = reinterpret_cast<float *>(malloc(static_cast<size_t>(variance->ElementsNum()) * sizeof(float)));
+  beta_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(variance->ElementsNum()) * sizeof(float)));
   if (beta_addr_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;
@@ -130,14 +131,14 @@ int BatchnormInt8CPUKernel::InitFusedConstTensor() {
 
   MS_CHECK_GT(mean->ElementsNum(), 0, RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(mean->ElementsNum()) * sizeof(float));
-  alpha_addr_ = reinterpret_cast<float *>(malloc(static_cast<size_t>(mean->ElementsNum()) * sizeof(float)));
+  alpha_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(mean->ElementsNum()) * sizeof(float)));
   if (alpha_addr_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;
   }
   MS_CHECK_GT(variance->ElementsNum(), 0, RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(variance->ElementsNum()) * sizeof(float));
-  beta_addr_ = reinterpret_cast<float *>(malloc(static_cast<size_t>(variance->ElementsNum()) * sizeof(float)));
+  beta_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(variance->ElementsNum()) * sizeof(float)));
   if (beta_addr_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;

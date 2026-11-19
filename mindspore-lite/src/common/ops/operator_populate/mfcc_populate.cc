@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/infer/mfcc_infer.h"
 #include "infer/mfcc.h"
@@ -30,7 +31,7 @@ OpParameter *PopulateMfccOpParameter(const BaseOperatorPtr &base_operator) {
   auto op = dynamic_cast<ops::Mfcc *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to Mfcc failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->dct_coeff_num_ = static_cast<int>(op->get_dct_coeff_num());

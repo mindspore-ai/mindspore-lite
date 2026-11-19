@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/dynamic_quant_parameter.h"
 using mindspore::schema::PrimitiveType_DynamicQuant;
@@ -28,7 +29,7 @@ OpParameter *PopulateDynamicQuantParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<DynamicQuantParameter *>(malloc(sizeof(DynamicQuantParameter)));
+  auto *param = reinterpret_cast<DynamicQuantParameter *>(MSLiteMalloc(sizeof(DynamicQuantParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc DynamicQuantParameter failed.";
     return nullptr;
@@ -43,7 +44,7 @@ OpParameter *PopulateDynamicQuantParameter(const void *prim) {
     param->axis_num_ = static_cast<int>(prefer_axes->size());
     if (param->axis_num_ > MAX_SHAPE_SIZE) {
       MS_LOG(ERROR) << "Dynamic quant's prefer_axes's number is more than 8.";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     for (int i = 0; i < param->axis_num_; ++i) {

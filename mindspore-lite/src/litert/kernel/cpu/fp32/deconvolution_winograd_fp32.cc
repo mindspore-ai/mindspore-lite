@@ -17,6 +17,7 @@
 #ifdef _WIN32
 #include <algorithm>
 #include "src/litert/kernel/cpu/fp32/deconvolution_winograd_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::RET_ERROR;
 using mindspore::lite::RET_MEMORY_FAILED;
@@ -30,7 +31,7 @@ DeConvolutionWinogradCPUKernel::~DeConvolutionWinogradCPUKernel() {
   FreeDeconvParam();
 
   if (origin_input_ != nullptr) {
-    free(origin_input_);
+    MSLiteFree(origin_input_);
     origin_input_ = nullptr;
   }
 }
@@ -42,13 +43,13 @@ void DeConvolutionWinogradCPUKernel::FreeResizeBuf() {
   for (int i = 0; i < deconv_param_->compute_size_; i++) {
     DeConvComputeUnit &unit = deconv_param_->compute_units_[i];
     if (unit.tmp_buffer_ != nullptr) {
-      free(unit.tmp_buffer_);
+      MSLiteFree(unit.tmp_buffer_);
       unit.tmp_buffer_ = nullptr;
     }
 
     if (unit.use_winograd_) {
       if (unit.winograd_.b_buffer_ != nullptr) {
-        free(unit.winograd_.b_buffer_);
+        MSLiteFree(unit.winograd_.b_buffer_);
         unit.winograd_.b_buffer_ = nullptr;
       }
     }
@@ -57,11 +58,11 @@ void DeConvolutionWinogradCPUKernel::FreeResizeBuf() {
   for (auto &wg : deconv_param_->a_buffer_) {
     if (wg.buf_init_) {
       if (wg.dest_buffer_ != nullptr) {
-        free(wg.dest_buffer_);
+        MSLiteFree(wg.dest_buffer_);
         wg.dest_buffer_ = nullptr;
       }
       if (wg.middle_buffer_ != nullptr) {
-        free(wg.middle_buffer_);
+        MSLiteFree(wg.middle_buffer_);
         wg.middle_buffer_ = nullptr;
       }
     }
@@ -69,7 +70,7 @@ void DeConvolutionWinogradCPUKernel::FreeResizeBuf() {
   }
 
   if (tile_input_ != nullptr) {
-    free(tile_input_);
+    MSLiteFree(tile_input_);
     tile_input_ = nullptr;
   }
 }
@@ -80,24 +81,24 @@ void DeConvolutionWinogradCPUKernel::FreeDeconvParam() {
       DeConvComputeUnit &unit = deconv_param_->compute_units_[i];
 
       if (unit.weight_ != nullptr) {
-        free(unit.weight_);
+        MSLiteFree(unit.weight_);
         unit.weight_ = nullptr;
       }
 
       if (unit.use_winograd_) {
         if (unit.winograd_.AT_ != nullptr) {
-          free(unit.winograd_.AT_);
+          MSLiteFree(unit.winograd_.AT_);
           unit.winograd_.AT_ = nullptr;
         }
         if (unit.winograd_.BT_ != nullptr) {
-          free(unit.winograd_.BT_);
+          MSLiteFree(unit.winograd_.BT_);
           unit.winograd_.BT_ = nullptr;
         }
       }
     }
 
     if (deconv_param_->compute_units_ != nullptr) {
-      free(deconv_param_->compute_units_);
+      MSLiteFree(deconv_param_->compute_units_);
       deconv_param_->compute_units_ = nullptr;
     }
 
@@ -133,7 +134,7 @@ int DeConvolutionWinogradCPUKernel::InitParameter() {
   MS_CHECK_INT_MUL_NOT_OVERFLOW(deconv_param_->thread_num_, total_ic_up, RET_ERROR);
   int size = deconv_param_->thread_num_ * total_ic_up;
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, size * sizeof(float));
-  tile_input_ = reinterpret_cast<float *>(malloc(size * sizeof(float)));
+  tile_input_ = reinterpret_cast<float *>(MSLiteMalloc(size * sizeof(float)));
   if (tile_input_ == nullptr) {
     MS_LOG(ERROR) << "tile_input_ error!";
     return RET_NULL_PTR;
@@ -153,34 +154,35 @@ int DeConvolutionWinogradCPUKernel::InitParameter() {
 
         size = unit.winograd_.kh_ * unit.winograd_.kw_ * DECONV_WINOGRAD_DEFAULT_TILE * deconv_param_->ic_up_;
         deconv_param_->a_buffer_[unit.winograd_.kh_].middle_buffer_ =
-          malloc(deconv_param_->thread_num_ * size * sizeof(float));
+          MSLiteMalloc(deconv_param_->thread_num_ * size * sizeof(float));
         if (deconv_param_->a_buffer_[unit.winograd_.kh_].middle_buffer_ == nullptr) {
           MS_LOG(ERROR) << "middle_buffer_ error!";
           return RET_NULL_PTR;
         }
         deconv_param_->a_buffer_[unit.winograd_.kh_].dest_buffer_ =
-          malloc(deconv_param_->thread_num_ * size * sizeof(float));
+          MSLiteMalloc(deconv_param_->thread_num_ * size * sizeof(float));
         if (deconv_param_->a_buffer_[unit.winograd_.kh_].dest_buffer_ == nullptr) {
           MS_LOG(ERROR) << "dest_buffer_ error!";
           return RET_NULL_PTR;
         }
       }
 
-      unit.winograd_.b_buffer_ = malloc(deconv_param_->thread_num_ * unit.winograd_.kh_ * unit.winograd_.kw_ *
-                                        deconv_param_->oc_up_ * DECONV_WINOGRAD_DEFAULT_TILE * sizeof(float));
+      unit.winograd_.b_buffer_ = MSLiteMalloc(deconv_param_->thread_num_ * unit.winograd_.kh_ * unit.winograd_.kw_ *
+                                              deconv_param_->oc_up_ * DECONV_WINOGRAD_DEFAULT_TILE * sizeof(float));
       if (unit.winograd_.b_buffer_ == nullptr) {
         MS_LOG(ERROR) << "b_buffer_ error!";
         return RET_NULL_PTR;
       }
-      unit.tmp_buffer_ = malloc(deconv_param_->thread_num_ * unit.winograd_.kh_ * unit.winograd_.kw_ *
-                                deconv_param_->oc_div_ * DECONV_WINOGRAD_DEFAULT_TILE * tile_num_ * sizeof(float));
+      unit.tmp_buffer_ =
+        MSLiteMalloc(deconv_param_->thread_num_ * unit.winograd_.kh_ * unit.winograd_.kw_ * deconv_param_->oc_div_ *
+                     DECONV_WINOGRAD_DEFAULT_TILE * tile_num_ * sizeof(float));
       if (unit.tmp_buffer_ == nullptr) {
         MS_LOG(ERROR) << "tmp_buffer_ error!";
         return RET_NULL_PTR;
       }
     } else {
-      unit.tmp_buffer_ = malloc(deconv_param_->thread_num_ * deconv_param_->oc_div_ * unit.w_size_ * unit.h_size_ *
-                                DECONV_WINOGRAD_DEFAULT_TILE * tile_num_ * sizeof(float));
+      unit.tmp_buffer_ = MSLiteMalloc(deconv_param_->thread_num_ * deconv_param_->oc_div_ * unit.w_size_ *
+                                      unit.h_size_ * DECONV_WINOGRAD_DEFAULT_TILE * tile_num_ * sizeof(float));
       if (unit.tmp_buffer_ == nullptr) {
         MS_LOG(ERROR) << "tmp_buffer_ error!";
         return RET_NULL_PTR;
@@ -249,7 +251,7 @@ int DeConvolutionWinogradCPUKernel::InitComputeParam() {
   }
 
   size_t size = (size_t)deconv_param_->compute_size_ * sizeof(DeConvComputeUnit);
-  deconv_param_->compute_units_ = reinterpret_cast<DeConvComputeUnit *>(malloc(size));
+  deconv_param_->compute_units_ = reinterpret_cast<DeConvComputeUnit *>(MSLiteMalloc(size));
   if (deconv_param_->compute_units_ == nullptr) {
     return RET_NULL_PTR;
   }
@@ -291,14 +293,14 @@ int DeConvolutionWinogradCPUKernel::InitComputeParam() {
       }
       if (unit.use_winograd_) {
         unit.winograd_.b_buffer_ = nullptr;
-        unit.weight_ = malloc(unit.winograd_.kh_ * unit.winograd_.kw_ * deconv_param_->oc_up_ * deconv_param_->ic_up_ *
-                              sizeof(float));
+        unit.weight_ = MSLiteMalloc(unit.winograd_.kh_ * unit.winograd_.kw_ * deconv_param_->oc_up_ *
+                                    deconv_param_->ic_up_ * sizeof(float));
         if (unit.weight_ == nullptr) {
           MS_LOG(ERROR) << "weight_ error!";
           return RET_NULL_PTR;
         }
       } else {
-        unit.weight_ = malloc(h_size * w_size * deconv_param_->ic_up_ * deconv_param_->oc_up_ * sizeof(float));
+        unit.weight_ = MSLiteMalloc(h_size * w_size * deconv_param_->ic_up_ * deconv_param_->oc_up_ * sizeof(float));
         if (unit.weight_ == nullptr) {
           MS_LOG(ERROR) << "weight_ error!";
           return RET_NULL_PTR;
@@ -333,9 +335,9 @@ int DeConvolutionWinogradCPUKernel::InitDataParam() {
 
   /* bias */
   if (bias_data_ != nullptr) {
-    free(bias_data_);
+    MSLiteFree(bias_data_);
   }
-  bias_data_ = malloc(deconv_param_->oc_up_ * sizeof(float));
+  bias_data_ = MSLiteMalloc(deconv_param_->oc_up_ * sizeof(float));
   if (bias_data_ == nullptr) {
     MS_LOG(ERROR) << "bias_data_ error!";
     return RET_NULL_PTR;
@@ -433,7 +435,7 @@ int DeConvolutionWinogradCPUKernel::Prepare() {
   }
   // when input data is const tensor, save data in kernel
   if (in_tensors_.front()->IsConst()) {
-    origin_input_ = reinterpret_cast<float *>(malloc(in_tensors_.front()->Size()));
+    origin_input_ = reinterpret_cast<float *>(MSLiteMalloc(in_tensors_.front()->Size()));
     if (origin_input_ == nullptr) {
       MS_LOG(ERROR) << "mallloc conv input data failed";
       return RET_ERROR;

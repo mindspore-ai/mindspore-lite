@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/fp32/reverse_fp32.h"
 using mindspore::schema::PrimitiveType_ReverseV2;
@@ -28,7 +29,7 @@ OpParameter *PopulateReverseParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ReverseParameter *>(malloc(sizeof(ReverseParameter)));
+  auto *param = reinterpret_cast<ReverseParameter *>(MSLiteMalloc(sizeof(ReverseParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ReverseParameter failed.";
     return nullptr;
@@ -39,13 +40,13 @@ OpParameter *PopulateReverseParameter(const void *prim) {
   auto flatAxis = value->axis();
   if (flatAxis == nullptr) {
     MS_LOG(ERROR) << "flatAxis is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->num_axis_ = static_cast<int>(flatAxis->size());
   if (param->num_axis_ > REVERSE_SHAPE_MAX_SIZE) {
     MS_LOG(ERROR) << "Invalid axis size: " << param->num_axis_;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   int i = 0;

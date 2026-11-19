@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/infer/audio_spectrogram_infer.h"
 #include "infer/audio_spectrogram.h"
@@ -32,7 +33,7 @@ OpParameter *PopulateAudioSpectrogramOpParameter(const BaseOperatorPtr &base_ope
   auto op = dynamic_cast<ops::AudioSpectrogram *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to AudioSpectrogram failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 

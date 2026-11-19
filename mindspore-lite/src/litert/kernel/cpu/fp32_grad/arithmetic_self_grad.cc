@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32_grad/arithmetic_self_grad.h"
+#include "src/litert/allocator_dispatch.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
@@ -113,7 +114,7 @@ kernel::LiteKernel *CpuArithmeticSelfGradFp32KernelCreator(const std::vector<lit
   auto *kernel = new (std::nothrow) ArithmeticSelfGradCPUKernel(param, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new ArithmeticSelfGradCPUKernel fail!";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return kernel;

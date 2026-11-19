@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/fp32/embedding_lookup_fp32.h"
 using mindspore::schema::PrimitiveType_EmbeddingLookupFusion;
@@ -28,7 +29,7 @@ OpParameter *PopulateEmbeddingLookupParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<EmbeddingLookupParameter *>(malloc(sizeof(EmbeddingLookupParameter)));
+  auto *param = reinterpret_cast<EmbeddingLookupParameter *>(MSLiteMalloc(sizeof(EmbeddingLookupParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc EmbeddingLookupParameter failed.";
     return nullptr;
@@ -39,7 +40,7 @@ OpParameter *PopulateEmbeddingLookupParameter(const void *prim) {
   param->max_norm_ = value->max_norm();
   if (param->max_norm_ < 0) {
     MS_LOG(ERROR) << "Embedding lookup max norm should be positive number, got " << param->max_norm_;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

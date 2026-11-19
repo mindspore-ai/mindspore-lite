@@ -27,6 +27,7 @@
 #include "src/tensorlist.h"
 #include "include/registry/register_kernel_interface.h"
 #include "src/litert/kernel_registry.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore {
 namespace lite {
@@ -118,27 +119,19 @@ std::shared_ptr<kernel::KernelInterface> GetKernelInterfaceForNode(const void *p
 #endif
 }
 
-int KernelInferShape(const std::vector<lite::Tensor *> &inputs, const std::vector<lite::Tensor *> &outputs,
-                     const void *primitive, std::set<std::string> &&providers, int schema_version,
-                     const kernel::Kernel *kernel) {
 #ifndef CUSTOM_KERNEL_REGISTRY_CLIP
-  if (primitive == nullptr && kernel == nullptr) {
-    return RET_NOT_SUPPORT;
-  }
-  auto kernel_interface = GetKernelInterfaceForNode(primitive, providers, schema_version, kernel);
-  if (kernel_interface == nullptr) {
-    return RET_NOT_SUPPORT;
-  }
-  std::vector<mindspore::MSTensor> in_tensors;
-  (void)std::transform(inputs.begin(), inputs.end(), std::back_inserter(in_tensors), [](lite::Tensor *tensor) {
+namespace {
+std::vector<mindspore::MSTensor> ToMSTensorVector(const std::vector<lite::Tensor *> &tensors) {
+  std::vector<mindspore::MSTensor> result;
+  result.reserve(tensors.size());
+  (void)std::transform(tensors.begin(), tensors.end(), std::back_inserter(result), [](lite::Tensor *tensor) {
     return mindspore::MSTensor(std::make_shared<LiteTensorImpl>(tensor));
   });
-  std::vector<mindspore::MSTensor> out_tensors;
-  (void)std::transform(outputs.begin(), outputs.end(), std::back_inserter(out_tensors), [](lite::Tensor *tensor) {
-    return mindspore::MSTensor(std::make_shared<LiteTensorImpl>(tensor));
-  });
-  auto ret =
-    kernel_interface->Infer(&in_tensors, &out_tensors, static_cast<const schema::Primitive *>(primitive), kernel);
+  return result;
+}
+
+int CheckInferResult(Status ret, const std::vector<lite::Tensor *> &outputs, const void *primitive,
+                     int schema_version) {
   if (ret == kLiteInferInvalid) {
     for (auto output : outputs) {
       output->set_shape({-1});
@@ -150,6 +143,26 @@ int KernelInferShape(const std::vector<lite::Tensor *> &inputs, const std::vecto
     return RET_ERROR;
   }
   return RET_OK;
+}
+}  // namespace
+#endif
+
+int KernelInferShape(const std::vector<lite::Tensor *> &inputs, const std::vector<lite::Tensor *> &outputs,
+                     const void *primitive, std::set<std::string> &&providers, int schema_version,
+                     const kernel::Kernel *kernel) {
+#ifndef CUSTOM_KERNEL_REGISTRY_CLIP
+  if (primitive == nullptr && kernel == nullptr) {
+    return RET_NOT_SUPPORT;
+  }
+  auto kernel_interface = GetKernelInterfaceForNode(primitive, providers, schema_version, kernel);
+  if (kernel_interface == nullptr) {
+    return RET_NOT_SUPPORT;
+  }
+  auto in_tensors = ToMSTensorVector(inputs);
+  auto out_tensors = ToMSTensorVector(outputs);
+  auto ret =
+    kernel_interface->Infer(&in_tensors, &out_tensors, static_cast<const schema::Primitive *>(primitive), kernel);
+  return CheckInferResult(ret, outputs, primitive, schema_version);
 #endif
   return lite::RET_NOT_SUPPORT;
 }
@@ -191,6 +204,39 @@ int CheckInfershapeResult(int result, const std::vector<lite::Tensor *> &inputs,
     parameter->is_zero_shape_ = false;
   }
   return RET_OK;
+}
+
+// The online phase of shape operator fusion precomputes the output data during the infer shape
+// stage: CalculateOutput MSLiteMallocs the shape buffer straight into the embedded TensorC, bypassing
+// the Tensor::set_data / MallocData path, so the allocator ref count was never registered and the
+// tensor may not carry the allocator that served the buffer. FreeData releases own-data only when
+// allocator->DecRefCount(ptr) <= 0; an unregistered pointer reads as 1 and the buffer would leak
+// (and skew takeover alloc/free counting). Complete the protocol pair the same way MallocData
+// does after allocating: adopt the allocator that actually served the buffer and register the
+// ref count. That is the process-global dispatch target whenever one is registered — the first
+// session's allocator (first-wins), not necessarily this session's: registering on a
+// non-serving allocator leaks the buffer, or worse frees global-allocator memory through a
+// foreign raw-free path. Without a global the buffer is system-malloc'd and the session
+// allocator's not-found path (DecRefCount == -1 <= 0, then Free falls back to free) stays
+// correct.
+void AdoptShapeFusionOutput(lite::Tensor *output, void *data, const std::shared_ptr<Allocator> &allocator) {
+  output->set_own_data(true);
+  output->set_category(CONST_TENSOR);
+  auto serving = mindspore::GetGlobalAllocator();
+  if (serving == nullptr) {
+    serving = allocator;
+  }
+  if (serving != nullptr && !IS_RUNTIME_ALLOCATOR(serving)) {
+    output->set_allocator(serving);
+    (void)serving->SetRefCount(data, 1);
+  } else if (serving != nullptr) {
+    // Runtime allocators make Tensor::FreeData return early, so leaving one attached leaks the
+    // adopted buffer at teardown. With no global registered the buffer came from the dispatch's
+    // system fallback, so detach and let FreeData release it via free() — the matching origin.
+    // (serving == nullptr keeps the tensor's existing state: the null-allocator FreeData path
+    // already releases fallback-origin buffers correctly.)
+    output->set_allocator(nullptr);
+  }
 }
 
 int KernelInferShape(const std::vector<lite::Tensor *> &inputs, const std::vector<lite::Tensor *> &outputs,
@@ -250,8 +296,7 @@ int KernelInferShape(const std::vector<lite::Tensor *> &inputs, const std::vecto
       // stage. Therefore, the output data is not nullptr and is constant.
       if (parameter->type_ == static_cast<int>(PrimType::PrimType_Inner_ShapeFusion) &&
           out_tensors.at(i)->data_ != nullptr) {
-        outputs.at(i)->set_own_data(true);
-        outputs.at(i)->set_category(CONST_TENSOR);
+        AdoptShapeFusionOutput(outputs.at(i), out_tensors.at(i)->data_, allocator);
       }
     }
 

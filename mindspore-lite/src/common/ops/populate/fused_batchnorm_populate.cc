@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/batchnorm_parameter.h"
 using mindspore::schema::PrimitiveType_FusedBatchNorm;
@@ -28,7 +29,7 @@ OpParameter *PopulateFusedBatchNorm(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<BatchNormParameter *>(malloc(sizeof(BatchNormParameter)));
+  auto *param = reinterpret_cast<BatchNormParameter *>(MSLiteMalloc(sizeof(BatchNormParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc BatchNormParameter failed.";
     return nullptr;

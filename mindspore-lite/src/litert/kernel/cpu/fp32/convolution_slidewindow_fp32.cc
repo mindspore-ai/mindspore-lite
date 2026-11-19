@@ -15,6 +15,7 @@
  */
 #if defined(ENABLE_AVX) || defined(ENABLE_ARM64)
 #include "src/litert/kernel/cpu/fp32/convolution_slidewindow_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/fp32/conv_depthwise_fp32.h"
 #include "nnacl_c/fp32/conv_common_fp32.h"
 #include "src/litert/kernel_registry.h"
@@ -227,7 +228,7 @@ int ConvolutionSWCPUKernel::MallocWeightBiasData() {
 
   if (in_tensors_.size() == kInputSize2) {
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(oc_block_num * oc_tile_) * sizeof(float));
-    bias_data_ = malloc(oc_block_num * oc_tile_ * sizeof(float));
+    bias_data_ = MSLiteMalloc(oc_block_num * oc_tile_ * sizeof(float));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "malloc bias failed.";
       return RET_NULL_PTR;

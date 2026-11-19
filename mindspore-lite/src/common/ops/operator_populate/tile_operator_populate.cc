@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/base/tile_base.h"
 #include "src/common/ops/primitive/tile_fusion.h"
@@ -38,12 +39,12 @@ OpParameter *PopulateTileOpParameter(const BaseOperatorPtr &base_operator) {
     if (!dims.empty()) {
       if (dims.size() > MAX_SHAPE_SIZE) {
         MS_LOG(ERROR) << "Invalid dims size " << dims.size();
-        free(param);
+        MSLiteFree(param);
         return nullptr;
       }
       for (size_t i = 0; i < dims.size(); ++i) {
         if (static_cast<int>(dims[i]) < 0) {
-          free(param);
+          MSLiteFree(param);
           return nullptr;
         }
         param->dims_[i] = static_cast<int>(dims[i]);

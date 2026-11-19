@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/splice.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/splice_parameter.h"
@@ -66,7 +67,7 @@ int SpliceCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateSplice(OpParameter *param, int data_type) {
-  SpliceStruct *splice = (SpliceStruct *)malloc(sizeof(SpliceStruct));
+  SpliceStruct *splice = (SpliceStruct *)MSLiteMalloc(sizeof(SpliceStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(splice);
   splice->base_.Release = DefaultRelease;
   splice->base_.Prepare = DefaultPrepare1In1Out;

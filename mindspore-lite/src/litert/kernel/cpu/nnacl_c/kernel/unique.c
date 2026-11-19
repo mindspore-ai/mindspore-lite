@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/unique.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/fp32/unique_fp32.h"
@@ -51,7 +52,7 @@ int UniqueCompute(KernelBase *self) {
 }
 
 KernelBase *CreateUnique(OpParameter *param, int data_type) {
-  UniqueStruct *unique = (UniqueStruct *)malloc(sizeof(UniqueStruct));
+  UniqueStruct *unique = (UniqueStruct *)MSLiteMalloc(sizeof(UniqueStruct));
   NNACL_CHECK_NULL_RETURN_NULL(unique);
   unique->data_type_ = data_type;
   unique->base_.Release = DefaultRelease;

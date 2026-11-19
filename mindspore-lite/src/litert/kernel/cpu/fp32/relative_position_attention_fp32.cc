@@ -16,6 +16,7 @@
 
 #include "src/litert/kernel/cpu/fp32/relative_position_attention_fp32.h"
 #include "schema/model_generated.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
 #include "nnacl_c/fp32/matmul_fp32.h"
@@ -263,7 +264,7 @@ inline int PackLeftTensor(const lite::Tensor &tensor, Matrix *matrix, int row_ti
   MS_ASSERT(matrix != nullptr);
   MS_ASSERT(allocator != nullptr);
   MS_ASSERT(matrix->data_ == nullptr);
-  matrix->data_ = reinterpret_cast<float *>(tensor.data());
+  matrix->data_ = static_cast<float *>(tensor.data());
   matrix->is_transpose_ = false;
   // Left tensor is in [batch, row, col] shape
   matrix->batch_ = tensor.shape().at(kLeftMatrixBatchDimIndex);
@@ -271,7 +272,7 @@ inline int PackLeftTensor(const lite::Tensor &tensor, Matrix *matrix, int row_ti
   matrix->col_ = tensor.shape().at(kLeftMatrixColDimIndex);
   auto size = LeftMatrixPackElementSize(matrix, row_tile) * sizeof(float);
   MS_ASSERT(size != 0);
-  matrix->packed_data_ = reinterpret_cast<float *>(allocator->Malloc(size));
+  matrix->packed_data_ = static_cast<float *>(allocator->Malloc(size));
   return PackLeftMatrix(matrix, row_tile);
 }
 
@@ -279,14 +280,14 @@ inline int MallocLeftTensor(Matrix *mat, int row_tile, const AllocatorPtr &alloc
   MS_ASSERT(mat != nullptr);
   MS_ASSERT(allocator != nullptr);
   MS_ASSERT(mat->data_ == nullptr);
-  mat->data_ = reinterpret_cast<float *>(allocator->Malloc(mat->batch_ * mat->row_ * mat->col_ * sizeof(float)));
+  mat->data_ = static_cast<float *>(allocator->Malloc(mat->batch_ * mat->row_ * mat->col_ * sizeof(float)));
   if (mat->data_ == nullptr) {
     return RET_MEMORY_FAILED;
   }
   if (need_pack_data) {
     auto size = LeftMatrixPackElementSize(mat, row_tile) * sizeof(float);
     MS_ASSERT(size != 0);
-    mat->packed_data_ = reinterpret_cast<float *>(allocator->Malloc(size));
+    mat->packed_data_ = static_cast<float *>(allocator->Malloc(size));
     if (mat->packed_data_ == nullptr) {
       return RET_MEMORY_FAILED;
     }
@@ -298,14 +299,14 @@ inline int MallocRightTensor(Matrix *mat, int col_tile, const AllocatorPtr &allo
   MS_ASSERT(mat != nullptr);
   MS_ASSERT(allocator != nullptr);
   MS_ASSERT(mat->data_ == nullptr);
-  mat->data_ = reinterpret_cast<float *>(allocator->Malloc(mat->batch_ * mat->row_ * mat->col_ * sizeof(float)));
+  mat->data_ = static_cast<float *>(allocator->Malloc(mat->batch_ * mat->row_ * mat->col_ * sizeof(float)));
   if (mat->data_ == nullptr) {
     return RET_MEMORY_FAILED;
   }
   if (need_pack_data) {
     auto size = RightMatrixPackElementSize(mat, col_tile) * sizeof(float);
     MS_ASSERT(size != 0);
-    mat->packed_data_ = reinterpret_cast<float *>(allocator->Malloc(size));
+    mat->packed_data_ = static_cast<float *>(allocator->Malloc(size));
     if (mat->packed_data_ == nullptr) {
       return RET_MEMORY_FAILED;
     }
@@ -316,7 +317,7 @@ inline int MallocRightTensor(Matrix *mat, int col_tile, const AllocatorPtr &allo
 inline int PackRightTensor(const lite::Tensor &tensor, Matrix *matrix, int col_tile) {
   MS_ASSERT(matrix != nullptr);
   MS_ASSERT(matrix->data_ == nullptr);
-  matrix->data_ = reinterpret_cast<float *>(tensor.data());
+  matrix->data_ = static_cast<float *>(tensor.data());
   matrix->batch_ = 1;
   matrix->is_transpose_ = false;
   matrix->row_ = tensor.shape().at(0);
@@ -327,7 +328,7 @@ inline int PackRightTensor(const lite::Tensor &tensor, Matrix *matrix, int col_t
 inline int PackBiasTensor(const lite::Tensor &tensor, Matrix *matrix, int bias_tile) {
   MS_ASSERT(matrix != nullptr);
   MS_ASSERT(matrix->data_ == nullptr);
-  matrix->data_ = reinterpret_cast<float *>(tensor.data());
+  matrix->data_ = static_cast<float *>(tensor.data());
   matrix->batch_ = 1;
   matrix->is_transpose_ = false;
   matrix->row_ = 1;
@@ -342,7 +343,7 @@ inline void PackPositionTensor(const lite::Tensor &tensor, Matrix *matrix) {
   matrix->is_transpose_ = false;
   matrix->row_ = matrix->packed_row_ = 1;
   matrix->col_ = matrix->packed_col_ = tensor.shape().at(0) * tensor.shape().at(1);
-  matrix->data_ = matrix->packed_data_ = reinterpret_cast<float *>(tensor.data());
+  matrix->data_ = matrix->packed_data_ = static_cast<float *>(tensor.data());
 }
 }  // namespace
 
@@ -417,10 +418,10 @@ int RelativePositionAttentionCPUKernel::PackRunBuffersInputs() {
     MS_LOG(ERROR) << "Run buffer data should not be packed.";
     return RET_ERROR;
   }
-  auto input_q_tensor_data = reinterpret_cast<float *>(input_q_tensor_->data());
-  auto input_k_tensor_data = reinterpret_cast<float *>(input_k_tensor_->data());
-  auto input_v_tensor_data = reinterpret_cast<float *>(input_v_tensor_->data());
-  auto input_p_tensor_data = reinterpret_cast<float *>(input_p_tensor_->data());
+  auto input_q_tensor_data = static_cast<float *>(input_q_tensor_->data());
+  auto input_k_tensor_data = static_cast<float *>(input_k_tensor_->data());
+  auto input_v_tensor_data = static_cast<float *>(input_v_tensor_->data());
+  auto input_p_tensor_data = static_cast<float *>(input_p_tensor_->data());
   if (input_q_tensor_data == nullptr || input_k_tensor_data == nullptr || input_v_tensor_data == nullptr ||
       input_p_tensor_data == nullptr) {
     MS_LOG(ERROR) << "Input data is nullptr.";
@@ -577,7 +578,7 @@ int RelativePositionAttentionCPUKernel::PackRunBuffersAttention(int batch, int n
     return RET_ERROR;
   }
   (void)InitMatrix(&output_mat_, batch, param_->q_seq_, param_->d_model_, false);
-  output_mat_.data_ = reinterpret_cast<float *>(output_tensor->data());
+  output_mat_.data_ = static_cast<float *>(output_tensor->data());
   if (output_mat_.data_ == nullptr) {
     MS_LOG(ERROR) << "Output buffer is not malloced";
     return RET_ERROR;
@@ -619,7 +620,7 @@ inline void FreeData(float **ptr, AllocatorPtr allocator = nullptr) {
     return;
   }
   if (allocator == nullptr) {
-    free(*ptr);
+    MSLiteFree(*ptr);
   } else {
     allocator->Free(*ptr);
   }

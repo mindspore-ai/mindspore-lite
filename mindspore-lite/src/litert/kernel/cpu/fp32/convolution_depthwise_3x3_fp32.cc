@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32/convolution_depthwise_3x3_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "include/errorcode.h"
 #include "nnacl_c/op_base.h"
 
@@ -151,7 +152,7 @@ int ConvolutionDepthwise3x3CPUKernel::MallocWeightBiasData() {
 
   if (bias_data_ == nullptr) {
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, c4 * sizeof(float));
-    bias_data_ = malloc(c4 * sizeof(float));
+    bias_data_ = MSLiteMalloc(c4 * sizeof(float));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "Malloc buffer failed.";
       return RET_ERROR;

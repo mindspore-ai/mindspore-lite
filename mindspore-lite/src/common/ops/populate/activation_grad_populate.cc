@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/fp32_grad/activation_grad_fp32.h"
 using mindspore::schema::PrimitiveType_ActivationGrad;
@@ -28,7 +29,7 @@ OpParameter *PopulateActivationGradParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ActivationGradParameter *>(malloc(sizeof(ActivationGradParameter)));
+  auto *param = reinterpret_cast<ActivationGradParameter *>(MSLiteMalloc(sizeof(ActivationGradParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ActivationParameter failed.";
     return nullptr;

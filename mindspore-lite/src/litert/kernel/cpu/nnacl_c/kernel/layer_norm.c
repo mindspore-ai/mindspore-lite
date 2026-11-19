@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/layer_norm.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -108,7 +109,7 @@ int LayerNormCompute(KernelBase *self) {
 }
 
 KernelBase *CreateLayerNorm(OpParameter *param, int data_type) {
-  LayerNormStruct *layer_norm = (LayerNormStruct *)malloc(sizeof(LayerNormStruct));
+  LayerNormStruct *layer_norm = (LayerNormStruct *)MSLiteMalloc(sizeof(LayerNormStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(layer_norm);
   memset(layer_norm, 0, sizeof(LayerNormStruct));
   layer_norm->data_type_ = data_type;

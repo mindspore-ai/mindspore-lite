@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/op_base.h"
 using mindspore::schema::PrimitiveType_Adam;
@@ -23,7 +24,7 @@ OpParameter *PopulateAdamParameter(const void *prim) {
   MS_CHECK_TRUE_MSG(prim != nullptr, nullptr, "Prim is nullptr.");
   auto primitive = static_cast<const schema::Primitive *>(prim);
 
-  auto *param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  auto *param = reinterpret_cast<OpParameter *>(MSLiteMalloc(sizeof(OpParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc Adam Parameter failed.";
     return nullptr;

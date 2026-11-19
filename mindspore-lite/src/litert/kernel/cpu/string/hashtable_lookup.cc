@@ -18,6 +18,8 @@
 #include <algorithm>
 #include "src/litert/kernel_registry.h"
 #include "src/common/string_utils.h"
+#include "src/litert/allocator_dispatch.h"
+#include "src/litert/inner_allocator.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -63,6 +65,10 @@ int HashtableLookupCPUKernel::Run() {
   }
   int32_t *input_data = reinterpret_cast<int32_t *>(input_tensor->MutableData());
   uint8_t *hits_data = reinterpret_cast<uint8_t *>(hits_tensor->MutableData());
+  if (static_cast<size_t>(input_tensor->ElementsNum()) > MAX_MALLOC_SIZE / sizeof(lite::StringPack)) {
+    MS_LOG(ERROR) << "input tensor element num is too large.";
+    return RET_ERROR;
+  }
   std::vector<lite::StringPack> output_string_pack(input_tensor->ElementsNum());
   std::vector<lite::StringPack> all_string_pack = ParseTensorBuffer(values_tensor);
   lite::StringPack null_string_pack = {0, nullptr};
@@ -92,7 +98,7 @@ kernel::LiteKernel *CpuHashtableLookupKernelCreator(const std::vector<lite::Tens
   auto *kernel = new (std::nothrow) HashtableLookupCPUKernel(parameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new HashtableLookupCPUKernel fail!";
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   return kernel;

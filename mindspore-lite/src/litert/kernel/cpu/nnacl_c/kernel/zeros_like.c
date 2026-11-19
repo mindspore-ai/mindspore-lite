@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/zeros_like.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/common_func.h"
@@ -29,7 +30,7 @@ int ZerosLikeCompute(KernelBase *self) {
 }
 
 KernelBase *CreateZerosLike(OpParameter *param, int data_type) {
-  ZerosLikeStruct *zeros_like = (ZerosLikeStruct *)malloc(sizeof(ZerosLikeStruct));
+  ZerosLikeStruct *zeros_like = (ZerosLikeStruct *)MSLiteMalloc(sizeof(ZerosLikeStruct));
   NNACL_CHECK_NULL_RETURN_NULL(zeros_like);
   zeros_like->base_.Release = DefaultRelease;
   zeros_like->base_.Prepare = DefaultPrepare1In1Out;

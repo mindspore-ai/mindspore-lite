@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_depthwise_indirect.h"
 #include "nnacl_c/kernel/convolution_base.h"
 #include "nnacl_c/fp32/conv_depthwise_fp32.h"
@@ -202,7 +203,7 @@ int ConvolutionDepthwiseIndirectRelease(KernelBase *self) {
 
 KernelBase *CreateConvDwIndirect(ConvParameter *conv_param) {
   ConvolutionDepthwiseIndirectStruct *conv_dw =
-    (ConvolutionDepthwiseIndirectStruct *)malloc(sizeof(ConvolutionDepthwiseIndirectStruct));
+    (ConvolutionDepthwiseIndirectStruct *)MSLiteMalloc(sizeof(ConvolutionDepthwiseIndirectStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(conv_dw);
   memset(conv_dw, 0, sizeof(ConvolutionDepthwiseIndirectStruct));
 

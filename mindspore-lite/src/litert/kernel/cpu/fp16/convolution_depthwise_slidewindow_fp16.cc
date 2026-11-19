@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp16/convolution_depthwise_slidewindow_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/fp16/pack_fp16.h"
 #include "nnacl_c/fp16/cast_fp16.h"
 #include "include/errorcode.h"
@@ -69,7 +70,7 @@ int ConvolutionDepthwiseSWFp16CPUKernel::MallocWeightBiasData() {
   if (!op_parameter_->is_train_session_) {
     if (packed_weight_ == nullptr) {
       CHECK_LESS_RETURN(MAX_MALLOC_SIZE, pack_weight_size * sizeof(float16_t));
-      packed_weight_ = malloc(pack_weight_size * sizeof(float16_t));
+      packed_weight_ = MSLiteMalloc(pack_weight_size * sizeof(float16_t));
       if (packed_weight_ == nullptr) {
         MS_LOG(ERROR) << "Malloc buffer failed.";
         return RET_ERROR;
@@ -79,7 +80,7 @@ int ConvolutionDepthwiseSWFp16CPUKernel::MallocWeightBiasData() {
 
   if (bias_data_ == nullptr) {
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, C8NUM * OC8 * sizeof(float16_t));
-    bias_data_ = malloc(C8NUM * OC8 * sizeof(float16_t));
+    bias_data_ = MSLiteMalloc(C8NUM * OC8 * sizeof(float16_t));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "Malloc buffer failed.";
       return RET_ERROR;

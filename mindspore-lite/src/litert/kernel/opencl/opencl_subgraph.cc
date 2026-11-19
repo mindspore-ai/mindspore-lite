@@ -20,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel/gpu/opencl/opencl_executor.h"
 #include "src/litert/kernel/opencl/utils.h"
 #include "src/litert/kernel/opencl/kernel/to_format.h"
@@ -100,7 +101,7 @@ int OpenCLSubGraph::GenToFormatOp(const std::vector<lite::Tensor *> &in_tensors,
 
     out_tensors->emplace_back(new_tensor);
     KernelKey desc{kGPU, kNumberTypeFloat32, NHWC, PrimType_Inner_ToFormat};
-    auto *parameter = static_cast<OpenCLToFormatParameter *>(malloc(sizeof(OpenCLToFormatParameter)));
+    auto *parameter = static_cast<OpenCLToFormatParameter *>(MSLiteMalloc(sizeof(OpenCLToFormatParameter)));
     MS_ASSERT(parameter);
     if (parameter == nullptr) {
       MS_LOG(ERROR) << "OpenCLSubGraph new parameter failed!";
@@ -127,7 +128,7 @@ int OpenCLSubGraph::GenToFormatOp(const std::vector<lite::Tensor *> &in_tensors,
       MS_LOG(ERROR) << "OpenCLSubGraph create op failed!";
       delete new_tensor;
       new_tensor = nullptr;
-      free(parameter);
+      MSLiteFree(parameter);
       parameter = nullptr;
       return RET_ERROR;
     }
@@ -137,7 +138,7 @@ int OpenCLSubGraph::GenToFormatOp(const std::vector<lite::Tensor *> &in_tensors,
       MS_LOG(ERROR) << "OpenCLSubGraph create op failed!";
       delete new_tensor;
       new_tensor = nullptr;
-      free(parameter);
+      MSLiteFree(parameter);
       parameter = nullptr;
       return RET_ERROR;
     }
@@ -195,7 +196,8 @@ int OpenCLSubGraph::GenGLToCLOp(const std::vector<lite::Tensor *> &in_tensors,
 
     out_tensors->emplace_back(new_tensor);
     KernelKey desc{kGPU, kNumberTypeGLUInt, NHWC, PrimType::PrimType_Inner_GltextureToOpencl};
-    auto *parameter = static_cast<OpenGLTexture2DToOpenCLParameter *>(malloc(sizeof(OpenGLTexture2DToOpenCLParameter)));
+    auto *parameter =
+      static_cast<OpenGLTexture2DToOpenCLParameter *>(MSLiteMalloc(sizeof(OpenGLTexture2DToOpenCLParameter)));
     MS_ASSERT(parameter);
     if (parameter == nullptr) {
       MS_LOG(ERROR) << "OpenCLSubGraph new parameter failed!";
@@ -222,7 +224,7 @@ int OpenCLSubGraph::GenGLToCLOp(const std::vector<lite::Tensor *> &in_tensors,
       MS_LOG(ERROR) << "OpenCLSubGraph create op failed!";
       delete new_tensor;
       new_tensor = nullptr;
-      free(parameter);
+      MSLiteFree(parameter);
       parameter = nullptr;
       return RET_ERROR;
     }
@@ -232,7 +234,7 @@ int OpenCLSubGraph::GenGLToCLOp(const std::vector<lite::Tensor *> &in_tensors,
       MS_LOG(ERROR) << "OpenCLSubGraph create op failed!";
       delete new_tensor;
       new_tensor = nullptr;
-      free(parameter);
+      MSLiteFree(parameter);
       parameter = nullptr;
       return RET_ERROR;
     }

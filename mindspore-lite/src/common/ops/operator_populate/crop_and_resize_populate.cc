@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/resize_parameter.h"
 #include "infer/crop_and_resize.h"
@@ -30,7 +31,7 @@ OpParameter *PopulateCropAndResizeOpParameter(const BaseOperatorPtr &base_operat
   auto op = dynamic_cast<ops::CropAndResize *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to CropAndResize failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->method_ = static_cast<int>(op->get_method());

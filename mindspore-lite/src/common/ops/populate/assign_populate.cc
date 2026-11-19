@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 using mindspore::schema::PrimitiveType_Assign;
 
@@ -22,7 +23,7 @@ OpParameter *PopulateAssignParameter(const void *prim) {
   auto primitive = static_cast<const schema::Primitive *>(prim);
   MS_CHECK_TRUE_RET(primitive != nullptr, nullptr);
 
-  auto *param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  auto *param = reinterpret_cast<OpParameter *>(MSLiteMalloc(sizeof(OpParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc Assign Parameter failed.";
     return nullptr;

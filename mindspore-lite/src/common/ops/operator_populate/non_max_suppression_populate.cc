@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/non_max_suppression_parameter.h"
 #include "infer/non_max_suppression.h"
@@ -37,7 +38,7 @@ OpParameter *PopulateNonMaxSuppressionOpParameter(const BaseOperatorPtr &base_op
   param->center_point_box_ = static_cast<int>(op->get_center_point_box());
   if (param->center_point_box_ != C0NUM && param->center_point_box_ != C1NUM) {
     MS_LOG(ERROR) << "invalid center_point_box value: " << param->center_point_box_;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

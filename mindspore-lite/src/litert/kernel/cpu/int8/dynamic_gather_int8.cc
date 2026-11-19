@@ -20,6 +20,7 @@
 #include "nnacl_c/int8/quantize.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -31,14 +32,14 @@ namespace mindspore::kernel {
 DynamicGatherInt8CPUKernel::~DynamicGatherInt8CPUKernel() {
   if (quant_param_ != nullptr) {
     if (quant_param_->zp_in_ != nullptr) {
-      free(quant_param_->zp_in_);
+      MSLiteFree(quant_param_->zp_in_);
       quant_param_->zp_in_ = nullptr;
     }
     if (quant_param_->scale_in_ != nullptr) {
-      free(quant_param_->scale_in_);
+      MSLiteFree(quant_param_->scale_in_);
       quant_param_->scale_in_ = nullptr;
     }
-    free(quant_param_);
+    MSLiteFree(quant_param_);
     quant_param_ = nullptr;
   }
 }
@@ -75,7 +76,7 @@ int DynamicGatherInt8CPUKernel::Prepare() {
   }
 
   auto in_quant_args = input_tensor->quant_params();
-  quant_param_ = reinterpret_cast<DynamicGatherQuantArg *>(malloc(sizeof(DynamicGatherQuantArg)));
+  quant_param_ = reinterpret_cast<DynamicGatherQuantArg *>(MSLiteMalloc(sizeof(DynamicGatherQuantArg)));
   if (quant_param_ == nullptr) {
     MS_LOG(ERROR) << "Malloc DynamicGatherQuantArg for dynamic gather int8 op failed!";
     return RET_ERROR;
@@ -86,9 +87,9 @@ int DynamicGatherInt8CPUKernel::Prepare() {
     MS_LOG(ERROR) << "channel_num must large than 0 and less than 2G.";
     return RET_ERROR;
   }
-  quant_param_->scale_in_ = reinterpret_cast<float *>(malloc(channel_num * sizeof(float)));
+  quant_param_->scale_in_ = reinterpret_cast<float *>(MSLiteMalloc(channel_num * sizeof(float)));
   CHECK_NULL_RETURN(quant_param_->scale_in_);
-  quant_param_->zp_in_ = reinterpret_cast<int32_t *>(malloc(channel_num * sizeof(int32_t)));
+  quant_param_->zp_in_ = reinterpret_cast<int32_t *>(MSLiteMalloc(channel_num * sizeof(int32_t)));
   CHECK_NULL_RETURN(quant_param_->zp_in_);
   for (size_t i = 0; i < channel_num; ++i) {
     quant_param_->scale_in_[i] = in_quant_args.at(i).scale;

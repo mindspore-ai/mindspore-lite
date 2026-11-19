@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/reshape.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -61,7 +62,7 @@ int ReshapeCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateReshape(OpParameter *param, int data_type) {
-  ReshapeStruct *reshape = (ReshapeStruct *)malloc(sizeof(ReshapeStruct));
+  ReshapeStruct *reshape = (ReshapeStruct *)MSLiteMalloc(sizeof(ReshapeStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(reshape);
   reshape->base_.Release = DefaultRelease;
   reshape->base_.Prepare = DefaultPrepare1In1Out;

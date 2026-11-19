@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/tensorlist_parameter.h"
 #include "src/common/ops/populate/populate_register.h"
 using mindspore::schema::PrimitiveType_TensorListFromTensor;
@@ -29,7 +30,7 @@ OpParameter *PopulateTensorListFromTensorParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<TensorListParameter *>(malloc(sizeof(TensorListParameter)));
+  auto *param = reinterpret_cast<TensorListParameter *>(MSLiteMalloc(sizeof(TensorListParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc TensorListParameter failed.";
     return nullptr;

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/gather_nd.h"
 #include "nnacl_c/fp32/gatherNd_fp32.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
@@ -158,7 +159,7 @@ int GatherNdResize(KernelBase *self) {
 }
 
 KernelBase *CreateGatherNd(OpParameter *param, int data_type) {
-  GatherNdStruct *gather_nd = (GatherNdStruct *)malloc(sizeof(GatherNdStruct));
+  GatherNdStruct *gather_nd = (GatherNdStruct *)MSLiteMalloc(sizeof(GatherNdStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(gather_nd);
   memset(gather_nd, 0, sizeof(GatherNdStruct));
 

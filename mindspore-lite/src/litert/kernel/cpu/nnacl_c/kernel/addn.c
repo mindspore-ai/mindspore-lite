@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/addn.h"
 #include "nnacl_c/fp32/add_fp32.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -130,7 +131,7 @@ int AddnCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateAddN(OpParameter *param, int data_type) {
-  AddNStruct *addn = (AddNStruct *)malloc(sizeof(AddNStruct));
+  AddNStruct *addn = (AddNStruct *)MSLiteMalloc(sizeof(AddNStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(addn);
   addn->data_type_ = data_type;
   addn->base_.Prepare = DefaultPrepare1In1Out;

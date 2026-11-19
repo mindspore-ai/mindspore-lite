@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/int8/quant_dtype_cast_int8.h"
 using mindspore::schema::PrimitiveType_QuantDTypeCast;
@@ -28,7 +29,7 @@ OpParameter *PopulateQuantDTypeCastParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<QuantDTypeCastParameter *>(malloc(sizeof(QuantDTypeCastParameter)));
+  auto *param = reinterpret_cast<QuantDTypeCastParameter *>(MSLiteMalloc(sizeof(QuantDTypeCastParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc QuantDTypeCastParameter failed.";
     return nullptr;

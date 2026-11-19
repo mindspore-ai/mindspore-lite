@@ -21,6 +21,7 @@
 #include "nnacl_c/int8/resize_int8.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;

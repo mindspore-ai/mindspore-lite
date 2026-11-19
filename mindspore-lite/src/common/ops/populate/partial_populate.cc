@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/partial_fusion_parameter.h"
 using mindspore::schema::PrimitiveType_PartialFusion;
@@ -25,7 +26,7 @@ OpParameter *PopulatePartialParameter(const void *prim) {
   auto value = primitive->value_as_PartialFusion();
   MS_CHECK_TRUE_MSG(value != nullptr, nullptr, "value is nullptr");
 
-  auto *param = reinterpret_cast<PartialParameter *>(malloc(sizeof(PartialParameter)));
+  auto *param = reinterpret_cast<PartialParameter *>(MSLiteMalloc(sizeof(PartialParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc partial parameter failed.";
     return nullptr;

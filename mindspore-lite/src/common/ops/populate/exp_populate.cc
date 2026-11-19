@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/fp32/exp_fp32.h"
 using mindspore::schema::PrimitiveType_ExpFusion;
@@ -28,7 +29,7 @@ OpParameter *PopulateExpParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ExpParameter *>(malloc(sizeof(ExpParameter)));
+  auto *param = reinterpret_cast<ExpParameter *>(MSLiteMalloc(sizeof(ExpParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ExpParameter failed.";
     return nullptr;
@@ -41,7 +42,7 @@ OpParameter *PopulateExpParameter(const void *prim) {
   param->shift_ = value->shift();
   if (param->base_ != -1 && param->base_ <= 0) {
     MS_LOG(ERROR) << "Exp base must be strictly positive, got " << param->base_;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

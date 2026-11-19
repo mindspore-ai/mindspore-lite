@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/deconvolution.h"
 #include "nnacl_c/tensor_c_utils.h"
 #include "nnacl_c/kernel/deconvolution_winograd.h"
@@ -279,15 +280,25 @@ int DeConvPrepare(KernelBase *self) {
   return NNACL_OK;
 }
 
+int DeConvRelease(KernelBase *self) {
+  DeConvStruct *deconv = (DeConvStruct *)self;
+  NNACL_CHECK_NULL_RETURN_ERR(deconv);
+  ConvBaseRelease(&deconv->conv_);
+  return NNACL_OK;
+}
+
 ConvolutionBaseStruct *CreateDeConv(ConvParameter *param) {
-  DeConvStruct *deconv = (DeConvStruct *)malloc(sizeof(DeConvStruct));
+  DeConvStruct *deconv = (DeConvStruct *)MSLiteMalloc(sizeof(DeConvStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(deconv);
   memset(deconv, 0, sizeof(DeConvStruct));
   deconv->conv_.malloc_weight_bias_ = DeConvMallocWeightBiasData;
   deconv->conv_.pack_weight_ = DeConvPackWeight;
   deconv->conv_.base_.Prepare = DeConvPrepare;
   deconv->conv_.base_.Resize = DeConvResize;
-  deconv->conv_.base_.Release = DefaultRelease;
+  // malloc_weight_bias_ allocates packed_weight_/bias_data_ through the exec env
+  // allocator; the release side must route through ConvBaseRelease so the pair
+  // stays symmetric (DefaultRelease frees nothing and the buffers leak).
+  deconv->conv_.base_.Release = DeConvRelease;
   deconv->conv_.base_.Compute = DeConvCompute;
   return &deconv->conv_;
 }

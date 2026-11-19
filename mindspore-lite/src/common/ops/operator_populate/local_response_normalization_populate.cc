@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/fp32/local_response_norm_fp32.h"
 #include "infer/lrn.h"
@@ -32,7 +33,7 @@ OpParameter *PopulateLocalResponseNormOpParameter(const BaseOperatorPtr &base_op
   auto op = dynamic_cast<ops::LRN *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to LRN failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 

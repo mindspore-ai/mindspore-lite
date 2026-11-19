@@ -19,6 +19,7 @@
 
 #include <vector>
 #include "src/litert/lite_kernel.h"
+#include "nnacl_c/conv_parameter.h"
 
 namespace mindspore::kernel {
 class ConvolutionGradFilterCPUKernel : public LiteKernel {
@@ -39,6 +40,35 @@ class ConvolutionGradFilterCPUKernel : public LiteKernel {
   void AccumulateDw(float *mat_tmp, float *mat_c, int k, int n);
 
  private:
+  // Runtime operands resolved per DoExecute call and shared by the three compute
+  // branches, keeping each branch in its own short helper.
+  struct ExecuteArgs {
+    ConvParameter *conv_param = nullptr;
+    float *x_addr = nullptr;
+    float *dy_addr = nullptr;
+    float *dw_addr = nullptr;
+    float *dw_target = nullptr;
+    float *workspace_temp = nullptr;
+    float *mat_workspace = nullptr;
+    float *mat_tmp = nullptr;
+    int m = 0;
+    int n = 0;
+    int k = 0;
+    int groups = 0;
+    int out_ch = 0;
+    int in_ch = 0;
+    int in_h = 0;
+    int in_w = 0;
+    int k_h = 0;
+    int k_w = 0;
+    int start = 0;
+    int end = 0;
+    size_t dw_elements = 0;
+  };
+  int ExecuteDw(const ExecuteArgs &args, int task_id);
+  int ExecuteImg2Col(const ExecuteArgs &args, int task_id);
+  int ExecuteDirect(const ExecuteArgs &args);
+
   size_t ws_size_ = 0;
   bool do_img2col_ = true;
   bool do_dw_ = false;

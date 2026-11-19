@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "src/litert/kernel/cpu/int8/argminmax_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 
@@ -29,15 +30,15 @@ using mindspore::schema::PrimitiveType_ArgMinFusion;
 namespace mindspore::kernel {
 ArgMinMaxInt8CPUKernel::~ArgMinMaxInt8CPUKernel() {
   if (in_quant_arg_ != nullptr) {
-    free(in_quant_arg_);
+    MSLiteFree(in_quant_arg_);
     in_quant_arg_ = nullptr;
   }
   if (out_quant_arg_ != nullptr) {
-    free(out_quant_arg_);
+    MSLiteFree(out_quant_arg_);
     out_quant_arg_ = nullptr;
   }
   if (compute_param_ != nullptr) {
-    free(compute_param_);
+    MSLiteFree(compute_param_);
     compute_param_ = nullptr;
   }
 }
@@ -53,7 +54,7 @@ int ArgMinMaxInt8CPUKernel::Prepare() {
                   << out_tensors_[0]->data_type();
     return RET_ERROR;
   }
-  in_quant_arg_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  in_quant_arg_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (in_quant_arg_ == nullptr) {
     MS_LOG(ERROR) << "Malloc QuantArg for argmin or argmax int8 op failed!";
     return RET_ERROR;
@@ -67,7 +68,7 @@ int ArgMinMaxInt8CPUKernel::Prepare() {
   auto *out_tensor = out_tensors_.at(kOutputIndex);
   auto out_quant_args = out_tensor->quant_params();
   CHECK_LESS_RETURN(out_quant_args.size(), 1);
-  out_quant_arg_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  out_quant_arg_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   out_quant_arg_->scale_ = out_quant_args.front().scale;
   out_quant_arg_->zp_ = out_quant_args.front().zeroPoint;
   if (out_quant_arg_ == nullptr) {
@@ -76,7 +77,7 @@ int ArgMinMaxInt8CPUKernel::Prepare() {
   }
 
   if (compute_param_ == nullptr) {
-    compute_param_ = reinterpret_cast<ArgMinMaxComputeParam *>(malloc(sizeof(ArgMinMaxComputeParam)));
+    compute_param_ = reinterpret_cast<ArgMinMaxComputeParam *>(MSLiteMalloc(sizeof(ArgMinMaxComputeParam)));
     if (compute_param_ == nullptr) {
       MS_LOG(ERROR) << "Malloc ArgMinMaxComputeParam for argmin or argmax int8 op failed!";
       return RET_ERROR;

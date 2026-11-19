@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/split_parameter.h"
 using mindspore::schema::PrimitiveType_SplitWithOverlap;
@@ -28,7 +29,7 @@ OpParameter *PopulateSplitWithOverlapParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<SplitWithOverlapParameter *>(malloc(sizeof(SplitWithOverlapParameter)));
+  auto *param = reinterpret_cast<SplitWithOverlapParameter *>(MSLiteMalloc(sizeof(SplitWithOverlapParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc PopulateSplitWithOverlapParameter failed.";
     return nullptr;
@@ -41,7 +42,7 @@ OpParameter *PopulateSplitWithOverlapParameter(const void *prim) {
 
   if (param->num_split_ > SPLIT_MAX_SLICE_NUM) {
     MS_LOG(ERROR) << "SplitWithOverlap num_split_ error.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
@@ -50,14 +51,14 @@ OpParameter *PopulateSplitWithOverlapParameter(const void *prim) {
   auto extend_bottom = value->extend_bottom();
   if (ratio == nullptr || extend_top == nullptr || extend_bottom == nullptr) {
     MS_LOG(ERROR) << "SplitWithOverlap parameter is nullptr.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (static_cast<int>(ratio->size()) != param->num_split_ ||
       static_cast<int>(extend_top->size()) != param->num_split_ ||
       static_cast<int>(extend_bottom->size()) != param->num_split_) {
     MS_LOG(ERROR) << "SplitWithOverlap parameter size error.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 

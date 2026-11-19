@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32/convolution_im2col_base_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/pack_weight_manager.h"
 #include "include/errorcode.h"
 #include "nnacl_c/common_func.h"
@@ -231,7 +232,7 @@ int ConvolutionIm2ColBaseCPUKernel::MallocWeightBiasData() {
 
   if (bias_data_ == nullptr) {
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, oc_block_num * sizeof(float));
-    bias_data_ = malloc(oc_block_num * sizeof(float));
+    bias_data_ = MSLiteMalloc(oc_block_num * sizeof(float));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "malloc bias failed.";
       return RET_ERROR;

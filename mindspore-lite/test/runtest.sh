@@ -434,6 +434,9 @@ echo 'runtime convert'
 echo 'Optimize Allocator'
 ./lite-test --gtest_filter="OptimizeAllocator.*"
 
+echo 'Allocator Dispatch (full takeover via CPUDeviceInfo::SetAllocator)'
+./lite-test --gtest_filter="AllocatorDispatchTest.*"
+
 echo 'Runtime config file test'
 ./lite-test --gtest_filter="MixDataTypeTest.Config1"
 

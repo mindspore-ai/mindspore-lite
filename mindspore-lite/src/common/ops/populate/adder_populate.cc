@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/log_adapter.h"
 #include "nnacl_c/conv_parameter.h"
 #include "src/common/ops/populate/populate_register.h"
@@ -29,7 +30,7 @@ OpParameter *PopulateAdderParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ConvParameter *>(malloc(sizeof(ConvParameter)));
+  auto *param = reinterpret_cast<ConvParameter *>(MSLiteMalloc(sizeof(ConvParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ConvParameter failed.";
     return nullptr;
@@ -43,13 +44,13 @@ OpParameter *PopulateAdderParameter(const void *prim) {
   auto dilation = value->dilation();
   if (kernel_size == nullptr || stride == nullptr || pad_list == nullptr || dilation == nullptr) {
     MS_LOG(ERROR) << "exist attr is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (kernel_size->size() < kMinShapeSizeTwo || stride->size() < kMinShapeSizeTwo ||
       pad_list->size() < kMinShapeSizeFour || dilation->size() < kMinShapeSizeTwo) {
     MS_LOG(ERROR) << "exist attr size is invalid.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->kernel_h_ = static_cast<int>(*(kernel_size->begin()));
@@ -76,7 +77,7 @@ OpParameter *PopulateAdderParameter(const void *prim) {
     default:
       if (act_type != schema::ActivationType_NO_ACTIVATION) {
         MS_LOG(ERROR) << "activation type does not support, " << act_type;
-        free(param);
+        MSLiteFree(param);
         return nullptr;
       }
       param->act_type_ = ActType_No;

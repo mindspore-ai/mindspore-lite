@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/matmul_parameter.h"
 #include "src/common/ops/primitive/full_connection.h"
@@ -33,7 +34,7 @@ OpParameter *PopulateFullconnectionOpParameter(const BaseOperatorPtr &base_opera
   auto op = dynamic_cast<ops::FullConnection *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to FullConnection failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->has_bias_ = op->get_has_bias();

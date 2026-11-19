@@ -15,9 +15,10 @@
  */
 
 #include "src/common/tensor_util.h"
-#include <string>
 #include <algorithm>
+#include <string>
 #include <unordered_map>
+#include "src/litert/allocator_dispatch.h"
 #include "schema/model_generated.h"
 #include "include/errorcode.h"
 #include "src/common/log_adapter.h"
@@ -62,7 +63,9 @@ void FreeOutTensorC(std::vector<TensorC *> *tensors_out, const std::shared_ptr<A
       if (tensorListC->tensors_ != nullptr) {
         for (size_t j = 0; j < tensorListC->element_num_; ++j) {
           if (tensorListC->tensors_[j] != nullptr && tensorListC->tensors_[j]->data_ != nullptr) {
-            free(tensorListC->tensors_[j]->data_);
+            // Element buffers come from Tensor::MallocData, which routes through the dispatch layer;
+            // releasing them with the system free would cross allocators under a takeover allocator.
+            MSLiteFree(tensorListC->tensors_[j]->data_);
           }
         }
         free((tensorListC->tensors_));
@@ -147,6 +150,10 @@ int GenerateInTensorC(const std::vector<lite::Tensor *> &inputs, std::vector<Ten
           tensor_list_c->tensors_ = reinterpret_cast<TensorC **>(allocator->Malloc(tensors.size() * sizeof(void *)));
         } else {
           tensor_list_c->tensors_ = reinterpret_cast<TensorC **>(malloc(tensors.size() * sizeof(void *)));
+        }
+        if (tensor_list_c->tensors_ == nullptr) {
+          MS_LOG(ERROR) << "Malloc tensor list data failed.";
+          return RET_ERROR;
         }
         for (size_t i = 0; i < tensors.size(); ++i) {
           tensor_list_c->tensors_[i] = tensors[i]->ConvertToTensorC();
@@ -373,7 +380,7 @@ bool NeedCastData(Tensor *dst_tensor, Tensor *src_tensor) {
 }
 
 // support_fp16: current device and package support float16
-int CastConstTensorData(Tensor *tensor, TypeId dst_data_type, bool support_fp16) {
+int CastConstTensorData(Tensor *tensor, TypeId dst_data_type, bool support_fp16, const AllocatorPtr allocator) {
   MS_CHECK_TRUE_RET(tensor != nullptr, RET_NULL_PTR);
   if (tensor->data_type() != kNumberTypeFloat32 && tensor->data_type() != kNumberTypeFloat16) {
     return RET_OK;
@@ -388,9 +395,16 @@ int CastConstTensorData(Tensor *tensor, TypeId dst_data_type, bool support_fp16)
   auto origin_own_data = tensor->own_data();
   auto origin_dt = tensor->data_type();
   auto origin_data = tensor->data();
+  // The origin buffer must be released through the allocator that served it; set_allocator
+  // below re-points the tensor at the casted copy's allocator, so capture the serving one now.
+  auto origin_allocator = tensor->allocator();
   MS_CHECK_TRUE_RET(origin_data != nullptr, RET_ERROR);
   tensor->set_data(nullptr);
   tensor->set_data_type(dst_data_type);
+  // The casted copy must allocate through the session allocator: the release paths below free
+  // through tensor->allocator(), so a bare MallocData here would pair an allocator-routed free
+  // with a system malloc for takeover allocators.
+  tensor->set_allocator(allocator);
   auto ret = tensor->MallocData();
   if (RET_OK != ret) {
     MS_LOG(ERROR) << "malloc data failed";
@@ -411,7 +425,7 @@ int CastConstTensorData(Tensor *tensor, TypeId dst_data_type, bool support_fp16)
         return RET_ERROR;
       }
       if (tensor->allocator() == nullptr) {
-        free(new_tensor_data);
+        MSLiteFree(new_tensor_data);
       } else {
         tensor->allocator()->Free(new_tensor_data);
       }
@@ -425,10 +439,12 @@ int CastConstTensorData(Tensor *tensor, TypeId dst_data_type, bool support_fp16)
     Float32ToFloat16_fp16_handler(origin_data, new_tensor_data, tensor->ElementsNum(), support_fp16);
   }
   if (origin_own_data) {
-    if (tensor->allocator() == nullptr) {
-      free(origin_data);
+    // Release the origin buffer through its serving allocator (plain free for none): freeing it
+    // through the tensor's new allocator would hand a foreign buffer to a takeover allocator.
+    if (origin_allocator != nullptr) {
+      origin_allocator->Free(origin_data);
     } else {
-      tensor->allocator()->Free(origin_data);
+      MSLiteFree(origin_data);
     }
   }
   return RET_OK;
@@ -605,7 +621,7 @@ Tensor *CreateTensorList(const std::vector<int> &shape, const Category &src_cate
   auto tensor_list = reinterpret_cast<TensorList *>(dst_tensor);
   MS_CHECK_TRUE_RET(tensor_list != nullptr, nullptr);
   if (src_data != nullptr) {
-    auto tensor_data_type = TypeId(reinterpret_cast<const int *>(src_data)[0]);
+    auto tensor_data_type = TypeId(static_cast<const int *>(src_data)[0]);
     tensor_list->set_tensors_data_type(tensor_data_type);
   }
   return dst_tensor;

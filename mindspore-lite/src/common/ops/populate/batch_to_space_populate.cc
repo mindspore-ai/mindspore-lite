@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/batch_to_space_parameter.h"
 using mindspore::schema::PrimitiveType_BatchToSpace;
@@ -26,7 +27,7 @@ OpParameter *PopulateBatchToSpaceParameter(const void *prim) {
   auto value = primitive->value_as_BatchToSpace();
   MS_CHECK_TRUE_RET(value != nullptr, nullptr);
 
-  auto *param = reinterpret_cast<BatchToSpaceParameter *>(malloc(sizeof(BatchToSpaceParameter)));
+  auto *param = reinterpret_cast<BatchToSpaceParameter *>(MSLiteMalloc(sizeof(BatchToSpaceParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc BatchToSpaceParameter failed.";
     return nullptr;
@@ -41,20 +42,20 @@ OpParameter *PopulateBatchToSpaceParameter(const void *prim) {
   auto block_shape = std::vector<int64_t>(block_size->begin(), block_size->end());
   if (block_shape.size() != BATCH_TO_SPACE_BLOCK_SHAPE_SIZE) {
     MS_LOG(ERROR) << "batch_to_space blockShape size should be " << BATCH_TO_SPACE_BLOCK_SHAPE_SIZE;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
   auto crop = value->crops();
   if (crop == nullptr) {
     MS_LOG(ERROR) << "crop is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto fb_crops = crop->data();
   if (fb_crops == nullptr) {
     MS_LOG(ERROR) << "fb_crops is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   std::vector<int64_t> crops;
@@ -62,7 +63,7 @@ OpParameter *PopulateBatchToSpaceParameter(const void *prim) {
     auto crops_data = fb_crop->data();
     if (crops_data == nullptr) {
       MS_LOG(ERROR) << "crops_data is nullptr";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     auto crops_vec = std::vector<int64_t>(crops_data->begin(), crops_data->end());
@@ -70,7 +71,7 @@ OpParameter *PopulateBatchToSpaceParameter(const void *prim) {
   }
   if (crops.size() != COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "batch_to_space crops size should be " << COMM_SHAPE_SIZE;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 

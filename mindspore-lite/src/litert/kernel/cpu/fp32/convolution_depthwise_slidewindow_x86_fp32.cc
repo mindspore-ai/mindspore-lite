@@ -15,6 +15,7 @@
  */
 #ifdef ENABLE_AVX
 #include "src/litert/kernel/cpu/fp32/convolution_depthwise_slidewindow_x86_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "include/errorcode.h"
 
 using mindspore::lite::RET_ERROR;
@@ -204,7 +205,7 @@ int ConvolutionDepthwiseSWCPUKernelX86::MallocWeightBiasData() {
   if (in_tensors_.size() == kInputSize2) {
     auto bias_size = oc_algin * oc_tile_;
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(bias_size) * sizeof(float));
-    bias_data_ = malloc(bias_size * sizeof(float));
+    bias_data_ = MSLiteMalloc(bias_size * sizeof(float));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "Malloc bias_data buffer failed.";
       return RET_NULL_PTR;

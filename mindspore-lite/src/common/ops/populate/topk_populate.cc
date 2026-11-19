@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/fp32/topk_fp32.h"
 using mindspore::schema::PrimitiveType_TopKFusion;
@@ -28,7 +29,7 @@ OpParameter *PopulateTopKParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<TopkParameter *>(malloc(sizeof(TopkParameter)));
+  auto *param = reinterpret_cast<TopkParameter *>(MSLiteMalloc(sizeof(TopkParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc TopkParameter failed.";
     return nullptr;

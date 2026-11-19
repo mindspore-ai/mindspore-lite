@@ -19,6 +19,7 @@
 #include <vector>
 #include "src/litert/lite_kernel.h"
 #include "nnacl_c/fp32/roi_pooling_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::kernel {
 class ROIPoolingCPUKernel : public LiteKernel {
@@ -30,7 +31,7 @@ class ROIPoolingCPUKernel : public LiteKernel {
   }
   ~ROIPoolingCPUKernel() override {
     if (max_c_ != nullptr) {
-      free(max_c_);
+      MSLiteFree(max_c_);
       max_c_ = nullptr;
     }
   };

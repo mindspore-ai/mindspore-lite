@@ -19,6 +19,7 @@
 #include "nnacl_c/fp16/matmul_fp16.h"
 #include "nnacl_c/fp16/cast_fp16.h"
 #include "include/errorcode.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::kCHWDimNumber;
 using mindspore::lite::kHWDimNumber;
@@ -41,11 +42,11 @@ int MatmulBaseFP16Run(void *cdata, int task_id, float lhs_scale, float rhs_scale
 
 MatmulBaseFP16CPUKernel::~MatmulBaseFP16CPUKernel() {
   if (src_b_ != nullptr) {
-    free(src_b_);
+    MSLiteFree(src_b_);
     src_b_ = nullptr;
   }
   if (bias_ptr_ != nullptr) {
-    free(bias_ptr_);
+    MSLiteFree(bias_ptr_);
     bias_ptr_ = nullptr;
   }
   FreeResizeBufA();
@@ -79,7 +80,7 @@ int MatmulBaseFP16CPUKernel::InitBias() {
   }
   if (max_bias_data > bias_count_) {
     auto bias_ptr_bak = bias_ptr_;
-    bias_ptr_ = reinterpret_cast<float16_t *>(malloc(max_bias_data * sizeof(float16_t)));
+    bias_ptr_ = reinterpret_cast<float16_t *>(MSLiteMalloc(max_bias_data * sizeof(float16_t)));
     if (bias_ptr_ == nullptr) {
       MS_LOG(ERROR) << "malloc bias_ptr_ failed";
       return RET_ERROR;
@@ -95,7 +96,7 @@ int MatmulBaseFP16CPUKernel::InitBias() {
     } else {
       memset(bias_ptr_, 0, max_bias_data * sizeof(float16_t));
       memcpy(bias_ptr_, bias_ptr_bak, bias_count_ * sizeof(float16_t));
-      free(bias_ptr_bak);
+      MSLiteFree(bias_ptr_bak);
       bias_ptr_bak = nullptr;
     }
     bias_count_ = max_bias_data;
@@ -109,7 +110,7 @@ int MatmulBaseFP16CPUKernel::ReSize() {
   if (params_->b_const_ == true && src_b_ != nullptr) {
     InitBufferB();
     InitMatrixB(src_b_, kNumberTypeFloat16);
-    free(src_b_);
+    MSLiteFree(src_b_);
     src_b_ = nullptr;
   }
 #ifdef ENABLE_ARM64
@@ -287,7 +288,7 @@ int MatmulBaseFP16CPUKernel::Prepare() {
     auto b_tensor = in_tensors_[1];
     MS_ASSERT(b_tensor != nullptr);
     MS_ASSERT(b_tensor->data() != nullptr);
-    src_b_ = reinterpret_cast<float16_t *>(malloc(b_batch_ * params_->col_ * params_->deep_ * sizeof(float16_t)));
+    src_b_ = reinterpret_cast<float16_t *>(MSLiteMalloc(b_batch_ * params_->col_ * params_->deep_ * sizeof(float16_t)));
     if (src_b_ == nullptr) {
       MS_LOG(ERROR) << "Matmul fp16 malloc src_b_ failed";
       return RET_ERROR;

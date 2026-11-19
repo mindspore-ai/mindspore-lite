@@ -18,13 +18,14 @@
 #include <algorithm>
 #include "src/common/utils.h"
 #include "src/litert/infer_manager.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::kernel {
 using mindspore::lite::RET_ERROR;
 using mindspore::lite::RET_OK;
 
 void LiteKernel::AllocWorkspace() {
-  workspace_ = malloc(workspace_size());
+  workspace_ = MSLiteMalloc(workspace_size());
   if (workspace_ == nullptr) {
     MS_LOG(ERROR) << "fail to alloc " << workspace_size() << "in kernel" << name();
     return;
@@ -34,7 +35,7 @@ void LiteKernel::AllocWorkspace() {
 
 void LiteKernel::FreeWorkspace() {
   if (ws_allocated_) {
-    free(workspace_);
+    MSLiteFree(workspace_);
   }
   workspace_ = nullptr;
   ws_allocated_ = false;

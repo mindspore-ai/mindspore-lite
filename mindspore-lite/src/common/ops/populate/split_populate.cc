@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/split_parameter.h"
 #include "nnacl_c/op_base.h"
@@ -24,7 +25,7 @@ void DestroySplitParameter(OpParameter *parameter) {
   MS_CHECK_PTR_IF_NULL(parameter);
   auto param = reinterpret_cast<SplitParameter *>(parameter);
   if (param->split_sizes_ != nullptr) {
-    free(param->split_sizes_);
+    MSLiteFree(param->split_sizes_);
     param->split_sizes_ = nullptr;
   }
 }
@@ -38,7 +39,7 @@ OpParameter *PopulateSplitParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<SplitParameter *>(malloc(sizeof(SplitParameter)));
+  auto *param = static_cast<SplitParameter *>(MSLiteMalloc(sizeof(SplitParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc SplitParameter failed.";
     return nullptr;
@@ -49,15 +50,15 @@ OpParameter *PopulateSplitParameter(const void *prim) {
   param->num_split_ = value->output_num();
   if (param->num_split_ > std::numeric_limits<int>::max() / static_cast<int>(sizeof(int)) || param->num_split_ <= 0) {
     MS_LOG(ERROR) << "The value of param->num_split_ is not correct";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
   /* free split_sizes_ in split op base */
-  param->split_sizes_ = reinterpret_cast<int *>(malloc(static_cast<size_t>(param->num_split_) * sizeof(int)));
+  param->split_sizes_ = static_cast<int *>(MSLiteMalloc(static_cast<size_t>(param->num_split_) * sizeof(int)));
   if (param->split_sizes_ == nullptr) {
     MS_LOG(ERROR) << "malloc param split_sizes_ error";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->op_parameter_.destroy_func_ = DestroySplitParameter;

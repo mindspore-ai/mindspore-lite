@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/matmul_base_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel/cpu/int8/opt_op_handler.h"
 #include "src/litert/kernel/cpu/fp32/matmul_fp32_base.h"
 
@@ -156,7 +157,7 @@ MatmulBaseInt8CPUKernel::~MatmulBaseInt8CPUKernel() {
 
   // bias_ptr_ malloc memory initially only once, not belonging to FreeTmpBuffer()
   if (bias_ptr_ != nullptr) {
-    free(bias_ptr_);
+    MSLiteFree(bias_ptr_);
     bias_ptr_ = nullptr;
   }
 }
@@ -164,31 +165,31 @@ MatmulBaseInt8CPUKernel::~MatmulBaseInt8CPUKernel() {
 void MatmulBaseInt8CPUKernel::FreeQuantParam() {
   if (quant_param_ != nullptr) {
     if (quant_param_->filter_scale_ != nullptr) {
-      free(quant_param_->filter_scale_);
+      MSLiteFree(quant_param_->filter_scale_);
       quant_param_->filter_scale_ = nullptr;
     }
     if (quant_param_->filter_zp_ != nullptr) {
-      free(quant_param_->filter_zp_);
+      MSLiteFree(quant_param_->filter_zp_);
       quant_param_->filter_zp_ = nullptr;
     }
     if (quant_param_->left_shift_ != nullptr) {
-      free(quant_param_->left_shift_);
+      MSLiteFree(quant_param_->left_shift_);
       quant_param_->left_shift_ = nullptr;
     }
     if (quant_param_->right_shift_ != nullptr) {
-      free(quant_param_->right_shift_);
+      MSLiteFree(quant_param_->right_shift_);
       quant_param_->right_shift_ = nullptr;
     }
     if (quant_param_->quant_multiplier_ != nullptr) {
-      free(quant_param_->quant_multiplier_);
+      MSLiteFree(quant_param_->quant_multiplier_);
       quant_param_->quant_multiplier_ = nullptr;
     }
-    free(quant_param_);
+    MSLiteFree(quant_param_);
     quant_param_ = nullptr;
   }
 
   if (save_b_const_ != nullptr) {
-    free(save_b_const_);
+    MSLiteFree(save_b_const_);
     save_b_const_ = nullptr;
   }
 }
@@ -203,29 +204,29 @@ int MatmulBaseInt8CPUKernel::MallocQuantParam() {
 
   const int &init_size = channel_num_;
 
-  quant_param_ = reinterpret_cast<MatmulQuantParameter *>(malloc(sizeof(MatmulQuantParameter)));
+  quant_param_ = reinterpret_cast<MatmulQuantParameter *>(MSLiteMalloc(sizeof(MatmulQuantParameter)));
   if (quant_param_ == nullptr) {
     MS_LOG(ERROR) << "Malloc MatmulQuantParameter for Matmul int8 op failed!";
     return RET_ERROR;
   }
   (void)memset(quant_param_, 0, sizeof(MatmulQuantParameter));
-  quant_param_->filter_scale_ = reinterpret_cast<float *>(malloc(init_size * sizeof(float)));
+  quant_param_->filter_scale_ = reinterpret_cast<float *>(MSLiteMalloc(init_size * sizeof(float)));
   if (quant_param_->filter_scale_ == nullptr) {
     return RET_ERROR;
   }
-  quant_param_->filter_zp_ = reinterpret_cast<int32_t *>(malloc(init_size * sizeof(int32_t)));
+  quant_param_->filter_zp_ = reinterpret_cast<int32_t *>(MSLiteMalloc(init_size * sizeof(int32_t)));
   if (quant_param_->filter_zp_ == nullptr) {
     return RET_ERROR;
   }
-  quant_param_->left_shift_ = reinterpret_cast<int32_t *>(malloc(init_size * sizeof(int32_t)));
+  quant_param_->left_shift_ = reinterpret_cast<int32_t *>(MSLiteMalloc(init_size * sizeof(int32_t)));
   if (quant_param_->left_shift_ == nullptr) {
     return RET_ERROR;
   }
-  quant_param_->right_shift_ = reinterpret_cast<int32_t *>(malloc(init_size * sizeof(int32_t)));
+  quant_param_->right_shift_ = reinterpret_cast<int32_t *>(MSLiteMalloc(init_size * sizeof(int32_t)));
   if (quant_param_->right_shift_ == nullptr) {
     return RET_ERROR;
   }
-  quant_param_->quant_multiplier_ = reinterpret_cast<int32_t *>(malloc(init_size * sizeof(int32_t)));
+  quant_param_->quant_multiplier_ = reinterpret_cast<int32_t *>(MSLiteMalloc(init_size * sizeof(int32_t)));
   if (quant_param_->quant_multiplier_ == nullptr) {
     return RET_ERROR;
   }
@@ -339,19 +340,19 @@ void MatmulBaseInt8CPUKernel::ResizeParameter() {
 
 void MatmulBaseInt8CPUKernel::FreeTmpBuffer() {
   if (pack_a_ptr_ != nullptr) {
-    free(pack_a_ptr_);
+    MSLiteFree(pack_a_ptr_);
     pack_a_ptr_ = nullptr;
   }
   if (pack_b_ptr_ != nullptr) {
-    free(pack_b_ptr_);
+    MSLiteFree(pack_b_ptr_);
     pack_b_ptr_ = nullptr;
   }
   if (input_sums_ != nullptr) {
-    free(input_sums_);
+    MSLiteFree(input_sums_);
     input_sums_ = nullptr;
   }
   if (weight_bias_sums_ != nullptr) {
-    free(weight_bias_sums_);
+    MSLiteFree(weight_bias_sums_);
     weight_bias_sums_ = nullptr;
   }
   return;
@@ -380,23 +381,23 @@ int MatmulBaseInt8CPUKernel::TransferB() {
 }
 
 int MatmulBaseInt8CPUKernel::InitTmpBuffer() {
-  pack_a_ptr_ = reinterpret_cast<int8_t *>(malloc(param_->row_align_ * param_->deep_align_ * sizeof(int8_t)));
+  pack_a_ptr_ = reinterpret_cast<int8_t *>(MSLiteMalloc(param_->row_align_ * param_->deep_align_ * sizeof(int8_t)));
   if (pack_a_ptr_ == nullptr) {
     FreeTmpBuffer();
     return RET_ERROR;
   }
   pack_b_ptr_ =
-    reinterpret_cast<int8_t *>(malloc(param_->batch * param_->col_align_ * param_->deep_align_ * sizeof(int8_t)));
+    reinterpret_cast<int8_t *>(MSLiteMalloc(param_->batch * param_->col_align_ * param_->deep_align_ * sizeof(int8_t)));
   if (pack_b_ptr_ == nullptr) {
     FreeTmpBuffer();
     return RET_ERROR;
   }
-  input_sums_ = reinterpret_cast<int *>(malloc(param_->row_align_ * sizeof(int)));
+  input_sums_ = reinterpret_cast<int *>(MSLiteMalloc(param_->row_align_ * sizeof(int)));
   if (input_sums_ == nullptr) {
     FreeTmpBuffer();
     return RET_ERROR;
   }
-  weight_bias_sums_ = reinterpret_cast<int *>(malloc(param_->batch * param_->col_align_ * sizeof(int)));
+  weight_bias_sums_ = reinterpret_cast<int *>(MSLiteMalloc(param_->batch * param_->col_align_ * sizeof(int)));
   if (weight_bias_sums_ == nullptr) {
     FreeTmpBuffer();
     return RET_ERROR;
@@ -418,7 +419,7 @@ int MatmulBaseInt8CPUKernel::InitBias() {
       FreeTmpBuffer();
       return RET_MEMORY_FAILED;
     }
-    bias_ptr_ = reinterpret_cast<int *>(malloc(bias_tensor->ElementsNum() * sizeof(int)));
+    bias_ptr_ = reinterpret_cast<int *>(MSLiteMalloc(bias_tensor->ElementsNum() * sizeof(int)));
     if (bias_ptr_ == nullptr) {
       MS_LOG(ERROR) << "Memory allocation failed";
       FreeTmpBuffer();
@@ -455,10 +456,10 @@ int MatmulBaseInt8CPUKernel::Prepare() {
     CHECK_NULL_RETURN(weight_tensor->data());
     if (save_b_const_ != nullptr) {
       MS_LOG(WARNING) << "save_b_const_ should not be non-nullptr in Prepare().";
-      free(save_b_const_);
+      MSLiteFree(save_b_const_);
       save_b_const_ = nullptr;
     }
-    save_b_const_ = reinterpret_cast<int8_t *>(malloc(weight_tensor->ElementsNum() * sizeof(int8_t)));
+    save_b_const_ = reinterpret_cast<int8_t *>(MSLiteMalloc(weight_tensor->ElementsNum() * sizeof(int8_t)));
     CHECK_NULL_RETURN(save_b_const_);
     (void)memcpy(save_b_const_, weight_tensor->data(), weight_tensor->ElementsNum() * sizeof(int8_t));
   }

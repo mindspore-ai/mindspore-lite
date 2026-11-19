@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/affine_parameter.h"
 #include "infer/affine.h"
@@ -27,21 +28,21 @@ void DestroyAffineOpParas(OpParameter *parameter) {
   MS_LOG(INFO) << "Destroy affine paras";
   auto param = reinterpret_cast<AffineParameter *>(parameter);
   if (param->matmul_parameter_ != nullptr) {
-    free(param->matmul_parameter_);
+    MSLiteFree(param->matmul_parameter_);
     param->matmul_parameter_ = nullptr;
   }
   if (param->context_ != nullptr) {
-    free(param->context_);
+    MSLiteFree(param->context_);
     param->context_ = nullptr;
   }
 }
 
 static void ReleaseOpParam(AffineParameter *affine, MatMulParameter *matmul) {
   if (affine != nullptr) {
-    free(affine);
+    MSLiteFree(affine);
   }
   if (matmul != nullptr) {
-    free(matmul);
+    MSLiteFree(matmul);
   }
 }
 }  // namespace
@@ -79,7 +80,7 @@ OpParameter *PopulateAffineOpParameter(const BaseOperatorPtr &base_operator) {
   affine_param->context_size_ = context.size();
 
   // malloc && memset for context
-  affine_param->context_ = reinterpret_cast<int *>(malloc(context.size() * sizeof(int)));
+  affine_param->context_ = static_cast<int *>(MSLiteMalloc(context.size() * sizeof(int)));
   if (affine_param->context_ == nullptr) {
     MS_LOG(ERROR) << "malloc param context_ for affine layer failed!";
     ReleaseOpParam(affine_param, matmul_param);

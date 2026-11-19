@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/infer/control/tensorlist_setitem_infer.h"
 #include "nnacl_c/infer/infer_register.h"
 #include "nnacl_c/tensorlist_c_utils.h"
@@ -73,13 +74,13 @@ int TensorListSetItemInferShape(const TensorC *const *inputs, size_t inputs_size
 
   vvector out_shape;
   out_shape.size_ = 0;
-  out_shape.shape_ = (int **)malloc((input0->element_num_ + 1) * sizeof(int *));
+  out_shape.shape_ = (int **)MSLiteMalloc((input0->element_num_ + 1) * sizeof(int *));
   if (out_shape.shape_ == NULL) {
     return NNACL_NULL_PTR;
   }
-  out_shape.shape_size_ = (int *)malloc((input0->element_num_ + 1) * sizeof(int));
+  out_shape.shape_size_ = (int *)MSLiteMalloc((input0->element_num_ + 1) * sizeof(int));
   if (out_shape.shape_size_ == NULL) {
-    free(out_shape.shape_);
+    MSLiteFree(out_shape.shape_);
     return NNACL_NULL_PTR;
   }
 
@@ -93,8 +94,8 @@ int TensorListSetItemInferShape(const TensorC *const *inputs, size_t inputs_size
     for (size_t i = 0; i < input0->element_num_; ++i) {
       TensorC *src_ptr = input0->tensors_[i];
       if (src_ptr == NULL) {
-        free(out_shape.shape_);
-        free(out_shape.shape_size_);
+        MSLiteFree(out_shape.shape_);
+        MSLiteFree(out_shape.shape_size_);
         return NNACL_NULL_PTR;
       }
       if (src_ptr->data_type_ != kTypeUnknown) {
@@ -117,12 +118,12 @@ int TensorListSetItemInferShape(const TensorC *const *inputs, size_t inputs_size
   out_shape.shape_size_[index] = (int)value_tensor->shape_size_;
   int ret = MallocTensorListData(output0, input0->tensors_data_type_, &out_shape);
   if (ret != NNACL_OK) {
-    free(out_shape.shape_);
-    free(out_shape.shape_size_);
+    MSLiteFree(out_shape.shape_);
+    MSLiteFree(out_shape.shape_size_);
     return NNACL_ERR;
   }
-  free(out_shape.shape_);
-  free(out_shape.shape_size_);
+  MSLiteFree(out_shape.shape_);
+  MSLiteFree(out_shape.shape_size_);
   return NNACL_OK;
 }
 

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/arithmetic_self.h"
 #include "nnacl_c/fp32/arithmetic_self_fp32.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
@@ -149,7 +150,7 @@ int ArithmeticSelfPrepare(KernelBase *self) {
 }
 
 KernelBase *CreateArithmeticSelf(OpParameter *param, int data_type) {
-  ArithmeticSelfStruct *arithmetic_self = (ArithmeticSelfStruct *)malloc(sizeof(ArithmeticSelfStruct));
+  ArithmeticSelfStruct *arithmetic_self = (ArithmeticSelfStruct *)MSLiteMalloc(sizeof(ArithmeticSelfStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(arithmetic_self);
   ArithmeticSelfGetArithmeticSelfFunction(arithmetic_self, param->type_);
   ArithmeticSelfGetArithmeticSelfF16Function(arithmetic_self, param->type_);

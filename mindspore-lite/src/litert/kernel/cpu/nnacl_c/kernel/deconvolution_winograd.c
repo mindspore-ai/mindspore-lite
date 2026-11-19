@@ -16,6 +16,7 @@
 
 #ifndef _WIN32
 #ifndef ENABLE_MCU
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/deconvolution_winograd.h"
 #include "nnacl_c/infer/common_infer.h"
 #include "nnacl_c/fp32/deconv_winograd_fp32.h"
@@ -28,13 +29,13 @@ void DeConvWinogradFreeResizeBuf(DeConvWinogradStruct *deconv) {
   for (int i = 0; i < param->compute_size_; i++) {
     DeConvComputeUnit *unit = &param->compute_units_[i];
     if (unit->tmp_buffer_ != NULL) {
-      free(unit->tmp_buffer_);
+      MSLiteFree(unit->tmp_buffer_);
       unit->tmp_buffer_ = NULL;
     }
 
     if (unit->use_winograd_) {
       if (unit->winograd_.b_buffer_ != NULL) {
-        free(unit->winograd_.b_buffer_);
+        MSLiteFree(unit->winograd_.b_buffer_);
         unit->winograd_.b_buffer_ = NULL;
       }
     }
@@ -44,11 +45,11 @@ void DeConvWinogradFreeResizeBuf(DeConvWinogradStruct *deconv) {
     DeConvWgABuffer *wg = &param->a_buffer_[i];
     if (wg->buf_init_) {
       if (wg->dest_buffer_ != NULL) {
-        free(wg->dest_buffer_);
+        MSLiteFree(wg->dest_buffer_);
         wg->dest_buffer_ = NULL;
       }
       if (wg->middle_buffer_ != NULL) {
-        free(wg->middle_buffer_);
+        MSLiteFree(wg->middle_buffer_);
         wg->middle_buffer_ = NULL;
       }
     }
@@ -56,7 +57,7 @@ void DeConvWinogradFreeResizeBuf(DeConvWinogradStruct *deconv) {
   }
 
   if (deconv->tile_input_ != NULL) {
-    free(deconv->tile_input_);
+    MSLiteFree(deconv->tile_input_);
     deconv->tile_input_ = NULL;
   }
 }
@@ -68,24 +69,24 @@ void DeConvWinogradFreeDeconvParam(DeConvWinogradStruct *deconv) {
     DeConvComputeUnit *unit = &param->compute_units_[i];
 
     if (unit->weight_ != NULL) {
-      free(unit->weight_);
+      MSLiteFree(unit->weight_);
       unit->weight_ = NULL;
     }
 
     if (unit->use_winograd_) {
       if (unit->winograd_.AT_ != NULL) {
-        free(unit->winograd_.AT_);
+        MSLiteFree(unit->winograd_.AT_);
         unit->winograd_.AT_ = NULL;
       }
       if (unit->winograd_.BT_ != NULL) {
-        free(unit->winograd_.BT_);
+        MSLiteFree(unit->winograd_.BT_);
         unit->winograd_.BT_ = NULL;
       }
     }
   }
 
   if (param->compute_units_ != NULL) {
-    free(param->compute_units_);
+    MSLiteFree(param->compute_units_);
     param->compute_units_ = NULL;
   }
 }
@@ -117,7 +118,7 @@ int DeConvWinogradInitParameter(DeConvWinogradStruct *deconv) {
   NNACL_CHECK_INT_MUL_NOT_OVERFLOW(deconv->conv_.base_.thread_nr_, total_ic_up, NNACL_ERR);
   int size = deconv->conv_.base_.thread_nr_ * total_ic_up;
   NNACL_CHECK_MALLOC_SIZE(size * sizeof(float));
-  deconv->tile_input_ = (float *)malloc(size * sizeof(float));
+  deconv->tile_input_ = (float *)MSLiteMalloc(size * sizeof(float));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(deconv->tile_input_);
   (void)memset(deconv->tile_input_, 0, size * sizeof(float));
 
@@ -133,23 +134,23 @@ int DeConvWinogradInitParameter(DeConvWinogradStruct *deconv) {
         param->a_buffer_[unit->winograd_.kh_].buf_init_ = true;
         size = unit->winograd_.kh_ * unit->winograd_.kw_ * WINOGRAD_DEFAULT_TILE * param->ic_up_;
 
-        param->a_buffer_[unit->winograd_.kh_].middle_buffer_ = malloc(thread_num * size * sizeof(float));
+        param->a_buffer_[unit->winograd_.kh_].middle_buffer_ = MSLiteMalloc(thread_num * size * sizeof(float));
         NNACL_MALLOC_CHECK_NULL_RETURN_ERR(param->a_buffer_[unit->winograd_.kh_].middle_buffer_);
 
-        param->a_buffer_[unit->winograd_.kh_].dest_buffer_ = malloc(thread_num * size * sizeof(float));
+        param->a_buffer_[unit->winograd_.kh_].dest_buffer_ = MSLiteMalloc(thread_num * size * sizeof(float));
         NNACL_MALLOC_CHECK_NULL_RETURN_ERR(param->a_buffer_[unit->winograd_.kh_].dest_buffer_);
       }
 
       size = unit->winograd_.kh_ * unit->winograd_.kw_ * param->oc_up_ * WINOGRAD_DEFAULT_TILE;
-      unit->winograd_.b_buffer_ = malloc(thread_num * size * sizeof(float));
+      unit->winograd_.b_buffer_ = MSLiteMalloc(thread_num * size * sizeof(float));
       NNACL_MALLOC_CHECK_NULL_RETURN_ERR(unit->winograd_.b_buffer_);
 
       size = unit->winograd_.kh_ * unit->winograd_.kw_ * param->oc_div_ * WINOGRAD_DEFAULT_TILE * compute->tile_num_;
-      unit->tmp_buffer_ = malloc(thread_num * size * sizeof(float));
+      unit->tmp_buffer_ = MSLiteMalloc(thread_num * size * sizeof(float));
       NNACL_MALLOC_CHECK_NULL_RETURN_ERR(unit->tmp_buffer_);
     } else {
       size = param->oc_div_ * unit->w_size_ * unit->h_size_ * WINOGRAD_DEFAULT_TILE * compute->tile_num_;
-      unit->tmp_buffer_ = malloc(thread_num * size * sizeof(float));
+      unit->tmp_buffer_ = MSLiteMalloc(thread_num * size * sizeof(float));
       NNACL_MALLOC_CHECK_NULL_RETURN_ERR(unit->tmp_buffer_);
     }
   }
@@ -237,7 +238,7 @@ int DeConvWinogradInitComputeParam(DeConvWinogradStruct *deconv) {
   }
 
   size_t size = (size_t)param->compute_size_ * sizeof(DeConvComputeUnit);
-  param->compute_units_ = (DeConvComputeUnit *)(malloc(size));
+  param->compute_units_ = (DeConvComputeUnit *)(MSLiteMalloc(size));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(param->compute_units_);
 
   int cur_count = 0;
@@ -273,10 +274,11 @@ int DeConvWinogradInitComputeParam(DeConvWinogradStruct *deconv) {
       }
       if (unit.use_winograd_) {
         unit.winograd_.b_buffer_ = NULL;
-        unit.weight_ = malloc(unit.winograd_.kh_ * unit.winograd_.kw_ * param->oc_up_ * param->ic_up_ * sizeof(float));
+        unit.weight_ =
+          MSLiteMalloc(unit.winograd_.kh_ * unit.winograd_.kw_ * param->oc_up_ * param->ic_up_ * sizeof(float));
         NNACL_MALLOC_CHECK_NULL_RETURN_ERR(unit.weight_);
       } else {
-        unit.weight_ = malloc(h_size * w_size * param->ic_up_ * param->oc_up_ * sizeof(float));
+        unit.weight_ = MSLiteMalloc(h_size * w_size * param->ic_up_ * param->oc_up_ * sizeof(float));
         NNACL_MALLOC_CHECK_NULL_RETURN_ERR(unit.weight_);
       }
       unit.tmp_buffer_ = NULL;
@@ -419,7 +421,7 @@ int DeConvWinogradPrepare(KernelBase *self) {
   TensorC *input_tensor = self->in_[FIRST_INPUT];
   NNACL_CHECK_NULL_RETURN_ERR(input_tensor);
   if (NNACLIsConst(input_tensor)) {
-    deconv->origin_input_ = (float *)malloc(NNACLGetSize(input_tensor));
+    deconv->origin_input_ = (float *)MSLiteMalloc(NNACLGetSize(input_tensor));
     NNACL_MALLOC_CHECK_NULL_RETURN_ERR(deconv->origin_input_);
     (void)memcpy(deconv->origin_input_, input_tensor->data_, NNACLGetSize(input_tensor));
   }
@@ -478,7 +480,7 @@ int DeConvWinogradRelease(KernelBase *self) {
   DeConvWinogradFreeDeconvParam(deconv);
 
   if (deconv->origin_input_ != NULL) {
-    free(deconv->origin_input_);
+    MSLiteFree(deconv->origin_input_);
     deconv->origin_input_ = NULL;
   }
   return NNACL_OK;
@@ -537,7 +539,7 @@ int DeConvWinogradCompute(KernelBase *self) {
 }
 
 ConvolutionBaseStruct *CreateDeConvWinograd(ConvParameter *param) {
-  DeConvWinogradStruct *deconv_winograd = (DeConvWinogradStruct *)malloc(sizeof(DeConvWinogradStruct));
+  DeConvWinogradStruct *deconv_winograd = (DeConvWinogradStruct *)MSLiteMalloc(sizeof(DeConvWinogradStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(deconv_winograd);
   memset(deconv_winograd, 0, sizeof(DeConvWinogradStruct));
 

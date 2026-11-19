@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/base/broadcast_to.h"
 using mindspore::schema::PrimitiveType_BroadcastTo;
@@ -28,7 +29,7 @@ OpParameter *PopulateBroadcastToParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<BroadcastToParameter *>(malloc(sizeof(BroadcastToParameter)));
+  auto *param = reinterpret_cast<BroadcastToParameter *>(MSLiteMalloc(sizeof(BroadcastToParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc BroadcastToParameter failed.";
     return nullptr;
@@ -43,7 +44,7 @@ OpParameter *PopulateBroadcastToParameter(const void *prim) {
     param->shape_size_ = dst_shape->size();
     if (param->shape_size_ > MAX_SHAPE_SIZE) {
       MS_LOG(ERROR) << "Invalid shape size: " << param->shape_size_;
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     for (size_t i = 0; i < param->shape_size_; ++i) {

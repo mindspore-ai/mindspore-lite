@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/arithmetic.h"
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/nnacl_common.h"
@@ -676,7 +677,7 @@ int ArithmeticCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateArithmetic(OpParameter *param, int data_type) {
-  ArithmeticStruct *arithmetic = (ArithmeticStruct *)malloc(sizeof(ArithmeticStruct));
+  ArithmeticStruct *arithmetic = (ArithmeticStruct *)MSLiteMalloc(sizeof(ArithmeticStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(arithmetic);
   memset(arithmetic, 0, sizeof(ArithmeticStruct));
   arithmetic->in_data_size_ = DataTypeCSize(data_type);

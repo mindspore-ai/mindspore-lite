@@ -20,6 +20,7 @@
 #include "schema/model_generated.h"
 #include "include/errorcode.h"
 #include "src/litert/kernel_registry.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::RET_ERROR;
 using mindspore::lite::RET_OK;
@@ -31,7 +32,7 @@ using mindspore::schema::PrimitiveType_Softmax;
 namespace mindspore::kernel {
 SoftmaxInt8CPUKernel::~SoftmaxInt8CPUKernel() {
   if (quant_param_ != nullptr) {
-    free(quant_param_);
+    MSLiteFree(quant_param_);
     quant_param_ = nullptr;
   }
 }
@@ -48,7 +49,7 @@ int SoftmaxInt8CPUKernel::Prepare() {
                   << out_tensors_[0]->data_type();
     return RET_ERROR;
   }
-  quant_param_ = reinterpret_cast<SoftmaxQuantArg *>(malloc(sizeof(SoftmaxQuantArg)));
+  quant_param_ = reinterpret_cast<SoftmaxQuantArg *>(MSLiteMalloc(sizeof(SoftmaxQuantArg)));
   if (quant_param_ == nullptr) {
     MS_LOG(ERROR) << "Malloc SoftmaxQuantArg for Softmax int8 op failed!";
     return RET_ERROR;

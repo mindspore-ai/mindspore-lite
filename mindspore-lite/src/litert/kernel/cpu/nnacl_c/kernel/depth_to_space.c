@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/depth_to_space.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -69,7 +70,7 @@ int DepthToSpaceCompute(KernelBase *self) {
 }
 
 KernelBase *CreateDepthToSpace(OpParameter *param, int data_type) {
-  DepthToSpaceStruct *depth_to_space = (DepthToSpaceStruct *)malloc(sizeof(DepthToSpaceStruct));
+  DepthToSpaceStruct *depth_to_space = (DepthToSpaceStruct *)MSLiteMalloc(sizeof(DepthToSpaceStruct));
   NNACL_CHECK_NULL_RETURN_NULL(depth_to_space);
   memset(depth_to_space, 0, sizeof(DepthToSpaceStruct));
 

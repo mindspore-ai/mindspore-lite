@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/glu_parameter.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_g.h"
@@ -32,7 +33,7 @@ OpParameter *PopulateGluOpParameter(const BaseOperatorPtr &base_operator) {
   auto attr_axis = base_operator->GetPrim()->GetAttr(kAxis);
   if (attr_axis == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kAxis << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto axis = GetValue<int64_t>(attr_axis);

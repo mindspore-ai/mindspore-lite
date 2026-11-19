@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp16/deconvolution_winograd_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::RET_ERROR;
 using mindspore::lite::RET_MEMORY_FAILED;
@@ -35,12 +36,12 @@ void DeConvWinogradFp16CPUKernel::FreeResizeBuf() {
   for (int i = 0; i < deconv_param_->compute_size_; i++) {
     DeConvComputeUnit &unit = deconv_param_->compute_units_[i];
     if (unit.tmp_buffer_ != nullptr) {
-      free(unit.tmp_buffer_);
+      MSLiteFree(unit.tmp_buffer_);
       unit.tmp_buffer_ = nullptr;
     }
     if (unit.use_winograd_) {
       if (unit.winograd_.b_buffer_ != nullptr) {
-        free(unit.winograd_.b_buffer_);
+        MSLiteFree(unit.winograd_.b_buffer_);
         unit.winograd_.b_buffer_ = nullptr;
       }
     }
@@ -50,11 +51,11 @@ void DeConvWinogradFp16CPUKernel::FreeResizeBuf() {
     DeConvWgABuffer &wg = deconv_param_->a_buffer_[i];
     if (wg.buf_init_) {
       if (wg.dest_buffer_ != nullptr) {
-        free(wg.dest_buffer_);
+        MSLiteFree(wg.dest_buffer_);
         wg.dest_buffer_ = nullptr;
       }
       if (wg.middle_buffer_ != nullptr) {
-        free(wg.middle_buffer_);
+        MSLiteFree(wg.middle_buffer_);
         wg.middle_buffer_ = nullptr;
       }
     }
@@ -62,7 +63,7 @@ void DeConvWinogradFp16CPUKernel::FreeResizeBuf() {
   }
 
   if (tile_input_ != nullptr) {
-    free(tile_input_);
+    MSLiteFree(tile_input_);
     tile_input_ = nullptr;
   }
   return;
@@ -74,24 +75,24 @@ void DeConvWinogradFp16CPUKernel::FreeDeconvParam() {
       DeConvComputeUnit &unit = deconv_param_->compute_units_[i];
 
       if (unit.weight_ != nullptr) {
-        free(unit.weight_);
+        MSLiteFree(unit.weight_);
         unit.weight_ = nullptr;
       }
 
       if (unit.use_winograd_) {
         if (unit.winograd_.AT_ != nullptr) {
-          free(unit.winograd_.AT_);
+          MSLiteFree(unit.winograd_.AT_);
           unit.winograd_.AT_ = nullptr;
         }
         if (unit.winograd_.BT_ != nullptr) {
-          free(unit.winograd_.BT_);
+          MSLiteFree(unit.winograd_.BT_);
           unit.winograd_.BT_ = nullptr;
         }
       }
     }
 
     if (deconv_param_->compute_units_ != nullptr) {
-      free(deconv_param_->compute_units_);
+      MSLiteFree(deconv_param_->compute_units_);
       deconv_param_->compute_units_ = nullptr;
     }
 
@@ -118,7 +119,7 @@ int DeConvWinogradFp16CPUKernel::InitParameter() {
 
   int size = deconv_param_->thread_num_ * DECONV_WINOGRAD_DEFAULT_UNIT * DECONV_WINOGRAD_DEFAULT_UNIT *
              DECONV_WINOGRAD_DEFAULT_TILE * deconv_param_->ic_up_;
-  tile_input_ = reinterpret_cast<float16_t *>(malloc(size * sizeof(float16_t)));
+  tile_input_ = reinterpret_cast<float16_t *>(MSLiteMalloc(size * sizeof(float16_t)));
   if (tile_input_ == nullptr) {
     return RET_NULL_PTR;
   }
@@ -135,30 +136,31 @@ int DeConvWinogradFp16CPUKernel::InitParameter() {
 
         size = unit.winograd_.kh_ * unit.winograd_.kw_ * DECONV_WINOGRAD_DEFAULT_TILE * deconv_param_->ic_up_;
         deconv_param_->a_buffer_[unit.winograd_.kh_].middle_buffer_ =
-          malloc(deconv_param_->thread_num_ * size * sizeof(float16_t));
+          MSLiteMalloc(deconv_param_->thread_num_ * size * sizeof(float16_t));
         if (deconv_param_->a_buffer_[unit.winograd_.kh_].middle_buffer_ == nullptr) {
           return RET_NULL_PTR;
         }
         deconv_param_->a_buffer_[unit.winograd_.kh_].dest_buffer_ =
-          malloc(deconv_param_->thread_num_ * size * sizeof(float16_t));
+          MSLiteMalloc(deconv_param_->thread_num_ * size * sizeof(float16_t));
         if (deconv_param_->a_buffer_[unit.winograd_.kh_].dest_buffer_ == nullptr) {
           return RET_NULL_PTR;
         }
       }
 
-      unit.winograd_.b_buffer_ = malloc(deconv_param_->thread_num_ * unit.winograd_.kh_ * unit.winograd_.kw_ *
-                                        deconv_param_->oc_up_ * DECONV_WINOGRAD_DEFAULT_TILE * sizeof(float16_t));
+      unit.winograd_.b_buffer_ = MSLiteMalloc(deconv_param_->thread_num_ * unit.winograd_.kh_ * unit.winograd_.kw_ *
+                                              deconv_param_->oc_up_ * DECONV_WINOGRAD_DEFAULT_TILE * sizeof(float16_t));
       if (unit.winograd_.b_buffer_ == nullptr) {
         return RET_NULL_PTR;
       }
-      unit.tmp_buffer_ = malloc(deconv_param_->thread_num_ * unit.winograd_.kh_ * unit.winograd_.kw_ *
-                                deconv_param_->oc_div_ * DECONV_WINOGRAD_DEFAULT_TILE * C4NUM * sizeof(float16_t));
+      unit.tmp_buffer_ =
+        MSLiteMalloc(deconv_param_->thread_num_ * unit.winograd_.kh_ * unit.winograd_.kw_ * deconv_param_->oc_div_ *
+                     DECONV_WINOGRAD_DEFAULT_TILE * C4NUM * sizeof(float16_t));
       if (unit.tmp_buffer_ == nullptr) {
         return RET_NULL_PTR;
       }
     } else {
-      unit.tmp_buffer_ = malloc(deconv_param_->thread_num_ * deconv_param_->oc_div_ * unit.w_size_ * unit.h_size_ *
-                                DECONV_WINOGRAD_DEFAULT_TILE * C4NUM * sizeof(float16_t));
+      unit.tmp_buffer_ = MSLiteMalloc(deconv_param_->thread_num_ * deconv_param_->oc_div_ * unit.w_size_ *
+                                      unit.h_size_ * DECONV_WINOGRAD_DEFAULT_TILE * C4NUM * sizeof(float16_t));
       if (unit.tmp_buffer_ == nullptr) {
         return RET_NULL_PTR;
       }
@@ -253,7 +255,7 @@ int DeConvWinogradFp16CPUKernel::InitComputeParam() {
   }
 
   int size = deconv_param_->compute_size_ * sizeof(DeConvComputeUnit);
-  deconv_param_->compute_units_ = reinterpret_cast<DeConvComputeUnit *>(malloc(size));
+  deconv_param_->compute_units_ = reinterpret_cast<DeConvComputeUnit *>(MSLiteMalloc(size));
   if (deconv_param_->compute_units_ == nullptr) {
     return RET_NULL_PTR;
   }
@@ -289,13 +291,14 @@ int DeConvWinogradFp16CPUKernel::InitComputeParam() {
       }
       if (unit.use_winograd_) {
         unit.winograd_.b_buffer_ = nullptr;
-        unit.weight_ = malloc(unit.winograd_.kh_ * unit.winograd_.kw_ * deconv_param_->oc_up_ * deconv_param_->ic_up_ *
-                              sizeof(float16_t));
+        unit.weight_ = MSLiteMalloc(unit.winograd_.kh_ * unit.winograd_.kw_ * deconv_param_->oc_up_ *
+                                    deconv_param_->ic_up_ * sizeof(float16_t));
         if (unit.weight_ == nullptr) {
           return RET_NULL_PTR;
         }
       } else {
-        unit.weight_ = malloc(h_size * w_size * deconv_param_->ic_up_ * deconv_param_->oc_up_ * sizeof(float16_t));
+        unit.weight_ =
+          MSLiteMalloc(h_size * w_size * deconv_param_->ic_up_ * deconv_param_->oc_up_ * sizeof(float16_t));
         if (unit.weight_ == nullptr) {
           return RET_NULL_PTR;
         }
@@ -327,7 +330,7 @@ int DeConvWinogradFp16CPUKernel::InitDataParam() {
   }
 
   /* bias */
-  bias_data_ = malloc(deconv_param_->oc_up_ * sizeof(float16_t));
+  bias_data_ = MSLiteMalloc(deconv_param_->oc_up_ * sizeof(float16_t));
   if (bias_data_ == nullptr) {
     MS_LOG(ERROR) << "malloc bias_data_ failed.";
     return RET_ERROR;

@@ -18,6 +18,7 @@
 #include "src/litert/kernel/cpu/fp16/lstm_mindir_fp16.h"
 #include "src/litert/kernel/cpu/fp16/lstm_non_mindir_fp16.h"
 #include "src/litert/kernel_registry.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -48,7 +49,7 @@ LiteKernel *LstmFp16KernelCreator(const std::vector<lite::Tensor *> &inputs, con
   }
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel: " << parameter->name_ << "is nullptr.";
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   return kernel;

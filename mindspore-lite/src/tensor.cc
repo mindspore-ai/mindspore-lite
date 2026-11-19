@@ -21,11 +21,12 @@
 #include "schema/ops_types_generated.h"
 #include "include/securec.h"
 #include "include/errorcode.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore {
 namespace lite {
 namespace {
-static const size_t max_malloc_size_ = GetMaxMallocSize();
+static const size_t max_malloc_size_ = static_cast<size_t>(MAX_MALLOC_SIZE);
 }
 #if ENABLE_HIGH_PERFORMANCE
 #define CHECK_INT64_MUL_OVERFLOW(x, y)
@@ -429,7 +430,7 @@ int Tensor::MallocData(const AllocatorPtr allocator) {
     return RET_ERROR;
   }
   if (allocator_ == nullptr) {
-    this->tensor_c_.data_ = malloc(data_size);
+    this->tensor_c_.data_ = MSLiteMalloc(data_size);
   } else {
     this->tensor_c_.data_ = allocator_->Malloc(data_size);
     (void)allocator_->SetRefCount(this->tensor_c_.data_, 1);
@@ -455,7 +456,7 @@ void Tensor::FreeData() {
         this->tensor_c_.data_ = nullptr;
       }
     } else {
-      free(this->tensor_c_.data_);
+      MSLiteFree(this->tensor_c_.data_);
       this->tensor_c_.data_ = nullptr;
     }
   } else if (this->tensor_c_.category_ == Category::VAR) {
@@ -558,7 +559,7 @@ Tensor *Tensor::CreateTensor(const std::string &name, TypeId type, const std::ve
 }
 
 void *Tensor::AllocateTensorData(const void *data, size_t data_len) {
-  void *new_data = malloc(data_len);
+  void *new_data = MSLiteMalloc(data_len);
   if (new_data == nullptr) {
     MS_LOG(ERROR) << "Failed to malloc data.";
     return nullptr;
@@ -566,7 +567,7 @@ void *Tensor::AllocateTensorData(const void *data, size_t data_len) {
   if (data != nullptr) {
     if (memcpy_s(new_data, data_len, data, data_len) != EOK) {
       MS_LOG(ERROR) << "Failed to copy data.";
-      free(new_data);
+      MSLiteFree(new_data);
       return nullptr;
     }
   }
@@ -629,7 +630,7 @@ Tensor *Tensor::CreateTensorByDeepCopy(const std::string &name, TypeId type, con
   auto final_shape = ComputeShapeOrTruncate(shape, data_len, data_type_size);
   if (final_shape.empty() && !shape.empty()) {
     if (data_len > 0) {
-      free(tensor->data());
+      MSLiteFree(tensor->data());
       tensor->set_data(nullptr);
     }
     return nullptr;

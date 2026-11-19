@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp16/deconvolution_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel/cpu/fp16/deconvolution_winograd_fp16.h"
 #include "src/litert/kernel/cpu/fp16/deconvolution_depthwise_fp16.h"
 
@@ -75,7 +76,7 @@ int DeConvolutionFp16CPUKernel::MallocWeightBiasData() {
   size_t weight_pack_size = input_channel * kernel_w * kernel_h * UP_ROUND(output_channel, C8NUM) * sizeof(float16_t);
   if (!op_parameter_->is_train_session_) {
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, weight_pack_size);
-    packed_weight_ = malloc(weight_pack_size);
+    packed_weight_ = MSLiteMalloc(weight_pack_size);
     if (packed_weight_ == nullptr) {
       MS_LOG(ERROR) << "deconv malloc packed_weight_ error!";
       return RET_ERROR;
@@ -84,7 +85,7 @@ int DeConvolutionFp16CPUKernel::MallocWeightBiasData() {
   }
   auto bias_size = UP_ROUND(output_channel, C8NUM) * sizeof(float16_t);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, bias_size);
-  bias_data_ = malloc(bias_size);
+  bias_data_ = MSLiteMalloc(bias_size);
   if (bias_data_ == nullptr) {
     MS_LOG(ERROR) << "deconv malloc bias_data_ error!";
     return RET_ERROR;
@@ -124,7 +125,7 @@ int DeConvolutionFp16CPUKernel::InitRunBuf() {
   }
 
   pack_input_ =
-    reinterpret_cast<float16_t *>(malloc(matmul_param_->row_16_ * matmul_param_->deep_ * sizeof(float16_t)));
+    reinterpret_cast<float16_t *>(MSLiteMalloc(matmul_param_->row_16_ * matmul_param_->deep_ * sizeof(float16_t)));
   if (pack_input_ == nullptr) {
     MS_LOG(ERROR) << "deconv Malloc pack_input_ error!";
     return RET_ERROR;
@@ -341,7 +342,7 @@ kernel::LiteKernel *CpuDeConvFp16KernelCreator(const std::vector<lite::Tensor *>
 
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel is nullptr.";
-    free(op_parameter);
+    MSLiteFree(op_parameter);
     return nullptr;
   }
   return kernel;

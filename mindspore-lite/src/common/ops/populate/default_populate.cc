@@ -18,6 +18,7 @@
 #include <cstring>
 #include "schema/model_generated.h"
 #include "src/common/log_adapter.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore {
 namespace lite {
@@ -25,7 +26,7 @@ OpParameter *DefaultPopulateParameter(const void *prim) {
   auto *primitive = static_cast<const schema::Primitive *>(prim);
   MS_ASSERT(primitive != nullptr);
 
-  auto *param = static_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  auto *param = static_cast<OpParameter *>(MSLiteMalloc(sizeof(OpParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "Malloc OpParameter failed.";
     return nullptr;

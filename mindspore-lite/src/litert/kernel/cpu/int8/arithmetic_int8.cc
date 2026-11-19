@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/arithmetic_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel/cpu/int8/add_int8.h"
 #include "src/litert/kernel/cpu/int8/mul_int8.h"
 #include "nnacl_c/arithmetic_parameter.h"
@@ -235,7 +236,7 @@ kernel::LiteKernel *CpuArithmeticInt8KernelCreator(const std::vector<lite::Tenso
   }
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "Create ArithmeticInt8CPUKernel failed, name: " << parameter->name_;
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   return kernel;

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/fill.h"
 #include "nnacl_c/fill_parameter.h"
 #include "nnacl_c/op_base.h"
@@ -82,7 +83,7 @@ int FillCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateFill(OpParameter *param, int data_type) {
-  FillStruct *fill = (FillStruct *)malloc(sizeof(FillStruct));
+  FillStruct *fill = (FillStruct *)MSLiteMalloc(sizeof(FillStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(fill);
   fill->base_.Prepare = DefaultPrepare2In1Out;
   fill->base_.Resize = FillResize;

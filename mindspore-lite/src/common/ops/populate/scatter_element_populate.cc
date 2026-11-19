@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/scatter_elements_parameter.h"
 using mindspore::schema::PrimitiveType_ScatterElements;
@@ -28,7 +29,7 @@ OpParameter *PopulateScatterElementsParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ScatterElementsParameter *>(malloc(sizeof(ScatterElementsParameter)));
+  auto *param = reinterpret_cast<ScatterElementsParameter *>(MSLiteMalloc(sizeof(ScatterElementsParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ScatterElements Parameter failed.";
     return nullptr;

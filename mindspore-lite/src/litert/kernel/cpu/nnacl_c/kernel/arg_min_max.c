@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/arg_min_max.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/arg_min_max_parameter.h"
@@ -113,7 +114,7 @@ int ArgMinMaxCompute(KernelBase *self) {
 }
 
 KernelBase *CreateArgMinMax(OpParameter *param, int data_type) {
-  ArgMinMaxStruct *arg_min_max = (ArgMinMaxStruct *)malloc(sizeof(ArgMinMaxStruct));
+  ArgMinMaxStruct *arg_min_max = (ArgMinMaxStruct *)MSLiteMalloc(sizeof(ArgMinMaxStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(arg_min_max);
   memset(arg_min_max, 0, sizeof(ArgMinMaxStruct));
 

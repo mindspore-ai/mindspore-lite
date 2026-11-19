@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/group_norm_parameter.h"
 using mindspore::schema::PrimitiveType_GroupNormFusion;
@@ -28,7 +29,7 @@ OpParameter *PopulateIGroupNormParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<GroupNormParameter *>(malloc(sizeof(GroupNormParameter)));
+  auto *param = reinterpret_cast<GroupNormParameter *>(MSLiteMalloc(sizeof(GroupNormParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc GroupNormParameter failed.";
     return nullptr;
@@ -40,7 +41,7 @@ OpParameter *PopulateIGroupNormParameter(const void *prim) {
   param->num_groups_ = value->num_groups();
   if (param->num_groups_ < C1NUM) {
     MS_LOG(ERROR) << "GroupNormParameter num_groups cannot less than 1.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->affine_ = value->affine();

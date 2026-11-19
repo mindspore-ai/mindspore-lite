@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/pass/format_pass/insert_transpose.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/pass/format_pass/format_utils.h"
 #include "src/litert/kernel_exec_util.h"
 #include "nnacl_c/base/format_transpose.h"
@@ -32,7 +33,7 @@ int InsertTranspose::TransposeConstData(kernel::KernelExec *kernel, size_t index
     return RET_ERROR;
   }
 
-  void *buffer = malloc(tensor->Size());
+  void *buffer = MSLiteMalloc(tensor->Size());
   if (buffer == nullptr) {
     MS_LOG(ERROR) << "malloc transpose data failed";
     return RET_ERROR;

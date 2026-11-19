@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <vector>
 #include <algorithm>
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/lite_kernel.h"
 #include "src/litert/kernel/cpu/base/resize_base.h"
 #include "nnacl_c/int8/quantize.h"
@@ -66,32 +67,32 @@ class ResizeInt8CPUKernel : public ResizeBaseCPUKernel {
 template <typename Context, typename QuantArg>
 inline int InitResizeQuantArgCommon(Context *ctx, QuantArg &arg, const int *out_shape) {
   (void)ctx;  // May be used in specialized versions
-  arg.x_axis_index_ = reinterpret_cast<int32_t *>(malloc(out_shape[kNHWC_W] * sizeof(int32_t)));
+  arg.x_axis_index_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_W] * sizeof(int32_t)));
   if (arg.x_axis_index_ == nullptr) {
     MS_LOG(ERROR) << "malloc x axis index array failed.";
     return lite::RET_ERROR;
   }
-  arg.x_axis_lower_ = reinterpret_cast<int32_t *>(malloc(out_shape[kNHWC_W] * sizeof(int32_t)));
+  arg.x_axis_lower_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_W] * sizeof(int32_t)));
   if (arg.x_axis_lower_ == nullptr) {
     MS_LOG(ERROR) << "malloc x_axis_lower_ array failed.";
     return lite::RET_ERROR;
   }
-  arg.x_axis_upper_ = reinterpret_cast<int32_t *>(malloc(out_shape[kNHWC_W] * sizeof(int32_t)));
+  arg.x_axis_upper_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_W] * sizeof(int32_t)));
   if (arg.x_axis_upper_ == nullptr) {
     MS_LOG(ERROR) << "malloc x_axis_upper_ array failed.";
     return lite::RET_ERROR;
   }
-  arg.y_axis_index_ = reinterpret_cast<int32_t *>(malloc(out_shape[kNHWC_H] * sizeof(int32_t)));
+  arg.y_axis_index_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(int32_t)));
   if (arg.y_axis_index_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_index_ array failed.";
     return lite::RET_ERROR;
   }
-  arg.y_axis_lower_ = reinterpret_cast<int32_t *>(malloc(out_shape[kNHWC_H] * sizeof(int32_t)));
+  arg.y_axis_lower_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(int32_t)));
   if (arg.y_axis_lower_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_lower_ array failed.";
     return lite::RET_ERROR;
   }
-  arg.y_axis_upper_ = reinterpret_cast<int32_t *>(malloc(out_shape[kNHWC_H] * sizeof(int32_t)));
+  arg.y_axis_upper_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(int32_t)));
   if (arg.y_axis_upper_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_upper_ array failed.";
     return lite::RET_ERROR;
@@ -137,32 +138,32 @@ inline int CalInterpolationRangeCommon(QuantArg &arg, const InTensorAccessor &in
 template <typename Context, typename FloatQuantArg>
 inline int InitResizeFloatQuantArgCommon(Context *ctx, FloatQuantArg &arg, const int *out_shape) {
   (void)ctx;  // May be used in specialized versions
-  arg.x_axis_index_ = reinterpret_cast<float *>(malloc(out_shape[kNHWC_W] * sizeof(float)));
+  arg.x_axis_index_ = reinterpret_cast<float *>(MSLiteMalloc(out_shape[kNHWC_W] * sizeof(float)));
   if (arg.x_axis_index_ == nullptr) {
     MS_LOG(ERROR) << "malloc x axis index array failed.";
     return lite::RET_ERROR;
   }
-  arg.x_axis_lower_ = reinterpret_cast<int32_t *>(malloc(out_shape[kNHWC_W] * sizeof(int32_t)));
+  arg.x_axis_lower_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_W] * sizeof(int32_t)));
   if (arg.x_axis_lower_ == nullptr) {
     MS_LOG(ERROR) << "malloc x_axis_lower_ array failed.";
     return lite::RET_ERROR;
   }
-  arg.x_axis_upper_ = reinterpret_cast<int32_t *>(malloc(out_shape[kNHWC_W] * sizeof(int32_t)));
+  arg.x_axis_upper_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_W] * sizeof(int32_t)));
   if (arg.x_axis_upper_ == nullptr) {
     MS_LOG(ERROR) << "malloc x_axis_upper_ array failed.";
     return lite::RET_ERROR;
   }
-  arg.y_axis_index_ = reinterpret_cast<float *>(malloc(out_shape[kNHWC_H] * sizeof(float)));
+  arg.y_axis_index_ = reinterpret_cast<float *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(float)));
   if (arg.y_axis_index_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_index_ array failed.";
     return lite::RET_ERROR;
   }
-  arg.y_axis_lower_ = reinterpret_cast<int32_t *>(malloc(out_shape[kNHWC_H] * sizeof(int32_t)));
+  arg.y_axis_lower_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(int32_t)));
   if (arg.y_axis_lower_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_lower_ array failed.";
     return lite::RET_ERROR;
   }
-  arg.y_axis_upper_ = reinterpret_cast<int32_t *>(malloc(out_shape[kNHWC_H] * sizeof(int32_t)));
+  arg.y_axis_upper_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(int32_t)));
   if (arg.y_axis_upper_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_upper_ array failed.";
     return lite::RET_ERROR;
@@ -207,17 +208,17 @@ inline int CalFloatInterpolationRangeCommon(FloatQuantArg &arg, const InTensorAc
 
 template <typename QuantArg>
 inline void FreeResizeBiLinearCommon(QuantArg &arg) {
-  free(arg.x_axis_index_);
+  MSLiteFree(arg.x_axis_index_);
   arg.x_axis_index_ = nullptr;
-  free(arg.x_axis_lower_);
+  MSLiteFree(arg.x_axis_lower_);
   arg.x_axis_lower_ = nullptr;
-  free(arg.x_axis_upper_);
+  MSLiteFree(arg.x_axis_upper_);
   arg.x_axis_upper_ = nullptr;
-  free(arg.y_axis_index_);
+  MSLiteFree(arg.y_axis_index_);
   arg.y_axis_index_ = nullptr;
-  free(arg.y_axis_lower_);
+  MSLiteFree(arg.y_axis_lower_);
   arg.y_axis_lower_ = nullptr;
-  free(arg.y_axis_upper_);
+  MSLiteFree(arg.y_axis_upper_);
   arg.y_axis_upper_ = nullptr;
 }
 }  // namespace mindspore::kernel

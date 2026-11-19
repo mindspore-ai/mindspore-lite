@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/fp16/deconv_winograd_fp16.h"
 #include "nnacl_c/base/minimal_filtering_generator.h"
 
@@ -85,7 +86,7 @@ void DeconvWgMergeFp16A32Fun(const float16_t *src_ptr, float16_t *dst_ptr, size_
     "vst1.16 {d12}, [r2], %[dst_step]\n"
 
     :
-    : [ src_ptr ] "r"(src_ptr), [ dst_ptr ] "r"(dst_ptr), [ src_step ] "r"(src_step), [ dst_step ] "r"(dst_step)
+    : [src_ptr] "r"(src_ptr), [dst_ptr] "r"(dst_ptr), [src_step] "r"(src_step), [dst_step] "r"(dst_step)
     : "r0", "r1", "r2", "q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7");
 }
 #endif
@@ -141,7 +142,7 @@ void DeConvWgMergeFp16(const float16_t *src, float16_t *dst, size_t src_stride, 
       "st1 {v6.4h}, [x10], %[dst_step]\n"
 
       :
-      : [ src_ptr ] "r"(src_ptr), [ dst_ptr ] "r"(dst_ptr), [ src_step ] "r"(src_step), [ dst_step ] "r"(dst_step)
+      : [src_ptr] "r"(src_ptr), [dst_ptr] "r"(dst_ptr), [src_step] "r"(src_step), [dst_step] "r"(dst_step)
       : "x7", "x8", "x10", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7");
 #elif defined(ENABLE_ARM82_A32)
     size_t src_step = src_stride * sizeof(float16_t);
@@ -244,7 +245,7 @@ int PackDeConvWgDataFp16(const float16_t *nhwc_weight, DeConvComputeUnit *unit, 
   int tmp_kernel_plane = unit->w_size_ * unit->h_size_;
   int output_channel = conv_param->output_channel_;
   int size = conv_param->input_channel_ * output_channel * tmp_kernel_plane;
-  float16_t *current_unit_weight = (float16_t *)malloc(size * sizeof(float16_t));
+  float16_t *current_unit_weight = (float16_t *)MSLiteMalloc(size * sizeof(float16_t));
   if (current_unit_weight == NULL) {
     return NNACL_NULL_PTR;
   }
@@ -273,25 +274,25 @@ int PackDeConvWgDataFp16(const float16_t *nhwc_weight, DeConvComputeUnit *unit, 
     int ret = CookToomFilter(matrix_a, matrix_at, matrix_b, matrix_bt, matrix_g, matrix_gt, 0.5f,
                              DECONV_WINOGRAD_DEFAULT_UNIT, unit->h_size_);
     if (ret != NNACL_OK) {
-      free(current_unit_weight);
+      MSLiteFree(current_unit_weight);
       current_unit_weight = NULL;
       return NNACL_ERRCODE_WINOGRAD_GENERATOR_ERROR;
     }
 
     /* winograd AT */
-    unit->winograd_.AT_ = malloc(unit->winograd_.i_ * unit->winograd_.o_ * sizeof(float16_t));
+    unit->winograd_.AT_ = MSLiteMalloc(unit->winograd_.i_ * unit->winograd_.o_ * sizeof(float16_t));
     if (unit->winograd_.AT_ == NULL) {
-      free(current_unit_weight);
+      MSLiteFree(current_unit_weight);
       current_unit_weight = NULL;
       return NNACL_NULL_PTR;
     }
     Float32ToFloat16(matrix_at, unit->winograd_.AT_, unit->winograd_.i_ * unit->winograd_.o_);
 
     /* winograd BT */
-    unit->winograd_.BT_ = malloc(unit->winograd_.o_ * unit->winograd_.o_ * sizeof(float16_t));
+    unit->winograd_.BT_ = MSLiteMalloc(unit->winograd_.o_ * unit->winograd_.o_ * sizeof(float16_t));
     if (unit->winograd_.BT_ == NULL) {
-      free(current_unit_weight);
-      free(unit->winograd_.AT_);
+      MSLiteFree(current_unit_weight);
+      MSLiteFree(unit->winograd_.AT_);
       current_unit_weight = NULL;
       unit->winograd_.AT_ = NULL;
       return NNACL_NULL_PTR;
@@ -300,11 +301,11 @@ int PackDeConvWgDataFp16(const float16_t *nhwc_weight, DeConvComputeUnit *unit, 
 
     /* winograd Weight */
     size = conv_param->input_channel_ * output_channel * unit->winograd_.kh_ * unit->winograd_.kw_;
-    float16_t *winograd_unit_weight = (float16_t *)malloc(size * sizeof(float16_t));
+    float16_t *winograd_unit_weight = (float16_t *)MSLiteMalloc(size * sizeof(float16_t));
     if (winograd_unit_weight == NULL) {
-      free(current_unit_weight);
-      free(unit->winograd_.AT_);
-      free(unit->winograd_.BT_);
+      MSLiteFree(current_unit_weight);
+      MSLiteFree(unit->winograd_.AT_);
+      MSLiteFree(unit->winograd_.BT_);
       current_unit_weight = NULL;
       unit->winograd_.AT_ = NULL;
       unit->winograd_.BT_ = NULL;
@@ -316,7 +317,7 @@ int PackDeConvWgDataFp16(const float16_t *nhwc_weight, DeConvComputeUnit *unit, 
 
     /* reset weight data & info */
     tmp_kernel_plane = unit->winograd_.kh_ * unit->winograd_.kw_;
-    free(current_unit_weight);
+    MSLiteFree(current_unit_weight);
     current_unit_weight = winograd_unit_weight;
     winograd_unit_weight = NULL;
   }
@@ -337,7 +338,7 @@ int PackDeConvWgDataFp16(const float16_t *nhwc_weight, DeConvComputeUnit *unit, 
     }
   }
 
-  free(current_unit_weight);
+  MSLiteFree(current_unit_weight);
   current_unit_weight = NULL;
   return NNACL_OK;
 }

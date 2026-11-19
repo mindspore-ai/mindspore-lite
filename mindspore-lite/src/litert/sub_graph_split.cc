@@ -21,6 +21,7 @@
 #include <iterator>
 #include <vector>
 #include <queue>
+#include "src/litert/allocator_dispatch.h"
 #include "src/tensor.h"
 #include "schema/ops_generated.h"
 #include "schema/model_generated.h"
@@ -206,7 +207,7 @@ const schema::Primitive *SearchSubGraph::CreatePartialPrimitive(int64_t subgraph
   auto prim_offset = schema::CreatePrimitive(fbb, schema::PrimitiveType_PartialFusion, val_offset.o);
   fbb.Finish(prim_offset);
   auto tmp_buf = fbb.GetBufferPointer();
-  void *prim_buf = malloc(fbb.GetSize());
+  void *prim_buf = MSLiteMalloc(fbb.GetSize());
   if (prim_buf == nullptr) {
     return nullptr;
   }

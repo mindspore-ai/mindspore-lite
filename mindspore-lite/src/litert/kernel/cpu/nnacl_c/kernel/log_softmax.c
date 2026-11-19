@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/log_softmax.h"
 #include "nnacl_c/common_func.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
@@ -103,7 +104,7 @@ int LogSoftmaxCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateLogSoftmax(OpParameter *param, int data_type) {
-  LogSoftmaxStruct *log_softmax = (LogSoftmaxStruct *)malloc(sizeof(LogSoftmaxStruct));
+  LogSoftmaxStruct *log_softmax = (LogSoftmaxStruct *)MSLiteMalloc(sizeof(LogSoftmaxStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(log_softmax);
   memset(log_softmax, 0, sizeof(LogSoftmaxStruct));
 

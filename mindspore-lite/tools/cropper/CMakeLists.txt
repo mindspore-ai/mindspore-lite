@@ -5,6 +5,7 @@ set(COMMON_SRC
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/common/utils.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/common/log.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/errorcode.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/litert/allocator_dispatch.cc
         )
 
 add_executable(cropper

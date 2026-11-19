@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/tensorlist_parameter.h"
 #include "infer/tensor_list_from_tensor.h"
@@ -30,7 +31,7 @@ OpParameter *PopulateTensorListFromTensorOpParameter(const BaseOperatorPtr &base
   auto op = dynamic_cast<ops::TensorListFromTensor *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "operator is not TensorListFromTensor.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->shape_type_ = static_cast<int>(op->get_shape_type());

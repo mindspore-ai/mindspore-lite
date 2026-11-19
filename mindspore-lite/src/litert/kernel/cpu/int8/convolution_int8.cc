@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/convolution_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "include/errorcode.h"
 #include "nnacl_c/int8/conv_int8.h"
 #include "schema/model_generated.h"
@@ -88,7 +89,7 @@ int ConvolutionInt8CPUKernel::InitWeightBias() {
   // init weight
   auto origin_weight = reinterpret_cast<int8_t *>(in_tensors_.at(kWeightIndex)->data());
   CHECK_NULL_RETURN(origin_weight);
-  packed_weight_sub_ = reinterpret_cast<int8_t *>(malloc(pack_weight_size));
+  packed_weight_sub_ = reinterpret_cast<int8_t *>(MSLiteMalloc(pack_weight_size));
   if (packed_weight_sub_ == nullptr) {
     MS_LOG(ERROR) << "malloc packed_weight_sub_ failed.";
     return RET_ERROR;
@@ -106,7 +107,7 @@ int ConvolutionInt8CPUKernel::InitWeightBias() {
 #endif
 
   // init bias
-  bias_data_ = reinterpret_cast<int32_t *>(malloc(bias_size));
+  bias_data_ = reinterpret_cast<int32_t *>(MSLiteMalloc(bias_size));
   if (bias_data_ == nullptr) {
     MS_LOG(ERROR) << "malloc bias_data_ failed.";
     return RET_ERROR;
@@ -122,7 +123,7 @@ int ConvolutionInt8CPUKernel::InitWeightBias() {
   auto *bias_data = reinterpret_cast<int32_t *>(bias_data_);
   bool filter_peroc = static_cast<bool>(conv_quant_arg_->per_channel_ & FILTER_PER_CHANNEL);
   if (filter_peroc) {
-    filter_zp_ptr_ = reinterpret_cast<int32_t *>(malloc(output_channel * sizeof(int32_t)));
+    filter_zp_ptr_ = reinterpret_cast<int32_t *>(MSLiteMalloc(output_channel * sizeof(int32_t)));
     if (filter_zp_ptr_ == nullptr) {
       MS_LOG(ERROR) << "Memory allocation failed";
       return RET_ERROR;
@@ -147,7 +148,7 @@ int ConvolutionInt8CPUKernel::InitWeightBias() {
   } else {
     input_sum_size = static_cast<size_t>(tile_num_ * thread_count_) * sizeof(int32_t);
   }
-  input_sum_ = reinterpret_cast<int32_t *>(malloc(input_sum_size));
+  input_sum_ = reinterpret_cast<int32_t *>(MSLiteMalloc(input_sum_size));
   if (input_sum_ == nullptr) {
     MS_LOG(ERROR) << "malloc input_sum_ failed.";
     return RET_ERROR;

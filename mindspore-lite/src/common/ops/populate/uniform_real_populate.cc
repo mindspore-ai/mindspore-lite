@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "src/common/ops/populate/default_populate.h"
 #include "nnacl_c/random_parameter.h"
@@ -29,7 +30,7 @@ OpParameter *PopulateUniformRealParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<RandomParam *>(malloc(sizeof(RandomParam)));
+  auto *param = reinterpret_cast<RandomParam *>(MSLiteMalloc(sizeof(RandomParam)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc RandomParam failed.";
     return nullptr;

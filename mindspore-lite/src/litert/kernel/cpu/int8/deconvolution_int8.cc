@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/deconvolution_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel/cpu/int8/deconvolution_depthwise_int8.h"
 #include "src/common/utils.h"
 #include "src/litert/kernel/cpu/int8/opt_op_handler.h"
@@ -32,11 +33,11 @@ DeConvInt8CPUKernel::~DeConvInt8CPUKernel() {
   ConvolutionBaseCPUKernel::FreeQuantParam();
 
   if (weight_ptr_ != nullptr) {
-    free(weight_ptr_);
+    MSLiteFree(weight_ptr_);
     weight_ptr_ = nullptr;
   }
   if (weight_sum_ != nullptr) {
-    free(weight_sum_);
+    MSLiteFree(weight_sum_);
     weight_sum_ = nullptr;
   }
   if (matmul_param_ != nullptr) {
@@ -47,7 +48,7 @@ DeConvInt8CPUKernel::~DeConvInt8CPUKernel() {
 
 void DeConvInt8CPUKernel::FreeTmpBuffer() {
   if (input_ptr_ != nullptr) {
-    free(input_ptr_);
+    MSLiteFree(input_ptr_);
     input_ptr_ = nullptr;
   }
   return;
@@ -158,7 +159,7 @@ int DeConvInt8CPUKernel::InitParam() {
 int DeConvInt8CPUKernel::InitBiasWeight() {
   auto weight_tensor = in_tensors_.at(1);
   size_t size = UP_ROUND(weight_tensor->Channel(), C4NUM) * sizeof(int32_t);
-  bias_data_ = malloc(size);
+  bias_data_ = MSLiteMalloc(size);
   if (bias_data_ == nullptr) {
     MS_LOG(ERROR) << "deconv int8 malloc bias_data_ error!";
     return RET_ERROR;
@@ -176,7 +177,7 @@ int DeConvInt8CPUKernel::InitBiasWeight() {
   size_t weight_row_size = UP_ROUND(weight_tensor->Batch(), C16NUM);
   size_t pack_weight_size = weight_col_size * weight_row_size;
 
-  weight_ptr_ = reinterpret_cast<int8_t *>(malloc(pack_weight_size * sizeof(int8_t)));
+  weight_ptr_ = reinterpret_cast<int8_t *>(MSLiteMalloc(pack_weight_size * sizeof(int8_t)));
   if (weight_ptr_ == nullptr) {
     MS_LOG(ERROR) << "deconv int8 malloc weight_ptr_ error!";
     return RET_ERROR;
@@ -185,7 +186,7 @@ int DeConvInt8CPUKernel::InitBiasWeight() {
   DeConvWeightTransInt8(reinterpret_cast<int8_t *>(weight_tensor->data()), weight_ptr_, weight_tensor->Batch(),
                         weight_tensor->Channel(), weight_tensor->Height() * weight_tensor->Width(), support_optimize_);
 
-  weight_sum_ = reinterpret_cast<int32_t *>(malloc(weight_col_size * sizeof(int32_t)));
+  weight_sum_ = reinterpret_cast<int32_t *>(MSLiteMalloc(weight_col_size * sizeof(int32_t)));
   if (weight_sum_ == nullptr) {
     MS_LOG(ERROR) << "deconv int8 malloc weight_sum_ error!";
     return RET_ERROR;
@@ -201,7 +202,7 @@ int DeConvInt8CPUKernel::InitBiasWeight() {
 int DeConvInt8CPUKernel::InitData() {
   int size =
     UP_ROUND(conv_param_->input_h_ * conv_param_->input_w_, C4NUM) * UP_ROUND(conv_param_->input_channel_, C16NUM);
-  input_ptr_ = reinterpret_cast<int8_t *>(malloc(size * sizeof(int8_t)));
+  input_ptr_ = reinterpret_cast<int8_t *>(MSLiteMalloc(size * sizeof(int8_t)));
   if (input_ptr_ == nullptr) {
     return RET_MEMORY_FAILED;
   }
@@ -351,7 +352,7 @@ kernel::LiteKernel *CpuDeConvInt8KernelCreator(const std::vector<lite::Tensor *>
 
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel is nullptr.";
-    free(op_parameter);
+    MSLiteFree(op_parameter);
     return nullptr;
   }
   return kernel;

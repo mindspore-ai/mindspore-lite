@@ -22,6 +22,7 @@
 #include "nnacl_c/fp32/resize_fp32.h"
 #include "src/litert/lite_kernel.h"
 #include "src/litert/kernel/cpu/base/resize_base.h"
+#include "src/litert/allocator_dispatch.h"
 
 struct ResizeCoordinate {
   int *x_lefts_;
@@ -38,19 +39,19 @@ struct ResizeCoordinate {
 
   void FreeData() {
     if (x_lefts_ != nullptr) {
-      free(x_lefts_);
+      MSLiteFree(x_lefts_);
       x_lefts_ = nullptr;
     }
     if (x_rights_ != nullptr) {
-      free(x_rights_);
+      MSLiteFree(x_rights_);
       x_rights_ = nullptr;
     }
     if (y_tops_ != nullptr) {
-      free(y_tops_);
+      MSLiteFree(y_tops_);
       y_tops_ = nullptr;
     }
     if (y_bottoms_ != nullptr) {
-      free(y_bottoms_);
+      MSLiteFree(y_bottoms_);
       y_bottoms_ = nullptr;
     }
   }

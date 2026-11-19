@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/matmul_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel/cpu/int8/matmul_dynamic_int8.h"
 #include "src/litert/kernel/cpu/int8/matmul_dynamic_sdot_int8.h"
 #include "nnacl_c/int8/matmul_int8.h"
@@ -101,12 +102,12 @@ kernel::LiteKernel *MatmulInt8CPUKernelCreator(const std::vector<lite::Tensor *>
     }
   } else {
     MS_LOG(ERROR) << "kernel: " << parameter->name_ << " is unsupported quant type:" << parameter->quant_type_;
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel: " << parameter->name_ << "is nullptr.";
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   return kernel;

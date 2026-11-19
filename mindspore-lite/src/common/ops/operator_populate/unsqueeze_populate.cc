@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/unsqueeze_parameter.h"
 #include "infer/unsqueeze.h"
@@ -39,7 +40,7 @@ OpParameter *PopulateUnsqueezeOpParameter(const BaseOperatorPtr &base_operator) 
   auto flat_axis = op->get_axis();
   if (flat_axis.size() > COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "Invalid axis size " << flat_axis.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->num_dim_ = static_cast<int>(flat_axis.size());

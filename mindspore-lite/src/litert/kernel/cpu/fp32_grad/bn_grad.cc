@@ -21,6 +21,7 @@
 #include <thread>
 #include <fstream>
 
+#include "src/litert/allocator_dispatch.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/fp32_grad/batch_norm_grad.h"
@@ -349,7 +350,7 @@ kernel::LiteKernel *CpuBNGradFp32KernelCreator(const std::vector<lite::Tensor *>
   auto *kernel = new (std::nothrow) BNGradCPUKernel(opParameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new BNGradCPUKernel fail!";
-    free(opParameter);
+    MSLiteFree(opParameter);
     return nullptr;
   }
   return kernel;

@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include "src/litert/allocator_dispatch.h"
 #include "src/tensorlist.h"
 #include "nnacl_c/partial_fusion_parameter.h"
 #include "include/errorcode.h"
@@ -72,7 +73,7 @@ constexpr int kMainSubGraphIndex = 0;
 namespace {
 // support_fp16: current device and package support float16
 int CastKernelWeight(const kernel::SubGraphType &belong_subgraph_type, const kernel::KernelExec *kernel,
-                     bool support_fp16) {
+                     bool support_fp16, const AllocatorPtr allocator) {
   MS_ASSERT(kernel != nullptr);
   MS_ASSERT(kernel->subgraph_type() == kernel::kNotSubGraph);
   if (belong_subgraph_type != kernel::kCpuFP32SubGraph && belong_subgraph_type != kernel::kCpuFP16SubGraph) {
@@ -90,13 +91,13 @@ int CastKernelWeight(const kernel::SubGraphType &belong_subgraph_type, const ker
       continue;
     }
     if (tensor->data_type() == kNumberTypeFloat32 && belong_subgraph_type == kernel::kCpuFP16SubGraph) {
-      auto ret = CastConstTensorData(tensor, kNumberTypeFloat16, support_fp16);
+      auto ret = CastConstTensorData(tensor, kNumberTypeFloat16, support_fp16, allocator);
       if (ret != RET_OK) {
         MS_LOG(DEBUG) << "Cast const tensor from fp32 to fp16 failed, tensor name : " << tensor->tensor_name();
         return ret;
       }
     } else if (tensor->data_type() == kNumberTypeFloat16 && belong_subgraph_type == kernel::kCpuFP32SubGraph) {
-      auto ret = CastConstTensorData(tensor, kNumberTypeFloat32, support_fp16);
+      auto ret = CastConstTensorData(tensor, kNumberTypeFloat32, support_fp16, allocator);
       if (ret != RET_OK) {
         MS_LOG(DEBUG) << "Cast const tensor from fp16 to fp32 failed, tensor name : " << tensor->tensor_name();
         return ret;
@@ -108,7 +109,7 @@ int CastKernelWeight(const kernel::SubGraphType &belong_subgraph_type, const ker
   return RET_OK;
 }
 
-int CopyConstTensorData(const std::vector<Tensor *> &tensors, int op_type) {
+int CopyConstTensorData(const std::vector<Tensor *> &tensors, int op_type, AllocatorPtr allocator) {
   // packed kernels such as conv don't need to copy because weight will be packed in kernel
   if (lite::PackWeightManager::GetInstance()->IsCopyTensor(op_type)) {
     return RET_OK;
@@ -128,12 +129,17 @@ int CopyConstTensorData(const std::vector<Tensor *> &tensors, int op_type) {
       // we never set or malloc data of tensorlist but malloc tensors in tensorlist
       MS_ASSERT(tensor->data() == nullptr);
     } else {
-      auto copy_tensor = Tensor::CopyTensor(*tensor, true);
+      // Route the detach-copy of const data through the session allocator: without it the copy
+      // falls back to a bare malloc while the tensor later frees through the same allocator
+      // once wired, leaving an asymmetric alloc/free pair for takeover allocators. The source
+      // tensor adopts the allocator as well so FreeData releases the copied buffer symmetrically.
+      auto copy_tensor = Tensor::CopyTensor(*tensor, true, allocator);
       if (copy_tensor == nullptr) {
         MS_LOG(ERROR) << "Copy tensor failed";
         return RET_ERROR;
       }
       tensor->FreeData();
+      tensor->set_allocator(allocator);
       tensor->set_data(copy_tensor->data());
       tensor->set_own_data(true);
       copy_tensor->set_data(nullptr);
@@ -153,7 +159,8 @@ int Scheduler::HandleBuildinCpuKernelWeight(const kernel::SubGraphType &belong_s
       kernel->desc().provider != kernel::kBuiltin) {
     return RET_OK;
   }
-  auto ret = CastKernelWeight(belong_subgraph_type, kernel, context_->device_and_pkg_support_fp16_);
+  auto ret =
+    CastKernelWeight(belong_subgraph_type, kernel, context_->device_and_pkg_support_fp16_, context_->allocator);
   if (ret != RET_OK) {
     MS_LOG(DEBUG) << "CastKernelWeight failed: " << ret;
     return RET_NOT_SUPPORT;
@@ -161,7 +168,7 @@ int Scheduler::HandleBuildinCpuKernelWeight(const kernel::SubGraphType &belong_s
   if (!(reinterpret_cast<LiteModel *>(src_model_)->keep_model_buf())) {
     // we don't need to restore tensor for copy data
     MS_CHECK_TRUE_RET(kernel->op_parameter() != nullptr, RET_ERROR);
-    ret = CopyConstTensorData(kernel->in_tensors(), kernel->op_parameter()->type_);
+    ret = CopyConstTensorData(kernel->in_tensors(), kernel->op_parameter()->type_, context_->allocator);
     if (ret != RET_OK) {
       MS_LOG(DEBUG) << "CopyConstTensorsData failed: " << ret;
       return RET_NOT_SUPPORT;
@@ -701,14 +708,14 @@ int Scheduler::InferNodeShape(const lite::LiteGraph::Node *node) {
     if (parameter->destroy_func_ != nullptr) {
       parameter->destroy_func_(parameter);
     }
-    free(parameter);
+    MSLiteFree(parameter);
     return RET_ERROR;
   }
   if (op_parameters_.find(node->output_indices_.at(0)) != op_parameters_.end()) {
     if (parameter->destroy_func_ != nullptr) {
       parameter->destroy_func_(parameter);
     }
-    free(parameter);
+    MSLiteFree(parameter);
     parameter = op_parameters_[node->output_indices_.at(0)];
   } else {
     op_parameters_[node->output_indices_.at(0)] = parameter;
@@ -753,7 +760,7 @@ void Scheduler::FreeOpParameters() {
       if (param.second->destroy_func_ != nullptr) {
         param.second->destroy_func_(param.second);
       }
-      free(param.second);
+      MSLiteFree(param.second);
       param.second = nullptr;
     }
   }
@@ -1093,7 +1100,7 @@ int Scheduler::FindGpuKernel(const std::vector<Tensor *> &in_tensors, const std:
     return RET_NOT_SUPPORT;
   }
   // we don't need to restore tensor for copy data
-  ret = CopyConstTensorData(in_tensors, op_parameter->type_);
+  ret = CopyConstTensorData(in_tensors, op_parameter->type_, context_->allocator);
   if (ret != RET_OK) {
     MS_LOG(DEBUG) << "CopyConstTensorsData failed: " << ret;
     return RET_NOT_SUPPORT;
@@ -1129,7 +1136,7 @@ int Scheduler::FindDspKernel(const std::vector<Tensor *> &in_tensors, const std:
     return RET_NOT_SUPPORT;
   }
   // we don't need to restore tensor for copy data
-  ret = CopyConstTensorData(in_tensors, op_parameter->type_);
+  ret = CopyConstTensorData(in_tensors, op_parameter->type_, context_->allocator);
   if (ret != RET_OK) {
     MS_LOG(DEBUG) << "CopyConstTensorsData failed: " << ret;
     return RET_NOT_SUPPORT;

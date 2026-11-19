@@ -135,6 +135,10 @@ struct MS_API InnerContext {
   bool enable_parallel_ = false;
   std::vector<int> affinity_core_list_; /**< explicitly specify the core to be bound. priority use affinity core list */
   AllocatorPtr allocator = nullptr;
+  // True when the user injected a custom Allocator via CPUDeviceInfo::SetAllocator; gates
+  // whether InnerContext::Init registers the process-global allocator (full takeover). Default
+  // builds (framework-created DefaultAllocator) leave it false to preserve original alignment.
+  bool register_global_allocator_ = false;
   std::vector<DeviceContext> device_list_ = {{DT_CPU, {{false, MID_CPU}}}};
   int delegate_mode_ = 0;
   DelegatePtr delegate = nullptr;

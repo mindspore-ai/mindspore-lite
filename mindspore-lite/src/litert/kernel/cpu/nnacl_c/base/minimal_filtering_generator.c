@@ -19,6 +19,7 @@
 #include "nnacl_c/fp32/pack_fp32.h"
 #include "nnacl_c/errorcode.h"
 #include "nnacl_c/intrinsics/ms_simd_instructions.h"
+#include "litert/allocator_dispatch.h"
 
 void Polynomial(const float *interval, float *m, int degree) {
   for (int i = 0; i < degree; ++i) {
@@ -265,28 +266,28 @@ int WinogradWeightTransform(const float *weight_data, float *winograd_data, floa
 
   // trans_filter = G*g*GT (g represents weight_data)
   // separate into two steps ===> tmp = (g * GT)T ===> trans = (tmp * GT)T   use same function:MatrixMultiplyWinograd
-  float *tmp_data = (float *)(malloc(channel * input_unit * kernel_unit * sizeof(float)));
+  float *tmp_data = (float *)(MSLiteMalloc(channel * input_unit * kernel_unit * sizeof(float)));
   if (tmp_data == NULL) {
     return NNACL_ERR;
   }
-  float *trans_out_data = (float *)(malloc(channel * input_unit * input_unit * sizeof(float)));
+  float *trans_out_data = (float *)(MSLiteMalloc(channel * input_unit * input_unit * sizeof(float)));
   if (trans_out_data == NULL) {
-    free(tmp_data);
+    MSLiteFree(tmp_data);
     return NNACL_ERR;
   }
 
 #ifndef ENABLE_ARM
-  float *tmp_data1 = (float *)(malloc(channel * input_unit * kernel_unit * sizeof(float)));
+  float *tmp_data1 = (float *)(MSLiteMalloc(channel * input_unit * kernel_unit * sizeof(float)));
   if (tmp_data1 == NULL) {
-    free(tmp_data);
-    free(trans_out_data);
+    MSLiteFree(tmp_data);
+    MSLiteFree(trans_out_data);
     return NNACL_ERR;
   }
-  float *trans_out_data1 = (float *)(malloc(channel * input_unit * input_unit * sizeof(float)));
+  float *trans_out_data1 = (float *)(MSLiteMalloc(channel * input_unit * input_unit * sizeof(float)));
   if (trans_out_data1 == NULL) {
-    free(tmp_data);
-    free(tmp_data1);
-    free(trans_out_data);
+    MSLiteFree(tmp_data);
+    MSLiteFree(tmp_data1);
+    MSLiteFree(trans_out_data);
     return NNACL_ERR;
   }
 #endif
@@ -333,10 +334,10 @@ int WinogradWeightTransform(const float *weight_data, float *winograd_data, floa
     }
   }
 #ifndef ENABLE_ARM
-  free(tmp_data1);
-  free(trans_out_data1);
+  MSLiteFree(tmp_data1);
+  MSLiteFree(trans_out_data1);
 #endif
-  free(tmp_data);
-  free(trans_out_data);
+  MSLiteFree(tmp_data);
+  MSLiteFree(trans_out_data);
   return NNACL_OK;
 }

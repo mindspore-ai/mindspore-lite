@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/matmul_base.h"
 #include "nnacl_c/fp32/pack_fp32.h"
 #include "nnacl_c/fp32/matmul_fp32.h"
@@ -30,21 +31,21 @@ int MatmulFp32Run(void *cdata, int task_id, float l, float r) {
 
 void MatmulBaseFreeBatchOffset(MatmulStruct *matmul) {
   if (matmul->a_offset_ != NULL) {
-    free(matmul->a_offset_);
+    MSLiteFree(matmul->a_offset_);
     matmul->a_offset_ = NULL;
   }
   if (matmul->b_offset_ != NULL) {
-    free(matmul->b_offset_);
+    MSLiteFree(matmul->b_offset_);
     matmul->b_offset_ = NULL;
   }
 }
 
 int MatmulBaseMallocBatchOffset(MatmulStruct *matmul) {
-  matmul->a_offset_ = malloc(matmul->batch_ * sizeof(int));
+  matmul->a_offset_ = MSLiteMalloc(matmul->batch_ * sizeof(int));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(matmul->a_offset_);
   memset(matmul->a_offset_, 0, matmul->batch_ * sizeof(int));
 
-  matmul->b_offset_ = malloc(matmul->batch_ * sizeof(int));
+  matmul->b_offset_ = MSLiteMalloc(matmul->batch_ * sizeof(int));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(matmul->b_offset_);
   memset(matmul->b_offset_, 0, matmul->batch_ * sizeof(int));
   return NNACL_OK;
@@ -191,7 +192,7 @@ int MatmulBasePackMatrixA(MatmulStruct *matmul) {
       TensorC *a_matrix = matmul->base_.in_[FIRST_INPUT];
       data = matmul->get_sharing_weight_(matmul->shaing_manager_, a_matrix->data_, data_size, &is_packed);
     } else {
-      data = malloc(data_size);
+      data = MSLiteMalloc(data_size);
     }
     matmul->matrix_a_.pack_ptr_ = (float *)data;
     NNACL_MALLOC_CHECK_NULL_RETURN_ERR(matmul->matrix_a_.pack_ptr_);
@@ -231,7 +232,7 @@ int MatmulBasePackMatrixB(MatmulStruct *matmul) {
       TensorC *b_matrix = matmul->base_.in_[SECOND_INPUT];
       data = matmul->get_sharing_weight_(matmul->shaing_manager_, b_matrix->data_, data_size, &is_packed);
     } else {
-      data = malloc(data_size);
+      data = MSLiteMalloc(data_size);
     }
     NNACL_MALLOC_CHECK_NULL_RETURN_ERR(data);
     matmul->matrix_b_.pack_ptr_ = (float *)data;
@@ -424,7 +425,7 @@ int MatmulBasePackBiasMatrix(MatmulStruct *matmul) {
 
   matmul->matrix_c_.pack_size_ = matmul->compute_.col_align_;
   if (matmul->matrix_c_.pack_ptr_ == NULL) {
-    matmul->matrix_c_.pack_ptr_ = (float *)(malloc(matmul->matrix_c_.pack_size_ * sizeof(float)));
+    matmul->matrix_c_.pack_ptr_ = (float *)(MSLiteMalloc(matmul->matrix_c_.pack_size_ * sizeof(float)));
   }
   NNACL_CHECK_NULL_RETURN_ERR(matmul->matrix_c_.pack_ptr_);
 
@@ -523,15 +524,24 @@ int MatmulBaseRelease(struct KernelBase *self) {
     matmul->base_.env_->Free(matmul->base_.env_->allocator_, matmul->output_data_);
     matmul->output_data_ = NULL;
   }
+  if (matmul->matrix_c_.origin_need_free_) {
+    // Prepare's BackupConstMatrix allocates the bias backup through the env allocator when the
+    // shape is not yet inferred; PackBiasMatrix only releases it when it actually consumes the
+    // backup (not when the bias was already packed, or when the session is torn down before a
+    // resize/run consumes it), so the release path must free the remainder here.
+    matmul->base_.env_->Free(matmul->base_.env_->allocator_, matmul->matrix_c_.origin_ptr_);
+    matmul->matrix_c_.origin_ptr_ = NULL;
+    matmul->matrix_c_.origin_need_free_ = false;
+  }
   if (matmul->matrix_c_.pack_ptr_ != NULL) {
-    free(matmul->matrix_c_.pack_ptr_);
+    MSLiteFree(matmul->matrix_c_.pack_ptr_);
     matmul->matrix_c_.pack_ptr_ = NULL;
   }
   if (matmul->a_const_) {
     if (matmul->is_sharing_pack_) {
       matmul->free_sharing_weight_(matmul->shaing_manager_, matmul->matrix_a_.pack_ptr_);
     } else {
-      free(matmul->matrix_a_.pack_ptr_);
+      MSLiteFree(matmul->matrix_a_.pack_ptr_);
     }
   }
   if (matmul->b_const_) {
@@ -541,7 +551,7 @@ int MatmulBaseRelease(struct KernelBase *self) {
     if (matmul->is_sharing_pack_) {
       matmul->free_sharing_weight_(matmul->shaing_manager_, matmul->matrix_b_.pack_ptr_);
     } else {
-      free(matmul->matrix_b_.pack_ptr_);
+      MSLiteFree(matmul->matrix_b_.pack_ptr_);
     }
   }
   return NNACL_OK;
@@ -639,7 +649,7 @@ void InitMatrixInfo(MatrixInfo *info) {
 }
 
 KernelBase *CreateMatmulBase() {
-  MatmulStruct *matmul = (MatmulStruct *)malloc(sizeof(MatmulStruct));
+  MatmulStruct *matmul = (MatmulStruct *)MSLiteMalloc(sizeof(MatmulStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(matmul);
   memset(matmul, 0, sizeof(MatmulStruct));
   matmul->base_.Prepare = MatmulBasePrepare;

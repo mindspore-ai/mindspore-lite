@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 #include "src/train/train_populate_parameter.h"
+#include <mutex>
+#include "src/litert/allocator_dispatch.h"
 #include "include/securec.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "src/common/ops/populate/default_populate.h"
@@ -45,7 +47,7 @@ constexpr int kInputSizeTwo = 2;
 
 // Train populate helpers (single-file usage, merged from train_populate_parameter_utils.h).
 ConvParameter *PopulateConvGradParameterCommon(const void *prim, size_t param_size, const char *param_name) {
-  auto *param = reinterpret_cast<ConvParameter *>(malloc(sizeof(ConvParameter)));
+  auto *param = reinterpret_cast<ConvParameter *>(MSLiteMalloc(sizeof(ConvParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc Param for " << param_name << " failed.";
     return nullptr;
@@ -130,7 +132,7 @@ LstmGradParameter *PopulateLstmGradParameterCommon(const void *prim, const T *va
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<LstmGradParameter *>(malloc(sizeof(LstmGradParameter)));
+  auto *param = reinterpret_cast<LstmGradParameter *>(MSLiteMalloc(sizeof(LstmGradParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc LstmGradParameter failed.";
     return nullptr;
@@ -150,7 +152,7 @@ LstmGradParameter *PopulateLstmGradParameterCommon(const void *prim, const T *va
 }
 }  // namespace
 OpParameter *PopulateSmoothL1LossParameter(const void *prim) {
-  SmoothL1LossParameter *p = reinterpret_cast<SmoothL1LossParameter *>(malloc(sizeof(SmoothL1LossParameter)));
+  SmoothL1LossParameter *p = reinterpret_cast<SmoothL1LossParameter *>(MSLiteMalloc(sizeof(SmoothL1LossParameter)));
   if (p == nullptr) {
     MS_LOG(ERROR) << "malloc SmoothL1LossParameter failed.";
     return nullptr;
@@ -166,7 +168,7 @@ OpParameter *PopulateSmoothL1LossParameter(const void *prim) {
 }
 
 OpParameter *PopulateSmoothL1LossGradParameter(const void *prim) {
-  SmoothL1LossParameter *p = reinterpret_cast<SmoothL1LossParameter *>(malloc(sizeof(SmoothL1LossParameter)));
+  SmoothL1LossParameter *p = reinterpret_cast<SmoothL1LossParameter *>(MSLiteMalloc(sizeof(SmoothL1LossParameter)));
   if (p == nullptr) {
     MS_LOG(ERROR) << "malloc SmoothL1LossParameter failed.";
     return nullptr;
@@ -182,7 +184,7 @@ OpParameter *PopulateSmoothL1LossGradParameter(const void *prim) {
 }
 
 OpParameter *PopulateApplyMomentumParameter(const void *prim) {
-  ApplyMomentumParameter *p = reinterpret_cast<ApplyMomentumParameter *>(malloc(sizeof(ApplyMomentumParameter)));
+  ApplyMomentumParameter *p = reinterpret_cast<ApplyMomentumParameter *>(MSLiteMalloc(sizeof(ApplyMomentumParameter)));
   if (p == nullptr) {
     MS_LOG(ERROR) << "malloc ApplyMomentumParameter failed.";
     return nullptr;
@@ -207,7 +209,7 @@ OpParameter *PopulateBCEParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<BinaryCrossEntropyParameter *>(malloc(sizeof(BinaryCrossEntropyParameter)));
+  auto *param = reinterpret_cast<BinaryCrossEntropyParameter *>(MSLiteMalloc(sizeof(BinaryCrossEntropyParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc BinaryCrossEntropy Parameter failed.";
     return nullptr;
@@ -229,7 +231,8 @@ OpParameter *PopulateBCEGradParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<BinaryCrossEntropyGradParameter *>(malloc(sizeof(BinaryCrossEntropyGradParameter)));
+  auto *param =
+    reinterpret_cast<BinaryCrossEntropyGradParameter *>(MSLiteMalloc(sizeof(BinaryCrossEntropyGradParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc BinaryCrossEntropyGrad Parameter failed.";
     return nullptr;
@@ -243,7 +246,7 @@ OpParameter *PopulateBCEGradParameter(const void *prim) {
 }
 
 OpParameter *PopulateAdamParameter(const void *prim) {
-  AdamParameter *p = reinterpret_cast<AdamParameter *>(malloc(sizeof(AdamParameter)));
+  AdamParameter *p = reinterpret_cast<AdamParameter *>(MSLiteMalloc(sizeof(AdamParameter)));
   if (p == nullptr) {
     MS_LOG(ERROR) << "new AdamParameter failed.";
     return nullptr;
@@ -259,7 +262,7 @@ OpParameter *PopulateAdamParameter(const void *prim) {
 }
 
 OpParameter *PopulateSgdParameter(const void *prim) {
-  SgdParameter *p = reinterpret_cast<SgdParameter *>(malloc(sizeof(SgdParameter)));
+  SgdParameter *p = reinterpret_cast<SgdParameter *>(MSLiteMalloc(sizeof(SgdParameter)));
   if (p == nullptr) {
     MS_LOG(ERROR) << "malloc SgdParameter failed.";
     return nullptr;
@@ -279,7 +282,7 @@ OpParameter *PopulateSgdParameter(const void *prim) {
 
 OpParameter *PopulateSparseSoftmaxCrossEntropyWithLogitsParameter(const void *prim) {
   SoftmaxCrossEntropyParameter *sce_param =
-    reinterpret_cast<SoftmaxCrossEntropyParameter *>(malloc(sizeof(SoftmaxCrossEntropyParameter)));
+    reinterpret_cast<SoftmaxCrossEntropyParameter *>(MSLiteMalloc(sizeof(SoftmaxCrossEntropyParameter)));
   if (sce_param == nullptr) {
     MS_LOG(ERROR) << "malloc SoftmaxCrossEntropyParameter failed.";
     return nullptr;
@@ -296,7 +299,7 @@ OpParameter *PopulateSparseSoftmaxCrossEntropyWithLogitsParameter(const void *pr
 
 OpParameter *PopulateSoftmaxCrossEntropyParameter(const void *prim) {
   SoftmaxCrossEntropyParameter *sce_param =
-    reinterpret_cast<SoftmaxCrossEntropyParameter *>(malloc(sizeof(SoftmaxCrossEntropyParameter)));
+    reinterpret_cast<SoftmaxCrossEntropyParameter *>(MSLiteMalloc(sizeof(SoftmaxCrossEntropyParameter)));
   if (sce_param == nullptr) {
     MS_LOG(ERROR) << "malloc SoftmaxCrossEntropyParameter failed.";
     return nullptr;
@@ -310,7 +313,7 @@ OpParameter *PopulateSoftmaxCrossEntropyParameter(const void *prim) {
 }
 
 OpParameter *PopulateMaxPoolGradParameter(const void *prim) {
-  PoolingParameter *pooling_param = reinterpret_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  PoolingParameter *pooling_param = reinterpret_cast<PoolingParameter *>(MSLiteMalloc(sizeof(PoolingParameter)));
   if (pooling_param == nullptr) {
     MS_LOG(ERROR) << "malloc PoolingParameter failed.";
     return nullptr;
@@ -354,7 +357,7 @@ OpParameter *PopulateMaxPoolGradParameter(const void *prim) {
 }
 
 OpParameter *PopulateAvgPoolGradParameter(const void *prim) {
-  PoolingParameter *pooling_param = reinterpret_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  PoolingParameter *pooling_param = reinterpret_cast<PoolingParameter *>(MSLiteMalloc(sizeof(PoolingParameter)));
   if (pooling_param == nullptr) {
     MS_LOG(ERROR) << "malloc PoolingParameter failed.";
     return nullptr;
@@ -394,7 +397,7 @@ OpParameter *PopulateAvgPoolGradParameter(const void *prim) {
 }
 
 OpParameter *PopulateActivationGradParameter(const void *prim) {
-  ActivationParameter *act_param = reinterpret_cast<ActivationParameter *>(malloc(sizeof(ActivationParameter)));
+  ActivationParameter *act_param = reinterpret_cast<ActivationParameter *>(MSLiteMalloc(sizeof(ActivationParameter)));
   if (act_param == nullptr) {
     MS_LOG(ERROR) << "malloc ActivationParameter failed.";
     return nullptr;
@@ -435,7 +438,7 @@ OpParameter *PopulateConvolutionGradInputParameter(const void *prim) {
 }
 
 OpParameter *PopulatePowerGradParameter(const void *prim) {
-  PowParameter *power_param = reinterpret_cast<PowParameter *>(malloc(sizeof(PowParameter)));
+  PowParameter *power_param = reinterpret_cast<PowParameter *>(MSLiteMalloc(sizeof(PowParameter)));
   if (power_param == nullptr) {
     MS_LOG(ERROR) << "malloc PowParameter failed.";
     return nullptr;
@@ -453,7 +456,8 @@ OpParameter *PopulatePowerGradParameter(const void *prim) {
 }
 
 OpParameter *PopulateBiasGradParameter(const void *prim) {
-  ArithmeticParameter *arithmetic_param = reinterpret_cast<ArithmeticParameter *>(malloc(sizeof(ArithmeticParameter)));
+  ArithmeticParameter *arithmetic_param =
+    reinterpret_cast<ArithmeticParameter *>(MSLiteMalloc(sizeof(ArithmeticParameter)));
   if (arithmetic_param == nullptr) {
     MS_LOG(ERROR) << "malloc ArithmeticParameter failed.";
     return nullptr;
@@ -466,7 +470,7 @@ OpParameter *PopulateBiasGradParameter(const void *prim) {
 }
 
 OpParameter *PopulateBNGradParameter(const void *prim) {
-  BNGradParameter *bngrad_param = reinterpret_cast<BNGradParameter *>(malloc(sizeof(BNGradParameter)));
+  BNGradParameter *bngrad_param = reinterpret_cast<BNGradParameter *>(MSLiteMalloc(sizeof(BNGradParameter)));
   if (bngrad_param == nullptr) {
     MS_LOG(ERROR) << "malloc BNGradParameter failed.";
     return nullptr;
@@ -483,7 +487,7 @@ OpParameter *PopulateBNGradParameter(const void *prim) {
 }
 
 OpParameter *PopulateDropoutParameter(const void *prim) {
-  DropoutParameter *dropout_parameter = reinterpret_cast<DropoutParameter *>(malloc(sizeof(DropoutParameter)));
+  DropoutParameter *dropout_parameter = reinterpret_cast<DropoutParameter *>(MSLiteMalloc(sizeof(DropoutParameter)));
   if (dropout_parameter == nullptr) {
     MS_LOG(ERROR) << "malloc Dropout Parameter failed.";
     return nullptr;
@@ -497,14 +501,15 @@ OpParameter *PopulateDropoutParameter(const void *prim) {
   dropout_parameter->ratio_ = value->keep_prob();
   if (dropout_parameter->ratio_ < 0.f || dropout_parameter->ratio_ > 1.f) {
     MS_LOG(ERROR) << "Dropout ratio must be between 0 to 1, got " << dropout_parameter->ratio_;
-    free(dropout_parameter);
+    MSLiteFree(dropout_parameter);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(dropout_parameter);
 }
 
 OpParameter *PopulateDropoutGradParameter(const void *prim) {
-  DropoutParameter *dropoutgrad_parameter = reinterpret_cast<DropoutParameter *>(malloc(sizeof(DropoutParameter)));
+  DropoutParameter *dropoutgrad_parameter =
+    reinterpret_cast<DropoutParameter *>(MSLiteMalloc(sizeof(DropoutParameter)));
   if (dropoutgrad_parameter == nullptr) {
     MS_LOG(ERROR) << "malloc Dropout Grad Parameter failed.";
     return nullptr;
@@ -518,14 +523,15 @@ OpParameter *PopulateDropoutGradParameter(const void *prim) {
   dropoutgrad_parameter->ratio_ = value->keep_prob();
   if (dropoutgrad_parameter->ratio_ < 0.f || dropoutgrad_parameter->ratio_ > 1.f) {
     MS_LOG(ERROR) << "Dropout Grad ratio must be between 0 to 1, got " << dropoutgrad_parameter->ratio_;
-    free(dropoutgrad_parameter);
+    MSLiteFree(dropoutgrad_parameter);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(dropoutgrad_parameter);
 }
 
 OpParameter *PopulateArithmeticGradParameter(const void *prim) {
-  ArithmeticParameter *arithmetic_param = reinterpret_cast<ArithmeticParameter *>(malloc(sizeof(ArithmeticParameter)));
+  ArithmeticParameter *arithmetic_param =
+    reinterpret_cast<ArithmeticParameter *>(MSLiteMalloc(sizeof(ArithmeticParameter)));
   if (arithmetic_param == nullptr) {
     MS_LOG(ERROR) << "malloc ArithmeticParameter failed.";
     return nullptr;
@@ -538,7 +544,8 @@ OpParameter *PopulateArithmeticGradParameter(const void *prim) {
 }
 
 OpParameter *PopulateResizeGradParameter(const void *prim) {
-  ResizeGradParameter *resize_grad_param = reinterpret_cast<ResizeGradParameter *>(malloc(sizeof(ResizeGradParameter)));
+  ResizeGradParameter *resize_grad_param =
+    reinterpret_cast<ResizeGradParameter *>(MSLiteMalloc(sizeof(ResizeGradParameter)));
   if (resize_grad_param == nullptr) {
     MS_LOG(ERROR) << "malloc resize grad parameter failed.";
     return nullptr;
@@ -557,7 +564,7 @@ OpParameter *PopulateResizeGradParameter(const void *prim) {
 
 OpParameter *PopulateStridedSliceGradParameter(const void *prim) {
   StridedSliceParameter *strided_slice_param =
-    reinterpret_cast<StridedSliceParameter *>(malloc(sizeof(StridedSliceParameter)));
+    reinterpret_cast<StridedSliceParameter *>(MSLiteMalloc(sizeof(StridedSliceParameter)));
   if (strided_slice_param == nullptr) {
     MS_LOG(ERROR) << "malloc StridedSliceParameter failed.";
     return nullptr;

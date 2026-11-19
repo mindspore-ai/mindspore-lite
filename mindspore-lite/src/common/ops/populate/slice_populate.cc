@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/slice_parameter.h"
 using mindspore::schema::PrimitiveType_SliceFusion;
@@ -28,7 +29,7 @@ OpParameter *PopulateSliceParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<SliceParameter *>(malloc(sizeof(SliceParameter)));
+  auto *param = reinterpret_cast<SliceParameter *>(MSLiteMalloc(sizeof(SliceParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc SliceParameter failed.";
     return nullptr;
@@ -41,14 +42,14 @@ OpParameter *PopulateSliceParameter(const void *prim) {
   if (axes != nullptr) {
     if (axes->size() > DIMENSION_8D) {
       MS_LOG(ERROR) << "Invalid axes size: " << axes->size();
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     for (size_t i = 0; i < axes->size(); ++i) {
       auto id = axes->Get(i);
       if (id > UINT_MAX) {
         MS_LOG(ERROR) << "Invalid axes: " << id;
-        free(param);
+        MSLiteFree(param);
         return nullptr;
       }
       param->axis_[i] = id;

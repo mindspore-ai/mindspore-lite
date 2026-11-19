@@ -28,6 +28,7 @@
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -38,12 +39,12 @@ using mindspore::schema::PrimitiveType_Conv2DFusion;
 namespace mindspore::kernel {
 void ConvolutionDelegateFP16CPUKernel::FreeCopiedData() {
   if ((origin_weight_ != nullptr) && (need_free_ & WEIGHT_NEED_FREE)) {
-    free(origin_weight_);
+    MSLiteFree(origin_weight_);
     origin_weight_ = nullptr;
     need_free_ = need_free_ & ~WEIGHT_NEED_FREE;
   }
   if ((origin_bias_ != nullptr) && (need_free_ & BIAS_NEED_FREE)) {
-    free(origin_bias_);
+    MSLiteFree(origin_bias_);
     origin_bias_ = nullptr;
     need_free_ = need_free_ & ~BIAS_NEED_FREE;
   }
@@ -56,7 +57,7 @@ void *ConvolutionDelegateFP16CPUKernel::CopyData(const lite::Tensor *tensor) {
     MS_LOG(ERROR) << "Not supported data type: " << data_type;
     return nullptr;
   }
-  auto copied_data = malloc(tensor->Size());
+  auto copied_data = MSLiteMalloc(tensor->Size());
   if (copied_data == nullptr) {
     MS_LOG(ERROR) << "Malloc copied_data failed.";
     return nullptr;
@@ -146,7 +147,7 @@ kernel::LiteKernel *CpuConvDwFp16KernelCreator(const std::vector<lite::Tensor *>
     kernel = new (std::nothrow) kernel::ConvolutionDepthwise3x3Fp16CPUKernel(opParameter, inputs, outputs, ctx);
     if (kernel == nullptr) {
       MS_LOG(ERROR) << "kernel is nullptr.";
-      free(opParameter);
+      MSLiteFree(opParameter);
       return nullptr;
     }
     return kernel;
@@ -159,7 +160,7 @@ kernel::LiteKernel *CpuConvDwFp16KernelCreator(const std::vector<lite::Tensor *>
   }
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel is nullptr.";
-    free(opParameter);
+    MSLiteFree(opParameter);
     return nullptr;
   }
   return kernel;
@@ -186,7 +187,7 @@ kernel::LiteKernel *ConvolutionDelegateFP16CPUKernel::CpuConvFp16KernelSelect(
   }
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel is nullptr";
-    free(op_parameter);
+    MSLiteFree(op_parameter);
     return nullptr;
   }
   kernel->set_name(this->name());
@@ -208,14 +209,14 @@ kernel::LiteKernel *CpuGroupConvFp16KernelCreator(const std::vector<lite::Tensor
     new (std::nothrow) GroupConvCreator(inputs, outputs, op_parameter, false, kNumberTypeFloat16, ctx);
   if (group_conv_creator == nullptr) {
     MS_LOG(ERROR) << "new GroupConvCreator fail";
-    free(op_parameter);
+    MSLiteFree(op_parameter);
     return nullptr;
   }
   auto kernel = new (std::nothrow) GroupConvolutionFP16CPUKernel(
     op_parameter, inputs, outputs, ctx, group_conv_creator, reinterpret_cast<ConvParameter *>(op_parameter)->group_);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new GroupConvolutionFP16CPUKernel fail";
-    free(op_parameter);
+    MSLiteFree(op_parameter);
   }
   return kernel;
 }
@@ -238,7 +239,7 @@ kernel::LiteKernel *CpuConvFp16KernelCreator(const std::vector<lite::Tensor *> &
 
   if (conv_param->group_ == 1 && kernel == nullptr) {
     MS_LOG(DEBUG) << "Create conv fp16 kernel failed.";
-    free(opParameter);
+    MSLiteFree(opParameter);
     return nullptr;
   }
   return kernel;

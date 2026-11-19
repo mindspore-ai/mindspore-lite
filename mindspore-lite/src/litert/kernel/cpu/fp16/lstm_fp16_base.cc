@@ -18,6 +18,7 @@
 #include <cfloat>
 #include "nnacl_c/fp16/lstm_fp16.h"
 #include "nnacl_c/fp16/cast_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::RET_ERROR;
 using mindspore::lite::RET_OK;
@@ -173,7 +174,7 @@ int LstmFp16BaseCPUKernel::PackWeightAndBias() {
 
 int LstmFp16BaseCPUKernel::PackInputWeight(const void *src, const int32_t *order, TypeId src_data_type) {
   weight_i_ptr_ = reinterpret_cast<float16_t *>(
-    malloc(weight_segment_num_ * lstm_param_->input_col_align_ * lstm_param_->input_size_ * sizeof(float16_t)));
+    MSLiteMalloc(weight_segment_num_ * lstm_param_->input_col_align_ * lstm_param_->input_size_ * sizeof(float16_t)));
   MS_CHECK_TRUE_MSG(weight_i_ptr_ != nullptr, lite::RET_NULL_PTR, "LstmCPUKernel fp16 malloc weight_i_ptr_ failed.");
   pack_buffer_.push_back(weight_i_ptr_);
   if (src_data_type == kNumberTypeFloat32) {
@@ -191,7 +192,7 @@ int LstmFp16BaseCPUKernel::PackInputWeight(const void *src, const int32_t *order
 
 int LstmFp16BaseCPUKernel::PackInputBias(const void *src, const int32_t *order, TypeId src_data_type) {
   auto bias_size = weight_segment_num_ * lstm_param_->input_col_align_ * sizeof(float16_t);
-  input_bias_ = reinterpret_cast<float16_t *>(malloc(bias_size));
+  input_bias_ = reinterpret_cast<float16_t *>(MSLiteMalloc(bias_size));
   MS_CHECK_TRUE_MSG(input_bias_ != nullptr, lite::RET_NULL_PTR, "LstmCPUKernel fp16 malloc input_bias_ failed.");
   pack_buffer_.push_back(input_bias_);
   (void)memset(input_bias_, 0, bias_size);
@@ -214,7 +215,7 @@ int LstmFp16BaseCPUKernel::PackInputBias(const void *src, const int32_t *order, 
 
 int LstmFp16BaseCPUKernel::PackStateWeight(const void *src, const int32_t *order, TypeId src_data_type) {
   weight_h_ptr_ = reinterpret_cast<float16_t *>(
-    malloc(weight_segment_num_ * lstm_param_->state_col_align_ * lstm_param_->output_size_ * sizeof(float16_t)));
+    MSLiteMalloc(weight_segment_num_ * lstm_param_->state_col_align_ * lstm_param_->output_size_ * sizeof(float16_t)));
   MS_CHECK_TRUE_MSG(weight_h_ptr_ != nullptr, lite::RET_NULL_PTR, "LstmCPUKernel fp16 malloc weight_h_ptr_ failed.");
   pack_buffer_.push_back(weight_h_ptr_);
   if (weight_need_pack_) {
@@ -244,8 +245,8 @@ int LstmFp16BaseCPUKernel::PackStateWeight(const void *src, const int32_t *order
 }
 
 int LstmFp16BaseCPUKernel::PackStateBias(const void *src, const int32_t *order, TypeId src_data_type) {
-  state_bias_ =
-    reinterpret_cast<float16_t *>(malloc(weight_segment_num_ * lstm_param_->state_col_align_ * sizeof(float16_t)));
+  state_bias_ = reinterpret_cast<float16_t *>(
+    MSLiteMalloc(weight_segment_num_ * lstm_param_->state_col_align_ * sizeof(float16_t)));
   MS_CHECK_TRUE_MSG(state_bias_ != nullptr, lite::RET_NULL_PTR, "LstmCPUKernel fp16 malloc state_bias_ failed.");
   (void)memset(state_bias_, 0, weight_segment_num_ * lstm_param_->state_col_align_ * sizeof(float16_t));
   pack_buffer_.push_back(state_bias_);
@@ -269,7 +270,7 @@ int LstmFp16BaseCPUKernel::PackStateBias(const void *src, const int32_t *order, 
 int LstmFp16BaseCPUKernel::PackProjectWeight(const void *src, const int32_t *order, TypeId src_data_type) {
   int batch = lstm_param_->bidirectional_ ? C2NUM : C1NUM;
   weight_project_ptr_ = reinterpret_cast<float16_t *>(
-    malloc(batch * lstm_param_->hidden_size_ * lstm_param_->proj_col_align_ * sizeof(float16_t)));
+    MSLiteMalloc(batch * lstm_param_->hidden_size_ * lstm_param_->proj_col_align_ * sizeof(float16_t)));
   MS_CHECK_TRUE_MSG(weight_project_ptr_ != nullptr, lite::RET_NULL_PTR,
                     "LstmNonMindirCPUKernel malloc weight_project_ptr_ failed.");
   pack_buffer_.push_back(weight_project_ptr_);
@@ -303,7 +304,7 @@ int LstmFp16BaseCPUKernel::PackProjectWeight(const void *src, const int32_t *ord
 void LstmFp16BaseCPUKernel::FreePackBuffer() {
   for (auto buffer : pack_buffer_) {
     if (buffer) {
-      free(buffer);
+      MSLiteFree(buffer);
     }
   }
   pack_buffer_.clear();

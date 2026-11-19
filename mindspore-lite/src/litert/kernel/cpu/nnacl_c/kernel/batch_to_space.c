@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/batch_to_space.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/base/batch_to_space_base.h"
@@ -95,7 +96,7 @@ int BatchToSpaceResize(KernelBase *self) {
 }
 
 KernelBase *CreateBatchToSpace(OpParameter *param, int data_type) {
-  BatchToSpaceStruct *batch_to_space = (BatchToSpaceStruct *)malloc(sizeof(BatchToSpaceStruct));
+  BatchToSpaceStruct *batch_to_space = (BatchToSpaceStruct *)MSLiteMalloc(sizeof(BatchToSpaceStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(batch_to_space);
   memset(batch_to_space, 0, sizeof(BatchToSpaceStruct));
   BatchToSpaceParameter *bts_param = (BatchToSpaceParameter *)param;

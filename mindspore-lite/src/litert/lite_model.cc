@@ -33,6 +33,7 @@
 #include "src/tensor.h"
 #include "extendrt/mindir_loader/model_loader.h"
 #include "src/common/mmap_utils.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::lite {
 namespace {
@@ -54,13 +55,13 @@ void LiteModel::Free() {
     node->primitive_ = nullptr;
   }
   for (auto &tensor_buf : attr_tensor_bufs_) {
-    free(tensor_buf);
+    MSLiteFree(tensor_buf);
     tensor_buf = nullptr;
   }
   attr_tensor_bufs_.resize(0);
 
   for (auto &node_buf : node_bufs_) {
-    free(node_buf);
+    MSLiteFree(node_buf);
     node_buf = nullptr;
   }
   node_bufs_.resize(0);
@@ -624,7 +625,7 @@ int Model::Export(Model *model, char *buffer, size_t *len) {
     return RET_ERROR;
   }
   if (buffer == nullptr) {
-    buffer = reinterpret_cast<char *>(malloc(liteModel->buf_size_));
+    buffer = reinterpret_cast<char *>(MSLiteMalloc(liteModel->buf_size_));
     if (buffer == nullptr) {
       MS_LOG(ERROR) << "allocated model buf fail!";
       return RET_ERROR;

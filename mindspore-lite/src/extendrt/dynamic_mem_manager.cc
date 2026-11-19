@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "src/extendrt/dynamic_mem_manager.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/log_adapter.h"
 #include "src/common/utils.h"
 #include "src/common/common.h"
@@ -54,7 +55,11 @@ void *MemOperator::Allocate(size_t rounded_size, int node_id, size_t *allocate_s
   *allocate_size = allocate_tmp_size;
   void *data = nullptr;
 #ifdef _WIN32
-  data = _aligned_malloc(allocate_tmp_size, kMemAlginSize);
+  // Route through the dispatch so alloc/free stay paired (MSLiteFreeAlign in ~MemOperator).
+  // Fallback is _aligned_malloc when no global allocator is registered.
+  if (MSLiteMallocAlign(&data, kMemAlginSize, allocate_tmp_size) != 0 || data == nullptr) {
+    return nullptr;
+  }
 #else
   if (node_id >= 0) {
     data = numa_instance_->Malloc(node_id, static_cast<size_t>(allocate_tmp_size));
@@ -66,16 +71,18 @@ void *MemOperator::Allocate(size_t rounded_size, int node_id, size_t *allocate_s
       data = numa_instance_->Malloc(node_id, rounded_size);
     }
   } else {
-    auto ret = posix_memalign(&data, kMemAlginSize, static_cast<size_t>(allocate_tmp_size));
-    if (MS_UNLIKELY(ret == ENOMEM && allocate_tmp_size > rounded_size)) {
+    // Route the non-NUMA aligned arena through the global allocator dispatch (SAIE full
+    // takeover). Falls back to posix_memalign when no global allocator is registered.
+    auto ret = MSLiteMallocAlign(&data, kMemAlginSize, static_cast<size_t>(allocate_tmp_size));
+    if (MS_UNLIKELY(ret != 0 && allocate_tmp_size > rounded_size)) {
       MS_LOG(WARNING) << "Malloc memory(" << allocate_tmp_size << ") failed! malloc rounded_size(" << rounded_size
                       << ") memory again.";
       allocate_tmp_size = rounded_size;
       *allocate_size = rounded_size;
-      ret = posix_memalign(&data, kMemAlginSize, rounded_size);
+      ret = MSLiteMallocAlign(&data, kMemAlginSize, rounded_size);
     }
-    if (MS_UNLIKELY(ret != 0)) {
-      MS_LOG(ERROR) << "posix_memalign failed!ret: " << ret << ", node_id: " << node_id
+    if (MS_UNLIKELY(ret != 0 || data == nullptr)) {
+      MS_LOG(ERROR) << "MSLiteMallocAlign failed!ret: " << ret << ", node_id: " << node_id
                     << ", request: " << allocate_tmp_size;
       return nullptr;
     }
@@ -249,12 +256,15 @@ MemOperator::~MemOperator() {
   MS_LOG(DEBUG) << "~MemOperator() begin.";
   for (auto &&data : all_datas_) {
 #ifdef _WIN32
-    _aligned_free(data.first);
+    MSLiteFreeAlign(data.first);
 #else
     if (node_id_ >= 0) {
       numa_instance_->Free(data.first, data.second);
     } else {
-      free(data.first);
+      // Blocks came from MSLiteMallocAlign above, so release through MSLiteFreeAlign — a plain MSLiteFree
+      // would hand an aligned block to the registered global allocator through a mismatched
+      // path.
+      MSLiteFreeAlign(data.first);
     }
 #endif
   }

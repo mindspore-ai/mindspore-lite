@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/non_max_suppression_parameter.h"
 using mindspore::schema::PrimitiveType_NonMaxSuppression;
@@ -28,7 +29,7 @@ OpParameter *PopulateNonMaxSuppressionParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<NMSParameter *>(malloc(sizeof(NMSParameter)));
+  auto *param = reinterpret_cast<NMSParameter *>(MSLiteMalloc(sizeof(NMSParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc NMSParameter failed.";
     return nullptr;
@@ -39,7 +40,7 @@ OpParameter *PopulateNonMaxSuppressionParameter(const void *prim) {
   param->center_point_box_ = value->center_point_box();
   if (param->center_point_box_ != C0NUM && param->center_point_box_ != C1NUM) {
     MS_LOG(ERROR) << "invalid center_point_box value: " << param->center_point_box_;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

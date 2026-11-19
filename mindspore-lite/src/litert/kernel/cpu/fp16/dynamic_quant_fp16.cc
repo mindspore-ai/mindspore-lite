@@ -22,6 +22,7 @@
 #include "nnacl_c/dynamic_quant_parameter.h"
 #include "nnacl_c/fp16/dynamic_quant_fp16.h"
 #include "nnacl_c/fp16/quant_dtype_cast_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -207,7 +208,7 @@ kernel::LiteKernel *DynamicQuantFp16CPUCreator(const std::vector<lite::Tensor *>
   auto *kernel = new (std::nothrow) DynamicQuantFp16CPUKernel(parameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel: " << parameter->name_ << "is nullptr.";
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   if (inputs.size() != 1) {

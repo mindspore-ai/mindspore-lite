@@ -14,6 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/fp32/space_to_batch_fp32.h"
 #include "infer/space_to_batch_nd.h"
@@ -38,29 +39,29 @@ OpParameter *PopulateSpaceToBatchNDOpParameter(const BaseOperatorPtr &base_opera
   auto block_shapes = op->get_block_shape();
   if (block_shapes.size() > COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "The value of block_shapes.size() is too big";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
   auto param_paddings = op->get_paddings();
   if (param_paddings.size() == 0) {
     MS_LOG(ERROR) << "paddings attr is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (param_paddings[0].size() == 0) {
     MS_LOG(ERROR) << "paddings attr is nullptr.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (param_paddings.size() > static_cast<size_t>(INT_MAX) || param_paddings[0].size() > static_cast<size_t>(INT_MAX)) {
     MS_LOG(ERROR) << "padding's size is too big.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (INT_MUL_OVERFLOW(static_cast<int>(param_paddings.size()), static_cast<int>(param_paddings[0].size()))) {
     MS_LOG(ERROR) << "padding's data length is too big.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   std::vector<int64_t> paddings;
@@ -70,7 +71,7 @@ OpParameter *PopulateSpaceToBatchNDOpParameter(const BaseOperatorPtr &base_opera
 
   if (paddings.size() > COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "Invalid paddings size " << paddings.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   for (size_t i = 0; i < block_shapes.size(); ++i) {

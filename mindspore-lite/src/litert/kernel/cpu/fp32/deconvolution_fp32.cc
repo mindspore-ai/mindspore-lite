@@ -16,6 +16,7 @@
 
 #ifdef _WIN32
 #include "src/litert/kernel/cpu/fp32/deconvolution_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel/cpu/fp32/deconvolution_winograd_fp32.h"
 #include "src/litert/kernel/cpu/fp32/deconvolution_depthwise_fp32.h"
 
@@ -384,7 +385,7 @@ kernel::LiteKernel *CpuDeConvFp32KernelCreator(const std::vector<lite::Tensor *>
 
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel is nullptr.";
-    free(op_parameter);
+    MSLiteFree(op_parameter);
     return nullptr;
   }
   return kernel;

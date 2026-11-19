@@ -35,6 +35,7 @@
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_n.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_r.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_s.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::ops::kActivationType;
 using mindspore::ops::kMode;
@@ -122,7 +123,7 @@ OpParameter *PopulateEltwiseOpParameter(const BaseOperatorPtr &base_operator) {
   mindspore::ValuePtr attr = base_operator->GetPrim()->GetAttr(kMode);
   if (attr == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kMode << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->eltwise_mode_ = GetValue<int64_t>(attr);

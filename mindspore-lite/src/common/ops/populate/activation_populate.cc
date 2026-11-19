@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/fp32/activation_fp32.h"
 using mindspore::schema::PrimitiveType_Activation;
@@ -31,7 +32,7 @@ OpParameter *PopulateRelu6Parameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ActivationParameter *>(malloc(sizeof(ActivationParameter)));
+  auto *param = reinterpret_cast<ActivationParameter *>(MSLiteMalloc(sizeof(ActivationParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ActivationParameter failed.";
     return nullptr;
@@ -54,7 +55,7 @@ OpParameter *PopulateRelu6Parameter(const void *prim) {
     schema::ActivationType_CELU};
   if (activation_types.find(param->type_) == activation_types.end()) {
     MS_LOG(ERROR) << "invalid activation type: " << param->type_;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/reduce_parameter.h"
 #include "infer/reduce.h"
@@ -35,7 +36,7 @@ OpParameter *PopulateReduceOpParameter(const BaseOperatorPtr &base_operator) {
   if (keep_dims == nullptr) {
     MS_LOG(ERROR) << "The attr(" << mindspore::ops::kKeepDims << ") of operator(" << base_operator->name()
                   << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->keep_dims_ = GetValue<bool>(keep_dims);

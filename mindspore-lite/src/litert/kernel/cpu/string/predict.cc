@@ -17,6 +17,7 @@
 #include <string>
 #include <algorithm>
 #include "src/litert/kernel_registry.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -139,7 +140,7 @@ kernel::LiteKernel *CpuPredictKernelCreator(const std::vector<lite::Tensor *> &i
   auto *kernel = new (std::nothrow) PredictCPUKernel(parameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new PredictCPUKernel fail!";
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   return kernel;

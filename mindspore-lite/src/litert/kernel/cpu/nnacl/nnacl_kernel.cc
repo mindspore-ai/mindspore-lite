@@ -15,6 +15,7 @@
  */
 
 #include "nnacl/nnacl_kernel.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl/cxx_utils.h"
 #include "src/tensor.h"
 #include "include/errorcode.h"
@@ -25,18 +26,18 @@ using mindspore::lite::RET_OK;
 namespace mindspore::nnacl {
 NNACLKernel::~NNACLKernel() {
   if (in_ != nullptr) {
-    free(in_);
+    MSLiteFree(in_);
     in_ = nullptr;
   }
   if (out_ != nullptr) {
-    free(out_);
+    MSLiteFree(out_);
     out_ = nullptr;
   }
 
   if (kernel_ != nullptr) {
     kernel_->Release(kernel_);
 
-    free(kernel_);
+    MSLiteFree(kernel_);
     kernel_ = nullptr;
   }
 }
@@ -160,12 +161,12 @@ int NNACLKernel::InitKernel(const TypeId &data_type, const lite::InnerContext *c
     return ret;
   }
 
-  in_ = reinterpret_cast<TensorC **>(malloc(in_size_ * sizeof(TensorC *)));
+  in_ = reinterpret_cast<TensorC **>(MSLiteMalloc(in_size_ * sizeof(TensorC *)));
   if (in_ == nullptr) {
     return RET_ERROR;
   }
 
-  out_ = reinterpret_cast<TensorC **>(malloc(out_size_ * sizeof(TensorC *)));
+  out_ = reinterpret_cast<TensorC **>(MSLiteMalloc(out_size_ * sizeof(TensorC *)));
   if (out_ == nullptr) {
     return RET_ERROR;
   }

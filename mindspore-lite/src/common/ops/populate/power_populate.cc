@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/pow_parameter.h"
 using mindspore::schema::PrimitiveType_PowFusion;
@@ -28,7 +29,7 @@ OpParameter *PopulatePowerParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<PowParameter *>(malloc(sizeof(PowParameter)));
+  auto *param = reinterpret_cast<PowParameter *>(MSLiteMalloc(sizeof(PowParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc PowParameter failed.";
     return nullptr;

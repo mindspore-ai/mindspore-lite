@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_delegate.h"
 #include "nnacl_c/conv_parameter.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -46,7 +47,7 @@ float *ConvolutionDelegateCopyData(const TensorC *tensor) {
   NNACL_CHECK_NULL_RETURN_NULL(tensor);
   NNACL_CHECK_NULL_RETURN_NULL(tensor->data_);
 
-  float *data = (float *)malloc(NNACLGetSize(tensor));
+  float *data = (float *)MSLiteMalloc(NNACLGetSize(tensor));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(data);
 
   (void)memcpy(data, tensor->data_, NNACLGetSize(tensor));
@@ -195,14 +196,14 @@ ConvolutionBaseStruct *ConvolutionDelegateConvolutionSelect(ConvolutionDelegateS
 
 void ConvolutionDelegateFreeCopiedData(ConvolutionDelegateStruct *convolution_delegate) {
   if (convolution_delegate->origin_weight_ != NULL && convolution_delegate->need_free_weight_) {
-    free(convolution_delegate->origin_weight_);
+    MSLiteFree(convolution_delegate->origin_weight_);
   }
   convolution_delegate->origin_weight_ = NULL;
   convolution_delegate->conv_.origin_weight_ = NULL;
   convolution_delegate->need_free_weight_ = false;
 
   if (convolution_delegate->origin_bias_ != NULL && convolution_delegate->need_free_bias_) {
-    free(convolution_delegate->origin_bias_);
+    MSLiteFree(convolution_delegate->origin_bias_);
   }
   convolution_delegate->origin_bias_ = NULL;
   convolution_delegate->conv_.origin_bias_ = NULL;
@@ -259,7 +260,7 @@ int ConvolutionDelegateRelease(struct KernelBase *self) {
   NNACL_CHECK_NULL_RETURN_ERR(convolution_delegate);
   if (convolution_delegate->convolution_ != NULL) {
     (void)convolution_delegate->convolution_->base_.Release(&convolution_delegate->convolution_->base_);
-    free(convolution_delegate->convolution_);
+    MSLiteFree(convolution_delegate->convolution_);
     convolution_delegate->convolution_ = NULL;
   }
   ConvolutionDelegateFreeCopiedData(convolution_delegate);
@@ -276,7 +277,7 @@ int ConvolutionDelegateCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateConvlutionDelegate(ConvParameter *conv_param) {
-  ConvolutionDelegateStruct *delegate = (ConvolutionDelegateStruct *)malloc(sizeof(ConvolutionDelegateStruct));
+  ConvolutionDelegateStruct *delegate = (ConvolutionDelegateStruct *)MSLiteMalloc(sizeof(ConvolutionDelegateStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(delegate);
   memset(delegate, 0, sizeof(ConvolutionDelegateStruct));
   delegate->conv_.base_.Prepare = ConvolutionDelegatePrepare;

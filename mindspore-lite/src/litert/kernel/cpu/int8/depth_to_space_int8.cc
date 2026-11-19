@@ -19,6 +19,7 @@
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/nnacl_common.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -30,11 +31,11 @@ using mindspore::schema::PrimitiveType_DepthToSpace;
 namespace mindspore::kernel {
 DepthToSpaceInt8CPUKernel::~DepthToSpaceInt8CPUKernel() {
   if (in_quant_arg_ != nullptr) {
-    free(in_quant_arg_);
+    MSLiteFree(in_quant_arg_);
     in_quant_arg_ = nullptr;
   }
   if (out_quant_arg_ != nullptr) {
-    free(out_quant_arg_);
+    MSLiteFree(out_quant_arg_);
     out_quant_arg_ = nullptr;
   }
 }
@@ -77,7 +78,7 @@ int DepthToSpaceInt8CPUKernel::Prepare() {
   CHECK_NULL_RETURN(op_parameter_);
   auto *depth_to_space_param = reinterpret_cast<DepthToSpaceParameter *>(op_parameter_);
   args_.block_size_ = depth_to_space_param->block_size_;
-  in_quant_arg_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  in_quant_arg_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (in_quant_arg_ == nullptr) {
     MS_LOG(ERROR) << "Malloc QuantArg for DepthToSpace int8 op failed!";
     return RET_ERROR;
@@ -88,7 +89,7 @@ int DepthToSpaceInt8CPUKernel::Prepare() {
   in_quant_arg_->scale_ = in_quant_args.front().scale;
   in_quant_arg_->zp_ = in_quant_args.front().zeroPoint;
 
-  out_quant_arg_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  out_quant_arg_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (out_quant_arg_ == nullptr) {
     MS_LOG(ERROR) << "Malloc QuantArg for DepthToSpace int8 op failed!";
     return RET_ERROR;

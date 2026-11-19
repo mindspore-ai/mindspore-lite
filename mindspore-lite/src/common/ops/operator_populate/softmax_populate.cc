@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/softmax_parameter.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -37,7 +38,7 @@ OpParameter *PopulateSoftmaxOpParameter(const BaseOperatorPtr &base_operator) {
   auto flat_axis = op->get_axis();
   if (flat_axis.size() != 1) {
     MS_LOG(ERROR) << "axis number invalid!number: " << flat_axis.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->axis_ = flat_axis.data()[0];

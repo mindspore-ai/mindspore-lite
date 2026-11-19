@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/triu_tril_parameter.h"
 using mindspore::schema::PrimitiveType_Tril;
@@ -24,7 +25,7 @@ OpParameter *PopulateTriuParameter(const void *prim) {
   auto primitive = static_cast<const schema::Primitive *>(prim);
   MS_ASSERT(primitive != nullptr);
 
-  auto *param = reinterpret_cast<TriuParameter *>(malloc(sizeof(TriuParameter)));
+  auto *param = reinterpret_cast<TriuParameter *>(MSLiteMalloc(sizeof(TriuParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc TransposeParameter failed.";
     return nullptr;
@@ -41,7 +42,7 @@ OpParameter *PopulateTrilParameter(const void *prim) {
   auto primitive = static_cast<const schema::Primitive *>(prim);
   MS_ASSERT(primitive != nullptr);
 
-  auto *param = reinterpret_cast<TrilParameter *>(malloc(sizeof(TrilParameter)));
+  auto *param = reinterpret_cast<TrilParameter *>(MSLiteMalloc(sizeof(TrilParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc TransposeParameter failed.";
     return nullptr;

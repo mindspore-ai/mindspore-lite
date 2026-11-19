@@ -37,9 +37,7 @@ class MS_API Allocator {
   /// \param[in] weight Defines the width of memory to request
   /// \param[in] height Defines the height of memory to request
   /// \param[in] type Defines the data type of memory to request
-  virtual void *Malloc(size_t weight, size_t height, DataType type) {
-    return nullptr;
-  }
+  virtual void *Malloc(size_t weight, size_t height, DataType type) { return nullptr; }
 
   /// \brief Method to free memory.
   ///
@@ -88,6 +86,29 @@ class MS_API Allocator {
   ///
   /// \return Pointer of ready memory.
   virtual void *Prepare(void *ptr) { return ptr; }
+
+  /// \brief Method to request aligned memory (takeover hook, appended last for ABI).
+  ///
+  /// The returned buffer MUST be aligned to `aligned_size`; the framework verifies this and
+  /// treats a violation or a nullptr return as an allocation failure. The default nullptr means
+  /// "does not serve aligned requests" — an allocator registered for the full takeover must
+  /// implement this override.
+  ///
+  /// \param[in] size Define the memory size to request.
+  /// \param[in] aligned_size Define the alignment in bytes (power of two).
+  virtual void *MallocAlign(size_t size, size_t aligned_size) { return nullptr; }
+
+  /// \brief Method to free memory allocated by the MallocAlign above (mirror hook).
+  ///
+  /// Aligned implementations come in two flavors: those whose aligned buffers are released by
+  /// the ordinary Free (posix_memalign-style; free() handles them), and those that encode
+  /// ownership differently on the aligned path (e.g. an over-allocated block with the base
+  /// pointer stashed just before the returned pointer). The latter must override this together
+  /// with MallocAlign — MSLiteFreeAlign releases aligned-path buffers through here. The
+  /// default forwards to Free, which is correct for the first flavor.
+  ///
+  /// \param[in] ptr Define the pointer of a certain memory to free.
+  virtual void FreeAlign(void *ptr) { Free(ptr); }
 
  protected:
   // memory aligned bytes

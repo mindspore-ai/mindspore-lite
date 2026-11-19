@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/resize_parameter.h"
 using mindspore::schema::PrimitiveType_CropAndResize;
@@ -25,7 +26,7 @@ OpParameter *PopulateCropAndResizeParameter(const void *prim) {
   auto attr = primitive->value_as_CropAndResize();
   MS_CHECK_TRUE_RET(attr != nullptr, nullptr);
 
-  auto *param = reinterpret_cast<CropAndResizeParameter *>(malloc(sizeof(CropAndResizeParameter)));
+  auto *param = reinterpret_cast<CropAndResizeParameter *>(MSLiteMalloc(sizeof(CropAndResizeParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc CropAndResizeParameter failed.";
     return nullptr;

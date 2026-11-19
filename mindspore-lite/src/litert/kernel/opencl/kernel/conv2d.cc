@@ -27,6 +27,7 @@
 #include "src/litert/kernel/opencl/kernel/fullconnection.h"
 #include "src/litert/kernel/opencl/kernel/winograd.h"
 #include "src/litert/kernel/opencl/cl/conv2d.cl.inc"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH::kGPU;
 using mindspore::lite::KernelRegistrar;
@@ -686,7 +687,7 @@ bool UseFcReplaceConv(const std::vector<lite::Tensor *> &inputs, const std::vect
 }
 
 OpParameter *CreateFcParam(const ConvParameter *conv_param, const std::vector<lite::Tensor *> &inputs) {
-  auto fc_param = static_cast<MatMulParameter *>(malloc(sizeof(MatMulParameter)));
+  auto fc_param = static_cast<MatMulParameter *>(MSLiteMalloc(sizeof(MatMulParameter)));
   if (fc_param == nullptr) {
     MS_LOG(ERROR) << "Create FullConnection kernel param failed.";
     return nullptr;
@@ -767,7 +768,7 @@ kernel::LiteKernel *OpenCLConv2DCreator(const std::vector<lite::Tensor *> &input
   // case 2: group conv2d
   if (group != 1) {
     MS_LOG(ERROR) << "OpenCL doesn't support group conv2d.";
-    free(conv_param);
+    MSLiteFree(conv_param);
     return nullptr;
   }
 
@@ -782,7 +783,7 @@ kernel::LiteKernel *OpenCLConv2DCreator(const std::vector<lite::Tensor *> &input
   }
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "Create Convolution kernel failed.";
-    free(conv_param);
+    MSLiteFree(conv_param);
     return nullptr;
   }
   auto retCheck = kernel->CheckSpecsWithoutShape();

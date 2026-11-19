@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/fp32/space_to_batch_fp32.h"
 using mindspore::schema::PrimitiveType_SpaceToBatch;
@@ -28,7 +29,7 @@ OpParameter *PopulateSpaceToBatchParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<SpaceToBatchParameter *>(malloc(sizeof(SpaceToBatchParameter)));
+  auto *param = reinterpret_cast<SpaceToBatchParameter *>(MSLiteMalloc(sizeof(SpaceToBatchParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc SpaceToBatchParameter failed.";
     return nullptr;
@@ -39,13 +40,13 @@ OpParameter *PopulateSpaceToBatchParameter(const void *prim) {
   auto block_size = value->block_size();
   if (block_size == nullptr) {
     MS_LOG(ERROR) << "block_size is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto block_sizes = std::vector<int64_t>(block_size->begin(), block_size->end());
   if (block_sizes.size() > COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "The value of block_sizes.size() is too big";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->m_ = static_cast<int>(block_sizes.size());
@@ -53,30 +54,30 @@ OpParameter *PopulateSpaceToBatchParameter(const void *prim) {
   auto param_paddings = value->paddings();
   if (param_paddings == nullptr) {
     MS_LOG(ERROR) << "param_paddings is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto fb_paddings = param_paddings->data();
   if (fb_paddings == nullptr) {
     MS_LOG(ERROR) << "fb_paddings is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (fb_paddings->size() == 0 || *(fb_paddings->begin()) == nullptr || (*(fb_paddings->begin()))->data() == nullptr) {
     MS_LOG(ERROR) << "exit attr is nullptr.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (fb_paddings->size() > static_cast<size_t>(INT_MAX) ||
       (*(fb_paddings->begin()))->data()->size() > static_cast<size_t>(INT_MAX)) {
     MS_LOG(ERROR) << "padding's size is too big.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (INT_MUL_OVERFLOW(static_cast<int>(fb_paddings->size()),
                        static_cast<int>((*(fb_paddings->begin()))->data()->size()))) {
     MS_LOG(ERROR) << "padding's data length is too big.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   std::vector<int64_t> paddings;
@@ -84,7 +85,7 @@ OpParameter *PopulateSpaceToBatchParameter(const void *prim) {
     auto paddings_data = fb_padding->data();
     if (paddings_data == nullptr) {
       MS_LOG(ERROR) << "paddings_data is nullptr";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     auto paddings_vec = std::vector<int64_t>(paddings_data->begin(), paddings_data->end());
@@ -92,7 +93,7 @@ OpParameter *PopulateSpaceToBatchParameter(const void *prim) {
   }
   if (paddings.size() > COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "Invalid paddings size " << paddings.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   for (size_t i = 0; i < block_sizes.size(); ++i) {

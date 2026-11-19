@@ -20,6 +20,8 @@
 #include "schema/model_generated.h"
 #include "include/errorcode.h"
 #include "src/litert/weight_decoder.h"
+#include "src/litert/allocator_dispatch.h"
+#include "src/litert/inner_allocator.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -97,9 +99,9 @@ int QuantDTypeCastCPUKernel::ExtractQuantParams(const lite::Tensor *tensor, int 
       return RET_ERROR;
     }
   }
-  scale_ = reinterpret_cast<float *>(malloc(channel_num_ * sizeof(float)));
+  scale_ = reinterpret_cast<float *>(MSLiteMalloc(channel_num_ * sizeof(float)));
   CHECK_NULL_RETURN(scale_);
-  zero_point_ = reinterpret_cast<int32_t *>(malloc(channel_num_ * sizeof(int32_t)));
+  zero_point_ = reinterpret_cast<int32_t *>(MSLiteMalloc(channel_num_ * sizeof(int32_t)));
   CHECK_NULL_RETURN(zero_point_);
   for (int i = 0; i < channel_num_; i++) {
     scale_[i] = quant_params[i].scale;
@@ -246,6 +248,7 @@ int QuantDTypeCastCPUKernel::Run() {
     int8_out_ptr_ = reinterpret_cast<int8_t *>(out_tensors_[0]->data());
     MS_CHECK_TRUE_RET(!(int8_ptr_ == nullptr || int8_out_ptr_ == nullptr), RET_NULL_PTR);
     MS_CHECK_GT(in_tensors_[0]->ElementsNum(), 0, RET_ERROR);
+    CHECK_LESS_RETURN(MAX_MALLOC_SIZE, in_tensors_[0]->ElementsNum() * sizeof(float));
     float32_ptr_ = new (std::nothrow) float[in_tensors_[0]->ElementsNum()];
     MS_CHECK_TRUE_MSG(float32_ptr_ != nullptr, RET_ERROR, "new float[] failed");
   } else if (src_dtype == TypeId::kNumberTypeUInt8 && dst_dtype == TypeId::kNumberTypeFloat32) {
@@ -265,13 +268,13 @@ int QuantDTypeCastCPUKernel::Run() {
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "Scale error error_code[" << ret << "]";
     if (src_dtype == TypeId::kNumberTypeInt8 && dst_dtype == TypeId::kNumberTypeInt8) {
-      delete[](float32_ptr_);
+      delete[] (float32_ptr_);
       float32_ptr_ = nullptr;
     }
     return RET_ERROR;
   }
   if (src_dtype == TypeId::kNumberTypeInt8 && dst_dtype == TypeId::kNumberTypeInt8) {
-    delete[](float32_ptr_);
+    delete[] (float32_ptr_);
     float32_ptr_ = nullptr;
   }
   return RET_OK;

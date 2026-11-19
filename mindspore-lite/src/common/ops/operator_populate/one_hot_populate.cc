@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/fp32/one_hot_fp32.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -37,7 +38,7 @@ OpParameter *PopulateOneHotOpParameter(const BaseOperatorPtr &base_operator) {
   param->axis_ = static_cast<int>(op->get_axis());
   if (param->axis_ < -C1NUM) {
     MS_LOG(ERROR) << "OneHotParameter axis cannot less than -1.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

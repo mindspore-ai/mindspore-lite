@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_winograd_base.h"
 #include "nnacl_c/base/minimal_filtering_generator.h"
 #include "nnacl_c/fp32/winograd_transform.h"
@@ -305,7 +306,7 @@ int ConvolutionWinogradBaseRelease(KernelBase *self) {
 
 ConvolutionWinogradBaseStruct *CreateConvWinogradBase(ConvParameter *conv_param) {
   ConvolutionWinogradBaseStruct *winograd =
-    (ConvolutionWinogradBaseStruct *)malloc(sizeof(ConvolutionWinogradBaseStruct));
+    (ConvolutionWinogradBaseStruct *)MSLiteMalloc(sizeof(ConvolutionWinogradBaseStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(winograd);
   memset(winograd, 0, sizeof(ConvolutionWinogradBaseStruct));
 

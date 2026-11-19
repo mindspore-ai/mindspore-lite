@@ -24,6 +24,7 @@
 #include "nnacl_c/int8/quant_dtype_cast_int8.h"
 #include "nnacl_c/fp32/transpose_fp32.h"
 #include "nnacl_c/int8/transpose_int8.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -264,7 +265,7 @@ int DynamicQuantCPUKernel::MallocTmpBuffer() {
   if (ms_context_ != nullptr && ms_context_->allocator != nullptr) {
     int8_ptr_ = static_cast<int8_t *>(ms_context_->allocator->Malloc(in_size + out_size));
   } else {
-    int8_ptr_ = static_cast<int8_t *>(malloc(in_size + out_size));
+    int8_ptr_ = static_cast<int8_t *>(MSLiteMalloc(in_size + out_size));
   }
   MS_CHECK_TRUE_MSG(int8_ptr_ != nullptr, lite::RET_NULL_PTR, "DynamicQuant malloc tmp buffer failed.");
   float32_ptr_ = reinterpret_cast<float *>(int8_ptr_ + out_size);
@@ -277,7 +278,7 @@ void DynamicQuantCPUKernel::FreeTmpBuffer() {
       if (ms_context_ != nullptr && ms_context_->allocator != nullptr) {
         ms_context_->allocator->Free(int8_ptr_);
       } else {
-        free(int8_ptr_);
+        MSLiteFree(int8_ptr_);
       }
     }
   }
@@ -375,7 +376,7 @@ kernel::LiteKernel *DynamicQuantCPUCreator(const std::vector<lite::Tensor *> &in
   auto *kernel = new (std::nothrow) DynamicQuantCPUKernel(parameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel: " << parameter->name_ << "is nullptr.";
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   if (inputs.size() != 1) {

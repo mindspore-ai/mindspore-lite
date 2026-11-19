@@ -15,6 +15,7 @@
  */
 
 #ifdef ENABLE_ARM64
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_im2col_arm64.h"
 #include "nnacl_c/fp32/pack_fp32.h"
 #include "nnacl_c/fp32/conv_common_fp32.h"
@@ -52,7 +53,8 @@ int ConvIm2ColARM64RunImpl(struct ConvolutionBaseStruct *conv, int task_id) {
 }
 
 ConvolutionBaseStruct *CreateConvIm2ColARM64(ConvParameter *conv_param) {
-  ConvolutionIm2ColBaseStruct *conv_im2col = (ConvolutionIm2ColBaseStruct *)malloc(sizeof(ConvolutionIm2ColBaseStruct));
+  ConvolutionIm2ColBaseStruct *conv_im2col =
+    (ConvolutionIm2ColBaseStruct *)MSLiteMalloc(sizeof(ConvolutionIm2ColBaseStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(conv_im2col);
   memset(conv_im2col, 0, sizeof(ConvolutionIm2ColBaseStruct));
 

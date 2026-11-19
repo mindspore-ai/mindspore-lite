@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/clip.h"
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/clip_parameter.h"
@@ -108,7 +109,7 @@ int ClipCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateClip(OpParameter *param, int data_type) {
-  ClipStruct *clip = (ClipStruct *)malloc(sizeof(ClipStruct));
+  ClipStruct *clip = (ClipStruct *)MSLiteMalloc(sizeof(ClipStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(clip);
   clip->base_.Prepare = DefaultPrepare1In1Out;
   clip->base_.Resize = ClipResize;

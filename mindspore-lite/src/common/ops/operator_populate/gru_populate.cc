@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/fp32/gru_fp32.h"
 #include "infer/gru.h"
@@ -33,7 +34,7 @@ OpParameter *PopulateGruOpParameter(const BaseOperatorPtr &base_operator) {
   auto attr_bidirectional = base_operator->GetPrim()->GetAttr(kBidirectional);
   if (attr_bidirectional == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kBidirectional << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->bidirectional_ = GetValue<bool>(attr_bidirectional);

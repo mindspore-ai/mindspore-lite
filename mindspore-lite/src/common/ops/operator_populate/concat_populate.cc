@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/concat_parameter.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -31,7 +32,7 @@ OpParameter *PopulateConcatOpParameter(const BaseOperatorPtr &base_operator) {
   auto op = dynamic_cast<ops::Concat *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to Concat failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto axis = static_cast<int>(op->get_axis());

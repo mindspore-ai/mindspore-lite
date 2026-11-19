@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/pooling_parameter.h"
 using mindspore::schema::PrimitiveType_AvgPoolFusion;
@@ -77,7 +78,7 @@ OpParameter *PopulateAvgPoolParameter(const void *primitive) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  auto *param = reinterpret_cast<PoolingParameter *>(MSLiteMalloc(sizeof(PoolingParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc PoolingParameter failed.";
     return nullptr;
@@ -90,7 +91,7 @@ OpParameter *PopulateAvgPoolParameter(const void *primitive) {
   auto strides = value->strides();
   if (strides == nullptr || strides->size() < 1) {
     MS_LOG(ERROR) << "strides is invalid!";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   // A size-1 vector means 1D pooling over W: the H slot takes 1.
@@ -112,7 +113,7 @@ OpParameter *PopulateAvgPoolParameter(const void *primitive) {
     auto kernel_size = value->kernel_size();
     if (kernel_size == nullptr || kernel_size->size() < 1) {
       MS_LOG(ERROR) << "kernel_size is invalid";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     if (kernel_size->size() == 1) {
@@ -130,7 +131,7 @@ OpParameter *PopulateAvgPoolParameter(const void *primitive) {
 
   if (CheckPoolingParam(param) != RET_OK) {
     MS_LOG(ERROR) << "param is invalid!";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);
@@ -145,7 +146,7 @@ OpParameter *PopulateMaxPoolParameter(const void *primitive) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  auto *param = reinterpret_cast<PoolingParameter *>(MSLiteMalloc(sizeof(PoolingParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc PoolingParameter failed.";
     return nullptr;
@@ -160,7 +161,7 @@ OpParameter *PopulateMaxPoolParameter(const void *primitive) {
     auto strides = value->strides();
     if (kernel_size == nullptr || strides == nullptr || kernel_size->size() < 1 || strides->size() < 1) {
       MS_LOG(ERROR) << "kernel_size or strides is invalid";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     // Size-1 vectors mean 1D pooling over W: the H slot takes 1.
@@ -193,7 +194,7 @@ OpParameter *PopulateMaxPoolParameter(const void *primitive) {
 
   if (CheckPoolingParam(param) != RET_OK) {
     MS_LOG(ERROR) << "param is invalid!";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

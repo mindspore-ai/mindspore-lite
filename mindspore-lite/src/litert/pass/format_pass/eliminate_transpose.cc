@@ -18,6 +18,7 @@
 #include <queue>
 #include "src/litert/pass/format_pass/eliminate_transpose.h"
 #include "src/litert/kernel_exec_util.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace {
 constexpr size_t kPackConstDim = 4;
@@ -114,7 +115,7 @@ int PackConstData(Tensor *tensor, const TransInfoPair &pre_trans) {
     if (allocator != nullptr) {
       allocator->Free(original_data);
     } else {
-      free(original_data);
+      MSLiteFree(original_data);
     }
   }
   MS_LOG(ERROR) << "Can't call TransData function.";

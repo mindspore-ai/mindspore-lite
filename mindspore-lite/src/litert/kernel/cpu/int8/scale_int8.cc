@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/scale_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/errorcode.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
@@ -33,15 +34,15 @@ constexpr int kOffsetIndex = 2;
 }  // namespace
 ScaleInt8CPUKernel::~ScaleInt8CPUKernel() {
   if (tile_para != nullptr) {
-    free(tile_para);
+    MSLiteFree(tile_para);
     tile_para = nullptr;
   }
   if (input1_data_ != nullptr && malloced_scale_) {
-    free(input1_data_);
+    MSLiteFree(input1_data_);
     input1_data_ = nullptr;
   }
   if (input2_data_ != nullptr && malloced_offset_) {
-    free(input2_data_);
+    MSLiteFree(input2_data_);
     input2_data_ = nullptr;
   }
 }
@@ -59,7 +60,7 @@ int ScaleInt8CPUKernel::InitScaleOffset() {
     input1_data_ = scale_ptr;
     // need broadcasting
     if (in_tensors_.at(0)->ElementsNum() != in_tensors_.at(1)->ElementsNum()) {
-      input1_data_ = reinterpret_cast<int8_t *>(malloc(out_tensors_.at(0)->Size()));
+      input1_data_ = reinterpret_cast<int8_t *>(MSLiteMalloc(out_tensors_.at(0)->Size()));
       if (input1_data_ == nullptr) {
         MS_LOG(ERROR) << "malloc input1_data_  failed.";
         return RET_ERROR;
@@ -82,11 +83,11 @@ int ScaleInt8CPUKernel::InitScaleOffset() {
       input2_data_ = offset_ptr;
       // need broadcasting
       if (in_tensors_.at(0)->ElementsNum() != in_tensors_.at(kOffsetIndex)->ElementsNum()) {
-        input2_data_ = reinterpret_cast<int8_t *>(malloc(out_tensors_.at(0)->Size()));
+        input2_data_ = reinterpret_cast<int8_t *>(MSLiteMalloc(out_tensors_.at(0)->Size()));
         if (input2_data_ == nullptr) {
           MS_LOG(ERROR) << "malloc input2_data_  failed.";
           if (malloced_scale_) {
-            free(input1_data_);
+            MSLiteFree(input1_data_);
             input1_data_ = nullptr;
           }
           return RET_ERROR;
@@ -125,7 +126,7 @@ int ScaleInt8CPUKernel::InitParameter() {
   }
 
   if (tile_para == nullptr) {
-    tile_para = reinterpret_cast<ArithmeticParameter *>(malloc(sizeof(ArithmeticParameter)));
+    tile_para = reinterpret_cast<ArithmeticParameter *>(MSLiteMalloc(sizeof(ArithmeticParameter)));
   }
   MS_CHECK_TRUE_MSG(tile_para != nullptr, RET_ERROR, "scale's arithmetic-param is a nullptr.");
   auto out_shape = out_tensors_.front()->shape();

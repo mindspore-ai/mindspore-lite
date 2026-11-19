@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/convolution_1x1_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/file_utils.h"
 #include "src/litert/kernel/cpu/int8/opt_op_handler.h"
 
@@ -29,23 +30,23 @@ Convolution1x1Int8CPUKernel::~Convolution1x1Int8CPUKernel() {
     matmul_param_ = nullptr;
   }
   if (packed_weight_sub_ != nullptr) {
-    free(packed_weight_sub_);
+    MSLiteFree(packed_weight_sub_);
     packed_weight_sub_ = nullptr;
   }
   if (filter_peroc_ && filter_zp_ptr_ != nullptr) {
-    free(filter_zp_ptr_);
+    MSLiteFree(filter_zp_ptr_);
     filter_zp_ptr_ = nullptr;
   }
   if (filter_peroc_ && left_shift_ != nullptr) {
-    free(left_shift_);
+    MSLiteFree(left_shift_);
     left_shift_ = nullptr;
   }
   if (filter_peroc_ && right_shift_ != nullptr) {
-    free(right_shift_);
+    MSLiteFree(right_shift_);
     right_shift_ = nullptr;
   }
   if (filter_peroc_ && multiplier_ != nullptr) {
-    free(multiplier_);
+    MSLiteFree(multiplier_);
     multiplier_ = nullptr;
   }
   FreeResizeBuf();
@@ -54,7 +55,7 @@ Convolution1x1Int8CPUKernel::~Convolution1x1Int8CPUKernel() {
 
 void Convolution1x1Int8CPUKernel::FreeResizeBuf() {
   if (pre_trans_input_ && input_ptr_ != nullptr) {
-    free(input_ptr_);
+    MSLiteFree(input_ptr_);
     input_ptr_ = nullptr;
   }
   return;
@@ -177,7 +178,7 @@ int Convolution1x1Int8CPUKernel::InitBiasByzp(const void *src_weight, int input_
 
   if (filter_peroc_) {
     /* filter zp */
-    filter_zp_ptr_ = reinterpret_cast<int32_t *>(malloc(round_oc * sizeof(int32_t)));
+    filter_zp_ptr_ = reinterpret_cast<int32_t *>(MSLiteMalloc(round_oc * sizeof(int32_t)));
     if (filter_zp_ptr_ == nullptr) {
       return RET_ERROR;
     }
@@ -186,7 +187,7 @@ int Convolution1x1Int8CPUKernel::InitBiasByzp(const void *src_weight, int input_
     }
 
     /* left shift */
-    left_shift_ = reinterpret_cast<int32_t *>(malloc(round_oc * sizeof(int32_t)));
+    left_shift_ = reinterpret_cast<int32_t *>(MSLiteMalloc(round_oc * sizeof(int32_t)));
     if (left_shift_ == nullptr) {
       return RET_ERROR;
     }
@@ -194,7 +195,7 @@ int Convolution1x1Int8CPUKernel::InitBiasByzp(const void *src_weight, int input_
     (void)memcpy(left_shift_, conv_param_->conv_quant_arg_.left_shift_, output_channel * sizeof(int32_t));
 
     /* right shift */
-    right_shift_ = reinterpret_cast<int32_t *>(malloc(round_oc * sizeof(int32_t)));
+    right_shift_ = reinterpret_cast<int32_t *>(MSLiteMalloc(round_oc * sizeof(int32_t)));
     if (right_shift_ == nullptr) {
       return RET_ERROR;
     }
@@ -202,7 +203,7 @@ int Convolution1x1Int8CPUKernel::InitBiasByzp(const void *src_weight, int input_
     (void)memcpy(right_shift_, conv_param_->conv_quant_arg_.right_shift_, output_channel * sizeof(int32_t));
 
     /* multiplier */
-    multiplier_ = reinterpret_cast<int32_t *>(malloc(round_oc * sizeof(int32_t)));
+    multiplier_ = reinterpret_cast<int32_t *>(MSLiteMalloc(round_oc * sizeof(int32_t)));
     if (multiplier_ == nullptr) {
       return RET_ERROR;
     }
@@ -232,7 +233,7 @@ int Convolution1x1Int8CPUKernel::InitWeightBias() {
   /* weight */
   size_t size = support_optimize_ ? UP_ROUND(input_channel, C4NUM) * UP_ROUND(output_channel, C16NUM) * sizeof(int8_t)
                                   : UP_ROUND(input_channel, C16NUM) * UP_ROUND(output_channel, C4NUM) * sizeof(int8_t);
-  packed_weight_sub_ = reinterpret_cast<int8_t *>(malloc(size));
+  packed_weight_sub_ = reinterpret_cast<int8_t *>(MSLiteMalloc(size));
   if (packed_weight_sub_ == nullptr) {
     MS_LOG(ERROR) << "Conv1x1 int8 Malloc weight error!";
     return RET_ERROR;
@@ -248,7 +249,7 @@ int Convolution1x1Int8CPUKernel::InitWeightBias() {
   }
 
   size = support_optimize_ ? UP_ROUND(output_channel, C16NUM) : UP_ROUND(output_channel, C4NUM);
-  bias_data_ = malloc(size * sizeof(int32_t));
+  bias_data_ = MSLiteMalloc(size * sizeof(int32_t));
   if (bias_data_ == nullptr) {
     MS_LOG(ERROR) << "Conv1x1 int8 Malloc bias_ptr_ error!";
     return RET_ERROR;
@@ -282,7 +283,7 @@ int Convolution1x1Int8CPUKernel::InitWeightBiasArm32() {
 
   /* weight */
   size_t size = UP_ROUND(input_channel, C16NUM) * UP_ROUND(output_channel, C2NUM) * sizeof(int8_t);
-  packed_weight_sub_ = reinterpret_cast<int8_t *>(malloc(size));
+  packed_weight_sub_ = reinterpret_cast<int8_t *>(MSLiteMalloc(size));
   if (packed_weight_sub_ == nullptr) {
     MS_LOG(ERROR) << "Conv1x1 int8 arm32 Malloc weight error!";
     return RET_ERROR;
@@ -294,7 +295,7 @@ int Convolution1x1Int8CPUKernel::InitWeightBiasArm32() {
 
   /* bias */
   int col2 = UP_ROUND(output_channel, C2NUM);
-  bias_data_ = malloc(col2 * sizeof(int32_t));
+  bias_data_ = MSLiteMalloc(col2 * sizeof(int32_t));
   if (bias_data_ == nullptr) {
     MS_LOG(ERROR) << "Conv1x1 int8 arm32 Malloc bias_ptr_ error!";
     return RET_ERROR;
@@ -388,7 +389,7 @@ int Convolution1x1Int8CPUKernel::InitParam() {
   input_sum_size_ = UP_ROUND(matmul_param_->row_, row_pack_count);
 
   if (pre_trans_input_) {
-    input_ptr_ = reinterpret_cast<int8_t *>(malloc(matmul_param_->row_ * matmul_param_->deep_ * sizeof(int8_t)));
+    input_ptr_ = reinterpret_cast<int8_t *>(MSLiteMalloc(matmul_param_->row_ * matmul_param_->deep_ * sizeof(int8_t)));
     if (input_ptr_ == nullptr) {
       MS_LOG(ERROR) << "Conv1x1 int8 Malloc input_ptr_ error!";
       return RET_MEMORY_FAILED;

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/range_parameter.h"
 using mindspore::schema::PrimitiveType_Range;
@@ -28,7 +29,7 @@ OpParameter *PopulateRangeParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<RangeParameter *>(malloc(sizeof(RangeParameter)));
+  auto *param = reinterpret_cast<RangeParameter *>(MSLiteMalloc(sizeof(RangeParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc RangeParameter failed.";
     return nullptr;

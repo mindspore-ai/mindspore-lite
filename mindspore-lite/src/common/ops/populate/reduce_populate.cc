@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/reduce_parameter.h"
 using mindspore::schema::PrimitiveType_ReduceFusion;
@@ -28,7 +29,7 @@ OpParameter *PopulateReduceParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ReduceParameter *>(malloc(sizeof(ReduceParameter)));
+  auto *param = reinterpret_cast<ReduceParameter *>(MSLiteMalloc(sizeof(ReduceParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ReduceParameter failed.";
     return nullptr;

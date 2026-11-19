@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "infer/depend.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -36,7 +37,7 @@ using mindspore::schema::PrimitiveType_ZerosLike;
 namespace mindspore {
 namespace lite {
 OpParameter *PopulateCommonOpParameter(const BaseOperatorPtr &base_operator) {
-  auto param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  auto param = reinterpret_cast<OpParameter *>(MSLiteMalloc(sizeof(OpParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc OpParameter ptr failed";
     return nullptr;

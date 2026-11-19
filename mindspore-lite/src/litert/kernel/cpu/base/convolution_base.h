@@ -83,7 +83,12 @@ class ConvolutionBaseCPUKernel : public LiteKernel {
   std::unordered_map<uintptr_t, void *> addr_map;
   void *packed_weight_ = nullptr;
   bool weight_is_packed_ = false;
-  bool is_sharing_pack_ = true;
+  // Packed-weight provenance: armed (true) only by GetConvPackWeightData's sharing-manager
+  // branch, which also owns the release (the destructor routes through PackWeightManager into
+  // the aligned dispatch). Every other owner — fp16 conv kernels' plain MSLiteMalloc, workspace
+  // routes — keeps the default false and releases via the plain dispatch; the two release paths
+  // are not interchangeable under a takeover allocator with a stashed-base aligned layout.
+  bool is_sharing_pack_ = false;
   void *bias_data_ = nullptr;
   const InnerContext *ctx_ = nullptr;
   ConvParameter *conv_param_ = nullptr;

@@ -39,6 +39,7 @@ class DefaultAllocator : public Allocator {
   ~DefaultAllocator() override;
   void SetContext(const AllocatorContext &ctx);
   void *Malloc(size_t size) override;
+  void *MallocAlign(size_t size, size_t aligned_size) override;
   void Free(void *ptr) override;
   int RefCount(void *ptr) override;
   int SetRefCount(void *ptr, int ref_count) override;

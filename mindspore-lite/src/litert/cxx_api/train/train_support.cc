@@ -52,10 +52,19 @@ std::shared_ptr<lite::LiteSession> CreateTrainSession(std::shared_ptr<Graph::Gra
     }
     shared_session.reset(session);
 
-    context->allocator = std::make_shared<StaticAllocator>();
-    if (context->allocator == nullptr) {
-      MS_LOG(ERROR) << " cannot convert to static allocation";
-      return nullptr;
+    // The static-allocator offset scheme (TrainSession::AllocTensors) hands every output
+    // tensor an interior pointer into one big malloc'd buffer (set_data(buf + offset)) and
+    // relies on the StaticAllocator sentinel so Tensor::FreeData skips the free. A
+    // user-injected allocator (register_global_allocator_, set in ContextUtils::Convert)
+    // does not satisfy that sentinel, so the scheme must not be enabled: keeping the user
+    // allocator also keeps the full-takeover hook covering train tensor data, and
+    // AllocTensors' own IS_STATIC_ALLOCATOR guard turns the offset scheme off.
+    if (!context->register_global_allocator_) {
+      context->allocator = std::make_shared<StaticAllocator>();
+      if (context->allocator == nullptr) {
+        MS_LOG(ERROR) << " cannot convert to static allocation";
+        return nullptr;
+      }
     }
 
     lite::TrainCfg train_cfg;

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/non_zero.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -53,11 +54,14 @@ int NonZeroCompute(KernelBase *self) {
     }
   }
 
+  // coordinate scratch is per-Compute; release it through the same env so the
+  // takeover alloc/free pair stays symmetric instead of leaking per Run.
+  self->env_->Free(self->env_->allocator_, coordiate_values);
   return NNACL_OK;
 }
 
 KernelBase *CreateNonZero(OpParameter *param, int data_type) {
-  NonZeroStruct *non_zero = (NonZeroStruct *)malloc(sizeof(NonZeroStruct));
+  NonZeroStruct *non_zero = (NonZeroStruct *)MSLiteMalloc(sizeof(NonZeroStruct));
   NNACL_CHECK_NULL_RETURN_NULL(non_zero);
   non_zero->base_.Release = DefaultRelease;
   non_zero->base_.Prepare = DefaultPrepare2In1Out;

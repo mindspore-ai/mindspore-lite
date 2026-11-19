@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/activation.h"
 #include "nnacl_c/activation_parameter.h"
 #include "nnacl_c/op_base.h"
@@ -180,7 +181,7 @@ KernelBase *CreateActivation(OpParameter *param, int data_type) {
     }
   }
 
-  ActivationStruct *activation = (ActivationStruct *)malloc(sizeof(ActivationStruct));
+  ActivationStruct *activation = (ActivationStruct *)MSLiteMalloc(sizeof(ActivationStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(activation);
   memset(activation, 0, sizeof(ActivationStruct));
 

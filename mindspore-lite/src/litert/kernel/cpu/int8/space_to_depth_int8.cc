@@ -20,6 +20,7 @@
 #include "nnacl_c/base/space_to_depth_base.h"
 #include "nnacl_c/int8/space_to_depth_int8.h"
 #include "include/errorcode.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -31,11 +32,11 @@ using mindspore::schema::PrimitiveType_SpaceToDepth;
 namespace mindspore::kernel {
 SpaceToDepthInt8CPUKernel::~SpaceToDepthInt8CPUKernel() {
   if (in_quant_arg_ != nullptr) {
-    free(in_quant_arg_);
+    MSLiteFree(in_quant_arg_);
     in_quant_arg_ = nullptr;
   }
   if (out_quant_arg_ != nullptr) {
-    free(out_quant_arg_);
+    MSLiteFree(out_quant_arg_);
     out_quant_arg_ = nullptr;
   }
 }
@@ -58,13 +59,13 @@ int SpaceToDepthInt8CPUKernel::Prepare() {
   args_.date_type_len = sizeof(int8_t);
   args_.op_parameter_.thread_num_ = op_parameter_->thread_num_;
 
-  in_quant_arg_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  in_quant_arg_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   MS_CHECK_TRUE_MSG(in_quant_arg_ != nullptr, RET_ERROR, "Malloc QuantArg for SpaceToDepth int8 op failed.");
   auto in_quant_args = in_tensors_.at(kInputIndex)->quant_params();
   CHECK_LESS_RETURN(in_quant_args.size(), 1);
   in_quant_arg_->scale_ = in_quant_args.front().scale;
   in_quant_arg_->zp_ = in_quant_args.front().zeroPoint;
-  out_quant_arg_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  out_quant_arg_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   MS_CHECK_TRUE_MSG(out_quant_arg_ != nullptr, RET_ERROR, "Malloc QuantArg for SpaceToDepth int8 op failed.");
   auto out_quant_args = out_tensors_.at(kOutputIndex)->quant_params();
   CHECK_LESS_RETURN(out_quant_args.size(), 1);

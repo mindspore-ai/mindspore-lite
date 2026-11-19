@@ -15,6 +15,8 @@
  */
 
 #include "src/litert/kernel/cpu/fp32_grad/arithmetic_grad.h"
+#include "src/litert/allocator_dispatch.h"
+#include "src/litert/inner_allocator.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/fp32_grad/reduce_grad.h"
@@ -59,6 +61,7 @@ int ArithmeticGradCPUKernel::Prepare() {
         arithmetic_grad_ = &ArithmeticGradCPUKernel::ArithmeticGradDiv1L;
     }
 
+    CHECK_LESS_RETURN(MAX_MALLOC_SIZE, in_tensors_.at(0)->ElementsNum() * sizeof(float));
     tile_data0 = new (std::nothrow) float[in_tensors_.at(0)->ElementsNum()];
     if (tile_data0 == nullptr) {
       MS_LOG(ERROR) << "new data0 fail!";
@@ -294,7 +297,7 @@ kernel::LiteKernel *CpuArithmeticGradFp32KernelCreator(const std::vector<lite::T
   auto *kernel = new (std::nothrow) ArithmeticGradCPUKernel(opParameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new ArithmeticGradCPUKernel fail!";
-    free(opParameter);
+    MSLiteFree(opParameter);
     return nullptr;
   }
   return kernel;

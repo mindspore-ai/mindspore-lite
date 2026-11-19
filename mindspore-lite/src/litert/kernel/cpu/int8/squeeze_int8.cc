@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/squeeze_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 
@@ -28,17 +29,17 @@ namespace mindspore::kernel {
 SqueezeInt8CPUKernel::~SqueezeInt8CPUKernel() {
   if (quant_squeeze_param_ != nullptr) {
     if (quant_squeeze_param_->in_quant_args_ != nullptr) {
-      free(quant_squeeze_param_->in_quant_args_);
+      MSLiteFree(quant_squeeze_param_->in_quant_args_);
     }
     if (quant_squeeze_param_->out_quant_args_ != nullptr) {
-      free(quant_squeeze_param_->out_quant_args_);
+      MSLiteFree(quant_squeeze_param_->out_quant_args_);
     }
     delete (quant_squeeze_param_);
   }
 }
 
 int SqueezeInt8CPUKernel::InitInputQuantParam() {
-  quant_squeeze_param_->in_quant_args_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  quant_squeeze_param_->in_quant_args_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (quant_squeeze_param_->in_quant_args_ == nullptr) {
     MS_LOG(ERROR) << "Null pointer reference: quant_squeeze_param_->in_quant_args_.";
     if (quant_squeeze_param_ != nullptr) {
@@ -50,7 +51,7 @@ int SqueezeInt8CPUKernel::InitInputQuantParam() {
   auto in_quant_args = in_tensors_.front()->quant_params();
   if (in_quant_args.empty()) {
     MS_LOG(ERROR) << "Input quant_params cannot be empty.";
-    free(quant_squeeze_param_->in_quant_args_);
+    MSLiteFree(quant_squeeze_param_->in_quant_args_);
     quant_squeeze_param_->in_quant_args_ = nullptr;
     return RET_ERROR;
   }
@@ -63,12 +64,12 @@ int SqueezeInt8CPUKernel::InitInputQuantParam() {
 int SqueezeInt8CPUKernel::InitOutputQuantParam() {
   auto out_quant_params = out_tensors_.front()->quant_params();
   MS_CHECK_TRUE_MSG(!out_quant_params.empty(), RET_ERROR, "Output quant_params cannot be empty.");
-  quant_squeeze_param_->out_quant_args_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  quant_squeeze_param_->out_quant_args_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (quant_squeeze_param_->out_quant_args_ == nullptr) {
     MS_LOG(ERROR) << "malloc QuantArg failed";
     if (quant_squeeze_param_ != nullptr) {
       if (quant_squeeze_param_->in_quant_args_ != nullptr) {
-        free(quant_squeeze_param_->in_quant_args_);
+        MSLiteFree(quant_squeeze_param_->in_quant_args_);
         quant_squeeze_param_->in_quant_args_ = nullptr;
       }
       delete (quant_squeeze_param_);

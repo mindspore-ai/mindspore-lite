@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/tensor_array_parameter.h"
 #include "infer/tensor_array.h"
@@ -34,7 +35,7 @@ OpParameter *PopulateTensorArrayOpParameter(const BaseOperatorPtr &base_operator
   auto op = dynamic_cast<ops::TensorArray *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "operator is not TensorArray.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->dynamic_size_ = op->get_dynamic_size();

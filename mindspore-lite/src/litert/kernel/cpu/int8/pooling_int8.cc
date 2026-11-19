@@ -20,6 +20,7 @@
 #include "include/errorcode.h"
 #include "ops_utils/op_constants.h"
 #include "src/litert/kernel_registry.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::RET_ERROR;
@@ -33,25 +34,25 @@ using mindspore::schema::PrimitiveType_MaxPoolFusion;
 namespace mindspore::kernel {
 int PoolingInt8CPUKernel::SetQuantParam() {
   // per tensor init
-  pooling_quant_arg_ = reinterpret_cast<QuantArg **>(malloc(TWO_TENSOR * sizeof(QuantArg *)));
+  pooling_quant_arg_ = reinterpret_cast<QuantArg **>(MSLiteMalloc(TWO_TENSOR * sizeof(QuantArg *)));
   if (pooling_quant_arg_ == nullptr) {
     MS_LOG(ERROR) << "malloc pooling_quant_arg failed.";
     return RET_MEMORY_FAILED;
   }
-  pooling_quant_arg_[0] = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  pooling_quant_arg_[0] = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (pooling_quant_arg_[0] == nullptr) {
     pooling_quant_arg_[1] = nullptr;
     MS_LOG(ERROR) << "malloc pooling_quant_arg[0] failed.";
-    free(pooling_quant_arg_);
+    MSLiteFree(pooling_quant_arg_);
     pooling_quant_arg_ = nullptr;
     return RET_MEMORY_FAILED;
   }
-  pooling_quant_arg_[1] = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  pooling_quant_arg_[1] = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (pooling_quant_arg_[1] == nullptr) {
     MS_LOG(ERROR) << "malloc pooling_quant_arg[1] failed.";
-    free(pooling_quant_arg_[0]);
+    MSLiteFree(pooling_quant_arg_[0]);
     pooling_quant_arg_[0] = nullptr;
-    free(pooling_quant_arg_);
+    MSLiteFree(pooling_quant_arg_);
     pooling_quant_arg_ = nullptr;
     return RET_MEMORY_FAILED;
   }
@@ -89,10 +90,12 @@ void PoolingInt8CPUKernel::FreeQuantParam() {
   if (pooling_quant_arg_ != nullptr) {
     for (int i = 0; i < TWO_TENSOR; ++i) {
       if (*(pooling_quant_arg_ + i) != nullptr) {
-        free(*(pooling_quant_arg_ + i));
+        // quant args come from MSLiteMalloc; release through the same dispatch so
+        // takeover alloc/free counting stays paired.
+        MSLiteFree(*(pooling_quant_arg_ + i));
       }
     }
-    free(pooling_quant_arg_);
+    MSLiteFree(pooling_quant_arg_);
     pooling_quant_arg_ = nullptr;
   }
 }

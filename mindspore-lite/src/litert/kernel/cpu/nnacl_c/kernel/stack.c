@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/stack.h"
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/stack_parameter.h"
@@ -123,7 +124,7 @@ int StackCompute(KernelBase *self) {
 }
 
 KernelBase *CreateStack(OpParameter *param, int data_type) {
-  StackStruct *stack = (StackStruct *)malloc(sizeof(StackStruct));
+  StackStruct *stack = (StackStruct *)MSLiteMalloc(sizeof(StackStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(stack);
   stack->buffers_ = NULL;
   stack->data_type_ = data_type;

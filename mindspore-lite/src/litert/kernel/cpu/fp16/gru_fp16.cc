@@ -22,6 +22,7 @@
 #include "nnacl_c/fp16/cast_fp16.h"
 #include "nnacl_c/fp16/lstm_fp16.h"
 #include "nnacl_c/errorcode.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -32,19 +33,19 @@ using mindspore::schema::PrimitiveType_GRU;
 namespace mindspore::kernel {
 void GruFp16CPUKernel::FreeTmpBuffer() {
   if (weight_g_ptr_ != nullptr) {
-    free(weight_g_ptr_);
+    MSLiteFree(weight_g_ptr_);
     weight_g_ptr_ = nullptr;
   }
   if (input_bias_ != nullptr) {
-    free(input_bias_);
+    MSLiteFree(input_bias_);
     input_bias_ = nullptr;
   }
   if (weight_r_ptr_ != nullptr) {
-    free(weight_r_ptr_);
+    MSLiteFree(weight_r_ptr_);
     weight_r_ptr_ = nullptr;
   }
   if (state_bias_ != nullptr) {
-    free(state_bias_);
+    MSLiteFree(state_bias_);
     state_bias_ = nullptr;
   }
 }
@@ -93,7 +94,7 @@ int GruFp16CPUKernel::InitInputWeightBias() {
   auto weight_g = in_tensors_.at(1);
   CHECK_NULL_RETURN(weight_g->data());
   weight_g_ptr_ = reinterpret_cast<float16_t *>(
-    malloc(weight_batch_ * gru_param_->input_col_align_ * gru_param_->input_size_ * sizeof(float16_t)));
+    MSLiteMalloc(weight_batch_ * gru_param_->input_col_align_ * gru_param_->input_size_ * sizeof(float16_t)));
   if (weight_g_ptr_ == nullptr) {
     MS_LOG(ERROR) << "GruFp16CPUKernel malloc weight_g_ptr_ error.";
     return RET_ERROR;
@@ -112,7 +113,8 @@ int GruFp16CPUKernel::InitInputWeightBias() {
   // input bias
   auto bias = in_tensors_.at(FOURTH_INPUT);
   CHECK_NULL_RETURN(bias->data());
-  input_bias_ = reinterpret_cast<float16_t *>(malloc(weight_batch_ * gru_param_->input_col_align_ * sizeof(float16_t)));
+  input_bias_ =
+    reinterpret_cast<float16_t *>(MSLiteMalloc(weight_batch_ * gru_param_->input_col_align_ * sizeof(float16_t)));
   if (input_bias_ == nullptr) {
     MS_LOG(ERROR) << "GruFp16CPUKernel malloc input_bias_ error.";
     return RET_ERROR;
@@ -139,7 +141,7 @@ int GruFp16CPUKernel::InitStateWeightBias() {
   auto weight_r = in_tensors_.at(THIRD_INPUT);
   CHECK_NULL_RETURN(weight_r->data());
   weight_r_ptr_ = reinterpret_cast<float16_t *>(
-    malloc(weight_batch_ * gru_param_->state_col_align_ * gru_param_->hidden_size_ * sizeof(float16_t)));
+    MSLiteMalloc(weight_batch_ * gru_param_->state_col_align_ * gru_param_->hidden_size_ * sizeof(float16_t)));
   if (weight_r_ptr_ == nullptr) {
     MS_LOG(ERROR) << "GruFp16CPUKernel malloc weight_r_ptr_ error.";
     return RET_ERROR;
@@ -171,7 +173,8 @@ int GruFp16CPUKernel::InitStateWeightBias() {
   // state bias
   auto bias = in_tensors_.at(FOURTH_INPUT);
   CHECK_NULL_RETURN(bias->data());
-  state_bias_ = reinterpret_cast<float16_t *>(malloc(weight_batch_ * gru_param_->state_col_align_ * sizeof(float16_t)));
+  state_bias_ =
+    reinterpret_cast<float16_t *>(MSLiteMalloc(weight_batch_ * gru_param_->state_col_align_ * sizeof(float16_t)));
   if (state_bias_ == nullptr) {
     MS_LOG(ERROR) << "GruFp16CPUKernel malloc state_bias_ error.";
     return RET_ERROR;

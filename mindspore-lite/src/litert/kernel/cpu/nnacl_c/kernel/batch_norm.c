@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/batch_norm.h"
 #include "nnacl_c/tensor_c.h"
 #include "nnacl_c/op_base.h"
@@ -119,7 +120,7 @@ int BatchNormCompute(KernelBase *self) {
 }
 
 KernelBase *CreateBatchNorm(OpParameter *param, int data_type) {
-  BatchNormStruct *batch_norm = (BatchNormStruct *)malloc(sizeof(BatchNormStruct));
+  BatchNormStruct *batch_norm = (BatchNormStruct *)MSLiteMalloc(sizeof(BatchNormStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(batch_norm);
   memset(batch_norm, 0, sizeof(BatchNormStruct));
   batch_norm->data_type_ = data_type;

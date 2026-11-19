@@ -15,6 +15,7 @@
  */
 
 #ifdef ENABLE_AVX
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_winograd_avx.h"
 #include "nnacl_c/kernel/convolution_winograd_base.h"
 
@@ -27,7 +28,7 @@ void ConvWinoAVXInitGlobalVariable(ConvolutionBaseStruct *conv) {
 
 ConvolutionWinogradBaseStruct *CreateConvWinogradAVX(ConvParameter *conv_param) {
   ConvolutionWinogradBaseStruct *winograd =
-    (ConvolutionWinogradBaseStruct *)malloc(sizeof(ConvolutionWinogradBaseStruct));
+    (ConvolutionWinogradBaseStruct *)MSLiteMalloc(sizeof(ConvolutionWinogradBaseStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(winograd);
   memset(winograd, 0, sizeof(ConvolutionWinogradBaseStruct));
 

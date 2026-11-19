@@ -20,6 +20,7 @@
 #include <queue>
 #include "src/tensor.h"
 #include "src/tensorlist.h"
+#include "src/litert/allocator_dispatch.h"
 #ifdef ENABLE_FP16
 #include "src/litert/kernel/cpu/fp16/fp16_op_handler.h"
 #endif
@@ -498,7 +499,9 @@ void CpuFp16SubGraph::FreeOriginInputData() {
     // free data in data_store
     if (data_store->data_ != nullptr) {
       if (data_store->allocator_ == nullptr) {
-        free(data_store->data_);
+        // Origin buffers carved out by Tensor::MallocData belong to the dispatch layer; a system
+        // free here would hand allocator-owned memory back to libc under a takeover allocator.
+        MSLiteFree(data_store->data_);
       } else {
         data_store->allocator_->Free(data_store->data_);
       }
@@ -524,7 +527,7 @@ int CpuFp16SubGraph::PreProcess() {
       auto tensor_own_data = tensor->own_data();
       tensor->set_data(nullptr);
       tensor->set_data_type(TypeId::kNumberTypeFloat16);
-      auto tmp_data = malloc(tensor->Size());
+      auto tmp_data = MSLiteMalloc(tensor->Size());
       if (tmp_data == nullptr) {
         MS_LOG(ERROR) << "malloc data failed";
         this->FreeOriginInputData();
@@ -566,25 +569,24 @@ int CpuFp16SubGraph::ConvertOutputTensorsFromFp16ToFp32() {
       MS_ASSERT(float16_data != nullptr);
       tensor->set_data(nullptr);
       tensor->set_data_type(TypeId::kNumberTypeFloat32);
-      auto tmp_data = malloc(tensor->Size());
-      if (tmp_data == nullptr) {
+      // The converted buffer must be owned by the tensor's allocator, otherwise it is misjudged
+      // as user data at session teardown and leaked. MallocData falls back to plain malloc only
+      // when no allocator is attached, which is the genuine user data flow.
+      if (tensor->MallocData() != RET_OK) {
         MS_LOG(ERROR) << "malloc data failed";
         if (this->context_ != nullptr && this->context_->allocator != nullptr) {
           this->context_->allocator->Free(float16_data);
         } else {
-          free(float16_data);
+          MSLiteFree(float16_data);
         }
         return RET_ERROR;
       }
-      tensor->set_data(tmp_data);
-      MS_ASSERT(tensor->data() != nullptr);
       Float16ToFloat32_fp16_handler(float16_data, tensor->data(), tensor->ElementsNum(), support_fp16_);
       if (tensor->allocator() != nullptr) {
         tensor->allocator()->Free(float16_data);
       } else {
-        free(float16_data);
+        MSLiteFree(float16_data);
       }
-      tensor->set_allocator(nullptr);
     }
   }
   return RET_OK;
@@ -599,7 +601,7 @@ int CpuFp16SubGraph::RestoreInputTensorsFromFp16ToFp32() {
     if (tensor->data_type() == kNumberTypeFloat16 && origin_tensor_data != nullptr) {
       if (!origin_tensor_data->own_data_ || (tensor->data() != nullptr)) {
         MS_ASSERT(tensor != nullptr);
-        free(tensor->data());
+        MSLiteFree(tensor->data());
         MS_ASSERT(origin_tensor_data->data_ != nullptr);
         tensor->set_data(origin_tensor_data->data_, origin_tensor_data->own_data_);
         tensor->set_data_type(kNumberTypeFloat32);

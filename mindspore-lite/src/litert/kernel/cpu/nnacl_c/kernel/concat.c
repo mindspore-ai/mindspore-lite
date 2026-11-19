@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/concat.h"
 #include "nnacl_c/concat_parameter.h"
 #include "nnacl_c/tensor_c.h"
@@ -268,7 +269,7 @@ int ConcatCompute(KernelBase *self) {
 }
 
 KernelBase *CreateConcat(OpParameter *param, int data_type) {
-  ConcatStruct *concat = (ConcatStruct *)malloc(sizeof(ConcatStruct));
+  ConcatStruct *concat = (ConcatStruct *)MSLiteMalloc(sizeof(ConcatStruct));
   NNACL_CHECK_NULL_RETURN_NULL(concat);
   memset(concat, 0, sizeof(ConcatStruct));
   concat->data_type_ = kNumberTypeFloat32;

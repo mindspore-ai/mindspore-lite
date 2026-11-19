@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/crop_and_resize.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/fp32/resize_fp32.h"
@@ -176,7 +177,7 @@ int CropAndResizePrepare(KernelBase *self) {
 }
 
 KernelBase *CreateCropAndResize(OpParameter *param, int data_type) {
-  CropAndResizeStruct *crop_and_resize = (CropAndResizeStruct *)malloc(sizeof(CropAndResizeStruct));
+  CropAndResizeStruct *crop_and_resize = (CropAndResizeStruct *)MSLiteMalloc(sizeof(CropAndResizeStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(crop_and_resize);
   memset(crop_and_resize, 0, sizeof(CropAndResizeStruct));
   crop_and_resize->mapped_point_num_ = Num2;

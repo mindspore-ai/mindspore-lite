@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/conv_parameter.h"
 #include "infer/adder.h"
@@ -33,7 +34,7 @@ OpParameter *PopulateAdderOpParameter(const BaseOperatorPtr &base_operator) {
   auto op = dynamic_cast<ops::Adder *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "operator is not Adder.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto kernel_size = op->get_kernel_size();
@@ -43,7 +44,7 @@ OpParameter *PopulateAdderOpParameter(const BaseOperatorPtr &base_operator) {
   if (kernel_size.size() < kMinShapeSizeTwo || stride.size() < kMinShapeSizeTwo ||
       pad_list.size() < kMinShapeSizeFour || dilation.size() < kMinShapeSizeTwo) {
     MS_LOG(ERROR) << "exist attr size is invalid.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->kernel_h_ = static_cast<int>(*(kernel_size.begin()));

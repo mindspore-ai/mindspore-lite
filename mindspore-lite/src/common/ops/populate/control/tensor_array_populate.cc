@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/tensor_array_parameter.h"
@@ -30,7 +31,7 @@ OpParameter *PopulateTensorArrayParameter(const void *prim) {
   MS_CHECK_TRUE_RET(value != nullptr, nullptr);
   MS_CHECK_TRUE_RET(value->element_shape() != nullptr, nullptr);
 
-  auto param = reinterpret_cast<TensorArrayParameter *>(malloc(sizeof(TensorArrayParameter)));
+  auto param = reinterpret_cast<TensorArrayParameter *>(MSLiteMalloc(sizeof(TensorArrayParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc TensorArray nnacl Parameter failed.";
     return nullptr;
@@ -56,7 +57,7 @@ OpParameter *PopulateTACommonParameter(const void *prim) {
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
   auto primitive = static_cast<const schema::Primitive *>(prim);
 
-  auto *param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  auto *param = reinterpret_cast<OpParameter *>(MSLiteMalloc(sizeof(OpParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc OpParameter failed.";
     return nullptr;

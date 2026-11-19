@@ -15,6 +15,7 @@
  */
 
 #ifdef ENABLE_SSE
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_winograd_sse.h"
 #include "nnacl_c/kernel/convolution_winograd_base.h"
 
@@ -27,7 +28,7 @@ void ConvWinoSSEInitGlobalVariable(ConvolutionBaseStruct *conv) {
 
 ConvolutionWinogradBaseStruct *CreateConvWinogradSSE(ConvParameter *conv_param) {
   ConvolutionWinogradBaseStruct *winograd =
-    (ConvolutionWinogradBaseStruct *)malloc(sizeof(ConvolutionWinogradBaseStruct));
+    (ConvolutionWinogradBaseStruct *)MSLiteMalloc(sizeof(ConvolutionWinogradBaseStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(winograd);
   memset(winograd, 0, sizeof(ConvolutionWinogradBaseStruct));
 

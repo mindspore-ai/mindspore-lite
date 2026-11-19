@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/fp32_grad/layernormgrad_parameter.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -31,7 +32,7 @@ OpParameter *PopulateLayerNormGradOpParameter(const BaseOperatorPtr &base_operat
   auto op = dynamic_cast<ops::LayerNormGrad *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to LayerNormGrad failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->begin_norm_axis_ = static_cast<int>(op->get_begin_norm_axis());

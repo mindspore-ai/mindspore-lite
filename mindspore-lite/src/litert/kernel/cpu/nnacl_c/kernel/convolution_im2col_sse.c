@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #ifdef ENABLE_SSE
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_im2col_sse.h"
 #include "nnacl_c/fp32/pack_fp32.h"
 #include "nnacl_c/tensor_c.h"
@@ -26,7 +27,8 @@ void ConvIm2ColSSEInitGlobalVariable(ConvolutionBaseStruct *conv) {
 }
 
 ConvolutionBaseStruct *CreateConvIm2ColSSE(ConvParameter *conv_param) {
-  ConvolutionIm2ColBaseStruct *conv_im2col = (ConvolutionIm2ColBaseStruct *)malloc(sizeof(ConvolutionIm2ColBaseStruct));
+  ConvolutionIm2ColBaseStruct *conv_im2col =
+    (ConvolutionIm2ColBaseStruct *)MSLiteMalloc(sizeof(ConvolutionIm2ColBaseStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(conv_im2col);
   memset(conv_im2col, 0, sizeof(ConvolutionIm2ColBaseStruct));
 

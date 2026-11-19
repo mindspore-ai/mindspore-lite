@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/f16/stack_f16.h"
 #include "nnacl_c/fp16/cast_fp16.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -81,7 +82,7 @@ int StackF16Compute(KernelBase *self) {
 }
 
 KernelBase *CreateStackF16(OpParameter *param, int data_type) {
-  StackF16Struct *stack_f16 = (StackF16Struct *)malloc(sizeof(StackF16Struct));
+  StackF16Struct *stack_f16 = (StackF16Struct *)MSLiteMalloc(sizeof(StackF16Struct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(stack_f16);
   StackStruct *stack = &stack_f16->stack_;
   stack->buffers_ = NULL;

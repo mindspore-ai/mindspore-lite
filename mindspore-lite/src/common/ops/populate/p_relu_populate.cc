@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/prelu_parameter.h"
 using mindspore::schema::PrimitiveType_PReLUFusion;
@@ -28,7 +29,7 @@ OpParameter *PopulatePReLUParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<PReluParameter *>(malloc(sizeof(PReluParameter)));
+  auto *param = reinterpret_cast<PReluParameter *>(MSLiteMalloc(sizeof(PReluParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc PReluParameter failed.";
     return nullptr;

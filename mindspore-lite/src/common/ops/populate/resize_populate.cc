@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/resize_parameter.h"
 using mindspore::schema::PrimitiveType_Resize;
@@ -28,7 +29,7 @@ OpParameter *PopulateResizeParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ResizeParameter *>(malloc(sizeof(ResizeParameter)));
+  auto *param = reinterpret_cast<ResizeParameter *>(MSLiteMalloc(sizeof(ResizeParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ResizeParameter failed.";
     return nullptr;

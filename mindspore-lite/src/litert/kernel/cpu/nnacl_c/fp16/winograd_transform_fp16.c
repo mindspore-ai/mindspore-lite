@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/fp16/winograd_transform_fp16.h"
 
 void PrepareTransInputFp16(const float16_t *src_data, float16_t *dst_data, int interval_x_s, int interval_x_e,
@@ -268,7 +269,7 @@ int WinogradWeightTransformFp16(const float16_t *weight_data, float16_t *winogra
   int block_stride = filter_channel * oc_block;
   int block_num_stride = block_stride * oc_block_num;
 
-  float16_t *matrix_gt_data_fp16 = (float16_t *)(malloc(input_unit * kernel_unit * sizeof(float16_t)));
+  float16_t *matrix_gt_data_fp16 = (float16_t *)(MSLiteMalloc(input_unit * kernel_unit * sizeof(float16_t)));
   if (matrix_gt_data_fp16 == NULL) {
     return NNACL_ERRCODE_OP_FP16_WINOGRAD_GENERATOR;
   }
@@ -276,32 +277,33 @@ int WinogradWeightTransformFp16(const float16_t *weight_data, float16_t *winogra
 
   // trans_filter = G*g*GT (g represents weight_data) = [(g * (G)T)T * (G)T]T
   // separate into two steps ===> tmp = (g * (G)T)T ===> out = [tmp * (G)T]T
-  float16_t *tmp_data = (float16_t *)(malloc(filter_channel * input_unit * kernel_unit * sizeof(float16_t)));
+  float16_t *tmp_data = (float16_t *)(MSLiteMalloc(filter_channel * input_unit * kernel_unit * sizeof(float16_t)));
   if (tmp_data == NULL) {
-    free(matrix_gt_data_fp16);
+    MSLiteFree(matrix_gt_data_fp16);
     return NNACL_ERRCODE_OP_FP16_WINOGRAD_GENERATOR;
   }
-  float16_t *trans_out_data = (float16_t *)(malloc(filter_channel * input_unit * input_unit * sizeof(float16_t)));
+  float16_t *trans_out_data = (float16_t *)(MSLiteMalloc(filter_channel * input_unit * input_unit * sizeof(float16_t)));
   if (trans_out_data == NULL) {
-    free(tmp_data);
-    free(matrix_gt_data_fp16);
+    MSLiteFree(tmp_data);
+    MSLiteFree(matrix_gt_data_fp16);
     return NNACL_ERRCODE_OP_FP16_WINOGRAD_GENERATOR;
   }
 
 #ifndef ENABLE_ARM64
-  float16_t *tmp_data1 = (float16_t *)(malloc(filter_channel * input_unit * kernel_unit * sizeof(float16_t)));
+  float16_t *tmp_data1 = (float16_t *)(MSLiteMalloc(filter_channel * input_unit * kernel_unit * sizeof(float16_t)));
   if (tmp_data1 == NULL) {
-    free(tmp_data);
-    free(matrix_gt_data_fp16);
-    free(trans_out_data);
+    MSLiteFree(tmp_data);
+    MSLiteFree(matrix_gt_data_fp16);
+    MSLiteFree(trans_out_data);
     return NNACL_ERRCODE_OP_FP16_WINOGRAD_GENERATOR;
   }
-  float16_t *trans_out_data1 = (float16_t *)(malloc(filter_channel * input_unit * input_unit * sizeof(float16_t)));
+  float16_t *trans_out_data1 =
+    (float16_t *)(MSLiteMalloc(filter_channel * input_unit * input_unit * sizeof(float16_t)));
   if (trans_out_data1 == NULL) {
-    free(tmp_data);
-    free(tmp_data1);
-    free(matrix_gt_data_fp16);
-    free(trans_out_data);
+    MSLiteFree(tmp_data);
+    MSLiteFree(tmp_data1);
+    MSLiteFree(matrix_gt_data_fp16);
+    MSLiteFree(trans_out_data);
     return NNACL_ERRCODE_OP_FP16_WINOGRAD_GENERATOR;
   }
 #endif
@@ -350,11 +352,11 @@ int WinogradWeightTransformFp16(const float16_t *weight_data, float16_t *winogra
   }
 
 #ifndef ENABLE_ARM64
-  free(tmp_data1);
-  free(trans_out_data1);
+  MSLiteFree(tmp_data1);
+  MSLiteFree(trans_out_data1);
 #endif
-  free(tmp_data);
-  free(trans_out_data);
-  free(matrix_gt_data_fp16);
+  MSLiteFree(tmp_data);
+  MSLiteFree(trans_out_data);
+  MSLiteFree(matrix_gt_data_fp16);
   return NNACL_OK;
 }

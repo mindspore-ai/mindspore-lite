@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32_grad/power_grad.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/op_base.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
@@ -98,7 +99,7 @@ kernel::LiteKernel *CpuPowerGradFp32KernelCreator(const std::vector<lite::Tensor
   auto *kernel = new (std::nothrow) PowerGradCPUKernel(opParameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new PowerGradCPUKernel fail!";
-    free(opParameter);
+    MSLiteFree(opParameter);
     return nullptr;
   }
   return kernel;

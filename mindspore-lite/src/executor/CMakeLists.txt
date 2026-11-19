@@ -15,6 +15,7 @@ set(LITE_SRC
         ${API_SRC}
         ${MOCK_SRC}
         ${LITE_DIR}/src/litert/allocator.cc
+        ${LITE_DIR}/src/litert/allocator_dispatch.cc
         ${LITE_DIR}/src/litert/inner_allocator.cc
         ${LITE_DIR}/src/litert/runtime_allocator.cc
         ${LITE_DIR}/src/litert/infer_manager.cc

@@ -135,6 +135,8 @@ int FSEEncoder::Compress(const ParameterPtr &weight, const std::vector<schema::Q
   fse_quant.chunk_ends = static_cast<ChunkEndData *>(malloc(num_chunk_ends * sizeof(ChunkEndData)));
   if (fse_quant.chunk_ends == nullptr) {
     MS_LOG(ERROR) << "malloc memory failed.";
+    bs.Free();
+    free(fse_quant.symbol_table);
     return RET_ERROR;
   }
   fse_quant.num_chunk_ends = num_chunk_ends;
@@ -142,6 +144,8 @@ int FSEEncoder::Compress(const ParameterPtr &weight, const std::vector<schema::Q
                   fse_quant.chunk_ends, fse_quant.size, table_log);
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "FSE Encode failed.";
+    bs.Free();
+    free(fse_quant.chunk_ends);
     free(fse_quant.symbol_table);
     return ret;
   }
@@ -150,10 +154,13 @@ int FSEEncoder::Compress(const ParameterPtr &weight, const std::vector<schema::Q
   ret = SerializingToTensor(weight, &bs, fse_quant, table_log, compress_type);
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "Serializing To Tensor failed.";
+    bs.Free();
+    free(fse_quant.chunk_ends);
     free(fse_quant.symbol_table);
     return ret;
   }
   bs.Free();
+  free(fse_quant.chunk_ends);
   free(fse_quant.symbol_table);
   return RET_OK;
 }

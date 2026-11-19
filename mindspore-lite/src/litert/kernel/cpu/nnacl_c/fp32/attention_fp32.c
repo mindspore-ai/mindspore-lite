@@ -24,6 +24,7 @@
 #include "nnacl_c/transpose_parameter.h"
 #include "nnacl_c/fp32/softmax_fp32.h"
 #include "nnacl_c/errorcode.h"
+#include "litert/allocator_dispatch.h"
 
 int InitMatrix(Matrix *matrix, int batch, int row, int col, bool is_trans) {
   if (matrix == NULL) {
@@ -78,7 +79,7 @@ int PackLeftMatrix(Matrix *matrix, int row_tile) {
   int dst_area = row_align * deep;
   bool malloced = false;
   if (matrix->packed_data_ == NULL) {
-    matrix->packed_data_ = (float *)malloc(dst_area * matrix->batch_ * sizeof(float));
+    matrix->packed_data_ = (float *)MSLiteMalloc(dst_area * matrix->batch_ * sizeof(float));
     if (matrix->packed_data_ == NULL) {
       return NNACL_NULL_PTR;
     }
@@ -115,7 +116,7 @@ int PackLeftMatrix(Matrix *matrix, int row_tile) {
           break;
         default:
           if (malloced) {
-            free(matrix->packed_data_);
+            MSLiteFree(matrix->packed_data_);
             matrix->packed_data_ = NULL;
             return NNACL_ERR;
           }
@@ -140,7 +141,7 @@ int PackRightMatrix(Matrix *matrix, int col_tile) {
   int dst_area = deep * col_align;
   bool malloced = false;
   if (matrix->packed_data_ == NULL) {
-    matrix->packed_data_ = (float *)malloc(dst_area * matrix->batch_ * sizeof(float));
+    matrix->packed_data_ = (float *)MSLiteMalloc(dst_area * matrix->batch_ * sizeof(float));
     if (matrix->packed_data_ == NULL) {
       return NNACL_NULL_PTR;
     }
@@ -176,7 +177,7 @@ int PackRightMatrix(Matrix *matrix, int col_tile) {
           break;
         default:
           if (malloced) {
-            free(matrix->packed_data_);
+            MSLiteFree(matrix->packed_data_);
             matrix->packed_data_ = NULL;
             return NNACL_ERR;
           }
@@ -202,7 +203,7 @@ int PackAttentionBias(Matrix *matrix, int tile) {
   if (size_align <= 0) {
     return NNACL_ERR;
   }
-  matrix->packed_data_ = (float *)malloc(size_align * sizeof(float));
+  matrix->packed_data_ = (float *)MSLiteMalloc(size_align * sizeof(float));
   if (matrix->packed_data_ == NULL) {
     return NNACL_NULL_PTR;
   }

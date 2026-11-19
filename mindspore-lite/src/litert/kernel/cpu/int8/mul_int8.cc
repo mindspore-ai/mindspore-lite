@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/mul_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "include/errorcode.h"
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/op_base.h"
@@ -56,7 +57,7 @@ DimIndices GetDimIndices(mindspore::Format format) {
 namespace mindspore::kernel {
 MulInt8CPUKernel::~MulInt8CPUKernel() {
   if (quant_args_ != nullptr) {
-    free(quant_args_);
+    MSLiteFree(quant_args_);
     quant_args_ = nullptr;
   }
 }
@@ -69,7 +70,7 @@ int MulInt8CPUKernel::Prepare() {
   MS_ASSERT(input1);
   MS_ASSERT(output);
 
-  quant_args_ = reinterpret_cast<MulQuantArg *>(malloc(sizeof(MulQuantArg)));
+  quant_args_ = reinterpret_cast<MulQuantArg *>(MSLiteMalloc(sizeof(MulQuantArg)));
   if (quant_args_ == nullptr) {
     MS_LOG(ERROR) << "Malloc MulQuantArg for Mul int8 op failed!";
     return RET_ERROR;

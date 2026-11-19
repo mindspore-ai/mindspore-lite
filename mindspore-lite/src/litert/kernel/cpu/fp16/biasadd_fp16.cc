@@ -19,6 +19,7 @@
 #include "schema/model_generated.h"
 #include "src/litert/kernel/cpu/fp16/biasadd_fp16.h"
 #include "src/litert/kernel_registry.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -81,7 +82,7 @@ int BiasAddCPUFp16Kernel::Run() {
 
 BiasAddCPUFp16Kernel::~BiasAddCPUFp16Kernel() {
   if ((bias_data_type_ == kNumberTypeFloat || bias_data_type_ == kNumberTypeFloat32) && bias_data_ != nullptr) {
-    free(bias_data_);
+    MSLiteFree(bias_data_);
     bias_data_ = nullptr;
   }
 }
@@ -91,7 +92,7 @@ int BiasAddCPUFp16Kernel::GetBiasData() {
   if (bias_data_type_ == kNumberTypeFloat || bias_data_type_ == kNumberTypeFloat32) {
     if (bias_data_ == nullptr) {
       MS_CHECK_INT_MUL_NOT_OVERFLOW(bias_tensor_->ElementsNum(), static_cast<int>(sizeof(float16_t)), RET_ERROR);
-      bias_data_ = reinterpret_cast<float16_t *>(malloc(bias_tensor_->ElementsNum() * sizeof(float16_t)));
+      bias_data_ = reinterpret_cast<float16_t *>(MSLiteMalloc(bias_tensor_->ElementsNum() * sizeof(float16_t)));
       if (bias_data_ == nullptr) {
         MS_LOG(ERROR) << "bias_data_ is nullptr";
         return RET_NULL_PTR;

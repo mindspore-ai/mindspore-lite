@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp16/lstm_mindir_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel/cpu/lstm_mindir_utils.h"
 #include "nnacl_c/fp16/lstm_fp16.h"
 
@@ -122,7 +123,7 @@ int LstmMindirFp16CPUKernel::InitProjectWeight() {
     return ret;
   }
   size_t bias_size = UP_ROUND(lstm_param_->output_size_, C8NUM) * sizeof(float16_t);
-  project_bias_ = reinterpret_cast<float16_t *>(malloc(bias_size));
+  project_bias_ = reinterpret_cast<float16_t *>(MSLiteMalloc(bias_size));
   MS_CHECK_TRUE_MSG(project_bias_ != nullptr, lite::RET_NULL_PTR,
                     "LstmNonMindirCPUKernel malloc project_bias_ failed.");
   pack_buffer_.push_back(project_bias_);

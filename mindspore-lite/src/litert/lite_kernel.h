@@ -25,6 +25,7 @@
 #include "src/common/log_util.h"
 #include "nnacl_c/op_base.h"
 #include "src/litert/inner_context.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/tensor.h"
 #include "include/errorcode.h"
 #include "schema/model_generated.h"
@@ -54,7 +55,7 @@ class MS_API LiteKernel : public Abstractkernel {
 
   virtual ~LiteKernel() {
     if (op_parameter_ != nullptr) {
-      free(op_parameter_);
+      MSLiteFree(op_parameter_);
       op_parameter_ = nullptr;
       FreeWorkspace();
     }

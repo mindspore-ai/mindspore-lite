@@ -18,6 +18,7 @@
 #include <string.h>
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/errorcode.h"
+#include "litert/allocator_dispatch.h"
 
 size_t accumulate(const int *shape, int start, int end) {
   size_t product = 1;
@@ -58,7 +59,7 @@ void pad_input_shape(int *input_shape, int input_shape_len, int output_shape_len
     if (temp_length * data_len == 0) {                                                                         \
       return NNACL_ERR;                                                                                        \
     }                                                                                                          \
-    int8_t *data_temp = (int8_t *)malloc(temp_length * data_len);                                              \
+    int8_t *data_temp = (int8_t *)MSLiteMalloc(temp_length * data_len);                                        \
     if (data_temp == NULL) {                                                                                   \
       return NNACL_ERR;                                                                                        \
     }                                                                                                          \
@@ -79,7 +80,7 @@ void pad_input_shape(int *input_shape, int input_shape_len, int output_shape_len
     int dim_index = dim_max - 1;                                                                               \
     while (dim_index >= 0) {                                                                                   \
       if (input_shape[dim_index] == 0) {                                                                       \
-        free(data_temp);                                                                                       \
+        MSLiteFree(data_temp);                                                                                 \
         return NNACL_ERR;                                                                                      \
       }                                                                                                        \
       dim_broadcast_rate = (size_t)(output_shape[dim_index] / input_shape[dim_index]);                         \
@@ -98,7 +99,7 @@ void pad_input_shape(int *input_shape, int input_shape_len, int output_shape_len
       }                                                                                                        \
       --dim_index;                                                                                             \
     }                                                                                                          \
-    free(data_temp);                                                                                           \
+    MSLiteFree(data_temp);                                                                                     \
     return NNACL_OK;                                                                                           \
   }
 

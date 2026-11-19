@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/sub_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
 #include "nnacl_c/errorcode.h"
@@ -42,7 +43,7 @@ int FillTileInputShape(const std::vector<int> &out_shape, const std::vector<int>
 namespace mindspore::kernel {
 SubInt8CPUKernel::~SubInt8CPUKernel() {
   if (quant_param_ != nullptr) {
-    free(quant_param_);
+    MSLiteFree(quant_param_);
     quant_param_ = nullptr;
   }
 }
@@ -64,7 +65,7 @@ int SubInt8CPUKernel::Prepare() {
   lite::Tensor *input1 = in_tensors_.at(1);
   lite::Tensor *output = out_tensors_.at(0);
 
-  quant_param_ = reinterpret_cast<SubQuantArg *>(malloc(sizeof(SubQuantArg)));
+  quant_param_ = reinterpret_cast<SubQuantArg *>(MSLiteMalloc(sizeof(SubQuantArg)));
   if (quant_param_ == nullptr) {
     MS_LOG(ERROR) << "Malloc SubQuantArg for Sub int8 op failed!";
     return RET_ERROR;
