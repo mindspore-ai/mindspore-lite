@@ -17,11 +17,12 @@
 
 Two processes (one rank per chip, provider=ge + HCCL AllReduce). Vision is a
 separate 1p model executed once on rank0's chip; with --no-image the vision
-tower is skipped and a 16-row dummy image embedding is used.
+tower is skipped and the host merges text embeddings only.
 
-Prefill uses the dynamic-seq graph (bucket = next of 256/512/1024/2048/4096).
-Decode uses the static cap=--max-seq-len graph. Generated tokens are produced
-by rank0 (lm_head is replicated) and broadcast to rank1 every step.
+Prefill uses the host-merged ``inputs_embeds`` graph with dynamic seq buckets
+(256/512/1024/2048/4096).  Decode uses the dynamic KV gears
+(256/512/1024/2048/4608) and resizes to the smallest gear that fits.  Generated
+tokens are produced by rank0 (lm_head is replicated) and broadcast to rank1.
 """
 
 import os
@@ -45,11 +46,14 @@ sys.path.insert(0, str(EX))
 import mindspore_lite as mslite  # noqa: E402
 from infer_qwen3_5_4b_mslite import (  # noqa: E402
     Qwen354BInferencer, _build_mslite_inputs, _build_position_ids,
+    _build_vision_tensors, _resize_dynamic_model_inputs,
 )
 # pylint: enable=wrong-import-position
 
 BUCKETS = (256, 512, 1024, 2048, 4096)
-PF_ORDER = ["input_ids", "position_ids", "image_embeds", "attn_mask"]
+# KV capacities compiled for the TP Decode graph (dynamic online gear set).
+DECODE_KV_GEARS = (256, 512, 1024, 2048, 4608)
+PF_ORDER = ["inputs_embeds", "position_ids", "attn_mask"]
 DC_ORDER = ["input_ids", "attention_mask", "position_ids",
             "past_conv_states", "past_recurrent_states", "past_kv_cache"]
 
@@ -72,11 +76,13 @@ def write_rank_table(device_ids, run_dir):
     return str(p)
 
 
-def write_rank_config(run_dir, rank, table, buckets, image_tokens):
-    """Write the per-rank GE config for the dynamic-seq prefill graph."""
+def write_rank_config(run_dir, rank, table, buckets):
+    """Write the per-rank GE config for the dynamic-seq prefill graph.
+
+    The Prefill graph consumes host-merged ``inputs_embeds``, so image and
+    no-image prompts share this one config (no pinned ``image_embeds`` rows).
+    """
     cache = Path(run_dir) / f"ge_cache_rank{rank}"
-    if cache.exists():
-        shutil.rmtree(cache)
     cache.mkdir(parents=True, exist_ok=True)
     # GE requires >= 2 distinct dynamic-dims profiles; always compile the full
     # bucket set (Model.resize then selects the prompt's bucket).
@@ -100,19 +106,28 @@ def write_rank_config(run_dir, rank, table, buckets, image_tokens):
         f"ge.graph_compiler_cache_dir={cache}\n"
         "\n"
         "[ge_graph_options]\n"
-        f"ge.inputShape=input_ids:1,-1;position_ids:4,1,-1;"
-        f"image_embeds:{image_tokens},2560;attn_mask:1,1,-1,-1\n"
+        "ge.inputShape=inputs_embeds:1,-1,2560;position_ids:4,1,-1;"
+        "attn_mask:1,1,-1,-1\n"
         f"ge.dynamicDims={';'.join(entries)}\n"
         "ge.dynamicNodeType=1\n")
     return str(cfg)
 
 
-def write_decode_config(run_dir, rank, table):
-    """Write the per-rank GE config for the decode graph."""
+def write_decode_config(run_dir, rank, table, gears=DECODE_KV_GEARS):
+    """Write the per-rank GE config for the gear-bucketed decode graph."""
     cache = Path(run_dir) / f"ge_cache_decode_rank{rank}"
-    if cache.exists():
-        shutil.rmtree(cache)
     cache.mkdir(parents=True, exist_ok=True)
+    graph_options = ""
+    if gears:
+        profiles = ";".join(f"{gear},{gear}" for gear in gears)
+        graph_options = (
+            "\n[ge_graph_options]\n"
+            "ge.inputShape=input_ids:1,1;attention_mask:1,-1;"
+            "position_ids:4,1,1;past_conv_states:24,1,4096,3;"
+            "past_recurrent_states:24,1,16,128,128;"
+            "past_kv_cache:16,1,2,-1,256\n"
+            f"ge.dynamicDims={profiles}\n"
+            "ge.dynamicNodeType=1\n")
     cfg = Path(run_dir) / f"config_decode_rank{rank}.ini"
     cfg.write_text(
         "[ascend_context]\n"
@@ -126,7 +141,8 @@ def write_decode_config(run_dir, rank, table):
         "ge.exec.staticMemoryPolicy=2\n"
         "ge.exec.precision_mode=force_fp16\n"
         "ge.externalWeight=2\n"
-        f"ge.graph_compiler_cache_dir={cache}\n")
+        f"ge.graph_compiler_cache_dir={cache}\n"
+        + graph_options)
     return str(cfg)
 
 
@@ -135,12 +151,11 @@ def build_feed(args):
     inf = Qwen354BInferencer(
         vision_model_path="", prefill_model_path="", decode_model_path="",
         processor_id=args.processor, device="cpu", device_id=0,
-        image_size=args.image_size, device_resident_states=False,
-        no_image=args.no_image)
+        image_size=args.image_size, no_image=args.no_image)
     if args.no_image:
         ids, mask, types, _, grid = inf._prepare_inputs("", args.prompt)
-        image_tokens = 16
-        embeds = np.zeros((16, 2560), dtype=np.float16)
+        image_tokens = 0
+        embeds = None
         vision_ms = 0.0
     else:
         ids, mask, types, pix, grid = inf._prepare_inputs(args.image, args.prompt)
@@ -150,9 +165,25 @@ def build_feed(args):
         ctx.ascend.device_id = int(args.device_ids.split(",")[0])
         vm = mslite.Model()
         vm.build_from_file(args.vision_model, mslite.ModelType.MINDIR, ctx)
+        vision_names = {getattr(tensor, "name", "") for tensor in vm.get_inputs()}
+        vision_feed = {"pixel_values": np.asarray(pix, dtype=np.float16)}
+        vision_order = ["pixel_values"]
+        if "pos_indices" in vision_names:
+            vcfg = inf.cfg.vision_config
+            side = int(round(int(vcfg.num_position_embeddings) ** 0.5))
+            indices, weights, position_ids = _build_vision_tensors(
+                grid, side, int(vcfg.spatial_merge_size)
+            )
+            vision_feed.update({
+                "pos_indices": indices,
+                "pos_weights": weights,
+                "vision_position_ids": position_ids,
+            })
+            vision_order += ["pos_indices", "pos_weights", "vision_position_ids"]
+        _resize_dynamic_model_inputs(vm, vision_feed, preferred_order=vision_order)
         t0 = time.perf_counter()
         out = vm.predict(_build_mslite_inputs(
-            vm, {"pixel_values": pix}, preferred_order=["pixel_values"]))
+            vm, vision_feed, preferred_order=vision_order))
         vision_ms = (time.perf_counter() - t0) * 1000
         embeds = out[0].get_data_to_numpy().astype(np.float16)
         del out, vm
@@ -161,28 +192,54 @@ def build_feed(args):
             raise RuntimeError(f"image_embeds {embeds.shape[0]} != {image_tokens}")
 
     base = int(ids.shape[1])
+    real_len = base
     bucket = pick_bucket(base)
     pad = bucket - base
-    ids = np.concatenate([ids[:, :-1], np.full((1, pad), 220, np.int64),
-                          ids[:, -1:]], axis=1)
-    types = np.concatenate([types[:, :-1], np.zeros((1, pad), np.int64),
-                            types[:, -1:]], axis=1)
-    mask = np.ones((1, bucket), np.int64)
+    if pad:
+        # Right-pad with a filler id and attention_mask=0; the last real token
+        # stays at index real_len-1 so the first generated token is read from
+        # logits[real_len-1].
+        ids = np.concatenate([ids, np.full((1, pad), 220, np.int64)], axis=1)
+        types = np.concatenate([types, np.zeros((1, pad), np.int64)], axis=1)
+        mask = np.concatenate([mask, np.zeros((1, pad), np.int64)], axis=1)
     pos, _ = _build_position_ids(inf.cfg, ids, mask, types, grid)
     neg = np.float16(-65504.0)
     ar = np.arange(bucket)
     am = np.where(ar[None, :] > ar[:, None], neg, np.float16(0.0))[None, None]
+    merged = inf._get_text_embedding().merge(
+        ids, embeds, int(inf.cfg.image_token_id))
     feed = {
-        "input_ids": ids.astype(np.int32),
+        "inputs_embeds": merged,
         "position_ids": pos.astype(np.int32),
-        "image_embeds": embeds,
         "attn_mask": am.astype(np.float16),
     }
-    return feed, bucket, image_tokens, vision_ms
+    return feed, bucket, real_len, image_tokens, vision_ms
+
+
+def _unpack_dynamic_kv(kv_raw, seq):
+    """Read the stacked KV output of a dynamic-seq Prefill graph.
+
+    The device output buffer is allocated with the largest compiled gear on
+    the KV axis, but the graph writes the real ``[layers, batch, 2, seq, dim]``
+    tensor contiguously from offset 0.  Indexing the buffer with its own
+    (gear-width) stride would scatter the layers, so reshape the contiguous
+    prefix instead.
+    """
+    seq = int(seq)
+    if kv_raw.ndim != 5 or int(kv_raw.shape[3]) == seq:
+        return kv_raw.astype(np.float16)[:, :, :, :seq, :]
+    lead = tuple(int(v) for v in kv_raw.shape[:3])
+    dim = int(kv_raw.shape[4])
+    count = int(np.prod(lead)) * seq * dim
+    if kv_raw.size < count:
+        raise RuntimeError(
+            f"KV output buffer {kv_raw.shape} cannot hold [{lead}, {seq}, {dim}]")
+    return (kv_raw.reshape(-1)[:count].reshape(lead + (seq, dim))
+            .astype(np.float16))
 
 
 def _prefill_forward(rank, ctx, dev, prefill_path, cfg, feed, bucket,
-                     image_tokens, barrier, token_q):
+                     real_len, barrier, token_q):
     """Build one rank's prefill model, run it, and return the states."""
     pf = mslite.Model()
     t0 = time.perf_counter()
@@ -190,8 +247,8 @@ def _prefill_forward(rank, ctx, dev, prefill_path, cfg, feed, bucket,
     pf_build = (time.perf_counter() - t0) * 1000
     ins = pf.get_inputs()
     names = [t.name for t in ins]
-    shapes = {"input_ids": [1, bucket], "position_ids": [4, 1, bucket],
-              "image_embeds": [image_tokens, 2560],
+    shapes = {"inputs_embeds": [1, bucket, 2560],
+              "position_ids": [4, 1, bucket],
               "attn_mask": [1, 1, bucket, bucket]}
     pf.resize(ins, [shapes[n] for n in names])
     pf_inputs = _build_mslite_inputs(pf, feed, preferred_order=PF_ORDER)
@@ -213,9 +270,9 @@ def _prefill_forward(rank, ctx, dev, prefill_path, cfg, feed, bucket,
     logits = out[0].get_data_to_numpy().astype(np.float32)
     conv = out[1].get_data_to_numpy().astype(np.float16)
     rec = out[2].get_data_to_numpy().astype(np.float32)
-    kv = out[3].get_data_to_numpy().astype(np.float16)[:, :, :, :bucket]
+    kv = _unpack_dynamic_kv(out[3].get_data_to_numpy(), bucket)
     del out
-    token = int(np.argmax(logits[0, bucket - 1])) if rank == 0 else None
+    token = int(np.argmax(logits[0, real_len - 1])) if rank == 0 else None
     if rank == 0:
         token_q.put(token)
     else:
@@ -239,19 +296,46 @@ def _build_decode_model(ctx, decode_path, dc_cfg):
     return dc, dc_build
 
 
-def _make_decode_states(bucket, cap, conv, rec, kv):
+def _decode_canonical_shapes(capacity):
+    """Concrete per-rank Decode input shapes for one KV capacity."""
+    return [
+        [1, 1],
+        [1, capacity],
+        [4, 1, 1],
+        [24, 1, 4096, 3],
+        [24, 1, 16, 128, 128],
+        [16, 1, 2, capacity, 256],
+    ]
+
+
+def _resize_decode_capacity(dc, capacity):
+    """Resize the gear-bucketed Decode graph to one compiled KV capacity."""
+    inputs = dc.get_inputs()
+    canonical = _decode_canonical_shapes(capacity)
+    if [int(dim) for dim in inputs[1].shape] == [1, capacity] and \
+            [int(dim) for dim in inputs[5].shape] == [16, 1, 2, capacity, 256]:
+        return
+    print(f"Resizing Decode KV cache to capacity {capacity}", flush=True)
+    dc.resize(inputs, canonical)
+
+
+def _make_decode_states(bucket, cap, conv, rec, kv, real_len):
+    """Pack the prefill states into the Decode gear's padded state buffers."""
     past_conv = np.zeros((24, 1, 4096, 3), dtype=np.float16)
     past_conv[...] = conv
     past_rec = np.zeros((24, 1, 16, 128, 128), dtype=np.float32)
     past_rec[...] = rec
     past_kv = np.zeros((16, 1, 2, cap, 256), dtype=np.float16)
-    past_kv[:, :, :, :bucket] = kv
+    keep = min(int(bucket), int(cap))
+    past_kv[:, :, :, :keep] = kv[..., :keep, :]
     attn = np.zeros((1, cap), dtype=np.int32)
-    attn[0, :bucket + 1] = 1
+    # The next token is written at cache slot ``real_len``; prefill padding
+    # sits at the tail and must not be marked valid.
+    attn[0, :real_len + 1] = 1
     return past_conv, past_rec, past_kv, attn
 
 
-def _decode_loop(rank, dc, past_conv, past_rec, past_kv, attn, token, bucket,
+def _decode_loop(rank, dc, past_conv, past_rec, past_kv, attn, token, real_len,
                  cap, max_new, barrier, token_q):
     """Run the synchronized decode loop and return tokens and per-step latency."""
     del cap
@@ -260,7 +344,7 @@ def _decode_loop(rank, dc, past_conv, past_rec, past_kv, attn, token, bucket,
     warm_feed = {
         "input_ids": np.array([[token]], dtype=np.int32),
         "attention_mask": attn.copy(),
-        "position_ids": np.full((4, 1, 1), bucket, dtype=np.int32),
+        "position_ids": np.full((4, 1, 1), real_len, dtype=np.int32),
         "past_conv_states": past_conv,
         "past_recurrent_states": past_rec,
         "past_kv_cache": past_kv,
@@ -269,7 +353,7 @@ def _decode_loop(rank, dc, past_conv, past_rec, past_kv, attn, token, bucket,
     dc.predict(_build_mslite_inputs(dc, warm_feed, preferred_order=DC_ORDER))
     barrier.wait()
     for step in range(max_new - 1):
-        pos_val = bucket + step
+        pos_val = real_len + step
         dc_feed = {
             "input_ids": np.array([[token]], dtype=np.int32),
             "attention_mask": attn,
@@ -296,12 +380,12 @@ def _decode_loop(rank, dc, past_conv, past_rec, past_kv, attn, token, bucket,
         barrier.wait()
         token = nxt
         generated.append(token)
-        attn[0, bucket + step + 1] = 1
+        attn[0, real_len + step + 1] = 1
     return generated, step_ms
 
 
 def worker(rank, device_id, prefill_path, decode_path, cfg, dc_cfg, feed, bucket,
-           image_tokens, cap, max_new, barrier, token_q, result_q):
+           real_len, cap, max_new, barrier, token_q, result_q):
     """Run one rank's process: prefill, build decode, and generate tokens."""
     os.environ["HCCL_NPU_SOCKET_PORT_RANGE"] = "21500-21600"
     ctx = mslite.Context()
@@ -312,13 +396,14 @@ def worker(rank, device_id, prefill_path, decode_path, cfg, dc_cfg, feed, bucket
     dev = f"ascend:{device_id}"
 
     pf_ms, pf_build, conv, rec, kv, token = _prefill_forward(
-        rank, ctx, dev, prefill_path, cfg, feed, bucket, image_tokens,
+        rank, ctx, dev, prefill_path, cfg, feed, bucket, real_len,
         barrier, token_q)
     dc, dc_build = _build_decode_model(ctx, decode_path, dc_cfg)
+    _resize_decode_capacity(dc, cap)
     past_conv, past_rec, past_kv, attn = _make_decode_states(
-        bucket, cap, conv, rec, kv)
+        bucket, cap, conv, rec, kv, real_len)
     generated, step_ms = _decode_loop(
-        rank, dc, past_conv, past_rec, past_kv, attn, token, bucket, cap,
+        rank, dc, past_conv, past_rec, past_kv, attn, token, real_len, cap,
         max_new, barrier, token_q)
 
     if rank == 0:
@@ -329,7 +414,8 @@ def worker(rank, device_id, prefill_path, decode_path, cfg, dc_cfg, feed, bucket
         result_q.put({"rank": 1})
 
 
-def main():
+def _parse_args():
+    """Parse the command line arguments."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--prefill-dir", type=str, required=True,
                     help="dir with rank0/rank1 qwen3_5_llm_prefill_rank*_graph.mindir")
@@ -342,27 +428,38 @@ def main():
     ap.add_argument("--prompt", type=str, default="Describe this image.")
     ap.add_argument("--no-image", action="store_true")
     ap.add_argument("--max-new-tokens", type=int, default=32)
-    ap.add_argument("--max-seq-len", type=int, default=4608)
     ap.add_argument("--device-ids", type=str, default="0,1")
-    ap.add_argument("--work-dir", type=str, default="./qwen3_5_4b_tp_run",
-                    help="directory for rank_table.json and per-rank GE cache")
-    args = ap.parse_args()
+    return ap.parse_args()
 
-    work = Path(args.work_dir)
+
+def _prepare_work_dir():
+    """Create the run directory and drop stale compile caches."""
+    # rank_table.json and the per-rank GE configs/caches live here; delete the
+    # directory to force a full recompilation.
+    work = EX / "tp_work"
     work.mkdir(parents=True, exist_ok=True)
-    for stale in list(EX.glob("model_build_cache_*")) + list(EX.glob("kernel_meta*")):
+    stale_dirs = list(EX.glob("model_build_cache_*")) + list(EX.glob("kernel_meta*"))
+    for stale in stale_dirs:
         shutil.rmtree(stale, ignore_errors=True)
+    return work
 
-    if not args.no_image and not args.vision_model:
-        raise ValueError("--vision-model is required unless --no-image is set")
-    feed, bucket, image_tokens, vision_ms = build_feed(args)
-    print(f"prompt tokens={bucket} image_tokens={image_tokens} "
-          f"vision={vision_ms:.2f} ms", flush=True)
 
+def _pick_decode_capacity(required):
+    """Pick the smallest Decode KV gear that covers prefill + generation."""
+    capacity = next((gear for gear in DECODE_KV_GEARS if gear >= required), None)
+    if capacity is None:
+        raise ValueError(
+            f"decode needs KV capacity {required}, exceeding the largest "
+            f"gear {DECODE_KV_GEARS[-1]}")
+    print(f"decode capacity gear={capacity} (required={required})", flush=True)
+    return capacity
+
+
+def _launch_workers(args, work, feed, bucket, real_len, capacity):
+    """Spawn one process per rank and return the result queue and processes."""
     devices = [int(x) for x in args.device_ids.split(",")]
     table = write_rank_table(devices, work)
-    cfgs = [write_rank_config(work, r, table, BUCKETS, image_tokens)
-            for r in (0, 1)]
+    cfgs = [write_rank_config(work, r, table, BUCKETS) for r in (0, 1)]
     dc_cfgs = [write_decode_config(work, r, table) for r in (0, 1)]
     ctx_mp = mp.get_context("spawn")
     barrier = ctx_mp.Barrier(2)
@@ -374,14 +471,19 @@ def main():
         dc = Path(args.decode_dir) / f"rank{r}" / f"qwen3_5_llm_decode_rank{r}_graph.mindir"
         p = ctx_mp.Process(target=worker, args=(
             r, devices[r], str(pf), str(dc), cfgs[r], dc_cfgs[r], feed, bucket,
-            image_tokens, args.max_seq_len, args.max_new_tokens,
+            real_len, capacity, args.max_new_tokens,
             barrier, token_q, result_q))
         p.start()
         procs.append(p)
         if r == 1:
             time.sleep(10)
+    return result_q, procs
+
+
+def _collect_results(procs, result_q, timeout=3600):
+    """Gather one result per worker, then join the processes."""
     res = []
-    deadline = time.time() + 3600
+    deadline = time.time() + timeout
     while len(res) < len(procs) and time.time() < deadline:
         try:
             res.append(result_q.get(timeout=5))
@@ -390,6 +492,29 @@ def main():
                 break
     for p in procs:
         p.join(timeout=60)
+    return res
+
+
+def _decode_text(args, toks):
+    """Decode the generated token ids with the processor tokenizer."""
+    return Qwen354BInferencer(
+        "", "", "", args.processor, device="cpu", image_size=args.image_size
+    ).processor.tokenizer.decode(toks, skip_special_tokens=True)
+
+
+def main():
+    args = _parse_args()
+    work = _prepare_work_dir()
+
+    if not args.no_image and not args.vision_model:
+        raise ValueError("--vision-model is required unless --no-image is set")
+    feed, bucket, real_len, image_tokens, vision_ms = build_feed(args)
+    print(f"prompt real_len={real_len} bucket={bucket} "
+          f"image_tokens={image_tokens} vision={vision_ms:.2f} ms", flush=True)
+
+    capacity = _pick_decode_capacity(real_len + args.max_new_tokens)
+    result_q, procs = _launch_workers(args, work, feed, bucket, real_len, capacity)
+    res = _collect_results(procs, result_q)
     gen_list = [r for r in res if "tokens" in r]
     if not gen_list:
         print("TP inference workers failed; see tracebacks above.", flush=True)
@@ -398,10 +523,7 @@ def main():
     toks = gen["tokens"]
     print(f"prefill {gen['prefill_ms']:.1f} ms, decode "
           f"{np.mean(gen['decode_ms']):.1f} ms/token (first token included)")
-    text = Qwen354BInferencer(
-        "", "", "", args.processor, device="cpu", image_size=args.image_size
-    ).processor.tokenizer.decode(toks, skip_special_tokens=True)
-    print("Generated:", text)
+    print("Generated:", _decode_text(args, toks))
 
 
 if __name__ == "__main__":

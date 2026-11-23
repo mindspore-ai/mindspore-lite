@@ -236,6 +236,11 @@ __aicore__ inline void InnerBatchMatMulKernel::WriteBackQuad(const QuadDesc &q) 
   DataCopyEnhancedParams ep;
   ep.blockMode = BlockMode::BLOCK_MODE_MATRIX;
   DataCopy(ub32, c1[q.l0cOff], cp, ep);
+  // The L0C -> UB copy is an MTE2 read of L0C. Nothing in the 2x2 path ping-pongs L0C, so the
+  // next tile's Mmad (Cube pipe) writes the very same accumulators. The evIn_ tokens only order
+  // MTE2 against MTE1; make the "L0C read finished before the next Cube write" dependency
+  // explicit instead of leaning on the in-order MTE2 queue and on the chunk-count parity.
+  Sync<HardEvent::MTE2_M>();
   Sync<HardEvent::MTE2_V>();
   // The full-size bias was already written into L0C by the "I x bias" Mmad at the start of the
   // tile, so there is no L1->UB / Cast / Add here.

@@ -26,9 +26,9 @@ Shards the decoder with tensor parallelism:
   * MLP: gate/up column-parallel, down row-parallel + AllReduce;
   * embedding / norms / lm_head replicated (identical logits per rank).
 
-This script only exports the *prefill* graph at a fixed sequence length so it can
-be converted with `--optimize=none` and run with provider=ge + HCCL (one process
-per rank). It does not modify the 1p example.
+Both graphs are exported with dynamic axes and converted with
+`--optimize=none`; the runtime compiles them with provider=ge + HCCL (one
+process per rank) and resizes to the configured sequence / KV gears.
 """
 
 import argparse
@@ -53,6 +53,19 @@ except ImportError:
 
 TP_SIZE = 2
 TP_RANK = 0
+# Decode keeps the KV-cache capacity axis symbolic; the runtime compiles one
+# online GE profile per gear and resizes to the smallest one that fits.
+TP_DECODE_KV_GEARS = (256, 512, 1024, 2048, 4608)
+# InnerBatchMatMul tag set.  The earlier k/v accuracy regression at N=512 per
+# rank was a missing L0C ordering dependency in the custom kernel, fixed and
+# re-verified (single-op suite plus the 1p/TP end-to-end A/B), so k/v are
+# included.  N=32 projections (in_proj_a / in_proj_b) stay built-in: they are
+# slower at seq=256 and break the converter's GE dynamic-shape inference.
+TP_INNER_BMM_TAGS = {"gate", "up", "down", "z", "out", "o", "k", "v"}
+# Export is always traced on CPU; these sizes are placeholders for the dynamic
+# axes (the graphs accept the full gear sets at runtime).
+TRACE_SEQ_LEN = 512
+VISION_TRACE_IMAGE_SIZE = 512
 
 # Qwen3.5-4B text config
 HIDDEN = 2560
@@ -106,6 +119,54 @@ def allreduce_sum(x):
     if TP_SIZE <= 1:
         return x
     return AllReduceSum.apply(x)
+
+
+class InnerBatchMatMulTP(torch.autograd.Function):
+    """Export y = x1 @ x2 as the 310P InnerBatchMatMul Custom operator."""
+
+    @staticmethod
+    def forward(ctx, x1, x2):
+        """Reference implementation used while tracing."""
+        del ctx
+        if torch.onnx.is_in_onnx_export():
+            batch_shape = torch.broadcast_shapes(x1.shape[:-2], x2.shape[:-2])
+            return x1.new_empty(tuple(batch_shape) + (x1.shape[-2], x2.shape[-1]))
+        return torch.matmul(x1, x2)
+
+    @staticmethod
+    def symbolic(graph, x1, x2):
+        """Emit the InnerBatchMatMul Custom node."""
+        x1_sizes = x1.type().sizes()
+        x2_sizes = x2.type().sizes()
+        x1_dim = x1.type().dim()
+        x2_dim = x2.type().dim()
+        if x1_dim is None or x2_dim is None or x1_dim < 2 or x2_dim < 2:
+            raise ValueError("InnerBatchMatMul requires rank >= 2 tensors")
+        batch_rank = max(x1_dim, x2_dim) - 2
+        if x1_sizes is not None and len(x1_sizes) == x1_dim:
+            batch_dims = list(x1_sizes[:-2])
+            m_dim = x1_sizes[-2]
+        else:
+            batch_dims = [-1] * batch_rank
+            m_dim = -1
+        n_dim = x2_sizes[-1] if (x2_sizes is not None and len(x2_sizes) == x2_dim) else -1
+        out_sizes = batch_dims + [m_dim, n_dim]
+        attr_dims = batch_dims + [-1, n_dim]
+        out = graph.op(
+            "Custom",
+            x1,
+            x2,
+            type_s="InnerBatchMatMul",
+            # No bias: the two-input encoding is the one the ONNX converter
+            # handles; the optional bias slot breaks GE inference.
+            input_names_s=["x1", "x2"],
+            output_names_s=["y"],
+            outputs_shape_s=",".join(str(v) for v in [len(attr_dims)] + attr_dims),
+            output_num_i=1,
+            dtype_i=10,
+        )
+        out.setType(x1.type().with_sizes(out_sizes))
+        return out
 
 
 class Conv1dExport(torch.autograd.Function):
@@ -241,6 +302,9 @@ def _chunk_gated_delta_rule_tp(query, key, value, g, beta):
         state_custom, actual_seq_lengths, g_flat,
     )
     out = out.reshape(batch_size, -1, num_value_heads, value_dim)
+    # Constant-rank Reshape keeps the Transpose shape-inferable for GE's
+    # dynamic-shape pass (Custom outputs have unknown rank there).
+    state_out = state_out.reshape(-1, num_value_heads, value_dim, key_dim)
     state_out = state_out.transpose(-2, -1).contiguous().float()
     return out, state_out
 
@@ -320,19 +384,31 @@ def shard_weights(text_model, rank):
 # Sharded prefill model
 # ---------------------------------------------------------------------------
 class Qwen35PrefillTP(torch.nn.Module):
-    """TP-sharded Qwen3.5 prefill graph for one rank."""
-    def __init__(self, text_model, lm_head, image_token_id):
+    """TP-sharded Qwen3.5 prefill graph for one rank.
+
+    The graph consumes host-merged embeddings so the image-token merge stays
+    outside GE.  Image and no-image deployments then share one dynamic-seq
+    graph, and the runtime config no longer has to pin an ``image_embeds`` row
+    count.
+    """
+
+    def __init__(self, text_model, lm_head):
         super().__init__()
         self.text_model = text_model
         self.lm_head = lm_head
-        self.image_token_id = int(image_token_id)
         self.config = text_model.config
         shards = shard_weights(text_model, TP_RANK)
         self._names = {}
+        self._bmm_names = {}
         for (i, tag), tensor in shards.items():
             name = f"w_{i}_{tag}"
             self.register_buffer(name, tensor, persistent=False)
             self._names[(i, tag)] = name
+            if tag in TP_INNER_BMM_TAGS:
+                bname = f"bt_{i}_{tag}"
+                self.register_buffer(
+                    bname, tensor.t().contiguous(), persistent=False)
+                self._bmm_names[(i, tag)] = bname
 
     def _w(self, i, tag):
         return getattr(self, self._names[(i, tag)])
@@ -342,6 +418,12 @@ class Qwen35PrefillTP(torch.nn.Module):
         # F.linear dispatches to an optimized CPU kernel while tracing; a plain
         # fp16 torch.matmul on CPU is emulated and thousands of times slower.
         return F.linear(x, w)
+
+    def _lin_bmm(self, i, tag, x):
+        """Linear via InnerBatchMatMul when the sharded shape benefits."""
+        if (i, tag) in self._bmm_names and x.dtype == torch.float16:
+            return InnerBatchMatMulTP.apply(x, getattr(self, self._bmm_names[(i, tag)]))
+        return self._lin(x, self._w(i, tag))
 
     def _linear_attn(self, layer, hidden):
         """Run one TP-sharded GatedDeltaNet layer for prefill."""
@@ -370,7 +452,7 @@ class Qwen35PrefillTP(torch.nn.Module):
         query = query.reshape(batch, -1, nk_loc, LIN_DK)
         key = key.reshape(batch, -1, nk_loc, LIN_DK)
         value = value.reshape(batch, -1, nv_loc, LIN_DV)
-        z = self._lin(hidden, self._w(i, "z")).reshape(batch, -1, nv_loc, LIN_DV)
+        z = self._lin_bmm(i, "z", hidden).reshape(batch, -1, nv_loc, LIN_DV)
         b = self._lin(hidden, self._w(i, "b")).sigmoid()
         a = self._lin(hidden, self._w(i, "a"))
         g = -self._w(i, "a_log").exp() * F.softplus(a.float() + self._w(i, "dt_bias"))
@@ -378,7 +460,7 @@ class Qwen35PrefillTP(torch.nn.Module):
         core = core.reshape(-1, LIN_DV)
         z = z.reshape(-1, LIN_DV)
         core = la.norm(core, z).reshape(batch, -1, v_size)
-        partial = self._lin(core, self._w(i, "out"))
+        partial = self._lin_bmm(i, "out", core)
         return allreduce_sum(partial), conv_state, rec_state
 
     def _full_attn(self, layer, hidden, position_embeddings, attn_mask):
@@ -393,9 +475,9 @@ class Qwen35PrefillTP(torch.nn.Module):
         gate = gate.reshape(batch, -1, q_heads * HEAD_DIM)
         query = sa.q_norm(query).transpose(1, 2)
         key = sa.k_norm(
-            self._lin(hidden, self._w(i, "k")).view(batch, -1, kv_heads, HEAD_DIM)
+            self._lin_bmm(i, "k", hidden).view(batch, -1, kv_heads, HEAD_DIM)
         ).transpose(1, 2)
-        value = self._lin(hidden, self._w(i, "v")).view(
+        value = self._lin_bmm(i, "v", hidden).view(
             batch, -1, kv_heads, HEAD_DIM).transpose(1, 2)
         cos, sin = position_embeddings
         from transformers.models.qwen3_5.modeling_qwen3_5 import apply_rotary_pos_emb
@@ -409,20 +491,11 @@ class Qwen35PrefillTP(torch.nn.Module):
         out = torch.matmul(scores, value_rep)
         out = out.transpose(1, 2).reshape(batch, -1, q_heads * HEAD_DIM).contiguous()
         out = out * torch.sigmoid(gate)
-        partial = self._lin(out, self._w(i, "o"))
+        partial = self._lin_bmm(i, "o", out)
         return allreduce_sum(partial), key, value
 
-    def forward(self, input_ids, position_ids, image_embeds, attn_mask):
+    def forward(self, inputs_embeds, position_ids, attn_mask):
         """Build the per-rank prefill graph outputs from the dummy inputs."""
-        inputs_embeds = self.text_model.embed_tokens(input_ids)
-        image_mask = input_ids == self.image_token_id
-        image_values = image_embeds.to(
-            device=inputs_embeds.device, dtype=inputs_embeds.dtype)
-        image_indices = image_mask.long().cumsum(dim=1).clamp(min=1) - 1
-        image_values = image_values[image_indices]
-        inputs_embeds = torch.where(
-            image_mask.unsqueeze(-1), image_values, inputs_embeds)
-
         mm_position_ids = position_ids[1:] if position_ids.shape[0] == 4 else position_ids
         position_embeddings = self.text_model.rotary_emb(inputs_embeds, mm_position_ids)
 
@@ -447,9 +520,9 @@ class Qwen35PrefillTP(torch.nn.Module):
             residual = hidden
             hidden = layer.post_attention_layernorm(hidden)
             mlp = layer.mlp
-            gate = self._lin(hidden, self._w(i, "gate"))
-            up = self._lin(hidden, self._w(i, "up"))
-            down = self._lin(mlp.act_fn(gate) * up, self._w(i, "down"))
+            gate = self._lin_bmm(i, "gate", hidden)
+            up = self._lin_bmm(i, "up", hidden)
+            down = self._lin_bmm(i, "down", mlp.act_fn(gate) * up)
             hidden = residual + allreduce_sum(down)
 
         hidden = self.text_model.norm(hidden)
@@ -462,8 +535,7 @@ class Qwen35PrefillTP(torch.nn.Module):
         )
 
 
-def export_rank(model, rank, out_dir, seq_len, dynamic_seq=False, const_fold=True,
-                image_tokens=16):
+def export_rank(model, rank, out_dir, seq_len, const_fold=True):
     """Export one TP rank's prefill ONNX graph."""
     global TP_RANK
     TP_RANK = rank
@@ -471,16 +543,13 @@ def export_rank(model, rank, out_dir, seq_len, dynamic_seq=False, const_fold=Tru
     lm_head = model.lm_head
     text_model.eval()
     lm_head.eval()
-    wrapper = Qwen35PrefillTP(text_model, lm_head, model.config.image_token_id)
+    wrapper = Qwen35PrefillTP(text_model, lm_head)
     wrapper.eval()
 
     torch.manual_seed(0)
-    input_ids = torch.randint(0, 1000, (1, seq_len), dtype=torch.int64)
-    n_img = min(int(image_tokens), max(seq_len - 4, 0))
-    input_ids[0, 4:4 + n_img] = int(model.config.image_token_id)
+    inputs_embeds = torch.randn(1, seq_len, HIDDEN, dtype=torch.float16)
     base = torch.arange(seq_len, dtype=torch.int64).view(1, -1)
     position_ids = base.unsqueeze(0).expand(4, 1, seq_len).contiguous()
-    image_embeds = torch.randn(int(image_tokens), HIDDEN, dtype=torch.float16)
     # Additive causal mask is now a model input so the seq axis stays dynamic.
     neg = torch.finfo(torch.float16).min
     ar = torch.arange(seq_len)
@@ -490,32 +559,35 @@ def export_rank(model, rank, out_dir, seq_len, dynamic_seq=False, const_fold=Tru
         torch.zeros((seq_len, seq_len), dtype=torch.float16),
     )[None, None]
 
-    rank_dir = Path(out_dir) / f"rank{rank}"
+    # Prefill and decode get their own subdirectory: both graphs externalize their Constant
+    # weights as `_Constant_<idx>_attr__value`, so writing them into one rank directory makes the
+    # second export overwrite the first one's weight files (conversion then fails with
+    # `memcpy_s ... dst size != src size`).
+    rank_dir = Path(out_dir) / f"rank{rank}" / "prefill"
     rank_dir.mkdir(parents=True, exist_ok=True)
     path = rank_dir / f"qwen3_5_llm_prefill_rank{rank}.onnx"
     print(f"Exporting rank{rank} prefill seq={seq_len} to {path} ...", flush=True)
     with torch.no_grad():
         from torch.onnx import utils as onnx_utils
-        dynamic_axes = None
-        if dynamic_seq:
-            dynamic_axes = {
-                "input_ids": {1: "seq_len"},
-                "position_ids": {2: "seq_len"},
-                "attn_mask": {2: "q_seq", 3: "k_seq"},
-                "logits": {1: "seq_len"},
-                "present_kv_cache": {3: "kv_seq"},
-            }
         onnx_utils.export(
             wrapper,
-            (input_ids, position_ids, image_embeds, attn_mask),
+            (inputs_embeds, position_ids, attn_mask),
             str(path),
-            input_names=["input_ids", "position_ids", "image_embeds", "attn_mask"],
+            input_names=["inputs_embeds", "position_ids", "attn_mask"],
             output_names=["logits", "present_conv_states",
                           "present_recurrent_states", "present_kv_cache"],
             opset_version=14,
             do_constant_folding=const_fold,
-            dynamic_axes=dynamic_axes,
+            dynamic_axes={
+                "inputs_embeds": {1: "seq_len"},
+                "position_ids": {2: "seq_len"},
+                "attn_mask": {2: "q_seq", 3: "k_seq"},
+                "logits": {1: "seq_len"},
+                "present_kv_cache": {3: "kv_seq"},
+            },
         )
+    from export_qwen3_5_4b_onnx import _add_inner_bmm_value_info
+    _add_inner_bmm_value_info(path)
     print(f"rank{rank} exported.", flush=True)
     del wrapper
     import gc
@@ -588,6 +660,7 @@ def _rgdr_tp(query, key, value, g, beta, initial_state):
     out, state_out = RecurrentGatedDeltaRuleTP.apply(
         qf, kf, vf, bf, state_custom, actual, ssm, gf, nacc)
     out = out.reshape(batch_size, seq_len, num_v, dv)
+    state_out = state_out.reshape(-1, num_v, dv, dk)
     state_out = state_out.transpose(-2, -1).contiguous().float()
     return out, state_out
 
@@ -684,7 +757,14 @@ def _expand_kv_tp(cache, num_heads, num_kv_heads):
 
 
 class Qwen35DecodeTP(torch.nn.Module):
-    """TP-sharded Qwen3.5 decode graph for one rank."""
+    """TP-sharded Qwen3.5 decode graph for one rank.
+
+    The KV-capacity axis is symbolic; the runtime resizes to one of the
+    compiled gears.  The mask is derived from ``attention_mask`` alone (the
+    runtime guarantees a contiguous prefix), which avoids the data-dependent
+    Range that would freeze the axis.
+    """
+
     def __init__(self, text_model, lm_head):
         super().__init__()
         self.text_model = text_model
@@ -771,14 +851,11 @@ class Qwen35DecodeTP(torch.nn.Module):
         """Build the per-rank decode graph outputs from the dummy inputs."""
         inputs_embeds = self.text_model.embed_tokens(input_ids)
         q_len = input_ids.shape[1]
-        max_seq = past_kv_cache.shape[3]
         total_valid = attention_mask.sum(dim=1, keepdim=True)
         cache_pos = (total_valid - q_len).reshape(())
-        kv_range = torch.arange(max_seq, device=inputs_embeds.device,
-                                dtype=torch.int64)
-        allowed = kv_range.view(1, -1) <= cache_pos.view(-1, 1)
-        allowed = allowed & attention_mask.to(torch.bool)
-        attn_mask = (~allowed).view(-1, 1, 1, max_seq)
+        # Contiguous prefix mask, so the padded tail alone defines the mask;
+        # this keeps the capacity axis symbolic.
+        attn_mask = (~attention_mask.to(torch.bool)).unsqueeze(1).unsqueeze(1)
 
         mm_pos = position_ids[1:] if position_ids.shape[0] == 4 else position_ids
         pos_emb = self.text_model.rotary_emb(inputs_embeds, mm_pos)
@@ -817,13 +894,18 @@ class Qwen35DecodeTP(torch.nn.Module):
 
         hidden = self.text_model.norm(hidden)
         logits = self.lm_head(hidden)
-        return (logits,
-                torch.stack(present_conv, dim=0),
-                torch.stack(present_rec, dim=0),
-                torch.stack(present_kv, dim=0))
+        outputs = (logits,
+                   torch.stack(present_conv, dim=0),
+                   torch.stack(present_rec, dim=0),
+                   torch.stack(present_kv, dim=0))
+        # Online-dynamic GE graphs declare FLOAT32 descriptors for the
+        # dynamic-shaped outputs while the fp16 graph emits FLOAT16, which the
+        # runtime rejects ("Output datatype error").  Casting at export keeps
+        # compute in fp16 and makes the declared dtype match.
+        return tuple(t.float() for t in outputs)
 
 
-def export_decode_rank(model, rank, out_dir, cap=4608, const_fold=True):
+def export_decode_rank(model, rank, out_dir, const_fold=True):
     """Export one TP rank's decode ONNX graph."""
     global TP_RANK
     TP_RANK = rank
@@ -834,20 +916,23 @@ def export_decode_rank(model, rank, out_dir, cap=4608, const_fold=True):
     wrapper = Qwen35DecodeTP(text_model, lm_head)
     wrapper.eval()
 
+    gear_cap = min(TP_DECODE_KV_GEARS)
+    prompt_len = min(64, gear_cap - 1)
     ids = torch.randint(0, 1000, (1, 1), dtype=torch.int64)
-    mask = torch.zeros(1, cap, dtype=torch.int64)
-    mask[0, :512] = 1
-    pos = torch.arange(512, 513, dtype=torch.int64).view(1, 1)
+    mask = torch.zeros(1, gear_cap, dtype=torch.int64)
+    mask[0, :prompt_len] = 1
+    pos = torch.arange(prompt_len, prompt_len + 1, dtype=torch.int64).view(1, 1)
     position_ids = pos.unsqueeze(0).expand(4, 1, 1).contiguous()
     past_conv = torch.zeros(24, 1, CONV_DIM // TP_SIZE, CONV_K - 1, dtype=torch.float16)
     past_rec = torch.zeros(24, 1, LIN_NV // TP_SIZE, LIN_DK, LIN_DV,
                            dtype=torch.float32)
-    past_kv = torch.zeros(16, 1, NUM_KV_HEADS // TP_SIZE, cap, HEAD_DIM,
+    past_kv = torch.zeros(16, 1, NUM_KV_HEADS // TP_SIZE, gear_cap, HEAD_DIM,
                           dtype=torch.float16)
-    rank_dir = Path(out_dir) / f"rank{rank}"
+    # Separate subdirectory: see the prefill exporter (external Constant weights would collide).
+    rank_dir = Path(out_dir) / f"rank{rank}" / "decode"
     rank_dir.mkdir(parents=True, exist_ok=True)
     path = rank_dir / f"qwen3_5_llm_decode_rank{rank}.onnx"
-    print(f"Exporting decode rank{rank} cap={cap} -> {path}", flush=True)
+    print(f"Exporting decode rank{rank} cap={gear_cap} -> {path}", flush=True)
     with torch.no_grad():
         from torch.onnx import utils as onnx_utils
         onnx_utils.export(
@@ -860,6 +945,14 @@ def export_decode_rank(model, rank, out_dir, cap=4608, const_fold=True):
                           "present_recurrent_states", "present_kv_cache"],
             opset_version=14,
             do_constant_folding=const_fold,
+            dynamic_axes={
+                "input_ids": {1: "step"},
+                "attention_mask": {1: "kv_capacity"},
+                "position_ids": {2: "step"},
+                "past_kv_cache": {3: "kv_capacity"},
+                "logits": {1: "step"},
+                "present_kv_cache": {3: "kv_capacity"},
+            },
         )
     print(f"decode rank{rank} exported.", flush=True)
     del wrapper
@@ -871,17 +964,7 @@ def main():
     parser = argparse.ArgumentParser(description="Export Qwen3.5-4B TP2 models")
     parser.add_argument("--model-id", type=str, default="./Qwen3.5-4B")
     parser.add_argument("--output-dir", type=str, default="./qwen3_5_4b_tp2_onnx")
-    parser.add_argument("--seq-len", type=int, default=512)
-    parser.add_argument("--max-seq-len", type=int, default=4608)
-    parser.add_argument("--vision-image-size", type=int, default=128)
-    parser.add_argument("--rank", type=int, default=-1)
-    parser.add_argument("--component", type=str, default="all",
-                        choices=["all", "vision", "prefill", "decode"])
     parser.add_argument("--no-vision", action="store_true")
-    parser.add_argument("--dynamic-seq", action="store_true", default=True)
-    parser.add_argument("--static-seq", dest="dynamic_seq", action="store_false")
-    parser.add_argument("--no-const-fold", action="store_true")
-    parser.add_argument("--image-tokens", type=int, default=-1)
     args = parser.parse_args()
 
     print(f"Loading model {args.model_id} (fp16, cpu) ...", flush=True)
@@ -890,31 +973,16 @@ def main():
         low_cpu_mem_usage=True, attn_implementation="eager")
     model.eval()
 
-    patch = int(model.config.vision_config.patch_size)
-    merge = int(model.config.vision_config.spatial_merge_size)
-    grid = max(int(args.vision_image_size) // patch, 1)
-    image_tokens = (grid // merge) ** 2
-    if args.no_vision:
-        image_tokens = 16
-    if args.image_tokens > 0:
-        image_tokens = args.image_tokens
-    print(f"image_tokens={image_tokens} no_vision={args.no_vision}")
+    if not args.no_vision:
+        from export_qwen3_5_4b_onnx import export_vision_tower_dynamic
+        export_vision_tower_dynamic(model, Path(args.output_dir) / "vision",
+                                    "cpu", VISION_TRACE_IMAGE_SIZE)
 
-    if args.component in ("all", "vision") and not args.no_vision:
-        from export_qwen3_5_4b_onnx import export_vision_tower
-        export_vision_tower(model, Path(args.output_dir) / "vision",
-                            "cpu", args.vision_image_size)
-
-    ranks = [0, 1] if args.rank < 0 else [args.rank]
-    const_fold = not args.no_const_fold
-    if args.component in ("all", "prefill"):
-        for rank in ranks:
-            export_rank(model, rank, args.output_dir, args.seq_len,
-                        args.dynamic_seq, const_fold, image_tokens)
-    if args.component in ("all", "decode"):
-        for rank in ranks:
-            export_decode_rank(model, rank, args.output_dir,
-                              cap=args.max_seq_len, const_fold=const_fold)
+    for rank in (0, 1):
+        # inputs_embeds keeps one dynamic-seq graph for image and no-image
+        # prompts; the host merges the image embeddings.
+        export_rank(model, rank, args.output_dir, TRACE_SEQ_LEN)
+        export_decode_rank(model, rank, args.output_dir)
     print("Done.", flush=True)
 
 

@@ -228,6 +228,11 @@ static void SelectTileShape(const gert::RuntimeAttrs *attrs, const MatMulDims &d
   plan.tileN = plan.tileN < kFractalDim ? kFractalDim : (plan.tileN / kFractalDim) * kFractalDim;
   plan.tileM = plan.tileM > kTileDimMax ? kTileDimMax : plan.tileM;
   plan.tileN = plan.tileN > kTileDimMax ? kTileDimMax : plan.tileN;
+  // Never plan a tile wider than N (rounded up to one fractal). A 256-wide plan for a narrow N wastes
+  // L0C/UB, and because the 2x2 blocking requires tileN == 128 it would also keep narrow-N shapes on
+  // the single-tile path forever.
+  const int64_t nTileFit = ((dims.n + kFractalDim - 1) / kFractalDim) * kFractalDim;
+  plan.tileN = plan.tileN > nTileFit ? nTileFit : plan.tileN;
   while (plan.tileM * plan.tileN > kL0MaxElems) {
     plan.tileN -= kFractalDim;
   }
@@ -294,6 +299,24 @@ static void SelectTileMul(const MatMulDims &dims, int32_t coreNum, TilePlan &pla
       dims.n >= superN && tot2 >= coreNum && per2 * kTile2QuadCount * kTile2SlackNum <= per1 * kTile2SlackDen) {
     plan.tileMul = kTileMul2x2;
   }
+}
+
+// Row-bias implementation of the 1x1 / small-M paths (the Atlas 300I Duo A/B measurements are
+// recorded in the op README): the extra K=16 bias Mmad removes the per-tile vector Cast+Add pass
+// and wins on large tiles, and the 2x2 path, which has no vector bias branch, always uses it; the
+// fp32 broadcast add wins on tiny and very narrow tiles, where building the synthetic A'/B' and
+// the extra Mmad fixed cost exceed the vector work.
+constexpr int64_t kRowBiasMmadMinElems = 2048;
+constexpr int64_t kRowBiasMmadMinN = 32;
+
+static void SelectRowBiasImpl(const TilePlan &plan, InnerBatchMatMulParams &cp) {
+  cp.rowBiasMmad = 0;
+  if (cp.biasMode != kRowBias) {
+    return;  // no bias / full bias: the flag is ignored by the device
+  }
+  const int64_t tileElems = plan.tileM * plan.tileN;
+  cp.rowBiasMmad =
+    (plan.tileMul > 1 || (tileElems >= kRowBiasMmadMinElems && plan.tileN >= kRowBiasMmadMinN)) ? 1U : 0U;
 }
 
 // Tile counts, core split and the small-M stride assignment.
@@ -410,6 +433,7 @@ static uint32_t InnerBatchMatMulTilingFunc(gert::TilingContext *context) {
   cp.baseM = static_cast<uint32_t>(plan.tileM);
   cp.baseN = static_cast<uint32_t>(plan.tileN);
   cp.smallM = static_cast<uint32_t>(plan.smallM);
+  SelectRowBiasImpl(plan, cp);
   if (!FillTileGeometry(cp, plan.smallM)) {
     return ge::GRAPH_FAILED;
   }
@@ -428,6 +452,8 @@ static uint32_t InnerBatchMatMulTilingFunc(gert::TilingContext *context) {
 }
 }  // namespace
 
+namespace {
 // Single operator: bias is OPTIONAL, so the same tiling / kernel serves both cases.
 // Without bias GetOptionalInputShape(2) is empty -> biasMode=0 and the kernel bias pointer is nullptr.
 IMPL_OP(InnerBatchMatMul).Tiling(InnerBatchMatMulTilingFunc, sizeof(InnerBatchMatMulTilingData));
+}  // namespace

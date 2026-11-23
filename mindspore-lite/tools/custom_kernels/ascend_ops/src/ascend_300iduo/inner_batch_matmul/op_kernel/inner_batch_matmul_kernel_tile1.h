@@ -60,9 +60,6 @@ __aicore__ inline void InnerBatchMatMulKernel::ProcessTileSmall(uint32_t tileIdx
 
   FlushPending();  // write back the previous tile's C in parallel with this tile's compute
 
-  // The row bias is added by the fp32 vector add in FlushPending (same as ProcessTile1); no L0C
-  // preloading here, otherwise it would be accumulated twice.
-
   SetFlag<HardEvent::M_MTE1>(evL0_);  // seed the release token of the single L0 buffer
   LoadChunkA(0, offA, mLo, m1);
   LoadChunkB(0, offB, nLo, nCols);
@@ -96,6 +93,18 @@ __aicore__ inline void InnerBatchMatMulKernel::ProcessTileSmall(uint32_t tileIdx
     Sync<HardEvent::MTE1_MTE2>();       // MTE1 finished reading L1[s] -> ci+2 may overwrite
   }
   WaitFlag<HardEvent::M_MTE1>(evL0_);  // the last Mmad finished (before write-back / bias Mmad)
+
+  if (p_->biasMode == kBiasModeRow && p_->rowBiasMmad != 0U) {
+    // Row bias is accumulated inside the Cube fp32 accumulator by one extra K=16 Mmad, exactly as
+    // on the 2x2 path: the write-back no longer does an fp32 broadcast add.
+    const uint32_t bKey = batchIdx * nTiles + ni;
+    if (biasAuxKey_ != bKey) {
+      BuildBiasAux(ComputeBiasOffset(batchIdx), nLo, n1);
+      biasAuxKey_ = bKey;
+    }
+    IssueBiasMmad(c1, m1, n1, 1);
+  }
+  // Otherwise (rowBiasMmad == 0) the fp32 broadcast add runs in the deferred write-back below.
 
   // Record the pending write-back (performed at the start of the next tile, which overlaps).
   pending_ = true;
@@ -182,6 +191,18 @@ __aicore__ inline void InnerBatchMatMulKernel::ProcessTile1(uint32_t tileIdx) {
   WaitFlag<HardEvent::M_MTE1>(evM_[0]);
   WaitFlag<HardEvent::M_MTE1>(evM_[1]);
 
+  if (p_->biasMode == kBiasModeRow && p_->rowBiasMmad != 0U) {
+    // Row bias is accumulated inside the Cube fp32 accumulator by one extra K=16 Mmad (same as the
+    // 2x2 path). The synthetic A'/B' are cached per (batch, n column) while B stays resident.
+    const uint32_t bKey = batchIdx * nTiles + ni;
+    if (biasAuxKey_ != bKey) {
+      BuildBiasAux(ComputeBiasOffset(batchIdx), nLo, n1);
+      biasAuxKey_ = bKey;
+    }
+    IssueBiasMmad(c1, m1, n1, 1);
+  }
+  // Otherwise (rowBiasMmad == 0) the fp32 broadcast add runs in the deferred write-back below.
+
   // Record the pending write-back (performed at the start of the next tile, which overlaps).
   pending_ = true;
   pnHalf_ = cHalf;
@@ -212,6 +233,10 @@ __aicore__ inline void InnerBatchMatMulKernel::FlushPending() {
   pending_ = false;
   Sync<HardEvent::MTE3_V>();  // the previous GM write finished, ubNd (= ub32) may be rewritten by V
   Sync<HardEvent::M_V>();     // the Mmad into L0C[half] finished
+  // M_V only orders Cube against Vector: the L0C -> UB copy below runs on MTE2, so the "Mmad write
+  // finished before the L0C read" dependency needs its own Cube -> MTE2 token. Relying on the
+  // M_MTE1 drain above leaves the ordering to the schedule (the last Mmad may still be draining).
+  Sync<HardEvent::M_MTE2>();
   // ub32 is reused as ubNd for the GM write, and the next writer of ub32 is the MTE2 L0C->UB copy
   // below, so the MTE3 -> MTE2 order must be enforced explicitly (MTE3_V alone does not cover it).
   Sync<HardEvent::MTE3_MTE2>();
@@ -226,6 +251,10 @@ __aicore__ inline void InnerBatchMatMulKernel::FlushPending() {
   DataCopyEnhancedParams ep;
   ep.blockMode = BlockMode::BLOCK_MODE_MATRIX;
   DataCopy(ub32, c1, cp, ep);
+  // L0C read (MTE2) must be ordered against the Cube pipe: the half read here is written again by
+  // the tile after the next one, and the MTE2_MTE1 barrier inside the K loop only covers the
+  // MTE1 side of that chain. Explicit MTE2 -> M keeps the guarantee independent of the schedule.
+  Sync<HardEvent::MTE2_M>();
   if (p_->biasMode == kBiasModeFull) {
     // The full-size bias (NZ, fractal order [n][m] with [m][n] inside) matches the UB layout of
     // C. Stage it from GM into UB n-fractal by n-fractal (contiguous inside a fractal) and do a
@@ -251,13 +280,12 @@ __aicore__ inline void InnerBatchMatMulKernel::FlushPending() {
       }
       Sync<HardEvent::V_MTE2>();
     }
-  } else {
-    Sync<HardEvent::MTE2_V>();
-  }
-  if (p_->biasMode == kBiasModeRow) {
-    // Row bias ([B...,1,N] stored as NZ [N/16][1][16][16]; the first row of each fractal holds
-    // the 16 values of those columns). Move all 16-value rows into UB at once, then use one
-    // vector broadcast Add per fractal (src1RepStride = 0).
+  } else if (p_->biasMode == kBiasModeRow && p_->rowBiasMmad == 0U) {
+    // Tiling picked the fp32 broadcast add for this tile (see SelectRowBiasImpl). Row bias
+    // ([B...,1,N] stored as NZ [N/16][1][16][16]; the first row of each fractal holds the 16 values
+    // of those columns): move all 16-value rows into UB at once, then one vector broadcast Add per
+    // fractal (src1RepStride = 0). The Sync<MTE2_V> covers both this GM->UB copy and the L0C->UB
+    // copy above (both run on MTE2).
     const uint32_t n1 = pnN1_;
     const uint32_t m1 = pnM1_;
     const uint32_t perFrac = m1 * kFractalElems;
@@ -287,6 +315,8 @@ __aicore__ inline void InnerBatchMatMulKernel::FlushPending() {
       }
     }
     Sync<HardEvent::V_MTE2>();
+  } else {
+    Sync<HardEvent::MTE2_V>();
   }
   Cast(ub16, ub32, RoundMode::CAST_NONE, pnM1_ * pnN1_ * kFractalElems);
 

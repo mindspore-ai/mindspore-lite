@@ -297,6 +297,9 @@ __aicore__ inline void InnerBatchMatMulKernel::Tile2PrefetchNextBias(uint32_t ne
 // write-back completes at the end of the tile.
 __aicore__ inline void InnerBatchMatMulKernel::Tile2WriteBack(LocalTensor<float> &c1, const Tile2Tile &t) {
   Sync<HardEvent::M_V>();
+  // M_V does not cover MTE2: the quadrants below read L0C on the MTE2 pipe, so the Cube write must
+  // be ordered against that pipe explicitly instead of leaning on the M_MTE1 drain timing.
+  Sync<HardEvent::M_MTE2>();
   const uint32_t nFrac0 = (t.n1 < t.n1sub) ? t.n1 : t.n1sub;
   const uint32_t nFrac1 = (t.n1 > t.n1sub) ? (t.n1 - t.n1sub) : 0U;
   for (uint32_t qi = 0; qi < t.qm; ++qi) {

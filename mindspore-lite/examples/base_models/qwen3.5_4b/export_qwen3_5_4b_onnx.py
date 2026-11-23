@@ -21,9 +21,9 @@ Export Qwen3.5-4B model to ONNX format.
 Qwen3.5-4B is a multimodal VL model with hybrid linear attention
 (GatedDeltaNet) and full attention architecture. The export splits
 the model into three ONNX files:
-  - Vision Tower (fixed grid_thw)
-  - LLM Prefill (with image_embeds input)
-  - LLM Decode (with recurrent states + KV cache input)
+  - Vision Tower (dynamic patch axis, host-side position tensors)
+  - LLM Prefill (host-merged inputs_embeds, dynamic sequence axis)
+  - LLM Decode (fixed 4608 KV capacity, recurrent states + KV cache)
 """
 
 import sys
@@ -49,17 +49,24 @@ except ImportError:
     sys.exit(1)
 
 
-# Keep the original graph as the default and enable the fused linear-attention
-# operators explicitly when exporting for Ascend 310P.
-USE_CUSTOM_RGDR = False
-USE_CUSTOM_CGDR = False
-# Replace prefill Linear/BatchMatMul with the 310P handwritten InnerBatchMatMulCube
-# custom operator. Decode (M=1) keeps the built-in matmul because the custom op
-# requires M/K/N to be 16-aligned.
-USE_INNER_BMM = False
-# Export a fully static prefill graph (no dynamic axes) for large-image cases
-# where GE's dynamic-shape fusion fails topological sorting.
-STATIC_PREFILL = False
+# The 310P custom operators are the only supported export path:
+#   - ChunkGatedDeltaRule  (prefill linear attention)
+#   - RecurrentGatedDeltaRule (decode linear attention)
+#   - InnerBatchMatMul     (selected prefill projections; 1.3~1.8x faster than
+#     BatchMatMulV3, prefill 512 ~8% end-to-end; decode keeps the built-in
+#     matmul because the op requires M/K/N to be 16-aligned)
+# The matching vendor must be installed before conversion.
+#
+# Graph shapes are fixed by design:
+#   - Vision tower: dynamic patch axis, one model for 128/256/512 px.
+#   - Prefill: host-merged ``inputs_embeds`` + dynamic sequence gears.
+#   - Decode: fixed 4608 KV capacity.
+#
+# Export always runs on CPU.  The two trace sizes are placeholders that keep
+# the traced graph valid; the dynamic axes accept every runtime gear.
+EXPORT_DEVICE = "cpu"
+TRACE_SEQ_LEN = 512
+VISION_TRACE_IMAGE_SIZE = 512
 
 
 def _l2norm(x, dim=-1, eps=1e-6):
@@ -281,6 +288,10 @@ def _chunk_gated_delta_rule_custom(query, key, value, g, beta, initial_state=Non
     core_attn_out = core_attn_out.reshape(
         batch_size, sequence_length, num_value_heads, value_dim
     ).to(initial_dtype)
+    # Reshape to a constant rank before transposing: the dynamic-shape GE pass
+    # cannot infer the rank of a Custom output, and a following Transpose then
+    # fails shape inference ("perm has wrong value[0]").
+    state_out = state_out.reshape(-1, num_value_heads, value_dim, key_dim)
     state_out = state_out.transpose(-2, -1).contiguous().float()
     if not output_final_state:
         state_out = None
@@ -463,6 +474,10 @@ def _recurrent_gated_delta_rule_custom(query, key, value, g, beta, initial_state
     core_attn_out = core_attn_out.reshape(
         batch_size, sequence_length, num_value_heads, value_dim
     ).to(initial_dtype)
+    # Keep an explicit constant-rank Reshape before the transpose: GE's
+    # dynamic-shape pass cannot infer the rank of a Custom output, which makes
+    # the following Transpose fail shape inference.
+    state_out = state_out.reshape(-1, num_value_heads, value_dim, key_dim)
     # The model-facing recurrent cache remains FP32 even though the Custom
     # boundary writes FP16; make the conversion explicit in the outer graph.
     state_out = state_out.transpose(-2, -1).contiguous().float()
@@ -472,7 +487,7 @@ def _recurrent_gated_delta_rule_custom(query, key, value, g, beta, initial_state
 
 
 class InnerBatchMatMulFunction(torch.autograd.Function):
-    """Export y = x1 @ x2 as the 310P InnerBatchMatMulCube Custom operator."""
+    """Export y = x1 @ x2 as the 310P InnerBatchMatMul Custom operator."""
 
     @staticmethod
     def forward(ctx, x1, x2):
@@ -498,7 +513,7 @@ class InnerBatchMatMulFunction(torch.autograd.Function):
         x1_dim = x1.type().dim()
         x2_dim = x2.type().dim()
         if x1_dim is None or x2_dim is None or x1_dim < 2 or x2_dim < 2:
-            raise ValueError("InnerBatchMatMulCube requires rank >= 2 tensors")
+            raise ValueError("InnerBatchMatMul requires rank >= 2 tensors")
         batch_rank = max(x1_dim, x2_dim) - 2
         # The prefill graph is compiled per sequence gear; keep M dynamic so the
         # same Custom node is valid for 32/512/1024/2048.  Some activations only
@@ -516,13 +531,12 @@ class InnerBatchMatMulFunction(torch.autograd.Function):
             "Custom",
             x1,
             x2,
-            type_s="InnerBatchMatMulCube",
-            # 单算子 + OPTIONAL bias：input_names 固定列满 3 个槽，
-            # input_index=[0,1] 表示 bias 槽不接（attr_to_args_pass 会补 None）。
-            # 若以后要把残差/偏置作为第 3 个输入喂进来，只需接上 bias 并改成 [0,1,2]。
-            input_names_s=["x1", "x2", "bias"],
-            optional_input_names_s=["bias"],
-            input_index_i=[0, 1],
+            type_s="InnerBatchMatMul",
+            # No bias: encode the node with two inputs only.  The optional
+            # three-slot encoding (input_index/optional_input_names) makes the
+            # ONNX converter materialize a placeholder bias whose type/shape
+            # breaks GE inference for the N=32 projections.
+            input_names_s=["x1", "x2"],
             output_names_s=["y"],
             outputs_shape_s=",".join(str(v) for v in [len(attr_dims)] + attr_dims),
             output_num_i=1,
@@ -531,49 +545,119 @@ class InnerBatchMatMulFunction(torch.autograd.Function):
             dtype_i=10,
         )
         out.setType(x1.type().with_sizes(out_sizes))
-        if m_dim < 0 or n_dim < 0:
-            print(
-                "[InnerBatchMatMulCube] dynamic trace dims: "
-                f"x1={x1_sizes} x2={x2_sizes} -> out={out_sizes}",
-                flush=True,
-            )
         return out
 
 
 def _attach_inner_bmm_weights(module):
-    """Attach transposed fp16 Linear weights as constants for the Custom op."""
-    if not USE_INNER_BMM:
-        return
-    for sub in module.modules():
-        if not isinstance(sub, torch.nn.Linear):
-            continue
-        if sub.weight.dtype != torch.float16 or hasattr(sub, "_inner_bmm_weight"):
-            continue
-        sub.register_buffer(
-            "_inner_bmm_weight",
-            sub.weight.detach().t().contiguous(),
-            persistent=False,
-        )
+    """Attach transposed fp16 weights for the projections InnerBMM accelerates.
+
+    Per the operator's per-shape study (tools/custom_kernels/.../inner_batch_matmul
+    README section 4), only a subset of prefill projections is faster than the
+    built-in BatchMatMulV3: mlp gate/up/down, both o_proj, in_proj_z and the
+    small-N k/v projections.  q_proj / in_proj_qkv (N=8192) stay built-in, as do
+    in_proj_a / in_proj_b (N=32: slower at seq=256 and the converter's GE
+    dynamic-shape inference fails for that gear) and lm_head.
+    """
+    for layer in module.layers:
+        projections = [
+            layer.mlp.gate_proj,
+            layer.mlp.up_proj,
+            layer.mlp.down_proj,
+        ]
+        linear_attn = getattr(layer, "linear_attn", None)
+        if linear_attn is not None:
+            # in_proj_a / in_proj_b are N=32: they are slower at seq=256 and
+            # the ONNX converter's GE dynamic-shape inference fails for that
+            # gear, so keep them on the built-in path.
+            projections += [
+                linear_attn.in_proj_z,
+                linear_attn.out_proj,
+            ]
+        self_attn = getattr(layer, "self_attn", None)
+        if self_attn is not None:
+            projections += [
+                self_attn.k_proj,
+                self_attn.v_proj,
+                self_attn.o_proj,
+            ]
+        for sub in projections:
+            if sub.weight.dtype != torch.float16 or sub.bias is not None:
+                continue
+            if hasattr(sub, "_inner_bmm_weight"):
+                continue
+            sub.register_buffer(
+                "_inner_bmm_weight",
+                sub.weight.detach().t().contiguous(),
+                persistent=False,
+            )
 
 
 def _bmm_linear(layer, x):
-    """Linear projection through InnerBatchMatMulCube when enabled and shardable."""
-    if (
-        not USE_INNER_BMM
-        or not hasattr(layer, "_inner_bmm_weight")
-        or x.dtype != torch.float16
-    ):
+    """Linear projection through InnerBatchMatMul when the shape is eligible."""
+    if not hasattr(layer, "_inner_bmm_weight") or x.dtype != torch.float16:
         return layer(x)
     return InnerBatchMatMulFunction.apply(x, layer._inner_bmm_weight)
 
 
+def _add_inner_bmm_value_info(onnx_path):
+    """Record FP16 outputs for the InnerBatchMatMul Custom nodes.
+
+    The ONNX exporter emits no value_info for Custom outputs.  Without it the
+    converter defaults those tensors to FP32, which breaks same-dtype Concat
+    nodes (e.g. the KV-cache stack).  Write the dtype/shape explicitly so the
+    graph type inference propagates FP16 to every consumer.
+    """
+    import onnx
+
+    model = onnx.load(str(onnx_path), load_external_data=False)
+    existing = {value.name for value in model.graph.value_info}
+    changed = False
+    for node in model.graph.node:
+        if node.op_type != "Custom":
+            continue
+        attrs = {attr.name: attr for attr in node.attribute}
+        if "type" not in attrs or attrs["type"].s != b"InnerBatchMatMul":
+            continue
+        out_name = node.output[0]
+        if out_name in existing:
+            continue
+        dims = attrs["outputs_shape"].s.decode().rstrip(",").split(",")[1:]
+        value_info = model.graph.value_info.add()
+        value_info.name = out_name
+        tensor_type = value_info.type.tensor_type
+        tensor_type.elem_type = 10  # ONNX TensorProto.FLOAT16
+        for dim in dims:
+            out_dim = tensor_type.shape.dim.add()
+            if int(dim) < 0:
+                out_dim.dim_param = "dyn"
+            else:
+                out_dim.dim_value = int(dim)
+        changed = True
+    if changed:
+        onnx.save(model, str(onnx_path))
+
+
 def _mlp_forward(mlp, hidden_states):
-    """MLP forward; prefill may route the three GEMMs through the Custom op."""
-    if not USE_INNER_BMM:
-        return mlp(hidden_states)
+    """MLP forward; the three GEMMs use the Custom op when eligible."""
     gate = _bmm_linear(mlp.gate_proj, hidden_states)
     up = _bmm_linear(mlp.up_proj, hidden_states)
     return _bmm_linear(mlp.down_proj, mlp.act_fn(gate) * up)
+
+
+def _conv1d_as_conv2d(conv1d, x):
+    """Depthwise causal conv1d expressed as a Conv2D.
+
+    The converter's Conv weight-format pass cannot decide a rank-3 Conv while
+    the sequence axis is dynamic ("format is invalid").  Presenting the same
+    convolution as Conv2D over ``[B, C, 1, S]`` keeps the math identical and
+    converts cleanly.
+    """
+    weight = conv1d.weight.unsqueeze(2)  # [C, 1, 1, K]
+    kernel = int(conv1d.kernel_size[0])
+    padded = x.unsqueeze(2)              # [B, C, 1, S]
+    out = F.conv2d(padded, weight, conv1d.bias, padding=(0, kernel - 1),
+                   groups=int(conv1d.groups))
+    return out.squeeze(2)
 
 
 def _linear_attn_prefill(layer, hidden_states, attention_mask):
@@ -604,7 +688,9 @@ def _linear_attn_prefill(layer, hidden_states, attention_mask):
             seq_idx=None,
         )
     else:
-        mixed_qkv = F.silu(layer.conv1d(mixed_qkv)[:, :, :seq_len])
+        mixed_qkv = F.silu(
+            _conv1d_as_conv2d(layer.conv1d, mixed_qkv)[:, :, :seq_len]
+        )
 
     mixed_qkv = mixed_qkv.transpose(1, 2)
     query, key, value = torch.split(
@@ -618,22 +704,11 @@ def _linear_attn_prefill(layer, hidden_states, attention_mask):
     beta = b.sigmoid()
     g = -layer.A_log.float().exp() * F.softplus(a.float() + layer.dt_bias)
 
-    if USE_CUSTOM_CGDR:
-        core_attn_out, last_recurrent_state = _chunk_gated_delta_rule_custom(
-            query, key, value, g=g, beta=beta,
-            initial_state=None, output_final_state=True,
-            use_qk_l2norm_in_kernel=True,
-        )
-    else:
-        if layer.num_v_heads // layer.num_k_heads > 1:
-            repeat = layer.num_v_heads // layer.num_k_heads
-            query = query.repeat_interleave(repeat, dim=2)
-            key = key.repeat_interleave(repeat, dim=2)
-        core_attn_out, last_recurrent_state = _chunk_gated_delta_rule(
-            query, key, value, g=g, beta=beta,
-            initial_state=None, output_final_state=True,
-            use_qk_l2norm_in_kernel=True,
-        )
+    core_attn_out, last_recurrent_state = _chunk_gated_delta_rule_custom(
+        query, key, value, g=g, beta=beta,
+        initial_state=None, output_final_state=True,
+        use_qk_l2norm_in_kernel=True,
+    )
 
     core_attn_out = core_attn_out.reshape(-1, layer.head_v_dim)
     z = z.reshape(-1, layer.head_v_dim)
@@ -681,22 +756,11 @@ def _linear_attn_decode(layer, hidden_states, conv_state_in, recurrent_state_in)
     beta = b.sigmoid()
     g = -layer.A_log.float().exp() * F.softplus(a.float() + layer.dt_bias)
 
-    if USE_CUSTOM_RGDR:
-        core_attn_out, last_recurrent_state = _recurrent_gated_delta_rule_custom(
-            query, key, value, g=g, beta=beta,
-            initial_state=recurrent_state_in, output_final_state=True,
-            use_qk_l2norm_in_kernel=True,
-        )
-    else:
-        if layer.num_v_heads // layer.num_k_heads > 1:
-            repeat = layer.num_v_heads // layer.num_k_heads
-            query = query.repeat_interleave(repeat, dim=2)
-            key = key.repeat_interleave(repeat, dim=2)
-        core_attn_out, last_recurrent_state = _recurrent_gated_delta_rule(
-            query, key, value, g=g, beta=beta,
-            initial_state=recurrent_state_in, output_final_state=True,
-            use_qk_l2norm_in_kernel=True,
-        )
+    core_attn_out, last_recurrent_state = _recurrent_gated_delta_rule_custom(
+        query, key, value, g=g, beta=beta,
+        initial_state=recurrent_state_in, output_final_state=True,
+        use_qk_l2norm_in_kernel=True,
+    )
 
     core_attn_out = core_attn_out.reshape(-1, layer.head_v_dim)
     z = z.reshape(-1, layer.head_v_dim)
@@ -1007,74 +1071,34 @@ def _full_attn_prefill_forward(layer, hidden_states, position_embeddings, attent
     return attn_output, key_states, value_states
 
 
-class VisionTowerWrapper(torch.nn.Module):
-    """
-    Vision tower wrapper for the attention layer.
-    """
-    def __init__(self, vision_tower, dummy_grid_thw):
-        """
-        Initialize the vision tower wrapper.
-        """
-        super().__init__()
-        self.vision_tower = vision_tower
-        self.dummy_grid_thw = dummy_grid_thw
-        with torch.no_grad():
-            cached_pos_embeds = vision_tower.fast_pos_embed_interpolate(dummy_grid_thw)
-            cached_rot_pos_emb = vision_tower.rot_pos_emb(dummy_grid_thw)
-        vision_tower.fast_pos_embed_interpolate = lambda x: cached_pos_embeds
-        vision_tower.rot_pos_emb = lambda x: cached_rot_pos_emb
-
-    def forward(self, pixel_values):
-        """
-        Forward function for the vision tower wrapper.
-        """
-        outputs = self.vision_tower(
-            pixel_values, grid_thw=self.dummy_grid_thw, return_dict=True
-        )
-        image_embeds = outputs.pooler_output
-        if isinstance(image_embeds, (list, tuple)):
-            image_embeds = torch.cat(image_embeds, dim=0)
-        return image_embeds
-
-
 class Qwen35LlmPrefill(torch.nn.Module):
     """
     Qwen3.5 LLM prefill model for the attention layer.
     """
-    def __init__(self, text_model, lm_head, image_token_id, max_seq_len=None):
+    def __init__(self, text_model, lm_head, max_seq_len=None):
         """
         Initialize the Qwen3.5 LLM prefill model.
+
+        The graph consumes already merged ``inputs_embeds`` so it contains no
+        image-token gather/merge subgraph.  This keeps the graph structurally
+        identical to the text-only decoder, which lets GE compile the dynamic
+        sequence gears for image prompts as well, and makes the image and
+        no-image deployments share one Prefill graph and conversion config.
         """
         super().__init__()
         self.text_model = text_model
         self.lm_head = lm_head
-        self.image_token_id = int(image_token_id)
         self.config = text_model.config
         self.max_seq_len = None if max_seq_len is None else int(max_seq_len)
         # Keep transposed fp16 weight constants on the decoder linears so the
-        # InnerBatchMatMulCube node can consume them without graph Transpose ops.
+        # InnerBatchMatMul node can consume them without graph Transpose ops.
         _attach_inner_bmm_weights(text_model)
 
-    def forward(self, input_ids, attention_mask, position_ids, image_embeds):
+    def forward(self, inputs_embeds, attention_mask, position_ids):
         """
         Forward function for the Qwen3.5 LLM prefill model.
         """
-        inputs_embeds = self.text_model.embed_tokens(input_ids)
-        image_mask = input_ids == self.image_token_id
-        image_values = image_embeds.to(
-            device=inputs_embeds.device, dtype=inputs_embeds.dtype
-        )
-        if self.max_seq_len is None:
-            image_mask = image_mask.unsqueeze(-1).expand_as(inputs_embeds)
-            inputs_embeds = inputs_embeds.masked_scatter(image_mask, image_values)
-        else:
-            image_indices = image_mask.long().cumsum(dim=1).clamp(min=1) - 1
-            image_values = image_values[image_indices]
-            inputs_embeds = torch.where(
-                image_mask.unsqueeze(-1), image_values, inputs_embeds
-            )
-
-        q_len = input_ids.shape[1]
+        q_len = inputs_embeds.shape[1]
         if position_ids.ndim == 2:
             position_ids = position_ids[None, ...].expand(4, position_ids.shape[0], -1)
         if position_ids.ndim == 3 and position_ids.shape[0] == 4:
@@ -1109,7 +1133,7 @@ class Qwen35LlmPrefill(torch.nn.Module):
             else:
                 attn_out, pk, pv = _full_attn_forward(
                     layer.self_attn, hidden_states, position_embeddings, attn_mask,
-                    use_bmm=USE_INNER_BMM,
+                    use_bmm=True,
                 )
                 hidden_states = residual + attn_out
                 present_kv.append(pk)
@@ -1141,7 +1165,7 @@ class Qwen35LlmDecode(torch.nn.Module):
     """
     Qwen3.5 LLM decode model for the attention layer.
     """
-    def __init__(self, text_model, lm_head, fixed_kv_cache=False):
+    def __init__(self, text_model, lm_head):
         """
         Initialize the Qwen3.5 LLM decode model.
         """
@@ -1149,12 +1173,11 @@ class Qwen35LlmDecode(torch.nn.Module):
         self.text_model = text_model
         self.lm_head = lm_head
         self.config = text_model.config
-        self.fixed_kv_cache = bool(fixed_kv_cache)
 
     def forward(self, input_ids, attention_mask, position_ids,
                 past_conv_states, past_recurrent_states, past_kv_cache):
         """
-        Decode with either the original growing cache or a fixed-capacity cache.
+        Decode one token against a fixed-capacity KV cache.
         """
         inputs_embeds = self.text_model.embed_tokens(input_ids)
         q_len = input_ids.shape[1]
@@ -1167,23 +1190,15 @@ class Qwen35LlmDecode(torch.nn.Module):
             mm_position_ids = position_ids
 
         position_embeddings = self.text_model.rotary_emb(inputs_embeds, mm_position_ids)
-        cache_pos = None
-        if self.fixed_kv_cache:
-            max_seq_len = past_kv_cache.shape[3]
-            total_valid_tokens = attention_mask.sum(dim=1, keepdim=True)
-            cache_pos = (total_valid_tokens - q_len).reshape(())
-            kv_range = torch.arange(
-                max_seq_len, device=inputs_embeds.device, dtype=torch.int64
-            )
-            allowed = kv_range.view(1, -1) <= cache_pos.view(-1, 1)
-            allowed = allowed & attention_mask.to(torch.bool)
-            attn_mask = (~allowed).view(-1, 1, 1, max_seq_len)
-        else:
-            past_len = past_kv_cache.shape[3]
-            k_len = past_len + q_len
-            attn_mask = _make_additive_causal_mask(
-                attention_mask, q_len, k_len, past_len, inputs_embeds.dtype
-            )
+        max_seq_len = past_kv_cache.shape[3]
+        total_valid_tokens = attention_mask.sum(dim=1, keepdim=True)
+        cache_pos = (total_valid_tokens - q_len).reshape(())
+        kv_range = torch.arange(
+            max_seq_len, device=inputs_embeds.device, dtype=torch.int64
+        )
+        allowed = kv_range.view(1, -1) <= cache_pos.view(-1, 1)
+        allowed = allowed & attention_mask.to(torch.bool)
+        attn_mask = (~allowed).view(-1, 1, 1, max_seq_len)
 
         hidden_states = inputs_embeds
         present_conv = []
@@ -1210,16 +1225,10 @@ class Qwen35LlmDecode(torch.nn.Module):
             else:
                 pk_in = past_kv_cache[kv_idx]
                 pv_in = past_kv_cache[kv_idx + 1]
-                if self.fixed_kv_cache:
-                    attn_out, pk, pv = _full_attn_decode_fixed(
-                        layer.self_attn, hidden_states, position_embeddings, attn_mask,
-                        pk_in, pv_in, cache_pos,
-                    )
-                else:
-                    attn_out, pk, pv = _full_attn_forward(
-                        layer.self_attn, hidden_states, position_embeddings, attn_mask,
-                        pk_in, pv_in,
-                    )
+                attn_out, pk, pv = _full_attn_decode_fixed(
+                    layer.self_attn, hidden_states, position_embeddings, attn_mask,
+                    pk_in, pv_in, cache_pos,
+                )
                 hidden_states = residual + attn_out
                 present_kv.append(pk)
                 present_kv.append(pv)
@@ -1282,50 +1291,131 @@ def _get_model_meta(model):
     }
 
 
-def export_vision_tower(model, output_dir, device="cpu", vision_image_size=128):
+class DynamicVisionTowerWrapper(torch.nn.Module):
+    """Vision tower with a dynamic patch-count axis.
+
+    The learned position interpolation and the rotary coordinates depend only
+    on ``grid_thw``.  Computing them inside the graph needs data-dependent
+    Range/Reshape chains that GE cannot compile together with the dynamic
+    patch axis, so they are inputs here and built on the host (see
+    ``_build_vision_tensors`` in the inference script).
     """
-    Export the vision tower of the Qwen3.5 model to ONNX format.
+
+    def __init__(self, vision_tower):
+        """
+        Initialize the dynamic vision tower wrapper.
+        """
+        super().__init__()
+        self.vision_tower = vision_tower
+
+    @staticmethod
+    def _attention(attn, hidden_states, position_embeddings):
+        """Full self-attention for one packed single-image sequence."""
+        from transformers.models.qwen3_5.modeling_qwen3_5 import (
+            apply_rotary_pos_emb_vision,
+        )
+
+        seq_length = hidden_states.shape[0]
+        query, key, value = (
+            attn.qkv(hidden_states)
+            .reshape(seq_length, 3, attn.num_heads, -1)
+            .permute(1, 0, 2, 3)
+            .unbind(0)
+        )
+        cos, sin = position_embeddings
+        query, key = apply_rotary_pos_emb_vision(query, key, cos, sin)
+        query = query.transpose(0, 1).unsqueeze(0)
+        key = key.transpose(0, 1).unsqueeze(0)
+        value = value.transpose(0, 1).unsqueeze(0)
+        weights = torch.matmul(query, key.transpose(2, 3)) * attn.scaling
+        weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
+        output = torch.matmul(weights, value)
+        output = output.transpose(1, 2).reshape(seq_length, -1).contiguous()
+        return attn.proj(output)
+
+    def forward(self, pixel_values, pos_indices, pos_weights, position_ids):
+        """
+        Forward function for the dynamic vision tower wrapper.
+
+        The packed single-image layout means every patch attends to every other
+        patch, matching the reference full-attention path (``cu_seqlens`` has a
+        single segment for one image).
+        """
+        vision_tower = self.vision_tower
+        hidden_states = vision_tower.patch_embed(pixel_values)
+        pos_embeds = (vision_tower.pos_embed(pos_indices) * pos_weights[:, :, None]).sum(0)
+        hidden_states = hidden_states + pos_embeds.to(hidden_states.dtype)
+        rotary = (
+            position_ids.unsqueeze(-1) * vision_tower.rotary_pos_emb.inv_freq
+        ).flatten(1)
+        emb = torch.cat((rotary, rotary), dim=-1)
+        position_embeddings = (emb.cos(), emb.sin())
+        for block in vision_tower.blocks:
+            hidden_states = hidden_states + self._attention(
+                block.attn, block.norm1(hidden_states), position_embeddings
+            )
+            hidden_states = hidden_states + block.mlp(block.norm2(hidden_states))
+        return vision_tower.merger(hidden_states)
+
+
+def export_vision_tower_dynamic(model, output_dir, device="cpu", vision_image_size=128):
+    """Export the vision tower with a dynamic patch-count axis.
+
+    The graph consumes ``pixel_values`` plus the three host-computed position
+    tensors, so one MindIR serves every resolution whose patch count is
+    compiled as a GE dynamic profile (see ``configs/config_vision_gears.ini``).
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / "qwen3_5_vision.onnx"
-    print(f"Exporting Vision Tower to {output_path}...")
+    print(f"Exporting dynamic Vision Tower to {output_path}...")
 
     vision_tower = model.model.visual
     vision_tower.eval()
     vision_tower.to(device)
+    wrapper = DynamicVisionTowerWrapper(vision_tower).eval()
 
-    patch_size = model.config.vision_config.patch_size
-    grid_h = int(vision_image_size) // int(patch_size)
-    grid_w = int(vision_image_size) // int(patch_size)
-    dummy_grid_thw = torch.tensor([[1, grid_h, grid_w]], dtype=torch.int64).to(device)
-    dummy_seq_len = int(
-        dummy_grid_thw[0, 0].item() * dummy_grid_thw[0, 1].item() * dummy_grid_thw[0, 2].item()
-    )
-    in_channels = model.config.vision_config.in_channels
-    temporal_patch_size = model.config.vision_config.temporal_patch_size
+    patch_size = int(model.config.vision_config.patch_size)
+    grid_h = max(int(vision_image_size) // patch_size, 1)
+    grid_w = grid_h
+    num_patches = grid_h * grid_w
+    temporal_patch_size = int(model.config.vision_config.temporal_patch_size)
+    in_channels = int(model.config.vision_config.in_channels)
     patch_dim = in_channels * temporal_patch_size * patch_size * patch_size
-    dummy_pixel_values = torch.randn(dummy_seq_len, patch_dim, device=device, dtype=torch.float16)
 
-    wrapper = VisionTowerWrapper(vision_tower, dummy_grid_thw)
-    wrapper.eval()
+    dummy_pixel_values = torch.randn(
+        num_patches, patch_dim, device=device, dtype=torch.float16
+    )
+    dummy_pos_indices = torch.zeros(4, num_patches, device=device, dtype=torch.int64)
+    dummy_pos_weights = torch.ones(4, num_patches, device=device, dtype=torch.float32)
+    dummy_position_ids = torch.zeros(num_patches, 2, device=device, dtype=torch.int64)
 
     from torch.onnx import utils as onnx_utils
 
     with torch.no_grad():
         onnx_utils.export(
             wrapper,
-            (dummy_pixel_values,),
+            (dummy_pixel_values, dummy_pos_indices, dummy_pos_weights,
+             dummy_position_ids),
             str(output_path),
-            input_names=["pixel_values"],
+            input_names=["pixel_values", "pos_indices", "pos_weights",
+                         "vision_position_ids"],
             output_names=["image_embeds"],
             opset_version=14,
             do_constant_folding=True,
+            dynamic_axes={
+                "pixel_values": {0: "num_patches"},
+                "pos_indices": {1: "num_patches"},
+                "pos_weights": {1: "num_patches"},
+                "vision_position_ids": {0: "num_patches"},
+                "image_embeds": {0: "num_image_tokens"},
+            },
         )
-    print("Vision Tower exported successfully.")
+    print("Dynamic Vision Tower exported successfully "
+          f"(tracing grid {grid_h}x{grid_w}={num_patches} patches).")
 
 
-def _export_llm_prefill(prefill, output_dir, device, dummy_seq, dummy_num_img_tokens,
+def _export_llm_prefill(prefill, output_dir, device, dummy_seq,
                         dtype=torch.float16):
     """
     Export the LLM prefill model of the Qwen3.5 model to ONNX format.
@@ -1339,89 +1429,67 @@ def _export_llm_prefill(prefill, output_dir, device, dummy_seq, dummy_num_img_to
         raise ValueError(
             f"dummy_seq must be in [1, {prefill.max_seq_len}], but got {dummy_seq}"
         )
-    dummy_input_ids = torch.randint(0, 1000, (1, dummy_seq), dtype=torch.int64, device=device)
-    if 0 < dummy_num_img_tokens <= dummy_seq:
-        dummy_input_ids[0, :dummy_num_img_tokens] = int(prefill.image_token_id)
     dummy_attention_mask = torch.ones(1, dummy_seq, dtype=torch.int64, device=device)
     base_pos = torch.arange(dummy_seq, device=device, dtype=torch.int64).view(1, -1)
     dummy_position_ids = base_pos.unsqueeze(0).expand(4, 1, dummy_seq)
-    dummy_image_embeds = torch.randn(
-        dummy_num_img_tokens, prefill.config.hidden_size,
-        device=device, dtype=dtype,
-    )
-    input_names = ["input_ids", "attention_mask", "position_ids", "image_embeds"]
     output_names = ["logits", "present_conv_states", "present_recurrent_states",
                     "present_kv_cache"]
-    if STATIC_PREFILL:
-        dynamic_axes = None
-    elif USE_CUSTOM_CGDR or prefill.max_seq_len is not None:
-        # Both the fused Prefill and fixed-cache Decode paths target batch one.
-        dynamic_axes = {
-            "input_ids": {1: "seq_len"},
-            "attention_mask": {1: "seq_len"},
-            "position_ids": {2: "seq_len"},
-            "image_embeds": {0: "num_image_tokens"},
-            "logits": {1: "seq_len"},
-        }
-        if prefill.max_seq_len is None:
-            dynamic_axes["present_kv_cache"] = {3: "seq_len"}
-    else:
-        dynamic_axes = {
-            "input_ids": {0: "batch", 1: "seq_len"},
-            "attention_mask": {0: "batch", 1: "seq_len"},
-            "position_ids": {1: "batch", 2: "seq_len"},
-            "image_embeds": {0: "num_image_tokens"},
-            "logits": {0: "batch", 1: "seq_len"},
-            "present_conv_states": {1: "batch"},
-            "present_recurrent_states": {1: "batch"},
-            "present_kv_cache": {1: "batch"},
-        }
-        if prefill.max_seq_len is None:
-            dynamic_axes["present_kv_cache"][3] = "seq_len"
+    # Host merges the vision embeddings, so the graph has no image-token
+    # gather and behaves like the text-only decoder.  Image and no-image
+    # deployments therefore share this graph and its conversion config.
+    prefill_inputs = (
+        torch.randn(1, dummy_seq, prefill.config.hidden_size,
+                    device=device, dtype=dtype),
+        dummy_attention_mask,
+        dummy_position_ids,
+    )
+    input_names = ["inputs_embeds", "attention_mask", "position_ids"]
+    dynamic_axes = {
+        "inputs_embeds": {1: "seq_len"},
+        "attention_mask": {1: "seq_len"},
+        "position_ids": {2: "seq_len"},
+        "logits": {1: "seq_len"},
+    }
+    if prefill.max_seq_len is None:
+        dynamic_axes["present_kv_cache"] = {3: "seq_len"}
     from torch.onnx import utils as onnx_utils
-    print(f"Exporting LLM prefill to {prefill_path}...")
+    print(f"Exporting LLM prefill to {prefill_path} (inputs_embeds)...")
     with torch.no_grad():
         onnx_utils.export(
             prefill,
-            (dummy_input_ids, dummy_attention_mask, dummy_position_ids, dummy_image_embeds),
+            prefill_inputs,
             str(prefill_path),
             input_names=input_names, output_names=output_names,
             opset_version=14, do_constant_folding=True, dynamic_axes=dynamic_axes,
         )
+    _add_inner_bmm_value_info(prefill_path)
     print("LLM prefill exported successfully.")
 
 
 def _export_llm_decode(decode, meta, output_dir, device, dummy_seq, max_seq_len=2048):
     """
-    Export fixed-cache Custom Decode or the original dynamic fallback graph.
+    Export the fixed-capacity Custom Decode graph.
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     decode_path = output_dir / "qwen3_5_llm_decode.onnx"
     dummy_step = 1
     dummy_past_len = dummy_seq
-    fixed_kv_cache = decode.fixed_kv_cache
+    kv_cache_len = max_seq_len
     if dummy_past_len <= 0:
         raise ValueError(f"dummy_seq must be positive, but got {dummy_past_len}")
-    if fixed_kv_cache and dummy_past_len + dummy_step > max_seq_len:
+    if dummy_past_len + dummy_step > kv_cache_len:
         raise ValueError(
-            f"dummy_seq must be in [1, {max_seq_len - dummy_step}], "
+            f"dummy_seq must be in [1, {kv_cache_len - dummy_step}], "
             f"but got {dummy_past_len}"
         )
     dummy_input_ids_step = torch.randint(
         0, 1000, (1, dummy_step), dtype=torch.int64, device=device
     )
-    if fixed_kv_cache:
-        dummy_attention_mask_step = torch.zeros(
-            1, max_seq_len, dtype=torch.int64, device=device
-        )
-        dummy_attention_mask_step[:, :dummy_past_len + dummy_step] = 1
-        kv_cache_len = max_seq_len
-    else:
-        dummy_attention_mask_step = torch.ones(
-            1, dummy_past_len + dummy_step, dtype=torch.int64, device=device
-        )
-        kv_cache_len = dummy_past_len
+    dummy_attention_mask_step = torch.zeros(
+        1, kv_cache_len, dtype=torch.int64, device=device
+    )
+    dummy_attention_mask_step[:, :dummy_past_len + dummy_step] = 1
     step_pos = torch.tensor([[dummy_past_len]], dtype=torch.int64, device=device)
     dummy_position_ids_step = step_pos.unsqueeze(0).expand(4, 1, dummy_step)
 
@@ -1452,29 +1520,14 @@ def _export_llm_decode(decode, meta, output_dir, device, dummy_seq, max_seq_len=
                    "past_conv_states", "past_recurrent_states", "past_kv_cache"]
     output_names = ["logits", "present_conv_states", "present_recurrent_states",
                     "present_kv_cache"]
-    dynamic_axes = {
-        "input_ids": {0: "batch", 1: "step"},
-        "attention_mask": {0: "batch", 1: "total_seq_len"},
-        "position_ids": {1: "batch", 2: "step"},
-        "past_conv_states": {1: "batch"},
-        "past_recurrent_states": {1: "batch"},
-        "past_kv_cache": {1: "batch", 3: "past_seq_len"},
-        "logits": {0: "batch", 1: "step"},
-        "present_conv_states": {1: "batch"},
-        "present_recurrent_states": {1: "batch"},
-        "present_kv_cache": {1: "batch", 3: "total_seq_len"},
-    }
     from torch.onnx import utils as onnx_utils
-    shape_info = f"max_seq_len={max_seq_len}" if fixed_kv_cache else "dynamic KV cache"
-    print(f"Exporting LLM decode to {decode_path} ({shape_info})...")
+    print(f"Exporting LLM decode to {decode_path} (max_seq_len={max_seq_len})...")
     export_options = {
         "input_names": input_names,
         "output_names": output_names,
         "opset_version": 14,
         "do_constant_folding": True,
     }
-    if not fixed_kv_cache:
-        export_options["dynamic_axes"] = dynamic_axes
     with torch.no_grad():
         onnx_utils.export(
             decode,
@@ -1487,15 +1540,13 @@ def _export_llm_decode(decode, meta, output_dir, device, dummy_seq, max_seq_len=
 
 
 def export_llm_prefill_decode(model, output_dir, device="cpu", dummy_seq=8,
-                              dummy_num_img_tokens=16, dtype=torch.float16,
-                              max_seq_len=2048):
+                              dtype=torch.float16, max_seq_len=2048):
     """
     Export the LLM prefill and decode models of the Qwen3.5 model to ONNX format.
     """
     meta = _get_model_meta(model)
     text_model = meta["text_model"]
     lm_head = meta["lm_head"]
-    image_token_id = meta["image_token_id"]
 
     text_model.eval()
     lm_head.eval()
@@ -1503,20 +1554,16 @@ def export_llm_prefill_decode(model, output_dir, device="cpu", dummy_seq=8,
     lm_head.to(device)
 
     prefill = Qwen35LlmPrefill(
-        text_model, lm_head, image_token_id,
-        max_seq_len=max_seq_len if USE_CUSTOM_RGDR else None,
+        text_model, lm_head, max_seq_len=max_seq_len,
     ).to(device).eval()
-    decode = Qwen35LlmDecode(
-        text_model, lm_head, fixed_kv_cache=USE_CUSTOM_RGDR
-    ).to(device).eval()
+    decode = Qwen35LlmDecode(text_model, lm_head).to(device).eval()
 
     # Independent component exports can assign the same graph-local external
     # data filename to different tensors.  Keep every graph self-contained so
     # that repeated or component-only exports cannot overwrite another graph.
     output_dir = Path(output_dir)
     _export_llm_prefill(
-        prefill, output_dir / "prefill", device, dummy_seq,
-        dummy_num_img_tokens, dtype=dtype,
+        prefill, output_dir / "prefill", device, dummy_seq, dtype=dtype,
     )
     _export_llm_decode(
         decode, meta, output_dir / "decode", device, dummy_seq,
@@ -1537,120 +1584,38 @@ def _parse_args():
         help="Output directory",
     )
     parser.add_argument(
-        "--device", type=str, default="cpu",
-        help="Device for export (cpu or cuda)",
-    )
-    parser.add_argument(
-        "--vision-image-size", type=int, default=128,
-        help="Image size for vision tower export",
-    )
-    parser.add_argument(
-        "--dummy-seq-len", type=int, default=8,
-        help="Dummy sequence length for LLM export",
-    )
-    parser.add_argument(
         "--max-seq-len", type=int, default=4608,
-        help="Maximum sequence length for the fixed Decode mask and KV cache "
-             "(must exceed 4096 to decode at 4096 context)",
+        help="Fixed Decode KV capacity and Prefill KV padding length "
+             "(must exceed the largest prefill gear, 4096)",
     )
     parser.add_argument(
         "--dtype", type=str, default="fp16", choices=["fp16", "fp32"],
         help="Export dtype",
     )
     parser.add_argument(
-        "--component", type=str, default="all",
-        choices=["all", "vision", "prefill", "decode"],
-        help="Export all components, or only vision / prefill / decode",
-    )
-    parser.add_argument(
         "--no-vision", action="store_true",
         help="No-image deployment: skip the vision tower and export only prefill+decode",
-    )
-    parser.add_argument(
-        "--enable-rgdr-custom", action="store_true",
-        help="Enable RGDR plus fixed Decode KV cache with Scatter and IFA",
-    )
-    parser.add_argument(
-        "--enable-cgdr-custom", action="store_true",
-        help="Replace the expanded prefill chunk rule with the 310P Custom CGDR op",
-    )
-    parser.add_argument(
-        "--static-prefill", action="store_true",
-        help="Export a static seq prefill graph (no dynamic axes)",
-    )
-    parser.add_argument(
-        "--enable-inner-bmm", action="store_true",
-        help="Replace prefill Linear projections with the 310P InnerBatchMatMulCube op",
     )
     return parser.parse_args()
 
 
-def _resolve_image_tokens(model, args):
-    """Return the number of image tokens for the configured vision size."""
-    patch = int(model.config.vision_config.patch_size)
-    merge = int(model.config.vision_config.spatial_merge_size)
-    grid = max(int(args.vision_image_size) // patch, 1)
-    image_tokens = (grid // merge) ** 2
-    if args.no_vision:
-        # Text-only deployment: keep the 16-row dummy image input used by the
-        # prefill graph, but never export/load the vision tower.
-        image_tokens = 16
-    print(f"image_tokens={image_tokens} (vision_image_size={args.vision_image_size}, "
-          f"no_vision={args.no_vision})")
-    return image_tokens
-
-
-def _export_components(model, args, output_dir, torch_dtype, image_tokens):
-    """Export the selected model components to ONNX."""
-    if args.component == "vision":
-        export_vision_tower(
-            model, output_dir / "vision", args.device, args.vision_image_size
+def _export_components(model, args, output_dir, torch_dtype):
+    """Export Vision (unless --no-vision), Prefill and Decode to ONNX."""
+    if not args.no_vision:
+        export_vision_tower_dynamic(
+            model, output_dir / "vision", EXPORT_DEVICE, VISION_TRACE_IMAGE_SIZE
         )
-        return
-    if args.component == "all":
-        if not args.no_vision:
-            export_vision_tower(
-                model, output_dir / "vision", args.device, args.vision_image_size
-            )
-        export_llm_prefill_decode(
-            model, output_dir, args.device, args.dummy_seq_len,
-            dummy_num_img_tokens=image_tokens,
-            dtype=torch_dtype, max_seq_len=args.max_seq_len)
-        return
-    meta = _get_model_meta(model)
-    text_model = meta["text_model"].to(args.device).eval()
-    lm_head = meta["lm_head"].to(args.device).eval()
-    if args.component == "prefill":
-        prefill = Qwen35LlmPrefill(
-            text_model, lm_head, meta["image_token_id"],
-            max_seq_len=args.max_seq_len if USE_CUSTOM_RGDR else None,
-        ).to(args.device).eval()
-        _export_llm_prefill(
-            prefill, output_dir / "prefill", args.device, args.dummy_seq_len,
-            image_tokens, dtype=torch_dtype,
-        )
-        return
-    decode = Qwen35LlmDecode(
-        text_model, lm_head, fixed_kv_cache=USE_CUSTOM_RGDR
-    ).to(args.device).eval()
-    _export_llm_decode(
-        decode, meta, output_dir / "decode", args.device, args.dummy_seq_len,
-        max_seq_len=args.max_seq_len,
-    )
+    export_llm_prefill_decode(
+        model, output_dir, EXPORT_DEVICE, TRACE_SEQ_LEN,
+        dtype=torch_dtype, max_seq_len=args.max_seq_len)
 
 
 def main():
     """Export Qwen3.5-4B model to ONNX format."""
     args = _parse_args()
 
-    global USE_CUSTOM_RGDR, USE_CUSTOM_CGDR, USE_INNER_BMM, STATIC_PREFILL
-    USE_CUSTOM_RGDR = args.enable_rgdr_custom
-    USE_CUSTOM_CGDR = args.enable_cgdr_custom
-    USE_INNER_BMM = args.enable_inner_bmm
-    STATIC_PREFILL = args.static_prefill
-    if USE_INNER_BMM and args.dtype != "fp16":
-        print("InnerBatchMatMulCube requires fp16; disabling --enable-inner-bmm.")
-        USE_INNER_BMM = False
+    print(f"vision=dynamic-patch prefill=inputs_embeds "
+          f"decode_kv_capacity={args.max_seq_len}")
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1659,12 +1624,11 @@ def main():
     model = Qwen3_5ForConditionalGeneration.from_pretrained(
         args.model_id,
         torch_dtype=torch_dtype,
-        device_map=args.device,
+        device_map=EXPORT_DEVICE,
         low_cpu_mem_usage=True,
         attn_implementation="eager",
     )
-    image_tokens = _resolve_image_tokens(model, args)
-    _export_components(model, args, output_dir, torch_dtype, image_tokens)
+    _export_components(model, args, output_dir, torch_dtype)
 
     print("Clearing memory after export...")
     del model

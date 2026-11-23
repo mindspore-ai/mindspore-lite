@@ -356,20 +356,57 @@ class ChunkGatedDeltaRule {
   // ComputeRecursiveAttnBlocked64 solves the four diagonal 16x16 blocks with an
   // implicit unit diagonal and writes them back whole, so on that path the
   // explicit identity fill below would only rewrite 1.0 over 1.0.
-  __aicore__ inline bool InverseDiagonalIsIdentity(uint32_t chunkLen) {
+  // Whether a chunk may use the staged Cube attention/state path. The call sites used to open-code
+  // slightly different comparisons (== vs >=, some missing the realK_ bucket check), which only
+  // agreed because vStepAligned_ is monotone and most callers are gated by CanUseCubeAttnPath.
+  // Keeping a single source of truth makes the condition explicit. (The Blocked64 inverse has its
+  // own, larger-scratch gate in UsesBlockedInverse and is independently reachable.)
+  enum class FastPathKind : uint32_t { kNone = 0, kCube = 1 };
+
+  __aicore__ inline FastPathKind GetFastPathKind(uint32_t chunkLen, uint32_t avFp32) {
+    if constexpr (kSpecializedDk == 0) {
+      return FastPathKind::kNone;
+    }
+    // Tail chunks (< 64) deliberately stay on the Vector path. The Cube path is not tail-safe end to
+    // end even if the padded K rows are zeroed: the fused state/output update still assumes a full
+    // 64-row block (it takes the decay from exp(g_cumsum[63]) and loads Q rows [chunkLen, 64), i.e.
+    // past the sequence). Measured with the relaxed predicate: out* stayed correct but final_state
+    // was wrong (nrmse 0.38..0.79 on T=200 / per-batch 32/96/8 tails).
+    if (realK_ > static_cast<uint32_t>(kSpecializedDk) || chunkLen != kCubeFastPathChunkLen) {
+      return FastPathKind::kNone;
+    }
+    if (vStepAligned_ >= static_cast<uint32_t>(kSpecializedDk) && avFp32 == static_cast<uint32_t>(kSpecializedDk)) {
+      return FastPathKind::kCube;
+    }
+    return FastPathKind::kNone;
+  }
+
+  // True when the chunk may use the blocked (Blocked64) attention inverse.
+  // Blocked64 carves four kBlockDiagWidth x kBlockDiagWidth fp32 blocks out of chunkVFp32 (which
+  // holds chunkSize_ * vStepAligned_ floats), so the hard requirement is
+  // chunkSize_ * vStepAligned_ >= 4 * kBlockDiagWidth^2 (= 4096, i.e. vStepAligned_ >= 64 at
+  // chunkSize_ = 64). The Dk=64 bucket meets it exactly; the old flat >= 80 threshold kept it on the
+  // vector O(n^3) recurrence, which measured 210.9us vs 84.1us per chunk at T=128 (2.5x). Dk>=80
+  // buckets keep their historical vStepAligned_ >= Dk gate.
+  __aicore__ inline bool UsesBlockedInverse(uint32_t chunkLen) const {
     if constexpr (kSpecializedDk == 0) {
       return false;
     }
-    constexpr uint32_t kScratchMinV = (kSpecializedDk <= 64) ? 80 : kSpecializedDk;
-    return chunkLen == kCubeFastPathChunkLen && chunkSize_ == kCubeFastPathChunkLen && vStepAligned_ >= kScratchMinV;
+    constexpr uint32_t kBlockedScratchFloats = 4U * kBlockDiagWidth * kBlockDiagWidth;
+    constexpr uint32_t kBlockedScratchMinV =
+      (kBlockedScratchFloats + kCubeFastPathChunkLen - 1U) / kCubeFastPathChunkLen;
+    constexpr uint32_t kBlockedMinV = (kSpecializedDk <= 64) ? kBlockedScratchMinV : kSpecializedDk;
+    static_assert(kBlockedMinV >= kBlockedScratchMinV, "Blocked64 scratch does not fit chunkVFp32");
+    return realK_ <= static_cast<uint32_t>(kSpecializedDk) && chunkLen == kCubeFastPathChunkLen &&
+           vStepAligned_ >= kBlockedMinV;
+  }
+
+  __aicore__ inline bool InverseDiagonalIsIdentity(uint32_t chunkLen) {
+    return chunkSize_ == kCubeFastPathChunkLen && UsesBlockedInverse(chunkLen);
   }
 
   __aicore__ inline bool IsCubeFastPath(uint32_t chunkLen, uint32_t avFp32) {
-    if constexpr (kSpecializedDk != 0) {
-      return realK_ <= kSpecializedDk && chunkLen == kCubeFastPathChunkLen && vStepAligned_ == kSpecializedDk &&
-             avFp32 == kSpecializedDk;
-    }
-    return false;
+    return GetFastPathKind(chunkLen, avFp32) == FastPathKind::kCube;
   }
 
   // Single source of truth for the staged attention fast path. StageAttnKeyOperands
@@ -752,12 +789,10 @@ class ChunkGatedDeltaRule {
     // is kept at the historical vStep>=80 threshold: lowering it would make
     // small-Dk shapes switch from the Vector recurrence to this blocked path,
     // which changes their rounding, so the switch is deliberately not made.
-    constexpr uint32_t kBlockedScratchMinV = (kSpecializedDk == 0) ? 128 : (kSpecializedDk <= 64 ? 80 : kSpecializedDk);
     // The blocked inverse is only used together with the complete Cube fast path
     // (realK_ within the compiled bucket). Scalar-built attention data takes the
     // plain recurrence below: mixing it with the blocked path is not supported.
-    if (likely(realK_ <= static_cast<uint32_t>(kSpecializedDk) && chunkLen == kCubeFastPathChunkLen &&
-               ld == kCubeFastPathChunkLen && vStepAligned_ >= kBlockedScratchMinV)) {
+    if (likely(UsesBlockedInverse(chunkLen) && ld == kCubeFastPathChunkLen)) {
       ComputeRecursiveAttnBlocked64(buf, ld);
       return;
     }
@@ -1470,7 +1505,7 @@ class ChunkGatedDeltaRule {
     decaySync.SetFlag(0);
     decaySync.WaitFlag(0);
     if constexpr (kSpecializedDk != 0) {
-      if (likely(realK_ <= kSpecializedDk && chunkLen == kCubeFastPathChunkLen && vStepAligned_ >= kSpecializedDk)) {
+      if (likely(IsCubeFastPath(chunkLen, vStepAligned_))) {
         ComputeKCumdecayCube<kSpecializedDk>();
         return;
       }

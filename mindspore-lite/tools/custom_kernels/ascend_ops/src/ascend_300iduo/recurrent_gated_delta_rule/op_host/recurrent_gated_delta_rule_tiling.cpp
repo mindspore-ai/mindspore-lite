@@ -45,25 +45,36 @@ uint32_t CeilAlign(uint32_t val, uint32_t align) { return (val + align - 1) / al
 
 uint32_t CeilDiv(uint32_t val, uint32_t div) { return (val + div - 1) / div; }
 
-int64_t CalcFixedUbBytes(int64_t aNv, int64_t aDv, int64_t aDk, bool hasGama, bool hasGamaK, bool gamaKScalar) {
-  int64_t usedUbBytes = MAX_MTP * (FP32_BYTES * aDk + FP16_BYTES * aDv);
+// Aligned head dims and the optional-input flags that drive the UB-size formulas below.
+struct UbBudgetArgs {
+  int64_t aNv;
+  int64_t aDv;
+  int64_t aDk;
+  bool hasGama;
+  bool hasGamaK;
+  bool gamaKScalar;
+};
+
+// UB bytes of the fixed per-token buffers (state/gama casts and the value copy).
+int64_t CalcFixedUbBytes(const UbBudgetArgs &args) {
+  int64_t usedUbBytes = MAX_MTP * (FP32_BYTES * args.aDk + FP16_BYTES * args.aDv);
   usedUbBytes += UB_FIXED_ALLOWANCE_BYTES;
-  if (hasGamaK) {
-    if (gamaKScalar) {
-      usedUbBytes += MAX_MTP * FP32_BYTES * aNv;  // scalar per head, same size as gama
-    } else {
-      usedUbBytes += MAX_MTP * FP32_BYTES * aDk;
-    }
+  if (args.hasGamaK) {
+    // A scalar gamaK holds one row per head, the same size as gama.
+    const int64_t gamaKElems = args.gamaKScalar ? args.aNv : args.aDk;
+    usedUbBytes += MAX_MTP * FP32_BYTES * gamaKElems;
   }
-  usedUbBytes += MAX_MTP * FP16_BYTES * aNv;
+  usedUbBytes += MAX_MTP * FP16_BYTES * args.aNv;
   return usedUbBytes;
 }
 
-int64_t CalcWorkingUbBytes(int64_t aNv, int64_t aDv, int64_t aDk, bool hasGama, bool hasGamaK, bool gamaKScalar) {
-  int64_t usedUbBytes = CalcFixedUbBytes(aNv, aDv, aDk, hasGama, hasGamaK, gamaKScalar);
-  usedUbBytes += MAX_MTP * (WORKING_ADK_FP32_BUFFERS * FP32_BYTES * aDk + FP32_BYTES * aDv + FP32_BYTES * aNv);
-  if (hasGama) {
-    usedUbBytes += MAX_MTP * FP32_BYTES * aNv;
+// UB bytes including the working area (extra Dk fp32 buffers plus the gama copy).
+int64_t CalcWorkingUbBytes(const UbBudgetArgs &args) {
+  int64_t usedUbBytes = CalcFixedUbBytes(args);
+  usedUbBytes +=
+    MAX_MTP * (WORKING_ADK_FP32_BUFFERS * FP32_BYTES * args.aDk + FP32_BYTES * args.aDv + FP32_BYTES * args.aNv);
+  if (args.hasGama) {
+    usedUbBytes += MAX_MTP * FP32_BYTES * args.aNv;
   }
   return usedUbBytes;
 }
@@ -82,23 +93,49 @@ struct BufferProfile {
   bool valid;
 };
 
-bool EvaluateBufferProfile(int64_t ubSize, int64_t usedUbBytes, int64_t aDk, uint32_t dv, uint32_t stateOutBufferNum,
-                           uint32_t attnOutBufferNum, BufferProfile &profile) {
-  int64_t coeff = CalcVStepCoeff(aDk, stateOutBufferNum, attnOutBufferNum);
-  int64_t vStep = (ubSize - usedUbBytes) / coeff / static_cast<int64_t>(FP16_NUM_PER_BLOCK) *
+// One candidate of the output-queue depth sweep.
+struct QueueDepth {
+  uint32_t stateOutBufferNum;
+  uint32_t attnOutBufferNum;
+};
+
+// UB budget shared by every candidate of the sweep.
+struct UbProfileBudget {
+  int64_t ubSize;
+  int64_t usedUbBytes;
+  int64_t aDk;
+  uint32_t dv;
+};
+
+// Largest FP16-block aligned vStep that fits the UB left after usedUbBytes.
+bool FitVStep(const UbProfileBudget &budget, int64_t coeff, uint32_t &vStepOut, uint32_t &repeatTimeOut) {
+  int64_t vStep = (budget.ubSize - budget.usedUbBytes) / coeff / static_cast<int64_t>(FP16_NUM_PER_BLOCK) *
                   static_cast<int64_t>(FP16_NUM_PER_BLOCK);
   if (vStep < static_cast<int64_t>(FP16_NUM_PER_BLOCK)) {
     return false;
   }
-  int64_t repeatTime = CeilDiv(dv, static_cast<uint32_t>(vStep));
-  vStep = CeilAlign(CeilDiv(dv, static_cast<uint32_t>(repeatTime)), FP16_NUM_PER_BLOCK);
+  const int64_t repeatTime = CeilDiv(budget.dv, static_cast<uint32_t>(vStep));
+  vStep = CeilAlign(CeilDiv(budget.dv, static_cast<uint32_t>(repeatTime)), FP16_NUM_PER_BLOCK);
   if (vStep < static_cast<int64_t>(FP16_NUM_PER_BLOCK)) {
     return false;
   }
-  profile.stateOutBufferNum = stateOutBufferNum;
-  profile.attnOutBufferNum = attnOutBufferNum;
-  profile.vStep = static_cast<uint32_t>(vStep);
-  profile.repeatTime = static_cast<uint32_t>(repeatTime);
+  vStepOut = static_cast<uint32_t>(vStep);
+  repeatTimeOut = static_cast<uint32_t>(repeatTime);
+  return true;
+}
+
+// Fill one candidate profile from the largest vStep that fits for this queue depth.
+bool EvaluateBufferProfile(const UbProfileBudget &budget, const QueueDepth &depth, BufferProfile &profile) {
+  uint32_t vStep = 0;
+  uint32_t repeatTime = 0;
+  const int64_t coeff = CalcVStepCoeff(budget.aDk, depth.stateOutBufferNum, depth.attnOutBufferNum);
+  if (!FitVStep(budget, coeff, vStep, repeatTime)) {
+    return false;
+  }
+  profile.stateOutBufferNum = depth.stateOutBufferNum;
+  profile.attnOutBufferNum = depth.attnOutBufferNum;
+  profile.vStep = vStep;
+  profile.repeatTime = repeatTime;
   profile.valid = true;
   return true;
 }
@@ -196,6 +233,21 @@ bool GetShapeDims(TilingContext *context, ShapeDims &dims) {
   return true;
 }
 
+// Head-mapping precondition: the kernel maps a value head onto its key head with
+// head_i / (NV / NK). A non-dividing (or zero) NK therefore divides by zero inside the kernel and
+// the failure surfaces as garbage output instead of a launch error, so reject it on the host.
+bool ValidateShapeDims(const ShapeDims &dims) {
+  if (dims.nk == 0 || dims.nv == 0 || dims.dk == 0 || dims.dv == 0 || dims.t == 0) {
+    return false;
+  }
+  // The value/output path moves whole 16-element blocks (dav_m200 has no DataCopyPad), so a Dv that
+  // is not a multiple of 16 overruns into the next head. Dk may be arbitrary: it is padded to 16.
+  if (dims.dv % FP16_NUM_PER_BLOCK != 0) {
+    return false;
+  }
+  return dims.nv % dims.nk == 0;
+}
+
 float GetScale(TilingContext *context) {
   auto attrs = context->GetAttrs();
   if (attrs == nullptr || attrs->GetAttrNum() == 0) {
@@ -245,20 +297,20 @@ bool SelectBufferProfile(int64_t ubSize, const ShapeDims &dims, const OptionalIn
   uint32_t alignedNv = CeilAlign(dims.nv, FP16_NUM_PER_BLOCK);
   uint32_t alignedDv = CeilAlign(dims.dv, FP16_NUM_PER_BLOCK);
   uint32_t alignedDk = CeilAlign(dims.dk, FP16_NUM_PER_BLOCK);
-  int64_t fixedUbBytes = CalcFixedUbBytes(alignedNv, alignedDv, alignedDk, inputs.hasGama == 1, inputs.hasGamaK == 1,
-                                          inputs.gamaKScalar == 1);
-  int64_t workingUbBytes = CalcWorkingUbBytes(alignedNv, alignedDv, alignedDk, inputs.hasGama == 1,
-                                              inputs.hasGamaK == 1, inputs.gamaKScalar == 1);
+  UbBudgetArgs budgetArgs = {
+    alignedNv, alignedDv, alignedDk, inputs.hasGama == 1, inputs.hasGamaK == 1, inputs.gamaKScalar == 1};
+  int64_t fixedUbBytes = CalcFixedUbBytes(budgetArgs);
+  int64_t workingUbBytes = CalcWorkingUbBytes(budgetArgs);
+  UbProfileBudget budget = {ubSize, workingUbBytes, alignedDk, dims.dv};
   selected = {0, 0, 0, 0, false};
-  const uint32_t candidates[][2] = {{1, 1}, {1, 2}, {2, 2}};
+  const QueueDepth candidates[] = {{1, 1}, {1, 2}, {2, 2}};
   uint32_t fixedQueueBufferNum = 5U + ((inputs.hasGamaK == 1U && inputs.gamaKScalar == 0U) ? 1U : 0U);
   for (const auto &candidate : candidates) {
-    if (fixedQueueBufferNum + candidate[0] + candidate[1] > MAX_TQUE_BUFFER_NUM_310P) {
+    if (fixedQueueBufferNum + candidate.stateOutBufferNum + candidate.attnOutBufferNum > MAX_TQUE_BUFFER_NUM_310P) {
       continue;
     }
     BufferProfile profile = {0, 0, 0, 0, false};
-    if (EvaluateBufferProfile(ubSize, workingUbBytes, alignedDk, dims.dv, candidate[0], candidate[1], profile) &&
-        IsBetterProfile(profile, selected)) {
+    if (EvaluateBufferProfile(budget, candidate, profile) && IsBetterProfile(profile, selected)) {
       selected = profile;
     }
   }
@@ -280,13 +332,9 @@ uint32_t GetBlockDim(const ShapeDims &dims, uint32_t coreNum) {
   return blockDim == 0 ? 1 : blockDim;
 }
 
-bool FillTilingData(TilingContext *context, const ShapeDims &dims, const OptionalInputs &inputs,
-                    const IndexTypes &indexTypes, const BufferProfile &profile, uint32_t coreNum, int64_t ubSize,
-                    int64_t ubRestBytes) {
-  auto tilingData = context->GetTilingData<RecurrentGatedDeltaRuleTilingData>();
-  if (tilingData == nullptr) {
-    return false;
-  }
+// Shape, UB and profile scalars of the tiling struct.
+void FillShapeTiling(RecurrentGatedDeltaRuleTilingData *tilingData, const ShapeDims &dims, const BufferProfile &profile,
+                     uint32_t coreNum, int64_t ubSize, int64_t ubRestBytes) {
   tilingData->vectorCoreNum = coreNum;
   tilingData->ubCalSize = static_cast<uint32_t>(ubSize);
   tilingData->ubRestBytes = static_cast<uint32_t>(ubRestBytes);
@@ -300,6 +348,11 @@ bool FillTilingData(TilingContext *context, const ShapeDims &dims, const Optiona
   tilingData->vStep = profile.vStep;
   tilingData->stateOutBufferNum = profile.stateOutBufferNum;
   tilingData->attnOutBufferNum = profile.attnOutBufferNum;
+}
+
+// Optional-input and index-type flags of the tiling struct.
+void FillOptionalTiling(RecurrentGatedDeltaRuleTilingData *tilingData, TilingContext *context,
+                        const OptionalInputs &inputs, const IndexTypes &indexTypes) {
   tilingData->scale = GetScale(context);
   tilingData->hasGama = inputs.hasGama;
   tilingData->hasGamaK = inputs.hasGamaK;
@@ -309,6 +362,17 @@ bool FillTilingData(TilingContext *context, const ShapeDims &dims, const Optiona
   tilingData->cuSeqlensIsInt64 = indexTypes.cuSeqlensIsInt64;
   tilingData->ssmStateIndicesIsInt64 = indexTypes.ssmStateIndicesIsInt64;
   tilingData->reserved = 0;
+}
+
+bool FillTilingData(TilingContext *context, const ShapeDims &dims, const OptionalInputs &inputs,
+                    const IndexTypes &indexTypes, const BufferProfile &profile, uint32_t coreNum, int64_t ubSize,
+                    int64_t ubRestBytes) {
+  auto tilingData = context->GetTilingData<RecurrentGatedDeltaRuleTilingData>();
+  if (tilingData == nullptr) {
+    return false;
+  }
+  FillShapeTiling(tilingData, dims, profile, coreNum, ubSize, ubRestBytes);
+  FillOptionalTiling(tilingData, context, inputs, indexTypes);
   return true;
 }
 
@@ -322,7 +386,7 @@ static uint32_t RecurrentGatedDeltaRuleTilingFunc(TilingContext *context) {
   uint32_t coreNum = 0;
   int64_t ubSize = 0;
   ShapeDims dims = {};
-  if (!GetPlatformResources(context, coreNum, ubSize) || !GetShapeDims(context, dims)) {
+  if (!GetPlatformResources(context, coreNum, ubSize) || !GetShapeDims(context, dims) || !ValidateShapeDims(dims)) {
     return GRAPH_FAILED;
   }
   OptionalInputs optionalInputs = GetOptionalInputs(context, dims);

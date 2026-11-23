@@ -39,9 +39,20 @@ FP32 累加在 Cube 内部完成，结果一次 `Cast` 回 FP16（与内置 `Bat
 - **延迟写回（tileMul=1 / 小 M）**：L0C 分两块半区并逐 tile 翻转，瓦片 t 的 `L0C→UB(fp32)→Cast(fp16)→NZ2ND→GM`
   推迟到瓦片 t+1 开头，与下一瓦片计算重叠。
 - **写回向量链**：`Nz2NdByVec` 用带 dst 步长的 `Muls` 一趟完成 NZ→ND 摊平（每 repeat 8 行），再一次 2D `DataCopy` 写 GM。
-- **bias 走 Cube 累加器**：行广播用一次 `K=16` 的附加 `Mmad`（`A'≡1`、`B'` 第 0 行 = bias）把 bias 累加进 L0C；
-  全尺寸用 `A'=块对角单位阵`、`B'=bias` 的 `Mmad`（`cmatrixInitVal=true` 首块清零）把 bias 直接写进 L0C ——
-  两者都不需要额外的 GM 读/写或向量加。
+- **bias 的实现与按 shape 的门控**：
+  - **行广播 `[batch..., 1, N]`（2×2，以及面积 ≥2048 且 N≥32 的 1×1/small-M 瓦片）**：用一次 `K=16`
+    的附加 `Mmad`（`A'≡1`、`B'` 第 0 行 = bias）把 bias 累加进 L0C 的 fp32 累加器；`A'/B'` 按
+    (batch, n 列) 缓存，1×1 下 B 整列常驻时只构造一次。
+  - **行广播（小瓦片：`baseM*baseN < 2048` 或 `baseN < 32`）**：走写回段的 fp32 广播 Add
+    （GM→UB 一次取 n1 个 512B 行块 + 逐 n 分形 `Cast` + `Add`，src1RepStride=0 行广播）。门控变量
+    `rowBiasMmad` 由 host tiling 计算并随 tiling data 下发，两路数值等价（都在 fp32 上相加）。
+    依据：msprof 内核时间实测，`K=16` `Mmad` 在 16×128/64×128/256×256/1024×1024 上分别快
+    0.4/1.1/2.6/10.3us；而 16×16、32×32、64×16、16×64、128×16 等小/窄瓦片上，合成 `A'/B'` 的
+    构造与附加 `Mmad` 固定开销比向量加更贵 0.15~0.4us。
+  - **全尺寸 `[batch..., M, N]`**：2×2 用 `A'=块对角单位阵`、`B'=bias` 的 `Mmad`
+    （`cmatrixInitVal=true` 首块清零）直接写进 L0C；1×1/small-M 仍走写回段 staging
+    （GM→UB 分组 + Cast + fp32 Add）—— 因为 1×1 的 `baseM` 最大 256，块对角 `A'` 需要
+    128KB L1 + 128KB UB，与"B 整 K 常驻 L1"叠加会超出预算。该路径情况见 §3.3 的性能注记。
 - **批量维**：6 维右对齐广播，A/B/C/bias 的 batch stride 由 tiling 预计算，kernel 只做一次下标分解；
   A-stationary（grpSched）调度按 batch 逐层展开。
 
@@ -92,6 +103,7 @@ FP32 累加在 Cube 内部完成，结果一次 `Cast` 回 FP16（与内置 `Bat
 | biasMode | 0 = 无；1 = 行广播；2 = 全尺寸 |
 | biasBatchStride[6] | bias 各 batch 维的元素步长（NZ 存储口径） |
 | smallM | 1 = 小 M（M≤64）专用路径 |
+| rowBiasMmad | 行广播 bias 实现（1×1/small-M）：1 = `K=16` 附加 `Mmad` 进 L0C；0 = 写回段 fp32 广播 Add（追加字段；2×2 恒为 1） |
 | useCube | 保留字段（恒为 1） |
 
 ## 3 约束说明
@@ -121,7 +133,7 @@ FP32 累加在 Cube 内部完成，结果一次 `Cast` 回 FP16（与内置 `Bat
 ### 3.3 数值约束与精度说明
 
 - Cube 内 FP32 累加，输出一次 `Cast`（`CAST_NONE`）回 FP16，与内置 `BatchMatMulV3` 实测**逐 bit 一致**；
-- bias 在 FP32 累加器内相加（行广播 / 全尺寸均走 `Mmad`），与 FP64 golden 的相对误差 ≈2.9e-4（FP16 舍入量级）；
+- bias 在 FP32 上相加（行广播的 `Mmad`/写回 Add、全尺寸的 `Mmad` 三路均为 fp32 加法），与 FP64 golden 的相对误差 ≈2.9e-4（FP16 舍入量级）；
 - 算子只登记 fp16：上游若给 fp32，GE 会自动插入 `Cast` 降为 fp16 再进本算子（有精度损失，不是报错）。
 
 ### 3.4 平台声明与动态形状的说明
@@ -130,6 +142,9 @@ op def 声明了 `DynamicShapeSupportFlag/DynamicRankSupportFlag(true)`：这是
 编译期检查——动态维由 GE 的分档（`ge.dynamicDims`）在编译期落实为具体形状后才会调用本算子 tiling；
 运行期真正未知的维度、以及 rank 未知的图本算子不支持（tiling / infershape 直接 `GRAPH_FAILED`）。
 关闭该声明会使使用动态档的上层模型构建失败，故保留。
+
+M/K/N 必须都是 16 的倍数（`ParseDims` 的 16 对齐门禁）。kernel 内的 `m1 = m/16`、`kf = k/16`
+都是截断除法，正确性依赖这条门禁——放开对齐前必须先改成向上取整并补尾块处理。
 
 ## 4 参考资源
 

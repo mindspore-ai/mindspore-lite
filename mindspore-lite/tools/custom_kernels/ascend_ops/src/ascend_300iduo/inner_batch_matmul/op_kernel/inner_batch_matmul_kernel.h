@@ -270,6 +270,13 @@ __aicore__ inline void InnerBatchMatMulKernel::Init(GmAddrs addrs, const Params 
   if (p == nullptr || p->usedCoreNum == 0 || p->batchCount == 0) {
     return;
   }
+  // The host tiling rejects unaligned shapes, but every stride below is a truncating divide
+  // (m/16, k/16, ...): a contract violation would silently read the wrong fractals instead of
+  // failing. Guard it on the device as well.
+  if ((p->m % kFractalDim) != 0 || (p->n % kFractalDim) != 0 || (p->k % kFractalDim) != 0) {
+    Trap();
+    return;
+  }
   aGm_.SetGlobalBuffer(reinterpret_cast<__gm__ half *>(addrs.x1), 1ULL << 31);
   bGm_.SetGlobalBuffer(reinterpret_cast<__gm__ half *>(addrs.x2), 1ULL << 31);
   cGm_.SetGlobalBuffer(reinterpret_cast<__gm__ half *>(addrs.y), 1ULL << 31);
@@ -279,6 +286,12 @@ __aicore__ inline void InnerBatchMatMulKernel::Init(GmAddrs addrs, const Params 
   tileMul_ = (p->tileMul > 1U) ? 2U : 1U;
   if (smallM_) {
     tileMul_ = 1U;
+  }
+  // Contract: the 2x2 write-back has no vector bias branch, so the host must never pair tileMul=2
+  // with the fp32-add row-bias implementation (SelectRowBiasImpl always returns 1 for tileMul=2).
+  if (tileMul_ > 1U && p->biasMode == kBiasModeRow && p->rowBiasMmad == 0U) {
+    Trap();
+    return;
   }
   tileM_ = p->baseM * tileMul_;
   tileN_ = p->baseN * tileMul_;
@@ -333,13 +346,20 @@ __aicore__ inline void InnerBatchMatMulKernel::InitSmallMBuffers(const Params *p
   if (p->biasMode == kBiasModeFull) {
     AllocFullBiasStaging(p);
   } else if (p->biasMode == kBiasModeRow) {
-    const uint32_t n1 = p->baseN / 16;
-    const uint32_t m1 = p->baseM / 16;
-    pipe_->InitBuffer(ubBiasHalf_, n1 * kFractalElems * sizeof(half));
-    pipe_->InitBuffer(ubBiasF32_, (256U + m1 * 256U) * sizeof(float));
-    pipe_->InitBuffer(b1AuxA_, tileM_ * kFractalDim * sizeof(half));
-    pipe_->InitBuffer(b1AuxB_, tileN_ * kFractalDim * sizeof(half));
-    pipe_->InitBuffer(ubAux_, (tileM_ + tileN_) * kFractalDim * sizeof(half));
+    if (p->rowBiasMmad != 0U) {
+      // Row bias goes through the extra K=16 bias Mmad (same as the 2x2 path), so only the synthetic
+      // A'/B' staging is needed.
+      pipe_->InitBuffer(b1AuxA_, tileM_ * kFractalDim * sizeof(half));
+      pipe_->InitBuffer(b1AuxB_, tileN_ * kFractalDim * sizeof(half));
+      pipe_->InitBuffer(ubAux_, (tileM_ + tileN_) * kFractalDim * sizeof(half));
+    } else {
+      // Tiling picked the write-back fp32 broadcast add for this small tile: bias staging (n1 NZ
+      // fractals, only row 0 valid) plus one fp32 bias row.
+      const uint32_t n1 = p->baseN / kFractalDim;
+      const uint32_t m1 = p->baseM / kFractalDim;
+      pipe_->InitBuffer(ubBiasHalf_, n1 * kFractalElems * sizeof(half));
+      pipe_->InitBuffer(ubBiasF32_, (256U + m1 * 256U) * sizeof(float));
+    }
   }
   evIn_[0] = static_cast<event_t>(pipe_->AllocEventID<HardEvent::MTE2_MTE1>());
   evIn_[1] = static_cast<event_t>(pipe_->AllocEventID<HardEvent::MTE2_MTE1>());
@@ -416,11 +436,20 @@ __aicore__ inline void InnerBatchMatMulKernel::InitTile1Buffers(const Params *p)
     // Full-size bias: whole-tile fp16 staging + fp32 scratch of one n-fractal.
     AllocFullBiasStaging(p);
   } else if (p->biasMode == kBiasModeRow) {
-    // Row bias: n1*16 half per tile + (256 + m1*256) fp32 (pattern + replication).
-    const uint32_t n1 = p->baseN / 16;
-    const uint32_t m1 = p->baseM / 16;
-    pipe_->InitBuffer(ubBiasHalf_, n1 * kFractalElems * sizeof(half));  // whole segment (with padding)
-    pipe_->InitBuffer(ubBiasF32_, (256U + m1 * 256U) * sizeof(float));
+    if (p->rowBiasMmad != 0U) {
+      // Row bias: one extra K=16 Mmad accumulates it inside the Cube fp32 accumulator, so only the
+      // synthetic A'/B' staging lives here (no UB broadcast-add scratch).
+      pipe_->InitBuffer(b1AuxA_, tileM_ * kFractalDim * sizeof(half));
+      pipe_->InitBuffer(b1AuxB_, tileN_ * kFractalDim * sizeof(half));
+      pipe_->InitBuffer(ubAux_, (tileM_ + tileN_) * kFractalDim * sizeof(half));
+    } else {
+      // Tiling picked the write-back fp32 broadcast add: n1*16 half per tile (NZ rows) plus
+      // (256 + m1*256) fp32 (pattern + replication).
+      const uint32_t n1 = p->baseN / kFractalDim;
+      const uint32_t m1 = p->baseM / kFractalDim;
+      pipe_->InitBuffer(ubBiasHalf_, n1 * kFractalElems * sizeof(half));  // whole segment (with padding)
+      pipe_->InitBuffer(ubBiasF32_, (256U + m1 * 256U) * sizeof(float));
+    }
   }
 }
 
