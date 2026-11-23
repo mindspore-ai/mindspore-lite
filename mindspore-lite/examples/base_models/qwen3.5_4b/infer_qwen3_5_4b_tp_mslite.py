@@ -23,6 +23,9 @@ Prefill uses the host-merged ``inputs_embeds`` graph with dynamic seq buckets
 (256/512/1024/2048/4096).  Decode uses the dynamic KV gears
 (256/512/1024/2048/4608) and resizes to the smallest gear that fits.  Generated
 tokens are produced by rank0 (lm_head is replicated) and broadcast to rank1.
+
+The rank graphs carry the Ascend 300IDUO state contract, so `--soc`
+accepts 300IDUO only; Atlas 800I A2 uses the 1p script instead.
 """
 
 import os
@@ -429,7 +432,21 @@ def _parse_args():
     ap.add_argument("--no-image", action="store_true")
     ap.add_argument("--max-new-tokens", type=int, default=32)
     ap.add_argument("--device-ids", type=str, default="0,1")
+    ap.add_argument("--soc", type=str, default="300IDUO", choices=["300IDUO", "Atlas800IA2"],
+                    help="Target SoC; TP=2 is implemented for 300IDUO only")
     return ap.parse_args()
+
+
+def _check_soc(soc):
+    """Reject SoCs whose state contract the TP rank graphs do not implement."""
+    # The TP graphs hard-code the Ascend 300IDUO contract: FP32 recurrent state, IFA fed
+    # with GQA expanded to MHA, vendor RecurrentGatedDeltaRule. Atlas 800I A2 needs the
+    # CANN built-ins that the TP exporter does not emit, so fail fast before
+    # loading models or spawning rank workers.
+    if soc != "300IDUO":
+        sys.exit("Error: TP=2 is implemented for Atlas 300I Duo (--soc 300IDUO) "
+                 "only; for Atlas 800I A2 use the 1p path: "
+                 "infer_qwen3_5_4b_mslite.py.")
 
 
 def _prepare_work_dir():
@@ -504,6 +521,7 @@ def _decode_text(args, toks):
 
 def main():
     args = _parse_args()
+    _check_soc(args.soc)
     work = _prepare_work_dir()
 
     if not args.no_image and not args.vision_model:

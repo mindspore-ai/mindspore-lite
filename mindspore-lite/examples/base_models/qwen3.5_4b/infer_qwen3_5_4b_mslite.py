@@ -422,6 +422,28 @@ def _device_output_tensor(template, shape, device):
     return tensor
 
 
+def _state_numpy_dtype(descriptor, default):
+    """Return the numpy dtype a Decode input descriptor declares."""
+    if descriptor is None:
+        return default
+    try:
+        return _np_dtype_for_mslite(descriptor.dtype)
+    except TypeError:
+        return default
+
+
+def _as_device_state(state, dtype, device):
+    """Reuse a Prefill output that already lives on device, else upload it.
+
+    Prefill can predict straight into device buffers, so the Conv/Recurrent/KV
+    states never have to cross PCIe; the host round trip is only needed for the
+    ``--host-state-roundtrip`` debugging path.
+    """
+    if isinstance(state, mslite.Tensor):
+        return state
+    return mslite.Tensor(np.ascontiguousarray(state, dtype=dtype), device=device)
+
+
 def _build_mslite_inputs(model, feed_dict, preferred_order=None):
     """
     Build MindSpore Lite model inputs.
@@ -491,7 +513,7 @@ class Qwen354BInferencer:
     def __init__(self, vision_model_path, prefill_model_path, decode_model_path,
                  processor_id, device="ascend", device_id=0, image_size=128,
                  no_image=False, vision_patch_gears=VISION_PATCH_GEARS,
-                 pad_token_id=220):
+                 pad_token_id=220, device_resident_states=True):
         """
         Initialize the inferencer.
 
@@ -499,6 +521,10 @@ class Qwen354BInferencer:
         Vision tower; it is checked only when the loaded MindIR actually
         exposes a dynamic patch axis.  Decode is a fixed-capacity graph whose
         KV length is detected from the loaded model.
+
+        ``device_resident_states`` keeps the Prefill -> Decode state handover on
+        device: the caches total ~180 MB and crossing PCIe twice per request is
+        pure latency.  A host round trip is kept as a debugging fallback.
         """
         if device not in ["cpu", "ascend"]:
             raise ValueError("device must be cpu or ascend")
@@ -514,11 +540,12 @@ class Qwen354BInferencer:
             self.context.ascend.device_id = device_id
         self.device = device
         self.device_id = device_id
+        self.device_resident_states = bool(device_resident_states and device == "ascend")
         self.no_image = bool(no_image)
         self.vision_patch_gears = tuple(int(gear) for gear in vision_patch_gears)
-        # Filler id for masked padding rows.  GatedDeltaNet does not consume
-        # attention_mask, so the filler still enters the recurrent state; 220
-        # is the placeholder used by the validated reference runs.
+        # Filler id for masked padding rows.  The exported Prefill graph keeps
+        # those rows out of the GatedDeltaNet state (beta is masked), so the id
+        # only has to be a valid token; 220 is the one the reference runs used.
         self.pad_token_id = int(pad_token_id)
         self._text_embedding = None
 
@@ -637,36 +664,60 @@ class Qwen354BInferencer:
             raise RuntimeError(f"Decode input {name} not found")
         return default
 
-    def _decode_input_np_dtype(self, name, default):
-        """NumPy dtype advertised for a Decode input.
-
-        Some converters emit FLOAT32 state inputs while others keep the fp16
-        ONNX dtype; the runtime must follow the loaded model's descriptor.
-        """
-        return _np_dtype_for_mslite(self._decode_input_dtype(
-            name, mslite.DataType.FLOAT16 if default is np.float16
-            else mslite.DataType.FLOAT32))
-
     def _initialize_decode_device_states(self, logits, past_conv, past_recurrent, past_kv):
         """Upload decode states and allocate reusable device output tensors."""
-        conv_dtype = self._decode_input_np_dtype("past_conv_states", np.float16)
-        rec_dtype = self._decode_input_np_dtype("past_recurrent_states", np.float32)
-        kv_dtype = self._decode_input_np_dtype("past_kv_cache", np.float16)
+        decode_inputs = {t.name: t for t in self.decode_model.get_inputs()}
+        state_dtypes = {
+            "past_conv_states": _state_numpy_dtype(
+                decode_inputs.get("past_conv_states"), np.float16),
+            # Ascend 300IDUO exports an FP32 recurrent cache, Atlas 800I A2 an FP16 one.
+            "past_recurrent_states": _state_numpy_dtype(
+                decode_inputs.get("past_recurrent_states"), np.float32),
+            "past_kv_cache": _state_numpy_dtype(
+                decode_inputs.get("past_kv_cache"), np.float16),
+        }
+        self.decode_state_dtypes = state_dtypes
+        if not self.device_resident_states:
+            return past_conv, past_recurrent, past_kv, 0.0, None
+
+        conv_dtype = state_dtypes["past_conv_states"]
+        rec_dtype = state_dtypes["past_recurrent_states"]
+        kv_dtype = state_dtypes["past_kv_cache"]
         conv_ms_dtype = self._decode_input_dtype("past_conv_states")
         rec_ms_dtype = self._decode_input_dtype("past_recurrent_states")
         kv_ms_dtype = self._decode_input_dtype("past_kv_cache")
         device_name = f"ascend:{self.device_id}"
         state_init_start = time.perf_counter()
-        past_conv = mslite.Tensor(
-            np.ascontiguousarray(past_conv, dtype=conv_dtype), device=device_name
-        )
-        past_recurrent = mslite.Tensor(
-            np.ascontiguousarray(past_recurrent, dtype=rec_dtype),
-            device=device_name,
-        )
-        past_kv = mslite.Tensor(
-            np.ascontiguousarray(past_kv, dtype=kv_dtype), device=device_name
-        )
+        aligned = []
+        for name, state in (("past_conv_states", past_conv),
+                            ("past_recurrent_states", past_recurrent),
+                            ("past_kv_cache", past_kv)):
+            expect = decode_inputs.get(name)
+            if isinstance(state, mslite.Tensor):
+                if expect is not None and state.dtype != expect.dtype:
+                    # Prefill emitted another dtype than Decode takes (the Ascend 300IDUO
+                    # profile mixes FP16 Prefill with an FP32 Decode cache), so
+                    # this state cannot stay on device.
+                    state = state.get_data_to_numpy()
+                else:
+                    aligned.append(state)
+                    continue
+            aligned.append(_as_device_state(state, state_dtypes[name], device_name))
+        past_conv, past_recurrent, past_kv = aligned
+        for name, state in (("past_conv_states", past_conv),
+                            ("past_recurrent_states", past_recurrent),
+                            ("past_kv_cache", past_kv)):
+            expect = decode_inputs.get(name)
+            if expect is None:
+                continue
+            known = [(want, got) for want, got in zip(expect.shape, state.shape)
+                     if int(want) > 0]
+            if any(int(want) != int(got) for want, got in known):
+                raise RuntimeError(
+                    f"{name} shape {list(state.shape)} from Prefill does not match "
+                    f"Decode's {list(expect.shape)}; re-export both graphs with the "
+                    "same --max-seq-len"
+                )
         output_templates = self.decode_model.get_outputs()
         if len(output_templates) != 4:
             raise RuntimeError(
@@ -729,6 +780,8 @@ class Qwen354BInferencer:
             "past_recurrent_states": past_recurrent,
             "past_kv_cache": past_kv,
         }
+        if not self.device_resident_states:
+            return decode_feed, None
         output_index = step_index & 1
         kv_output = device_outputs["kv"][output_index]
         output_buffers = [
@@ -959,14 +1012,26 @@ class Qwen354BInferencer:
             _resize_dynamic_model_inputs(
                 self.prefill_model, prefill_feed, preferred_order=prefill_order
             )
-            prefill_out = self.prefill_model.predict(
-                _build_mslite_inputs(self.prefill_model, prefill_feed,
-                                     preferred_order=prefill_order)
+            prefill_inputs = _build_mslite_inputs(
+                self.prefill_model, prefill_feed, preferred_order=prefill_order
             )
-            logits = prefill_out[0].get_data_to_numpy()
-            past_conv = prefill_out[1].get_data_to_numpy()
-            past_recurrent = prefill_out[2].get_data_to_numpy()
-            past_kv = prefill_out[3].get_data_to_numpy()
+            if self.device_resident_states:
+                # The states total ~180 MB: predicting into device buffers keeps
+                # them off PCIe between Prefill and Decode.
+                device_name = f"ascend:{self.device_id}"
+                prefill_out = [
+                    _device_output_tensor(t, t.shape, device_name)
+                    for t in self.prefill_model.get_outputs()
+                ]
+                self.prefill_model.predict(prefill_inputs, prefill_out)
+                logits = prefill_out[0].get_data_to_numpy()
+                past_conv, past_recurrent, past_kv = prefill_out[1:]
+            else:
+                prefill_out = self.prefill_model.predict(prefill_inputs)
+                logits = prefill_out[0].get_data_to_numpy()
+                past_conv = prefill_out[1].get_data_to_numpy()
+                past_recurrent = prefill_out[2].get_data_to_numpy()
+                past_kv = prefill_out[3].get_data_to_numpy()
             prefill_ms = (time.time() - t0) * 1000
             print(f"Prefill time: {prefill_ms:.2f} ms")
             del prefill_out
@@ -991,10 +1056,13 @@ class Qwen354BInferencer:
                     f"{self.fixed_decode_max_seq_len}"
                 )
             eos_token_id = getattr(self.processor.tokenizer, "eos_token_id", None)
+            # A graph exported with last-position-only logits (the Atlas 800I A2 profile)
+            # returns a single row whatever the padded sequence length is.
+            logits_pos = -1 if int(logits.shape[1]) == 1 else real_len - 1
             generated, total_decode_ms = self._decode_generate(
                 logits, past_conv, past_recurrent, past_kv,
                 attention_mask, rope_deltas, max_new_tokens, eos_token_id,
-                stream=stream, logits_pos=real_len - 1,
+                stream=stream, logits_pos=logits_pos,
             )
         finally:
             self.decode_model = None
@@ -1068,6 +1136,9 @@ def main():
                         help="Processor image size; 128/256/512 map to the three "
                              "compiled Vision patch gears")
     parser.add_argument("--device-id", type=int, default=0, help="Ascend device ID")
+    parser.add_argument("--host-state-roundtrip", action="store_true",
+                        help="Copy the Prefill -> Decode states through host memory "
+                             "instead of keeping them on device (debugging aid)")
 
     args = parser.parse_args()
 
@@ -1080,6 +1151,7 @@ def main():
         device_id=args.device_id,
         image_size=args.image_size,
         no_image=args.no_image,
+        device_resident_states=not args.host_state_roundtrip,
     )
     result = inferencer.infer(args.image, args.prompt, max_new_tokens=args.max_new_tokens)
 
