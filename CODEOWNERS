@@ -11,10 +11,10 @@
 
 # The maintainers of mindspore-lite/.
 /mindspore-lite/  @jjfeing
-/mindspore-lite/lite_boost/ @YeFeng_24 @jjfeing
-/mindspore-lite/lite_boost/docs/ @YeFeng_24 @jjfeing @Hanshize
+/mindspore-lite/lite_boost/ @YeFeng_24 @jjfeing @liuf9
+/mindspore-lite/lite_boost/docs/ @YeFeng_24 @liuf9 @Hanshize
 /mindspore-lite/lite_llm/ @jjfeing @fatmouse007fatmouse007 @wilfchen
-/mindspore-lite/examples/  @YeFeng_24
+/mindspore-lite/examples/  @YeFeng_24 @liuf9
 /mindspore-lite/examples/cloud_infer/  @YeFeng_24
 /mindspore-lite/examples/converter_acl_custom_pass/  @YeFeng_24
 /mindspore-lite/examples/converter_extend/  @YeFeng_24
@@ -58,6 +58,9 @@
 /mindspore-lite/tools/benchmark/  @YeFeng_24 @jjfeing
 /mindspore-lite/tools/benchmark_train/  @fatmouse007fatmouse007 @jjfeing
 /mindspore-lite/tools/common/  @YeFeng_24 @jjfeing
+
+# Ascend custom kernels
+/mindspore-lite/tools/custom_kernels/  @YeFeng_24 @liuf9
 
 /mindspore-lite/tools/converter/  @YeFeng_24 @jjfeing
 /mindspore-lite/tools/converter/config_parser/  @YeFeng_24 @jjfeing
