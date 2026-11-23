@@ -303,7 +303,7 @@ build_python_wheel_package() {
     fi
     # Build AscendC custom operators into a vendor folder (one per SoC) and copy
     # it into the wheel. The import hook (_ascend_custom_ops.ensure_installed)
-    # prepends the matching SoC's folder to ASCEND_CUSTOM_OPP_PATH at import time
+    # appends the matching SoC's folder to ASCEND_CUSTOM_OPP_PATH at import time
     # -- no install to $ASCEND_HOME_PATH. Only built for ACL (Ascend) targets on
     # aarch64; skipped on x86_64 where the AscendC/CANN toolchain cannot compile
     # Ascend kernels. Mirrors lite_boost/build.sh.

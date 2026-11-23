@@ -83,9 +83,10 @@ __all__.extend(converter.__all__)
 __all__.extend(model.__all__)
 __all__.extend(tensor.__all__)
 
-# Lazily install the AscendC custom-op .run packages shipped in this wheel into
-# $ASCEND_HOME_PATH on first use (stamp-guarded, idempotent). Wrapped so any
-# failure leaves `import mindspore_lite` fully functional.
+# Add the AscendC custom-op vendor folder(s) shipped in this wheel to
+# ASCEND_CUSTOM_OPP_PATH on first import: appended after the entries the user
+# already configured, so their read order is preserved (idempotent). Wrapped so
+# any failure leaves `import mindspore_lite` fully functional.
 try:
     from mindspore_lite._ascend_custom_ops import ensure_installed as _ensure_ascend_ops
     _ensure_ascend_ops()
