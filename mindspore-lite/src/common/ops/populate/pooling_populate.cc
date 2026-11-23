@@ -16,6 +16,7 @@
 #include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/pooling_parameter.h"
+
 using mindspore::schema::PrimitiveType_AvgPoolFusion;
 using mindspore::schema::PrimitiveType_MaxPoolFusion;
 
@@ -55,10 +56,17 @@ void UpdateActivationType(enum schema::ActivationType type, PoolingParameter *pa
   }
 }
 
-void UpdatePadMode(enum schema::PadMode pad_mode, PoolingParameter *param) {
+void UpdatePadMode(schema::PadMode pad_mode, PoolingParameter *param, bool is_same_lower) {
   switch (pad_mode) {
     case schema::PadMode_SAME:
+#ifdef MSLITE_ENABLE_MICRO
+      param->pad_mode_ = is_same_lower ? Pad_same_lower : Pad_same;
+#else
+      if (is_same_lower) {
+        MS_LOG(WARNING) << "SAME_LOWER pooling is only supported in micro builds; falling back to SAME_UPPER.";
+      }
       param->pad_mode_ = Pad_same;
+#endif
       break;
     case schema::PadMode_VALID:
       param->pad_mode_ = Pad_valid;
@@ -69,6 +77,7 @@ void UpdatePadMode(enum schema::PadMode pad_mode, PoolingParameter *param) {
   }
 }
 }  // namespace
+
 OpParameter *PopulateAvgPoolParameter(const void *primitive) {
   MS_CHECK_TRUE_RET(primitive != nullptr, nullptr);
   auto pooling_prim = static_cast<const schema::Primitive *>(primitive);
@@ -88,6 +97,7 @@ OpParameter *PopulateAvgPoolParameter(const void *primitive) {
   param->op_parameter_.type_ = pooling_prim->value_type();
   param->pool_mode_ = PoolMode_AvgPool;
   param->global_ = value->global();
+
   auto strides = value->strides();
   if (strides == nullptr || strides->size() < 1) {
     MS_LOG(ERROR) << "strides is invalid!";
@@ -108,7 +118,12 @@ OpParameter *PopulateAvgPoolParameter(const void *primitive) {
     param->pad_d_ = static_cast<int>(*(pad->begin() + 1));
     param->pad_l_ = static_cast<int>(*(pad->begin() + kOffsetTwo));
     param->pad_r_ = static_cast<int>(*(pad->begin() + kOffsetThree));
+  } else if (pad != nullptr && pad->size() >= kMinShapeSizeTwo) {
+    // A size-2 pad vector means 1D pooling over W: only the l/r slots apply.
+    param->pad_l_ = static_cast<int>(*(pad->begin()));
+    param->pad_r_ = static_cast<int>(*(pad->begin() + kOffsetOne));
   }
+
   if (!param->global_) {
     auto kernel_size = value->kernel_size();
     if (kernel_size == nullptr || kernel_size->size() < 1) {
@@ -127,7 +142,7 @@ OpParameter *PopulateAvgPoolParameter(const void *primitive) {
 
   UpdateRoundMode(value->round_mode(), param);
   UpdateActivationType(value->activation_type(), param);
-  UpdatePadMode(value->pad_mode(), param);
+  UpdatePadMode(value->pad_mode(), param, value->is_same_lower());
 
   if (CheckPoolingParam(param) != RET_OK) {
     MS_LOG(ERROR) << "param is invalid!";
@@ -156,6 +171,7 @@ OpParameter *PopulateMaxPoolParameter(const void *primitive) {
   param->op_parameter_.type_ = pooling_prim->value_type();
   param->pool_mode_ = PoolMode_MaxPool;
   param->global_ = value->global();
+
   if (!param->global_) {
     auto kernel_size = value->kernel_size();
     auto strides = value->strides();
@@ -190,7 +206,7 @@ OpParameter *PopulateMaxPoolParameter(const void *primitive) {
 
   UpdateRoundMode(value->round_mode(), param);
   UpdateActivationType(value->activation_type(), param);
-  UpdatePadMode(value->pad_mode(), param);
+  UpdatePadMode(value->pad_mode(), param, value->is_same_lower());
 
   if (CheckPoolingParam(param) != RET_OK) {
     MS_LOG(ERROR) << "param is invalid!";

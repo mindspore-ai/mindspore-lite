@@ -17,6 +17,8 @@
 #include "nnacl_c/kernel/reduce.h"
 #include <math.h>
 #include "nnacl_c/fp32/reduce_fp32.h"
+#include "nnacl_c/fp32/arithmetic_self_fp32.h"
+#include "nnacl_c/fp32/exp_fp32.h"
 #include "nnacl_c/kernel/reshape.h"
 #include "nnacl_c/nnacl_common.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -35,7 +37,18 @@ void InitialReduceKernelList(KernelBase *base) {
                                   {Reduce_SumSquare, ReduceSum, IntReduceSum, NULL, NULL},
                                   {Reduce_ASum, ReduceSum, IntReduceSum, NULL, NULL},
                                   {Reduce_All, NULL, NULL, ReduceAll, NULL},
-                                  {Reduce_L2, ReduceL2Norm, NULL, NULL, NULL}};
+#ifdef MSLITE_ENABLE_MICRO
+                                  {Reduce_L1, ReduceL1, IntReduceSum, NULL, NULL},
+#endif
+                                  {Reduce_L2, ReduceL2Norm, NULL, NULL, NULL},
+  // Log_Sum / Log_Sum_Exp share ReduceSum; the exp preprocess
+  // and log postprocess are applied by HandleReduceASumAndSumSquare
+  // and HandleReduceLogPost.
+#ifdef MSLITE_ENABLE_MICRO
+                                  {Reduce_Log_Sum, ReduceSum, IntReduceSum, NULL, ReduceSumByLastAxis},
+                                  {Reduce_Log_Sum_Exp, ReduceSum, IntReduceSum, NULL, ReduceSumByLastAxis}
+#endif
+  };
 
   size_t list_len = sizeof(func_list) / sizeof(ReduceKernelList);
   for (size_t i = 0; i < list_len; ++i) {
@@ -44,6 +57,27 @@ void InitialReduceKernelList(KernelBase *base) {
       return;
     }
   }
+}
+
+void HandleReduceLogPost(KernelBase *base) {
+  ReduceParameter *param = (ReduceParameter *)(base->param_);
+#ifdef MSLITE_ENABLE_MICRO
+  if (param->mode_ != Reduce_Log_Sum && param->mode_ != Reduce_Log_Sum_Exp) {
+    return;
+  }
+#else
+  (void)param;
+  return;
+#endif
+  ReduceStruct *reduce = (ReduceStruct *)base;
+  if (reduce->data_type_ != kNumberTypeFloat32) {
+    return;
+  }
+  TensorC *out_tensor = base->out_[OUTPUT_INDEX];
+  NNACL_CHECK_NULL_RETURN_VOID(out_tensor);
+  NNACL_CHECK_NULL_RETURN_VOID(out_tensor->data_);
+  int num = NNACLGetElementNum(out_tensor);
+  ElementLog((float *)out_tensor->data_, (float *)out_tensor->data_, num);
 }
 
 int CallReduceUnit(KernelBase *base, int task_id) {
@@ -170,6 +204,14 @@ void HandleReduceASumAndSumSquare(KernelBase *base) {
     }
     return;
   }
+
+  // Log_Sum_Exp: pre-apply exp on the fp32 input so the downstream ReduceSum
+  // produces sum(exp(x)); the log postprocess runs in HandleReduceLogPost.
+#ifdef MSLITE_ENABLE_MICRO
+  if (((ReduceParameter *)base->param_)->mode_ == Reduce_Log_Sum_Exp) {
+    ExpFp32(data, data, num);
+  }
+#endif
 }
 
 int ReduceCheckInputsOutputs(ReduceStruct *reduce) {
@@ -194,6 +236,50 @@ int ReduceCheckInputsOutputs(ReduceStruct *reduce) {
   return NNACL_OK;
 }
 
+int ReduceOptimizeAxes(ReduceStruct *reduce) {
+  TensorC *axes_tensor = reduce->base_.in_[SECOND_INPUT];
+  int ori_num_axes = NNACLGetElementNum(axes_tensor);
+  if (axes_tensor->data_ != NULL && (ori_num_axes <= 0)) {
+    return NNACL_REDUCE_AXES_TENSOR_ERROR;
+  }
+  if (axes_tensor->data_ == NULL) {
+    reduce->num_axes_ = reduce->base_.in_[FIRST_INPUT]->shape_size_;
+    for (int i = 0; i < reduce->num_axes_; i++) {
+      reduce->axes_[i] = i;
+    }
+  } else {
+    if (axes_tensor->data_type_ == kNumberTypeInt32 || axes_tensor->data_type_ == kNumberTypeInt) {
+      NNACL_CHECK_FALSE(NNACLGetSize(axes_tensor) == 0, NNACL_REDUCE_AXES_TENSOR_ERROR);
+      reduce->num_axes_ = ori_num_axes;
+      (void)memcpy(reduce->axes_, axes_tensor->data_, NNACLGetSize(axes_tensor));
+    } else {
+      int64_t *axes_data = axes_tensor->data_;
+      int unique_axes_count = 0;
+      int *unique_ori_axes = (int *)malloc(ori_num_axes * sizeof(int));
+      NNACL_CHECK_NULL_RETURN_ERR(unique_ori_axes);
+      for (size_t i = 0; i < ori_num_axes; i++) {
+        bool exists = false;
+        for (size_t j = 0; j < unique_axes_count; ++j) {
+          if (unique_ori_axes[j] == (int32_t)axes_data[i]) {
+            exists = true;
+            break;
+          }
+        }
+        if (!exists) {
+          unique_ori_axes[unique_axes_count++] = (int32_t)axes_data[i];
+        }
+      }
+      reduce->num_axes_ = unique_axes_count;
+      if (unique_axes_count > MAX_SHAPE_SIZE) {
+        return NNACL_REDUCE_AXES_TENSOR_ERROR;
+      }
+      (void)memcpy(reduce->axes_, unique_ori_axes, unique_axes_count * sizeof(int));
+      free(unique_ori_axes);
+    }
+  }
+  return NNACL_OK;
+}
+
 int ReduceCommonPrepare(ReduceStruct *reduce) {
   int ret = ReduceCheckInputsOutputs(reduce);
   if (ret != NNACL_OK) {
@@ -205,29 +291,8 @@ int ReduceCommonPrepare(ReduceStruct *reduce) {
     return NNACL_OK;
   }
 
-  TensorC *axes_tensor = reduce->base_.in_[SECOND_INPUT];
-  reduce->num_axes_ = NNACLGetElementNum(axes_tensor);
-  if (axes_tensor->data_ != NULL && (reduce->num_axes_ <= 0 || reduce->num_axes_ > MAX_SHAPE_SIZE)) {
-    return NNACL_REDUCE_AXES_TENSOR_ERROR;
-  }
-  if (axes_tensor->data_ == NULL) {
-    reduce->num_axes_ = reduce->base_.in_[FIRST_INPUT]->shape_size_;
-    for (int i = 0; i < reduce->num_axes_; i++) {
-      reduce->axes_[i] = i;
-    }
-  } else {
-    if (axes_tensor->data_type_ == kNumberTypeInt32 || axes_tensor->data_type_ == kNumberTypeInt) {
-      NNACL_CHECK_FALSE(NNACLGetSize(axes_tensor) == 0, NNACL_REDUCE_AXES_TENSOR_ERROR);
-      (void)memcpy(reduce->axes_, axes_tensor->data_, NNACLGetSize(axes_tensor));
-    } else {
-      int64_t *axes_data = axes_tensor->data_;
-      for (size_t i = 0; i < reduce->num_axes_; i++) {
-        reduce->axes_[i] = (int32_t)axes_data[i];
-      }
-    }
-  }
-
-  return NNACL_OK;
+  ret = ReduceOptimizeAxes(reduce);
+  return ret;
 }
 
 int CheckReduceParameters(ReduceStruct *reduce) {
@@ -307,7 +372,12 @@ void ReduceCalculateTmpBufferSize(ReduceStruct *reduce) {
 }
 
 void ReduceDecideIfOnlyCopy(ReduceStruct *reduce) {
-  ReduceModeC can_not_copy[] = {Reduce_SumSquare, Reduce_ASum, Reduce_All, Reduce_L2};
+  ReduceModeC can_not_copy[] = {Reduce_SumSquare, Reduce_ASum, Reduce_All, Reduce_L2
+#ifdef MSLITE_ENABLE_MICRO
+                                ,
+                                Reduce_L1
+#endif
+  };
   for (int i = 0; i < sizeof(can_not_copy) / sizeof(ReduceModeC); i++) {
     if (can_not_copy[i] == ((ReduceParameter *)reduce->base_.param_)->mode_) {
       reduce->only_copy_ = false;
@@ -409,6 +479,8 @@ int ReduceCompute(struct KernelBase *self) {
   if (param->reduce_to_end_ && fabsf(param->coeff) > 1e-5) {
     ret = reduce->calculate_coeff_(self);
   }
+  // Log_Sum / Log_Sum_Exp: apply log to the final fp32 reduce output.
+  HandleReduceLogPost(self);
 
   FreeReduceTmpBuffer(reduce);
   return ret;

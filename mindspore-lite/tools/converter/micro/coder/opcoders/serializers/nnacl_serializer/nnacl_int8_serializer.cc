@@ -34,7 +34,7 @@ void FloatToInt32(const float *input, int32_t *output, size_t size) {
     return;
   }
   for (size_t i = 0; i < size; ++i) {
-    output[i] = static_cast<int32_t>(input[i]);
+    output[i] = static_cast<int32_t>(round(input[i]));
   }
 }
 
@@ -178,6 +178,12 @@ void NNaclInt8Serializer::CodeStruct(const std::string &name, const QuantArg &in
 
 void NNaclInt8Serializer::CodeStruct(const std::string &name, const SoftmaxParameter &softmax_parameter) {
   CodeBaseStruct("SoftmaxParameter", name, softmax_parameter.op_parameter_, softmax_parameter.axis_);
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const ArgMinMaxComputeParam &param) {
+  CodeBaseStruct("ArgMinMaxComputeParam", name, param.axis_, param.dims_size_, param.topk_, param.get_max_,
+                 param.keep_dims_, param.out_value_, param.select_last_index_, ToString(param.in_strides_),
+                 ToString(param.out_strides_), nullptr);
 }
 
 void NNaclInt8Serializer::CodeStruct(const std::string &name, const int *list, int size) {
@@ -347,4 +353,81 @@ void NNaclInt8Serializer::CodeStruct(const std::string &name, const DepthToSpace
        << args.in_stride_dim2_ << ", " << args.out_stride_dim0_ << ", " << args.out_stride_dim1_ << ", "
        << args.out_stride_dim2_ << ", " << static_cast<int>(args.data_type_size_) << ", " << args.block_size_ << "};\n";
 }
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const HswishQuantArg &hswish_quant_arg) {
+  CodeBaseStruct("HswishQuantArg", name, hswish_quant_arg.input_scale, hswish_quant_arg.input_zp,
+                 hswish_quant_arg.output_scale, hswish_quant_arg.output_zp,
+                 hswish_quant_arg.relu6_multiplier_fixedpoint_int16, hswish_quant_arg.relu6_multiplier_exponent,
+                 hswish_quant_arg.output_multiplier_fixedpoint_int16, hswish_quant_arg.output_multiplier_exponent);
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const BatchNormQuantArg &bn_quant_arg) {
+  CodeBaseStruct("BatchNormQuantArg", name, bn_quant_arg.in_, bn_quant_arg.scale_, bn_quant_arg.bias_,
+                 bn_quant_arg.mean_, bn_quant_arg.var_, bn_quant_arg.out_);
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const L2NormParameter &param) {
+  CodeBaseStruct("L2NormParameter", name, param.op_parameter_, param.epsilon_, ToString(param.axis_), param.axis_num_,
+                 param.data_num_, "in_shape", param.shape_num_, param.act_type_, param.p_);
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const L2NormQuantArg &l2norm_quant_arg) {
+  CodeBaseStruct("L2NormQuantArg", name, l2norm_quant_arg.in_, l2norm_quant_arg.out_, l2norm_quant_arg.out_multiplier_,
+                 l2norm_quant_arg.out_shift_);
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const ReverseSequenceParameter &op_param) {
+  CodeBaseStruct<false>("ReverseSequenceParameter", name, op_param.op_parameter_, op_param.seq_axis_,
+                        op_param.batch_axis_, ToString(op_param.input_shape0_), ToString(op_param.output_shape_),
+                        ToString(op_param.input_stride_), ToString(op_param.output_stride_), op_param.ndim_,
+                        op_param.outer_count_, op_param.outer_stride_, op_param.inner_count_, op_param.inner_stride_,
+                        op_param.copy_byte_size_, op_param.total_data_size_, op_param.is_seq_length_int32_);
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const SliceStruct &param) {
+  CodeBaseStruct("SliceStruct", name, "{}", param.data_type_size_, ToString(param.begin_), ToString(param.size_),
+                 ToString(param.shape_), ToString(param.end_), param.param_length_);
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const SliceQuantArg &slice_quant_arg) {
+  CodeBaseStruct("SliceQuantArg", name, slice_quant_arg.in_args_, slice_quant_arg.out_args_,
+                 slice_quant_arg.output_activation_min_, slice_quant_arg.output_activation_max_,
+                 slice_quant_arg.multiplier_);
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const LstmParameter &lstm_parameter) {
+  CodeBaseStruct("LstmParameter", name, lstm_parameter.op_parameter_, lstm_parameter.input_size_,
+                 lstm_parameter.hidden_size_, lstm_parameter.project_size_, lstm_parameter.output_size_,
+                 lstm_parameter.seq_len_, lstm_parameter.batch_, lstm_parameter.output_step_,
+                 lstm_parameter.bidirectional_, lstm_parameter.zoneout_cell_, lstm_parameter.zoneout_hidden_,
+                 lstm_parameter.input_row_align_, lstm_parameter.input_col_align_, lstm_parameter.state_row_align_,
+                 lstm_parameter.state_col_align_, lstm_parameter.proj_col_align_, lstm_parameter.has_bias_);
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const LstmInferParameter &lstm_parameter) {
+  CodeBaseStruct("LstmInferParameter", name, lstm_parameter.input_size_, lstm_parameter.hidden_size_,
+                 lstm_parameter.seq_len_, lstm_parameter.input_act_zp, lstm_parameter.input_filter_zp,
+                 lstm_parameter.input_acc_scale, lstm_parameter.hidden_act_zp, lstm_parameter.hidden_filter_zp,
+                 lstm_parameter.hidden_acc_scale, lstm_parameter.hidden_out_scale, lstm_parameter.hidden_out_zp,
+                 lstm_parameter.out_scale, lstm_parameter.out_zp);
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const PowQuantArg &pow_quant_arg) {
+  CodeBaseStruct<false>("PowQuantArg", name, pow_quant_arg.in_args_, pow_quant_arg.exp_args_, pow_quant_arg.out_args_,
+                        pow_quant_arg.output_activation_min_, pow_quant_arg.output_activation_max_);
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const PowParameter &pow_parameter) {
+  CodeBaseStruct<false>("PowParameter", name, pow_parameter.op_parameter_, pow_parameter.power_, pow_parameter.scale_,
+                        pow_parameter.shift_, pow_parameter.broadcasting_, pow_parameter.ndim_,
+                        ToString(pow_parameter.in_shape0_), ToString(pow_parameter.in_shape1_),
+                        ToString(pow_parameter.out_shape_), ToString(pow_parameter.in_strides0_),
+                        ToString(pow_parameter.in_strides1_), ToString(pow_parameter.out_strides_));
+}
+
+void NNaclInt8Serializer::CodeStruct(const std::string &name,
+                                     const ReverseSequenceQuantArg &reverse_sequence_quant_parameter) {
+  CodeBaseStruct("ReverseSequenceQuantArg", name, reverse_sequence_quant_parameter.alpha_,
+                 reverse_sequence_quant_parameter.zp_in_, reverse_sequence_quant_parameter.zp_out_);
+}
+
 }  // namespace mindspore::lite::micro::nnacl

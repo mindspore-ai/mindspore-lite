@@ -31,11 +31,14 @@ typedef struct L2NormParameter {
   size_t shape_num_;
   // other parameter
   ActType act_type_;
+  int p_;
 } L2NormParameter;
 
 typedef struct {
   QuantArg in_;
   QuantArg out_;
+  int32_t out_multiplier_;
+  int32_t out_shift_;
 } L2NormQuantArg;
 
 #endif  // NNACL_L2NORM_PARAMETER_H_

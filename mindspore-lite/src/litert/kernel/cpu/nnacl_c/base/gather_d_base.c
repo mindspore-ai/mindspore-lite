@@ -115,6 +115,8 @@ int InitCalVec(size_t *in_strides, size_t *out_strides, size_t *pos, const size_
 
 COPY_TASK_IMPL(bool, int32_t)
 COPY_TASK_IMPL(bool, int64_t)
+COPY_TASK_IMPL(int8_t, int32_t)
+COPY_TASK_IMPL(int8_t, int64_t)
 COPY_TASK_IMPL(int16_t, int32_t)
 COPY_TASK_IMPL(int16_t, int64_t)
 COPY_TASK_IMPL(int32_t, int32_t)
@@ -152,6 +154,8 @@ COPY_TASK_IMPL(float16_t, int64_t)
 
 GATHER_D_IMPL(bool, int32_t)
 GATHER_D_IMPL(bool, int64_t)
+GATHER_D_IMPL(int8_t, int32_t)
+GATHER_D_IMPL(int8_t, int64_t)
 GATHER_D_IMPL(int16_t, int32_t)
 GATHER_D_IMPL(int16_t, int64_t)
 GATHER_D_IMPL(int32_t, int32_t)

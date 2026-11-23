@@ -27,6 +27,8 @@ int ThreadDivSqrtSum(const float *input_ptr, float *output_ptr, const L2NormPara
                      const int begin, const int end);
 int ThreadTrailingAxis(const float *input_ptr, float *output_ptr, const L2NormParameter *param, const int begin,
                        const int end);
+int ThreadSpecifiedAxis(const float *input_ptr, float *output_ptr, const L2NormParameter *param, int axis,
+                        int axis_size, int stride, int left_size, const int begin, const int end);
 #ifdef __cplusplus
 }
 #endif

@@ -48,6 +48,7 @@ class ReduceBaseCoder : public OperatorCoder {
  protected:
   void CalculateTmpBufferSize();
   void CalculateInnerOuterSize();
+  int OptimizeAxes();
   std::vector<size_t> buffer_sizes_;
   std::vector<int> outer_sizes_;
   std::vector<int> inner_sizes_;

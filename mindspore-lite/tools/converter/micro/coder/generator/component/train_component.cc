@@ -19,6 +19,7 @@
 #include "coder/utils/coder_utils.h"
 #include "nnacl_c/op_base.h"
 #include "coder/utils/type_cast.h"
+#include "tools/converter/micro/coder/train/training_memory_plan.h"
 
 namespace mindspore::lite::micro {
 const char micro_model_run_step_state[] = R"RAW(
@@ -29,6 +30,33 @@ typedef MSStatus (*ModelRunStep)(MSModelHandle model,
 
 void CodeMSModelSetTrainModeState(std::ofstream &ofs) {
   ofs << "typedef MSStatus (*ModelSetTrainMode)(MSModelHandle model, bool train);";
+}
+
+void CodeMSModelGetLabelsCommon(std::ofstream &ofs) {
+  ofs << R"RAW(
+MSTensorHandleArray MSModelGetLabels(const MSModelHandle model) {
+  MicroModel *micro_model = (MicroModel *)model;
+  if (micro_model == NULL) {
+    MSTensorHandleArray tmp = {0, NULL};
+    return tmp;
+  }
+  return micro_model->labels;
+}
+
+)RAW";
+}
+
+void CodeMSModelGetTrainModeCommon(std::ofstream &ofs) {
+  ofs << R"RAW(
+bool MSModelGetTrainMode(MSModelHandle model) {
+  MicroModel *micro_model = (MicroModel *)model;
+  if (micro_model == NULL) {
+    return false;
+  }
+  return micro_model->train_mode;
+}
+
+)RAW";
 }
 
 void CodeMSModelSetTrainModeCommon(std::ofstream &ofs) {
@@ -47,58 +75,27 @@ MSStatus MSModelSetTrainMode(MSModelHandle model, bool train) {
 }
 
 void CodeMSModelSetTrainMode(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx) {
-  std::vector<Tensor *> train_outputs = ctx->graph_train_outputs();
-  std::vector<Tensor *> eval_outputs = ctx->graph_eval_outputs();
-  auto train_outputs_size = train_outputs.size();
-  auto eval_outputs_size = eval_outputs.size();
-
-  auto array_tostring = [&ofs](Tensor *tensor, size_t index) {
-    ofs << "    output_tensors[" << index << "] = malloc(sizeof(MicroTensor));\n";
-    ofs << "    output_tensors[" << index << "]->type = " << EnumNameMSDataType(tensor->data_type()) << ";\n";
-    ofs << "    output_tensors[" << index << "]->format = kMSFormatNHWC;\n";
-    ofs << "    output_tensors[" << index << "]->ndim = " << tensor->shape().size() << ";\n";
-    size_t shape_size = tensor->shape().size();
-    ofs << "    output_tensors[" << index << "]->shape = "
-        << "malloc(" << shape_size << " * sizeof(int64_t));\n";
-    for (size_t i = 0; i < shape_size; i++) {
-      ofs << "    output_tensors[" << index << "]->shape[" << i << "]= " << tensor->shape()[i] << ";\n";
-    }
-    ofs << "    output_tensors[" << index << "]->name = \"" << tensor->tensor_name() << "\";\n";
-    ofs << "    output_tensors[" << index << "]->data = NULL;\n";
-  };
-
   ofs << "MSStatus MSModelSetTrainMode" << ctx->GetCurModelIndex() << "(MSModelHandle model, bool train) {\n";
   ofs << R"RAW(
   MicroModel *micro_model = (MicroModel *)model;
   if (micro_model == NULL) {
     return kMSStatusLiteNullptr;
   }
+  /* Outputs are created once during Build. Eval and train both expose graph outputs
+   * followed by loss, so changing train mode only needs to update execution state.
+   */
   micro_model->train_mode = train;
 )RAW";
-  ofs << "MSTensorHandleArrayDestroy(micro_model->outputs);\n";
-  ofs << "  if (train) {\n"
-      << "    MSTensorHandleArray model_outputs;\n"
-      << "    model_outputs.handle_num = " << train_outputs_size << ";\n"
-      << "    MicroTensor **output_tensors = malloc(" << train_outputs_size << " * sizeof(MicroTensor *));\n"
-      << "    model_outputs.handle_list = (MSTensorHandle *)(output_tensors);\n"
-      << "    micro_model->outputs = model_outputs;\n";
-  for (size_t i = 0; i < train_outputs_size; ++i) {
-    Tensor *output = train_outputs[i];
-    array_tostring(output, i);
-  }
-  ofs << "  } else {\n"
-      << "    MSTensorHandleArray model_outputs;\n"
-      << "    model_outputs.handle_num = " << eval_outputs_size << ";\n"
-      << "    MicroTensor **output_tensors = malloc(" << eval_outputs_size << " * sizeof(MicroTensor *));\n"
-      << "    model_outputs.handle_list = (MSTensorHandle *)(output_tensors);\n"
-      << "    micro_model->outputs = model_outputs;\n";
-  for (size_t i = 0; i < eval_outputs_size; ++i) {
-    Tensor *output = eval_outputs[i];
-    array_tostring(output, i);
-  }
-  ofs << "  }\n"
-      << "  return kMSStatusSuccess;\n"
+  ofs << "  return kMSStatusSuccess;\n"
          "}\n\n";
+}
+
+void CodeMSModelSetTrainModeUnsupported(std::ofstream &ofs, const int model_index) {
+  ofs << "MSStatus MSModelSetTrainMode" << model_index << "(MSModelHandle model, bool train) {\n"
+      << "  (void)model;\n"
+      << "  (void)train;\n"
+      << "  return kMSStatusLiteNotSupport;\n"
+      << "}\n\n";
 }
 
 void CodeMSModelRunStepState(std::ofstream &ofs) { ofs << micro_model_run_step_state; }
@@ -120,8 +117,11 @@ MSStatus MSModelRunStep(MSModelHandle model, const MSKernelCallBackC before, con
 
 void CodeMSModelRunStep(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx) {
   auto inputs_size = ctx->graph_inputs().size();
+  auto labels_size = ctx->graph_labels().size();
+  auto run_inputs_size = inputs_size + labels_size;
   size_t train_outputs_size = ctx->graph_train_outputs().size();
   size_t eval_outputs_size = ctx->graph_eval_outputs().size();
+  MS_CHECK_TRUE_RET_VOID(train_outputs_size == eval_outputs_size);
   ofs << "MSStatus MSModelRunStep" << ctx->GetCurModelIndex()
       << "(MSModelHandle model, const MSKernelCallBackC before, const MSKernelCallBackC after) {\n";
   ofs << R"RAW(
@@ -134,40 +134,49 @@ void CodeMSModelRunStep(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
   ofs << "  if (micro_model->inputs.handle_num != " << inputs_size << ") {\n"
       << "    return kMSStatusLiteParamInvalid;\n"
       << "  }\n"
-      << "  const void *inputs_data_array[" << inputs_size << "];\n"
+      << "  if (micro_model->labels.handle_num != " << labels_size << ") {\n"
+      << "    return kMSStatusLiteParamInvalid;\n"
+      << "  }\n"
+      << "  const void *inputs_data_array[" << run_inputs_size << "];\n"
       << "  for (int i = 0; i < " << inputs_size << "; i++) {\n"
       << "    inputs_data_array[i] = ((MicroTensor *)(micro_model->inputs.handle_list[i]))->data;\n"
       << "  }\n"
-      << "  SetInputs" << ctx->GetCurModelIndex() << "(inputs_data_array, " << inputs_size << ");\n"
+      << "  for (int i = 0; i < " << labels_size << "; i++) {\n"
+      << "    inputs_data_array[" << inputs_size << " + i] = "
+      << "((MicroTensor *)(micro_model->labels.handle_list[i]))->data;\n"
+      << "  }\n"
+      << "  SetInputs" << ctx->GetCurModelIndex() << "(inputs_data_array, " << run_inputs_size << ");\n"
       << "\n"
-      << "  Execute" << ctx->GetCurModelIndex() << "(train_mode);\n\n"
-      << "  // copy data to outputs handle\n"
+      << "  Execute" << ctx->GetCurModelIndex() << "(true);\n"
       << "  if (train_mode) {\n"
-      << "    if (micro_model->outputs.handle_num != " << train_outputs_size << ") {\n"
-      << "      return kMSStatusLiteParamInvalid;\n"
-      << "    }\n"
-      << "    void *outputs_data_array[" << train_outputs_size << "];\n"
-      << "    for (int i = 0; i < " << train_outputs_size << "; i++) {\n"
-      << "      outputs_data_array[i] = MSTensorGetMutableData(micro_model->outputs.handle_list[i]);\n"
-      << "    }\n"
-      << "    if (CopyOutputsDataWithFlag" << ctx->GetCurModelIndex() << "(outputs_data_array, " << train_outputs_size
-      << ", true) != RET_OK) {\n"
-      << "      return kMSStatusLiteError;\n"
-      << "    }\n"
-      << "  } else {\n"
-      << "    if (micro_model->outputs.handle_num != " << eval_outputs_size << ") {\n"
-      << "      return kMSStatusLiteParamInvalid;\n"
-      << "    }\n"
-      << "    void *outputs_data_array[" << eval_outputs_size << "];\n"
-      << "    for (int i = 0; i < " << eval_outputs_size << "; i++) {\n"
-      << "      outputs_data_array[i] = MSTensorGetMutableData(micro_model->outputs.handle_list[i]);\n"
-      << "    }\n"
-      << "    if (CopyOutputsDataWithFlag" << ctx->GetCurModelIndex() << "(outputs_data_array, " << eval_outputs_size
-      << ", false) != RET_OK) {\n"
-      << "      return kMSStatusLiteError;\n"
+      << "    Backward" << ctx->GetCurModelIndex() << "();\n"
+      << "  }\n\n"
+      << "  // Eval and train expose the same outputs: original graph outputs followed by loss.\n"
+      << "  if (micro_model->outputs.handle_num != " << train_outputs_size << ") {\n"
+      << "    return kMSStatusLiteParamInvalid;\n"
+      << "  }\n"
+      << "  void *outputs_data_array[" << train_outputs_size << "];\n"
+      << "  for (int i = 0; i < " << train_outputs_size << "; i++) {\n"
+      << "    outputs_data_array[i] = MSTensorGetMutableData(micro_model->outputs.handle_list[i]);\n"
+      << "    if (outputs_data_array[i] == NULL) {\n"
+      << "      return kMSStatusLiteNullptr;\n"
       << "    }\n"
       << "  }\n"
+      << "  if (CopyOutputsDataWithFlag" << ctx->GetCurModelIndex() << "(outputs_data_array, " << train_outputs_size
+      << ", train_mode) != RET_OK) {\n"
+      << "      return kMSStatusLiteError;\n"
+      << "  }\n"
       << "  return kMSStatusSuccess;\n"
+      << "}\n\n";
+}
+
+void CodeMSModelRunStepUnsupported(std::ofstream &ofs, const int model_index) {
+  ofs << "MSStatus MSModelRunStep" << model_index
+      << "(MSModelHandle model, const MSKernelCallBackC before, const MSKernelCallBackC after) {\n"
+      << "  (void)model;\n"
+      << "  (void)before;\n"
+      << "  (void)after;\n"
+      << "  return kMSStatusLiteNotSupport;\n"
       << "}\n\n";
 }
 
@@ -198,8 +207,64 @@ void CodeMSModelExportWeight(std::ofstream &ofs, const int model_index) {
       << "\n\n";
 }
 
-void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx) {
-  ofs << "static size_t PackWeightSize" << ctx->GetCurModelIndex() << "() {\n";
+void CodeMSModelExportWeightUnsupported(std::ofstream &ofs, const int model_index) {
+  ofs << "MSStatus MSModelExportWeight" << model_index << "(MSModelHandle model, const char *export_path) {\n"
+      << "  (void)model;\n"
+      << "  (void)export_path;\n"
+      << "  return kMSStatusLiteNotSupport;\n"
+      << "}\n\n";
+}
+
+void CodeMSModelLoadWeightState(std::ofstream &ofs) {
+  ofs << "typedef MSStatus (*ModelLoadWeight)(MSModelHandle model, const void *weight_buffer);";
+}
+
+void CodeMSModelLoadWeightCommon(std::ofstream &ofs) {
+  ofs << R"RAW(
+MSStatus MSModelLoadWeight(MSModelHandle model, const void *weight_buffer) {
+  MicroModel *micro_model = (MicroModel *)model;
+  if (micro_model == NULL) {
+    return kMSStatusLiteNullptr;
+  }
+  if (micro_model->load_weight == NULL) {
+    return kMSStatusLiteNullptr;
+  }
+  return micro_model->load_weight(model, weight_buffer);
+}
+)RAW";
+}
+
+void CodeMSModelLoadWeight(std::ofstream &ofs, const int model_index) {
+  ofs << "MSStatus MSModelLoadWeight" << model_index << "(MSModelHandle model, const void *weight_buffer) {\n"
+      << "  (void)model;\n"
+      << "  int ret = LoadWeight" << model_index << "(weight_buffer);\n"
+      << "  return ret == RET_OK ? kMSStatusSuccess : kMSStatusLiteError;\n"
+      << "}\n\n";
+}
+
+void CodeMSModelLoadWeightUnsupported(std::ofstream &ofs, const int model_index) {
+  ofs << "MSStatus MSModelLoadWeight" << model_index << "(MSModelHandle model, const void *weight_buffer) {\n"
+      << "  (void)model;\n"
+      << "  (void)weight_buffer;\n"
+      << "  return kMSStatusLiteNotSupport;\n"
+      << "}\n\n";
+}
+
+void CodeLoadTrainWeightState(std::ofstream &ofs, const int model_index) {
+  ofs << "/// \\brief Copy train weights into runtime RAM.\n\n"
+      << "/// \\param[in] weight_buffer Start address of external weights. NULL loads built-in default weights.\n\n"
+      << "/// \\return 0 on success or -1 in case of error.\n"
+      << "int LoadWeight" << model_index << "(const void *weight_buffer);\n\n";
+}
+
+void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
+                                const Configurator &config) {
+  bool isStaticAlloc = (config.allocate_memory_type() == AllocateMemoryType::kStatic);
+  if (isStaticAlloc) {
+    ofs << "static size_t PackWeightSize" << ctx->GetCurModelIndex() << "(void) {\n";
+  } else {
+    ofs << "static size_t PackWeightSize" << ctx->GetCurModelIndex() << "() {\n";
+  }
   ofs << "  size_t w_size = 0;\n";
   for (const auto &block : ctx->GetInitWeightSizeCode()) {
     ofs << "  " << block;
@@ -208,12 +273,15 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
   ofs << "}\n\n";
 
   ofs << "struct ModelParameter {\n"
-      << "  void *addr;\n"
+      << "  void **addr;\n"
+      << "  const void *default_addr;\n"
       << "  size_t size;\n"
       << "  size_t offset;\n"
       << "};\n\n";
 
-  // generate weight struct array
+  // Build the generated copy table. Each entry binds one mutable runtime pointer
+  // to a segment inside m*_weight and records the immutable *_const source data.
+  auto tensors_map = ctx->tensors_map();
   size_t params_num = 0;
   size_t offset = 0;
   std::string origins;
@@ -223,40 +291,91 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
     if (!CheckConstantTensor(tensor)) {
       continue;
     }
-    origins += "  {" + name + ", " + std::to_string(tensor->Size()) + ", " + std::to_string(offset) + "},\n";
+    auto tensor_iter = tensors_map.find(tensor);
+    if (tensor_iter == tensors_map.end()) {
+      continue;
+    }
+    const auto &runtime_name = tensor_iter->second;
+    if (name != runtime_name + kWeightSuffixName) {
+      continue;
+    }
+    offset = TrainWeightAlignedOffset(offset);
+    origins += "  {(void **)&" + runtime_name + ", " + name + ", " + std::to_string(tensor->Size()) + ", " +
+               std::to_string(offset) + "},\n";
     params_num++;
     offset += tensor->Size();
   }
   ofs << "struct ModelParameter model_params[] = {\n" << origins << "  };\n";
   ofs << "\n";
+  ofs << "static const size_t train_weight_size = " << TrainWeightBufferSize(ctx->saved_weights(), tensors_map)
+      << ";\n\n";
 
-  // generate weight init function
-  ofs << "int Init" << ctx->GetCurModelIndex() << "(void *weight_buffer, int weight_size) {\n"
-      << "  if (weight_buffer == NULL) {\n"
+  ofs << "static int PackTrainWeight" << ctx->GetCurModelIndex() << "() {\n"
+      << "  if (" << ctx->weight_name() << " == NULL) {\n"
       << "    return RET_ERROR;\n"
-      << "  }\n";
-
-  ofs << "  size_t " << ctx->weight_size_name() << " = PackWeightSize" << ctx->GetCurModelIndex() << "();\n";
-
-  ofs << "  for(int i = 0; i < " << params_num << "; ++i) {\n"
-      << "    if (model_params[i].offset + model_params[i].size > weight_size) {\n"
-         "      return RET_ERROR;\n"
-         "    }\n"
-      << "    memcpy(model_params[i].addr, (weight_buffer + model_params[i].offset), model_params[i].size);\n"
-      << "  }\n";
-  ofs << "  if (" << ctx->weight_size_name() << " > 0) {\n";
-  ofs << "    " << ctx->weight_name() << " = malloc(" << ctx->weight_size_name() << ");\n";
-  ofs << "    if (" << ctx->weight_name() << " == NULL) {\n      return RET_ERROR;\n    }\n";
-  ofs << "    memset(" << ctx->weight_name() << ", 0, " << ctx->weight_size_name() << ");\n";
-  ofs << "  }\n";
-
-  // generate matrix weight init func
-  ofs << "  size_t " << ctx->weight_offset_name() << " = 0;\n";
+      << "  }\n"
+      << "  size_t " << ctx->weight_size_name() << " = PackWeightSize" << ctx->GetCurModelIndex()
+      << "() + train_weight_size;\n"
+      << "  size_t " << ctx->weight_offset_name() << " = train_weight_size;\n";
   for (const auto &block : ctx->init_contents()) {
     ofs << "{\n" << block << "}\n";
   }
   ofs << "  if (" << ctx->weight_size_name() << " < " << ctx->weight_offset_name()
       << ") {\n    return RET_ERROR;\n  }\n";
+  ofs << "  return RET_OK;\n"
+      << "}\n\n";
+
+  ofs << "/* Copy train weights into the RAM area used by forward/backward kernels. */\n";
+  ofs << "int LoadWeight" << ctx->GetCurModelIndex() << "(const void *weight_buffer) {\n"
+      << "  if (" << ctx->weight_name() << " == NULL) {\n"
+      << "    return RET_ERROR;\n"
+      << "  }\n"
+      << "  for (int i = 0; i < " << params_num << "; ++i) {\n"
+      << "    if (model_params[i].offset + model_params[i].size > train_weight_size) {\n"
+      << "      return RET_ERROR;\n"
+      << "    }\n"
+      << "    uint8_t *addr = " << ctx->weight_name() << " + model_params[i].offset;\n"
+      << "    const void *src = model_params[i].default_addr;\n"
+      << "    if (weight_buffer != NULL) {\n"
+      << "      src = (const uint8_t *)weight_buffer + model_params[i].offset;\n"
+      << "    }\n"
+      << "    memcpy(addr, src, model_params[i].size);\n"
+      << "    *model_params[i].addr = addr;\n"
+      << "  }\n"
+      << "  /* Repack auxiliary weights after every load so Flash-provided weights affect forward kernels too. */\n"
+      << "  return PackTrainWeight" << ctx->GetCurModelIndex() << "();\n"
+      << "}\n\n";
+
+  // Init only binds the runtime RAM weight area. LoadWeight* copies default or
+  // external weights later and repacks auxiliary weights that kernels consume.
+  MS_CHECK_TRUE_WITHOUT_RET(ctx->train_weight_buffer_size() == 0 || !ctx->train_weight_buffer_addr().empty(),
+                            "train weight buffer address is empty.");
+  const std::string train_weight_buffer_addr =
+    ctx->train_weight_buffer_addr().empty() ? "NULL" : ctx->train_weight_buffer_addr();
+  ofs << "int Init" << ctx->GetCurModelIndex() << "(void *weight_buffer, int weight_size) {\n"
+      << "  (void)weight_buffer;\n"
+      << "  (void)weight_size;\n"
+      << "  size_t " << ctx->weight_size_name() << " = PackWeightSize" << ctx->GetCurModelIndex()
+      << "() + train_weight_size;\n";
+  ofs << "  if (" << ctx->weight_size_name() << " > " << ctx->train_weight_buffer_size() << ") {\n"
+      << "    return RET_ERROR;\n"
+      << "  }\n"
+      << "  if (" << ctx->buffer_name() << " == NULL) {\n"
+      << "    return RET_ERROR;\n"
+      << "  }\n";
+  ofs << "  if (" << ctx->weight_size_name() << " > 0) {\n";
+  ofs << "    /* m*_weight points to the train weight area in the training buffer. */\n";
+  ofs << "    " << ctx->weight_name() << " = (uint8_t *)(" << train_weight_buffer_addr << ");\n";
+  ofs << "    memset(" << ctx->weight_name() << ", 0, " << ctx->weight_size_name() << ");\n";
+  ofs << "  }\n";
+  if (ctx->train_optimizer_state_size() > 0) {
+    MS_CHECK_TRUE_WITHOUT_RET(!ctx->train_optimizer_state_addr().empty(), "train optimizer state address is empty.");
+    ofs << "  /* Clear optimizer state once after weight initialization. Momentum must persist across RunStep calls. "
+           "*/\n"
+        << "  memset((void *)(" << ctx->train_optimizer_state_addr() << "), 0, " << ctx->train_optimizer_state_size()
+        << ");\n";
+  }
+
   ofs << "  return RET_OK;\n";
   ofs << "}\n\n";
 }
@@ -271,33 +390,23 @@ void CodeCopyTrainOutputsImplement(std::ofstream &ofs, const std::unique_ptr<Cod
   std::vector<Tensor *> eval_outputs = ctx->graph_eval_outputs();
   size_t train_outputs_size = train_outputs.size();
   size_t eval_outputs_size = eval_outputs.size();
+  MS_CHECK_TRUE_RET_VOID(train_outputs_size == eval_outputs_size);
 
   ofs << "int CopyOutputsDataWithFlag" << ctx->GetCurModelIndex() << "(void **outputs, int num, bool train_mode) {\n"
       << "  if (outputs == NULL) {\n"
       << "    return RET_ERROR;\n"
       << "  }\n"
-      << "  if (train_mode) {\n"
-      << "    if (num != " << train_outputs_size << ") {\n"
-      << "      return RET_ERROR;\n"
-      << "    }\n";
+      << "  (void)train_mode;\n"
+      << "  if (num != " << train_outputs_size << ") {\n"
+      << "    return RET_ERROR;\n"
+      << "  }\n";
   for (size_t i = 0; i < train_outputs_size; ++i) {
     Tensor *output = train_outputs[i];
     MS_CHECK_PTR_IF_NULL(output);
     MS_CHECK_TRUE_RET_VOID(tensor_map.find(output) != tensor_map.end());
-    ofs << "    memcpy(outputs[" << i << "], " << tensor_map[output] << ", " << output->Size() << ");\n";
+    ofs << "  memcpy(outputs[" << i << "], " << tensor_map[output] << ", " << output->Size() << ");\n";
   }
-  ofs << "  } else {\n"
-      << "    if (num != " << eval_outputs_size << ") {\n"
-      << "      return RET_ERROR;\n"
-      << "    }\n";
-  for (size_t i = 0; i < eval_outputs_size; ++i) {
-    Tensor *output = eval_outputs[i];
-    MS_CHECK_PTR_IF_NULL(output);
-    MS_CHECK_TRUE_RET_VOID(tensor_map.find(output) != tensor_map.end());
-    ofs << "    memcpy(outputs[" << i << "], " << tensor_map[output] << ", " << output->Size() << ");\n";
-  }
-  ofs << "  }\n"
-      << "  return RET_OK;\n"
+  ofs << "  return RET_OK;\n"
          "}\n\n";
 }
 }  // namespace mindspore::lite::micro

@@ -18,6 +18,7 @@
 #include <vector>
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_fp32_serializer.h"
 #include "coder/opcoders/file_collector.h"
+#include "nnacl_c/shape_parameter.h"
 
 using mindspore::schema::PrimitiveType_Shape;
 
@@ -27,10 +28,51 @@ int ShapeFP32Coder::DoCode(CoderContext *const context) {
   NNaclFp32Serializer code;
   MS_LOG(WARNING)
     << "The shape op can be fused and optimized by configuring the 'inputShape' parameter of the converter tool.";
+
+  // Read optional ONNX start/end attrs; default to full shape (backward compatible).
+  int64_t start_attr = 0;
+  int64_t end_attr = 0;
+  bool has_end = false;
+  if (parameter_ != nullptr) {
+    ShapeParameter *shape_param = reinterpret_cast<ShapeParameter *>(parameter_);
+    start_attr = shape_param->start_;
+    end_attr = shape_param->end_;
+    has_end = shape_param->has_end_;
+  }
+
+  const auto &in_shape = input_tensors_.at(0)->shape();
+  int rank = static_cast<int>(in_shape.size());
+  int start = static_cast<int>(start_attr);
+  int end = static_cast<int>(end_attr);
+  if (start < 0) {
+    start += rank;
+    if (start < 0) {
+      start = 0;
+    }
+  }
+  if (start > rank) {
+    start = rank;
+  }
+  int effective_end;
+  if (has_end) {
+    effective_end = end;
+    if (effective_end < 0) {
+      effective_end += rank;
+      if (effective_end < 0) {
+        effective_end = 0;
+      }
+    }
+    if (effective_end > rank) {
+      effective_end = rank;
+    }
+  } else {
+    effective_end = rank;
+  }
+  int len = (effective_end > start) ? (effective_end - start) : 0;
+
   code << "  {\n";
-  int index = 0;
-  for (auto &shape : input_tensors_.at(0)->shape()) {
-    code << "    " << output_str << "[" << index++ << "] = " << shape << ";\n";
+  for (int i = 0; i < len; ++i) {
+    code << "    (" << output_str << ")[" << i << "] = " << in_shape[start + i] << ";\n";
   }
   code << "  }\n";
 

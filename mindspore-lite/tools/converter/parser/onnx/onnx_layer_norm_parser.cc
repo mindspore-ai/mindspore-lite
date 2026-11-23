@@ -21,6 +21,7 @@
 
 namespace mindspore {
 namespace lite {
+constexpr int kDefaultAxis = -1;
 PrimitiveCPtr OnnxLayerNormParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
   auto prim = std::make_unique<ops::LayerNormFusion>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);

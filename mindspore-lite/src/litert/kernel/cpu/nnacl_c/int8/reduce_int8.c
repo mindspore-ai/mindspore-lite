@@ -43,7 +43,7 @@ int ReduceMeanNC(int n, int h, int w, int c, int8_t *in_data, int8_t *out_data, 
 }
 int ReduceMeanHW(int n, int plane, int count, int c, int8_t *in_data, int8_t *out_data, QuantMulArg quant_arg,
                  int32_t bias) {
-  int stride = plane * UP_ROUND(c, C4NUM);
+  int stride = plane * c;
   for (int batch = 0; batch < n; ++batch) {
     int8_t *in_ptr = in_data + batch * stride;
     int8_t *out_ptr = out_data + batch * c;

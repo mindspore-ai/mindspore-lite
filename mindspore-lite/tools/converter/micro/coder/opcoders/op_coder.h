@@ -30,6 +30,7 @@
 #include "tools/converter/micro/coder/log.h"
 #include "tools/converter/micro/coder/shape_info_container.h"
 #include "tools/converter/micro/coder/dynamic_mem_manager.h"
+#include "tools/converter/micro/coder/train/training_memory_plan.h"
 
 namespace mindspore::lite::micro {
 constexpr int kPrecision = 19;
@@ -88,6 +89,23 @@ class OperatorCoder {
 
   virtual int DoCode(CoderContext *const context) = 0;
 
+  // Emit training-only code for this coder. CoderTrainSession calls this in backward order.
+  virtual int DoTrainingCode(CoderContext *const context) {
+    (void)context;
+    return RET_OK;
+  }
+
+  // Report training memory requirements before DoTrainingCode emits code.
+  // The default is no training-only memory, so inference-only coders do not need to override it.
+  virtual int CollectTrainingInfo(TrainingMemoryPlan *plan) {
+    (void)plan;
+    return RET_OK;
+  }
+
+  // Called immediately before DoTrainingCode to pass this coder's planned training memory object.
+  // The pointed object is owned by CoderTrainSession's local TrainingMemoryPlan.
+  virtual void SetTrainingMemory(const TrainingMemoryInfo *memory) { training_memory_ = memory; }
+
   virtual ~OperatorCoder();
 
   void set_thread_num(int thread_num);
@@ -115,6 +133,92 @@ class OperatorCoder {
   int schema_version_ = lite::SCHEMA_VERSION::SCHEMA_CUR;
   ShapeInfoContainer *shape_info_container_{nullptr};
   DynamicMemManager *dynamic_mem_manager_{nullptr};
+  // Per-op training memory object used only while emitting backward code.
+  const TrainingMemoryInfo *training_memory_{nullptr};
+
+  // Build a generated C address for a byte offset inside the training temp buffer.
+  std::string TrainingBufferAddr(size_t offset, const std::string &c_type) const {
+    if (training_memory_ == nullptr || training_memory_->base == nullptr) {
+      return "";
+    }
+    const auto base_addr = allocator_->GetRuntimeAddr(training_memory_->base);
+    if (base_addr.empty()) {
+      return "";
+    }
+    return "((" + c_type + " *)((uint8_t *)(" + base_addr + ") + " + std::to_string(offset) + "))";
+  }
+
+  // Return generated C addresses for this coder's planned backward-chain tensors.
+  // The offsets are assigned by TrainingMemoryPlan before DoTrainingCode is called.
+  std::string TrainingDyAddr(const std::string &c_type) const {
+    return training_memory_ == nullptr ? "" : TrainingBufferAddr(training_memory_->tensor.dy_offset, c_type);
+  }
+
+  std::string TrainingDxAddr(const std::string &c_type) const {
+    return training_memory_ == nullptr ? "" : TrainingBufferAddr(training_memory_->tensor.dx_offset, c_type);
+  }
+
+  // Return generated C addresses for temporary parameter-gradient workspace.
+  std::string TrainingDwAddr(const std::string &c_type) const {
+    return training_memory_ == nullptr ? "" : TrainingBufferAddr(training_memory_->param_grad.dw_offset, c_type);
+  }
+
+  std::string TrainingDbAddr(const std::string &c_type) const {
+    return training_memory_ == nullptr ? "" : TrainingBufferAddr(training_memory_->param_grad.db_offset, c_type);
+  }
+
+  // Return generated C address for operator-local scratch workspace.
+  std::string TrainingScratchAddr(const std::string &c_type) const {
+    return training_memory_ == nullptr ? "" : TrainingBufferAddr(training_memory_->scratch.offset, c_type);
+  }
+
+  // Return generated C address for persistent optimizer state, such as SGD momentum.
+  std::string TrainingOptimizerStateAddr(const std::string &c_type) const {
+    return training_memory_ == nullptr ? "" : TrainingBufferAddr(training_memory_->optimizer_state.offset, c_type);
+  }
+
+  // Append the planned training buffers into one generated micro source block.
+  // Callers append their placeholder or kernel code to the same string before AppendCode().
+  int BuildTrainingMemoryPlanCode(std::string *code) const {
+    MS_CHECK_TRUE_MSG(code != nullptr, RET_NULL_PTR, "code is nullptr.");
+    if (training_memory_ == nullptr) {
+      *code += "    /* training memory: " + name() + " has no planned gradient buffers */\n";
+      return RET_OK;
+    }
+
+    *code += "    /* training memory: " + name() + " */\n";
+    auto append_item = [code](const std::string &item_name, size_t bytes, const std::string &addr) {
+      *code += "    /*   " + item_name + ": bytes=" + std::to_string(bytes) + ", addr=";
+      *code += bytes == 0 ? "NULL" : addr;
+      *code += " */\n";
+    };
+
+    const auto dy_addr = TrainingDyAddr("float");
+    const auto dx_addr = TrainingDxAddr("float");
+    const auto dw_addr = TrainingDwAddr("float");
+    const auto db_addr = TrainingDbAddr("float");
+    const auto optimizer_state_addr = TrainingOptimizerStateAddr("float");
+    MS_CHECK_TRUE_MSG(training_memory_->tensor.dy_bytes == 0 || !dy_addr.empty(), RET_ERROR,
+                      "training dy address is empty.");
+    MS_CHECK_TRUE_MSG(training_memory_->tensor.dx_bytes == 0 || !dx_addr.empty(), RET_ERROR,
+                      "training dx address is empty.");
+    MS_CHECK_TRUE_MSG(training_memory_->param_grad.dw_bytes == 0 || !dw_addr.empty(), RET_ERROR,
+                      "training dw address is empty.");
+    MS_CHECK_TRUE_MSG(training_memory_->param_grad.db_bytes == 0 || !db_addr.empty(), RET_ERROR,
+                      "training db address is empty.");
+    MS_CHECK_TRUE_MSG(training_memory_->optimizer_state.bytes == 0 || !optimizer_state_addr.empty(), RET_ERROR,
+                      "training optimizer state address is empty.");
+
+    append_item("dy", training_memory_->tensor.dy_bytes, dy_addr);
+    append_item("dx", training_memory_->tensor.dx_bytes, dx_addr);
+    append_item("dw", training_memory_->param_grad.AllocDwBytes(), dw_addr);
+    append_item("db", training_memory_->param_grad.AllocDbBytes(), db_addr);
+    if (training_memory_->param_grad.NeedTile()) {
+      *code += "    /*   tile_size=" + std::to_string(training_memory_->param_grad.tile_size) + " */\n";
+    }
+    append_item("optimizer_state", training_memory_->optimizer_state.bytes, optimizer_state_addr);
+    return RET_OK;
+  }
 
  private:
   size_t node_index_{0};

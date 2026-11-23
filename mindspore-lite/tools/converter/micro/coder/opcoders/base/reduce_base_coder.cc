@@ -18,6 +18,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <unordered_set>
 #include "coder/opcoders/op_coder.h"
 
 namespace mindspore::lite::micro {
@@ -100,11 +101,45 @@ int ReduceBaseCoder::CheckParameters() {
   return RET_OK;
 }
 
+int ReduceBaseCoder::OptimizeAxes() {
+  size_t input_rank = input_tensor_->shape().size();
+  Tensor *axes_tensor = input_tensors_.at(1);
+  int ori_num_axes = axes_tensor->ElementsNum();
+  MS_CHECK_TRUE_MSG(ori_num_axes >= 0, RET_ERROR, "axes num is invalid.");
+  if (ori_num_axes == 0) {
+    for (size_t i = 0; i < input_rank; ++i) {
+      axes_[i] = i;
+    }
+    num_axes_ = static_cast<int>(input_rank);
+    return RET_OK;
+  }
+  int unique_num_axes = 0;
+  std::vector<int> unique_axes;
+  std::unordered_set<int> axes_set;
+  unique_axes.reserve(ori_num_axes);
+  MS_CHECK_TRUE_MSG(axes_tensor->MutableData() != nullptr, RET_NULL_PTR, "axes_tensor data is nullptr");
+  auto axes_data = reinterpret_cast<int32_t *>(axes_tensor->MutableData());
+  for (int i = 0; i < ori_num_axes; ++i) {
+    axes_data[i] = axes_data[i] < 0 ? static_cast<int>(input_rank) + axes_data[i] : axes_data[i];
+    int ax = static_cast<int>(axes_data[i]);
+    if (axes_set.insert(ax).second) {
+      unique_axes.push_back(ax);
+      unique_num_axes += 1;
+    }
+  }
+  num_axes_ = unique_num_axes;
+  MS_CHECK_RET_CODE(memcpy_s(axes_, sizeof(axes_), unique_axes.data(), unique_axes.size() * sizeof(int)),
+                    "memcpy_s failed");
+  return RET_OK;
+}
+
 int ReduceBaseCoder::Init() {
   auto reduce_param = reinterpret_cast<ReduceParameter *>(parameter_);
   if (reduce_param == nullptr) {
     return RET_NULL_PTR;
   }
+  int ret = OptimizeAxes();
+  MS_CHECK_TRUE_MSG(ret == RET_OK, RET_ERROR, "OptimizeAxes failed!");
   if (input_tensors_.size() > 1) {
     Tensor *axes_ptr = input_tensors_.at(1);
     num_axes_ = axes_ptr->ElementsNum();

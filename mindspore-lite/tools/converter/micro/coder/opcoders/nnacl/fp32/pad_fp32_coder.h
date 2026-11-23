@@ -39,11 +39,14 @@ class PadFP32Coder final : public OperatorCoder {
  private:
   int ExtendShape(int *shape, int length, const int *ori_shape, int rank);
   int ExtendPaddings(int *paddings, int length, const int *ori_paddings, int ori_length);
+  int PadCalculateStrides(int *in_shape, int *out_shape, int *in_strides, int *out_strides);
 
  protected:
   PadParameter *pad_param_{nullptr};
   int in_[DEFAULT_PAD_NDIMS]{0};
   int out_[DEFAULT_PAD_NDIMS]{0};
+  int in_strides_[DEFAULT_PAD_NDIMS]{0};
+  int out_strides_[DEFAULT_PAD_NDIMS]{0};
 };
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_NNACL_FP32_PAD_FP32_CODER_H_

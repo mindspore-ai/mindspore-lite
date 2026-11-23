@@ -21,6 +21,27 @@
 const int kOriginDefault = 0;
 const int kStrideDefault = 1;
 
+int ComputePadList_SameLower(PoolingParameter *param, int input_h, int input_w, int output_h, int output_w) {
+  if (param == NULL) {
+    return NNACL_NULL_PTR;
+  }
+  int pad_h_all = ((output_h - 1) * param->stride_h_ + (param->window_h_ - 1) + 1 - input_h);
+  int pad_w_all = ((output_w - 1) * param->stride_w_ + (param->window_w_ - 1) + 1 - input_w);
+  if (pad_h_all < 0) {
+    param->pad_u_ = param->pad_d_ = 0;
+  } else {
+    param->pad_d_ = pad_h_all / Num2;
+    param->pad_u_ = pad_h_all - param->pad_d_;
+  }
+  if (pad_w_all < 0) {
+    param->pad_l_ = param->pad_r_ = 0;
+  } else {
+    param->pad_r_ = pad_w_all / Num2;
+    param->pad_l_ = pad_w_all - param->pad_r_;
+  }
+  return NNACL_OK;
+}
+
 int ComputePadList(PoolingParameter *param, int input_h, int input_w, int output_h, int output_w) {
   if (param == NULL) {
     return NNACL_NULL_PTR;
@@ -30,13 +51,13 @@ int ComputePadList(PoolingParameter *param, int input_h, int input_w, int output
   if (pad_h_all < 0) {
     param->pad_u_ = param->pad_d_ = 0;
   } else {
-    param->pad_u_ = pad_h_all / 2;
+    param->pad_u_ = pad_h_all / Num2;
     param->pad_d_ = pad_h_all - param->pad_u_;
   }
   if (pad_w_all < 0) {
     param->pad_l_ = param->pad_r_ = 0;
   } else {
-    param->pad_l_ = pad_w_all / 2;
+    param->pad_l_ = pad_w_all / Num2;
     param->pad_r_ = pad_w_all - param->pad_l_;
   }
   return NNACL_OK;
@@ -91,6 +112,15 @@ int HandleOutputHW(PoolingParameter *param, int input_shape_size, int *input_h, 
       return NNACL_NULL_PTR;
     }
     return NNACL_OK;
+#ifdef MSLITE_ENABLE_MICRO
+  } else if (param->pad_mode_ == Pad_same_lower) {
+    *output_w = ceil((float)(*input_w) / (float)(param->stride_w_));
+    *output_h = ceil((float)(*input_h) / (float)(param->stride_h_));
+    if (ComputePadList_SameLower(param, *input_h, *input_w, *output_h, *output_w) != NNACL_OK) {
+      return NNACL_NULL_PTR;
+    }
+    return NNACL_OK;
+#endif
   } else {
     int round_mode = (RoundType)param->round_type_;
     if (round_mode == RoundType_Floor) {

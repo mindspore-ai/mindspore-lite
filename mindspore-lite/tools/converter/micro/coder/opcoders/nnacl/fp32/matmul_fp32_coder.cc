@@ -83,6 +83,8 @@ int MatMulFP32Coder::Prepare(CoderContext *const context) {
   params_.a_const_ = (input_tensor_->data() != nullptr);
   params_.b_const_ = (filter_tensor_->data() != nullptr);
   MatMulFP32BaseCoder::InitParameter();
+  MS_CHECK_RET_CODE(InitShapeA(), "MatMulFP32Coder init_shape_a failed");
+  MS_CHECK_RET_CODE(InitShapeB(), "MatMulFP32Coder init_shape_b failed");
   if (params_.a_const_) {
     de_quant_flag_ = Dequant::GetInstance()->CheckDequantFlag(input_tensor_);
     MS_CHECK_RET_CODE(InitShapeA(), "MatMulFP32Coder init_shape_a failed");

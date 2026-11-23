@@ -38,6 +38,7 @@ OpParameter *PopulateTopKParameter(const void *prim) {
 
   param->op_parameter_.type_ = primitive->value_type();
   param->axis_ = static_cast<int>(value->axis());
+  param->largest_ = value->largest() != 0;
   param->sorted_ = value->sorted();
   return reinterpret_cast<OpParameter *>(param);
 }

@@ -23,6 +23,10 @@ extern "C" {
 #endif
 void Cumsum(const float *input, float *output, int out_dim, int axis_dim, int inner_dim, bool exclusive);
 void CumsumReverse(const float *input, float *output, int out_dim, int axis_dim, int inner_dim, bool exclusive);
+// Micro codegen uses this wrapper when axis is a runtime input. It keeps generated code compact by computing
+// outer/axis/inner dimensions here, then dispatching to the existing Cumsum or CumsumReverse implementation.
+void CumsumWithRuntimeAxis(const float *input, float *output, const int *shape, int rank, int axis, bool exclusive,
+                           bool reverse);
 void CumsumInt(const int32_t *input, int32_t *output, int out_dim, int axis_dim, int inner_dim, bool exclusive);
 void CumsumReverseInt(const int32_t *input, int32_t *output, int out_dim, int axis_dim, int inner_dim, bool exclusive);
 #ifdef __cplusplus

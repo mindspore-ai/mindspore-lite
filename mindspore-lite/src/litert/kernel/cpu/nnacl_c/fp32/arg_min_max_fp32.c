@@ -44,6 +44,7 @@
   void ArgMaxTopK1##data_type(const DATA_TYPE *input, void *output, DATA_TYPE *output_value,                       \
                               const ArgMinMaxComputeParam *param, int pre_axis_count, int axis_count,              \
                               int after_axis_count) {                                                              \
+    bool select_last_index = param->select_last_index_;                                                            \
     bool out_value = param->out_value_;                                                                            \
     DATA_TYPE *outputfp32 = (DATA_TYPE *)output;                                                                   \
     int32_t *outputint = (int32_t *)output;                                                                        \
@@ -55,7 +56,7 @@
         int index = 0;                                                                                             \
         for (int k = 0; k < axis_count; ++k) {                                                                     \
           DATA_TYPE value_tmp = input[input_offset + k * after_axis_count + j];                                    \
-          if (value_tmp > value) {                                                                                 \
+          if (value_tmp > value || (select_last_index && value_tmp == value)) {                                    \
             value = value_tmp;                                                                                     \
             index = k;                                                                                             \
           }                                                                                                        \
@@ -75,6 +76,7 @@
   void ArgMinTopK1##data_type(const DATA_TYPE *input, void *output, DATA_TYPE *output_value,                       \
                               const ArgMinMaxComputeParam *param, int pre_axis_count, int axis_count,              \
                               int after_axis_count) {                                                              \
+    bool select_last_index = param->select_last_index_;                                                            \
     bool out_value = param->out_value_;                                                                            \
     DATA_TYPE *outputfp32 = (DATA_TYPE *)output;                                                                   \
     int32_t *outputint = (int32_t *)output;                                                                        \
@@ -86,7 +88,7 @@
         int index = 0;                                                                                             \
         for (int k = 0; k < axis_count; ++k) {                                                                     \
           DATA_TYPE value_tmp = input[input_offset + k * after_axis_count + j];                                    \
-          if (value_tmp < value) {                                                                                 \
+          if (value_tmp < value || (select_last_index && value_tmp == value)) {                                    \
             value = value_tmp;                                                                                     \
             index = k;                                                                                             \
           }                                                                                                        \

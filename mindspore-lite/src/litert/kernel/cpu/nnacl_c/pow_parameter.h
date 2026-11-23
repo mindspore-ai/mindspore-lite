@@ -32,6 +32,14 @@ typedef struct PowParameter {
   float power_;
   float scale_;
   float shift_;
+  bool broadcasting_;
+  int ndim_;
+  int in_shape0_[DIMENSION_4D];
+  int in_shape1_[DIMENSION_4D];
+  int out_shape_[DIMENSION_4D];
+  int in_strides0_[DIMENSION_4D];
+  int in_strides1_[DIMENSION_4D];
+  int out_strides_[DIMENSION_4D];
 } PowParameter;
 
 #endif  // NNACL_POW_PARAMETER_H_

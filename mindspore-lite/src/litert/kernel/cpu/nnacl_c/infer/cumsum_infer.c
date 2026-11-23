@@ -19,12 +19,9 @@
 
 int CumsumInferShape(const TensorC *const *inputs, size_t inputs_size, TensorC **outputs, size_t outputs_size,
                      OpParameter *parameter) {
-  int check_ret = CheckAugmentNullOutputSize(inputs, inputs_size, outputs, outputs_size, parameter, 1);
-  if (check_ret != NNACL_OK) {
-    return check_ret;
-  }
-  if (inputs_size < 1) {
-    return NNACL_INPUT_TENSOR_ERROR;
+  int ret = CheckAugmentNullSize(inputs, inputs_size, outputs, outputs_size, parameter, C2NUM, C1NUM);
+  if (ret != NNACL_OK) {
+    return ret;
   }
 
   const TensorC *input = inputs[0];

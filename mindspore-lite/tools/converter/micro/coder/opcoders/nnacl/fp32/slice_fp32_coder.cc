@@ -91,7 +91,7 @@ int SliceFP32Coder::DoCode(CoderContext *const context) {
                       slice_struct_.data_type_size_);
   }
   context->AppendCode(code.str());
-  return NNACL_OK;
+  return RET_OK;
 }
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_SliceFusion, CPUOpCoderCreator<SliceFP32Coder>)
 };  // namespace mindspore::lite::micro::nnacl

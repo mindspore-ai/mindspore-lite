@@ -66,15 +66,15 @@ int AvgPoolingBatch(const float *src_b_ptr, float *dst_b_ptr, const PoolingParam
             tmp_avg += src_win_ptr[0];
             ++real_count;
           }  // win_w loop
-        }    // win_h loop
+        }  // win_h loop
         NNACL_CHECK_TRUE_RET(real_count != 0, NNACL_ERR);
         tmp_avg = tmp_avg / (float)real_count;
         tmp_avg = fmaxf(tmp_avg, pooling_args->minf);
         tmp_avg = fminf(tmp_avg, pooling_args->maxf);
         dst_c_ptr[0] = tmp_avg;
       }  // channel_res loop
-    }    // real_cal_num loop
-  }      // out_plane loop
+    }  // real_cal_num loop
+  }  // out_plane loop
   return NNACL_OK;
 }
 
@@ -377,13 +377,13 @@ int MaxPoolingBatch(const float *src_b_ptr, float *dst_b_ptr, const PoolingParam
             const float *src_win_ptr = src_c_ptr + ((in_h_index + kh) * in_w + in_w_index + kw) * channel;
             tmp_max = fmaxf(tmp_max, src_win_ptr[0]);
           }  // win_w loop
-        }    // win_h loop
+        }  // win_h loop
         tmp_max = fmaxf(tmp_max, pooling_args->minf);
         tmp_max = fminf(tmp_max, pooling_args->maxf);
         dst_c_ptr[0] = tmp_max;
       }  // channel_res loop
-    }    // real_cal_num loop
-  }      // out_plane loop
+    }  // real_cal_num loop
+  }  // out_plane loop
   return NNACL_OK;
 }
 
@@ -723,7 +723,6 @@ void AvgPooling3D_NDHWC(const float *input_ptr, float *output_ptr, const Pooling
   int stride_d = pooling_param->stride_d_;
   int pad_l_d = pooling_param->pad_f_;
   int pad_r_d = pooling_param->pad_b_;
-  bool count_include_pad = pooling_param->count_include_pad_;
   int divisor = pooling_param->divisor_override_;
 
   int n_stride = in_size_d * in_size_h * in_size_w * channel;
@@ -757,11 +756,7 @@ void AvgPooling3D_NDHWC(const float *input_ptr, float *output_ptr, const Pooling
     float *out = output_ptr + i * channel;
 
     if (pooling_param->divisor_override_ == 0) {
-      if (count_include_pad) {
-        divisor = (d_end - d_start) * (h_end - h_start) * (w_end - w_start);
-      } else {
-        divisor = (d_end2 - d_start2) * (h_end2 - h_start2) * (w_end2 - w_start2);
-      }
+      divisor = (d_end2 - d_start2) * (h_end2 - h_start2) * (w_end2 - w_start2);
     }
 
     int c_idx = 0;

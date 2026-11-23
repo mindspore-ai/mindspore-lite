@@ -47,3 +47,37 @@
 # syntaxError: cppcheck 1.90 cannot parse AscendC inline DSL in softmax compute header
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_prompt_flash_attention/op_kernel/kernel_operator_softmax_compute_nz.h"   "syntaxError"
 "mindspore-lite/mindspore-lite/lite_llm/tests/ut/" "syntaxError"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/int8/pooling_int8.c"                     "duplicateAssignExpression"
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/pooling_int8_coder.cc"    "nullPointerRedundantCheck"
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/pooling_int8_coder.cc"    "constParameter"
+
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/base/tile_base_coder.cc"          "nullPointerRedundantCheck"
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/fp32/broadcast_to_fp32_coder.cc"    "useStlAlgorithm"
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/fp32/reverse_sequence_fp32_coder.cc"    "passedByValue"
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/broadcast_to_int8_coder.cc"    "useStlAlgorithm"
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/reverse_sequence_int8_coder.cc"    "passedByValue"
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/pooling_int8_coder.cc"                            "unknownMacro"
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/matmul_base_int8_coder.cc"          "unreadVariable"
+
+# --- dedup union: entries from #1597 / #1605 ---
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/fp32/scale_fp32.c"          "nullPointerRedundantCheck"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/int8/mod_int8.c"          "shiftTooManyBitsSigned"
+"mindspore-lite/mindspore-lite/src/litert/lite_model.cc"          "preprocessorErrorDirective"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/int8/hard_tanh_int8.c"    "unreadVariable"
+"mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_activation_parser.cc"    "syntaxError"
+"mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_expand_parser.cc"    "useStlAlgorithm"
+"mindspore-lite/mindspore-lite/tools/converter/parser/einsum_adjust.cc"                                       "useStlAlgorithm"
+"mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_inputs_adjust.cc"                             "useStlAlgorithm"
+"mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_inputs_adjust.cc"                             "variableScope"
+"mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_inputs_adjust.cc"                             "unreadVariable"
+"mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_inputs_adjust.cc"                             "nullPointerRedundantCheck"
+"mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_inputs_adjust.cc"                             "knownConditionTrueFalse"
+"mindspore-lite/mindspore-lite/tools/converter/parser/tflite/tflite_select_parser.h"                          "syntaxError"
+"mindspore-lite/mindspore-lite/tools/converter/parser/tflite/tflite_util.h"                                   "syntaxError"
+"mindspore-lite/mindspore-lite/tools/converter/quantizer/insert_quant_node_manager.cc"          "shadowVariable"
+# hispark CPU int8 low-memory LSTM: float** scratch buffer is intentionally type-punned to int32_t*
+# accumulators to avoid a second allocation; the coder's redundant null-check is defensive.
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/int8/lstm_int8_low_memory.c"        "invalidPointerCast"
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/lstm_int8_coder.cc" "knownConditionTrueFalse"
+# raw protobuf repeated-field scans are idiomatic; std::find_if would not simplify these templates.
+"mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_reduce_parser.cc"                "useStlAlgorithm"

@@ -38,7 +38,7 @@ int OnesLikeFP32Coder::DoCode(CoderContext *const context) {
   NNaclFp32Serializer coder;
   std::string output_str = allocator_->GetRuntimeAddr(output_tensor_);
   coder << "for (size_t i = 0; i < " << output_tensor_->ElementsNum() << "; ++i) {\n"
-        << output_str << "[i] = 1;\n"
+        << "(" << output_str << ")[i] = 1;\n"
         << "}\n";
   context->AppendCode(coder.str());
   return RET_OK;

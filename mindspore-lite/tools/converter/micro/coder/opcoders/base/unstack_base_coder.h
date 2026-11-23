@@ -27,7 +27,12 @@ class UnstackBaseCoder final : public OperatorCoder {
                    const LiteGraph::Node *node, size_t node_index, Target target)
       : OperatorCoder(in_tensors, out_tensors, node, node_index, target) {}
 
-  ~UnstackBaseCoder() override = default;
+  ~UnstackBaseCoder() {
+    if (output_addr_array_ != nullptr) {
+      free(output_addr_array_);
+      output_addr_array_ = nullptr;
+    }
+  }
 
   int Prepare(CoderContext *context) override;
 

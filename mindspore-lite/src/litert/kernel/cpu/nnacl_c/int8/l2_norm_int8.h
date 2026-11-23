@@ -24,6 +24,9 @@ extern "C" {
 
 int L2NormalizationInt8(const int8_t *input_data, int8_t *output_data, const L2NormParameter *param,
                         const L2NormQuantArg *quant_param, const int begin, const int end);
+int L2NormalizationWithAxisInt8(const int8_t *input_data, int8_t *output_data, const L2NormParameter *param,
+                                const L2NormQuantArg *quant_param, int axis, int axis_size, int stride, int left_size,
+                                const int begin, const int end);
 
 #ifdef __cplusplus
 }

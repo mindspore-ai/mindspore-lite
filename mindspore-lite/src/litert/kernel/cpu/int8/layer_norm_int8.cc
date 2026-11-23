@@ -46,6 +46,43 @@ LayerNormInt8CPUKernel::~LayerNormInt8CPUKernel() {
   }
 }
 
+int LayerNormInt8CPUKernel::CalStaticInput() {
+  CHECK_LESS_RETURN(in_tensors_.size(), min_layernorm_input);
+  CHECK_LESS_RETURN(out_tensors_.size(), min_layernorm_output);
+  lite::Tensor *gamma_tensor = in_tensors_.at(Index1);
+  CHECK_NULL_RETURN(gamma_tensor);
+  lite::Tensor *beta_tensor = in_tensors_.at(Index2);
+  CHECK_NULL_RETURN(beta_tensor);
+  MS_CHECK_GT(gamma_tensor->ElementsNum(), 0, RET_ERROR);
+  MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(gamma_tensor->ElementsNum(), sizeof(float)), RET_ERROR);
+  gamma_ptr_ = reinterpret_cast<float *>(MSLiteMalloc(gamma_tensor->ElementsNum() * sizeof(float)));
+  CHECK_NULL_RETURN(gamma_ptr_);
+  int8_t *src_gamma = reinterpret_cast<int8_t *>(gamma_tensor->data());
+  for (int i = 0; i < gamma_tensor->ElementsNum(); i++) {
+    gamma_ptr_[i] = (src_gamma[i] - quant_param_->gamma_zp_) * quant_param_->gamma_scale_;
+  }
+
+  MS_CHECK_GT(beta_tensor->ElementsNum(), 0, RET_ERROR);
+  MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(beta_tensor->ElementsNum(), sizeof(float)), RET_ERROR);
+  beta_ptr_ = reinterpret_cast<float *>(MSLiteMalloc(beta_tensor->ElementsNum() * sizeof(float)));
+  if (beta_ptr_ == nullptr) {
+    MS_LOG(ERROR) << "malloc beta_ptr_ failed";
+    MSLiteFree(gamma_ptr_);
+    gamma_ptr_ = nullptr;
+    return RET_ERROR;
+  }
+  for (int i = 0; i < beta_tensor->ElementsNum(); i++) {
+    if (beta_tensor->data_type() == kNumberTypeInt8) {
+      int8_t val = reinterpret_cast<int8_t *>(beta_tensor->data())[i];
+      beta_ptr_[i] = (val - quant_param_->beta_zp_) * quant_param_->beta_scale_;
+    } else if (beta_tensor->data_type() == kNumberTypeInt32) {
+      int32_t val = reinterpret_cast<int32_t *>(beta_tensor->data())[i];
+      beta_ptr_[i] = (val - quant_param_->beta_zp_) * quant_param_->beta_scale_;
+    }
+  }
+  return RET_OK;
+}
+
 int LayerNormInt8CPUKernel::SetQuantArgs() {
   CHECK_LESS_RETURN(in_tensors_.size(), min_layernorm_input);
   CHECK_LESS_RETURN(out_tensors_.size(), min_layernorm_output);
@@ -94,26 +131,28 @@ int LayerNormInt8CPUKernel::SetQuantArgs() {
   quant_param_->beta_scale_ = beta_params.front().scale;
 
   if (is_static_input_) {
-    MS_CHECK_GT(gamma_tensor->ElementsNum(), 0, RET_ERROR);
-    gamma_ptr_ = reinterpret_cast<float *>(MSLiteMalloc(gamma_tensor->ElementsNum() * sizeof(float)));
-    CHECK_NULL_RETURN(gamma_ptr_);
-    int8_t *src_gamma = reinterpret_cast<int8_t *>(gamma_tensor->data());
-    for (int i = 0; i < gamma_tensor->ElementsNum(); i++) {
-      gamma_ptr_[i] = (src_gamma[i] - quant_param_->gamma_zp_) * quant_param_->gamma_scale_;
-    }
-
-    MS_CHECK_GT(beta_tensor->ElementsNum(), 0, RET_ERROR);
-    beta_ptr_ = reinterpret_cast<float *>(MSLiteMalloc(beta_tensor->ElementsNum() * sizeof(float)));
-    if (beta_ptr_ == nullptr) {
-      MS_LOG(ERROR) << "malloc beta_ptr_ failed";
-      MSLiteFree(gamma_ptr_);
-      gamma_ptr_ = nullptr;
-      return RET_ERROR;
-    }
-    int32_t *src_beta = reinterpret_cast<int32_t *>(beta_tensor->data());
-    for (int i = 0; i < beta_tensor->ElementsNum(); i++) {
-      beta_ptr_[i] = src_beta[i] * quant_param_->in_scale_ * quant_param_->gamma_scale_;
-    }
+    return CalStaticInput();
+  }
+  MS_CHECK_GT(gamma_tensor->ElementsNum(), 0, RET_ERROR);
+  MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(gamma_tensor->ElementsNum(), sizeof(float)), RET_ERROR);
+  gamma_ptr_ = reinterpret_cast<float *>(MSLiteMalloc(gamma_tensor->ElementsNum() * sizeof(float)));
+  CHECK_NULL_RETURN(gamma_ptr_);
+  int8_t *src_gamma = reinterpret_cast<int8_t *>(gamma_tensor->data());
+  for (int i = 0; i < gamma_tensor->ElementsNum(); i++) {
+    gamma_ptr_[i] = (src_gamma[i] - quant_param_->gamma_zp_) * quant_param_->gamma_scale_;
+  }
+  MS_CHECK_GT(beta_tensor->ElementsNum(), 0, RET_ERROR);
+  MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(beta_tensor->ElementsNum(), sizeof(float)), RET_ERROR);
+  beta_ptr_ = reinterpret_cast<float *>(MSLiteMalloc(beta_tensor->ElementsNum() * sizeof(float)));
+  if (beta_ptr_ == nullptr) {
+    MS_LOG(ERROR) << "malloc beta_ptr_ failed";
+    MSLiteFree(gamma_ptr_);
+    gamma_ptr_ = nullptr;
+    return RET_ERROR;
+  }
+  int32_t *src_beta = reinterpret_cast<int32_t *>(beta_tensor->data());
+  for (int i = 0; i < beta_tensor->ElementsNum(); i++) {
+    beta_ptr_[i] = src_beta[i] * quant_param_->in_scale_ * quant_param_->gamma_scale_;
   }
   return RET_OK;
 }

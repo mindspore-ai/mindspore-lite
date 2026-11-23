@@ -65,6 +65,13 @@ int UpwardRounding(int x, int exponent) {
   return (x + rounding_offset) >> exponent;
 }
 
+int32_t Requant(float input, int32_t zp_in, float multiplier, int32_t zp_out) {
+  int32_t tmp = round(multiplier * (input - zp_in)) + zp_out;
+  tmp = tmp > 127 ? 127 : tmp;
+  tmp = tmp < -128 ? -128 : tmp;
+  return tmp;
+}
+
 int MultiplyByQuantizedMultiplier(int32_t value, int32_t multiplier, int32_t left_shift, int32_t right_shift) {
   return RoundingDivideByPOT(SaturatingRoundingDoublingHighMul(value * (1 << left_shift), multiplier), -right_shift);
 }
@@ -231,12 +238,12 @@ int exp_on_interval_values(int a) {
          SaturatingRoundingDoublingHighMul(constant_neg_1_over_8, (x + x4_over_24_plus_x3_over_6_plus_x2_over_2));
 }
 
-void exp_barrel_shifter(int exponent, int muliplier, int integer_bits, int fractional_bits, int remainder,
+void exp_barrel_shifter(int exponent, int multiplier, int integer_bits, int fractional_bits, int remainder,
                         int32_t *result) {
   if (integer_bits > exponent) {
     int total_shift = integer_bits > exponent ? fractional_bits + exponent : 0;
     *result = BitsSelect(MaskIfNonZero(BitAnd(remainder, (1 << (uint32_t)total_shift))),
-                         SaturatingRoundingDoublingHighMul(*result, muliplier), *result);
+                         SaturatingRoundingDoublingHighMul(*result, multiplier), *result);
   }
 }
 

@@ -32,6 +32,8 @@ void MatMulInt8_16x4(const int8_t *a, const int8_t *b, int32_t *dst, int row_4, 
 void RowMajor2Row16x4MajorInt8(const int8_t *src_ptr, int8_t *dst_ptr, int row, int col);
 void RowMajor2Col16x4MajorInt8(const int8_t *src, int8_t *dst, int row, int col);
 void RowMajor2Col4x16MajorInt8(const int8_t *src, int8_t *dst, int row, int col);
+void RowMajor2Col4x4MajorInt8(const int8_t *src, int row, int col, int8_t *dst);
+void RowMajor2Row4x4MajorInt8(const int8_t *src, int8_t *dst, int row, int col);
 void RowMajor2Col4x16MajorPartInt8(const int8_t *src, int8_t *dst, int row, int col, int cur_oc);
 void PackInput2Col4x4AndInputSumPert(const int8_t *src_input, int8_t *packed_input, int32_t *input_sum, int row,
                                      int col, int row_stride, int32_t filter_zp);
@@ -45,6 +47,11 @@ void MatmulInt8Opt(const int8_t *a, const int8_t *b, int8_t *dst, int row, int c
                    const int32_t *bias, int act_min, int act_max, int out_zp, const int32_t *multiplier,
                    const int32_t *left_shift, const int32_t *right_shift, size_t stride, size_t filter_peroc,
                    const int32_t *filter_zp);
+// Note: when real_multipiler is NULL, dst must point to a buffer of row*col int32_t values
+// (raw accumulators are written via an int32_t* view); otherwise dst holds row*col int8_t.
+void MatmulInt8LowMemoryScaleOffset(const int8_t *a, const int8_t *b, int8_t *dst, int row, int col, int deep,
+                                    const int32_t *bias, int out_zp, const float *real_multipiler, int32_t in_zp,
+                                    int32_t filter_zp, bool transB);
 /* 8x4 4x8 -> 8x8 */
 /* optimize conv */
 void RowMajor2Row8x4MajorInt8(const int8_t *src_ptr, int8_t *dst_ptr, int row, int col);

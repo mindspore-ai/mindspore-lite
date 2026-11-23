@@ -29,25 +29,14 @@ using mindspore::schema::ActivationType_SIGMOID;
 using mindspore::schema::ActivationType_TANH;
 
 namespace mindspore::kernel {
-const std::set<schema::PrimitiveType> ArithmeticPrimitives = {schema::PrimitiveType_MulFusion,
-                                                              schema::PrimitiveType_AddFusion,
-                                                              schema::PrimitiveType_SubFusion,
-                                                              schema::PrimitiveType_DivFusion,
-                                                              schema::PrimitiveType_LogicalAnd,
-                                                              schema::PrimitiveType_LogicalOr,
-                                                              schema::PrimitiveType_Maximum,
-                                                              schema::PrimitiveType_Minimum,
-                                                              schema::PrimitiveType_FloorDiv,
-                                                              schema::PrimitiveType_FloorMod,
-                                                              schema::PrimitiveType_SquaredDifference,
-                                                              schema::PrimitiveType_Equal,
-                                                              schema::PrimitiveType_NotEqual,
-                                                              schema::PrimitiveType_Less,
-                                                              schema::PrimitiveType_LessEqual,
-                                                              schema::PrimitiveType_Greater,
-                                                              schema::PrimitiveType_GreaterEqual,
-                                                              schema::PrimitiveType_Eltwise,
-                                                              schema::PrimitiveType_BiasAdd};
+const std::set<schema::PrimitiveType> ArithmeticPrimitives = {
+  schema::PrimitiveType_MulFusion,  schema::PrimitiveType_AddFusion,  schema::PrimitiveType_SubFusion,
+  schema::PrimitiveType_DivFusion,  schema::PrimitiveType_LogicalAnd, schema::PrimitiveType_LogicalOr,
+  schema::PrimitiveType_LogicalXor, schema::PrimitiveType_Maximum,    schema::PrimitiveType_Minimum,
+  schema::PrimitiveType_FloorDiv,   schema::PrimitiveType_FloorMod,   schema::PrimitiveType_SquaredDifference,
+  schema::PrimitiveType_Equal,      schema::PrimitiveType_NotEqual,   schema::PrimitiveType_Less,
+  schema::PrimitiveType_LessEqual,  schema::PrimitiveType_Greater,    schema::PrimitiveType_GreaterEqual,
+  schema::PrimitiveType_Eltwise,    schema::PrimitiveType_BiasAdd};
 
 const std::set<schema::PrimitiveType> ArithmeticSelfPrimitives = {
   schema::PrimitiveType_Abs,        schema::PrimitiveType_Ceil,  schema::PrimitiveType_Cos,

@@ -17,10 +17,10 @@
 #ifndef MINDSPORE_LITE_SRC_RUNTIME_KERNEL_CPU_INT8_BATCHNORM_INT8_H_
 #define MINDSPORE_LITE_SRC_RUNTIME_KERNEL_CPU_INT8_BATCHNORM_INT8_H_
 
-#include <vector>
-#include "src/litert/lite_kernel.h"
 #include "nnacl_c/int8/batchnorm_int8.h"
+#include <vector>
 #include "nnacl_c/batchnorm_parameter.h"
+#include "src/litert/lite_kernel.h"
 
 using mindspore::lite::InnerContext;
 
@@ -35,11 +35,12 @@ class BatchnormInt8CPUKernel : public LiteKernel {
   int Prepare() override;
   int ReSize() override;
   int Run() override;
-  int InitConstTensor();
-  int InitFusedConstTensor();
   int DoExecute(int tid);
 
  private:
+  int InitConstTensor();
+  int InitFusedConstTensor();
+  int SetQuantArgs();
   int8_t *in_addr_ = nullptr;
   int8_t *out_addr_ = nullptr;
   float *alpha_addr_ = nullptr;
@@ -47,6 +48,8 @@ class BatchnormInt8CPUKernel : public LiteKernel {
   int channel_;
   int unit_ = 0;
   int units_ = 0;
+  BatchNormQuantArg *quant_param_ = nullptr;
+  bool is_static_input_ = false;
 };
 }  // namespace mindspore::kernel
 

@@ -21,6 +21,7 @@
 #include <vector>
 #include "coder/opcoders/serializers/serializer.h"
 #include "nnacl_c/batchnorm_parameter.h"
+#include "nnacl_c/reverse_sequence_parameter.h"
 #include "nnacl_c/fp32/arithmetic_fp32.h"
 #include "nnacl_c/conv_parameter.h"
 #include "nnacl_c/matmul_parameter.h"
@@ -45,9 +46,12 @@
 #include "wrapper/base/affine_wrapper.h"
 #include "wrapper/fp32/conv_winograd_fp32_wrapper.h"
 #include "nnacl_c/instance_norm_parameter.h"
+#include "nnacl_c/l2_norm_parameter.h"
 #include "nnacl_c/layer_norm_parameter.h"
 #include "nnacl_c/broadcast_to_parameter.h"
+#include "nnacl_c/pow_parameter.h"
 #include "nnacl_c/custom_gru_parameter.h"
+#include "nnacl_c/gru_parameter.h"
 #include "nnacl_c/unstack_parameter.h"
 #include "nnacl_c/kernel/scale.h"
 #include "nnacl_c/kernel/pooling.h"
@@ -57,6 +61,7 @@
 #include "nnacl_c/kernel/tile.h"
 #include "nnacl_c/kernel/slice.h"
 #include "nnacl_c/kernel/strided_slice.h"
+#include "nnacl_c/kernel/arg_min_max.h"
 #include "coder/opcoders/nnacl/dynamic_parameter/transpose_dynamic_parameter.h"
 #include "coder/opcoders/nnacl/dynamic_parameter/dynamic_lstm_parameter.h"
 #include "coder/opcoders/nnacl/dynamic_parameter/slice_dynamic_parameter.h"
@@ -74,10 +79,11 @@ class NNaclFp32Serializer : public Serializer {
   NNaclFp32Serializer() = default;
   ~NNaclFp32Serializer() override = default;
   void CodeStruct(const std::string &name, const PoolingParameter &pooling_parameter);
-  void CodeStruct(const std::string &name, const PoolingComputeParam &pooling_args);
+  void CodeStruct(const std::string &name, const PoolingComputeParam &pooling_compute);
   void CodeStruct(const std::string &name, const SoftmaxParameter &softmax_parameter);
   void CodeStruct(const std::string &name, const BatchNormStruct &bn_struct);
   void CodeStruct(const std::string &name, const InstanceNormParameter &param);
+  void CodeStruct(const std::string &name, const L2NormParameter &param);
   void CodeStruct(const std::string &name, const ArithmeticParameter &arithmetic_parameter);
   void CodeStruct(const std::string &name, const ConvParameter &conv_parameter);
   void CodeStruct(const std::string &name, const MatMulParameter &mat_mul_parameter);
@@ -98,12 +104,15 @@ class NNaclFp32Serializer : public Serializer {
   void CodeStruct(const std::string &name, const OpParameter &op_param);
   void CodeStruct(const std::string &name, const SplitParameter &split_parameter);
   void CodeStruct(const std::string &name, const LayerNormComputeParam &param);
+  void CodeStruct(const std::string &name, const ReverseSequenceParameter &op_param);
   void CodeStruct(const std::string &name, const BroadcastShapeInfo &param);
   void CodeStruct(const std::string &name, const CustomGruParameter &param);
+  void CodeStruct(const std::string &name, const GruParameter &param);
   void CodeStruct(const std::string &name, const SlidingWindowParam &param);
   void CodeStruct(const std::string &name, const UnstackParameter &param);
   void CodeStruct(const std::string &name, const FillStruct &param);
   void CodeStruct(const std::string &name, const SliceStruct &param);
+  void CodeStruct(const std::string &name, const ArgMinMaxComputeParam &param);
   void CodeStruct(const std::string &name, const TransposeParameter &transpose_param,
                   const TransposeDynamicParameter &dynamic_transpose_param);
   void CodeStruct(const std::string &name, const SplitParameter &split_parameter,
@@ -124,9 +133,10 @@ class NNaclFp32Serializer : public Serializer {
                   const ConvDynamicParameter &dynamic_conv_param);
   void CodeStruct(const std::string &name, const PoolingComputeParam &pooling_compute,
                   const PoolingDynamicParameter &dynamic_pooling_param);
-  void CodeStruct(const std::string &name, const int *list, int size);
   void CodeStruct(const std::string &name, const DepthToSpaceArgs &args);
+  void CodeStruct(const std::string &name, const int *list, int size);
   void CodeArrayStruct(const std::string &name, TensorC *tensorC, std::vector<Tensor *> tensor);
+  void CodeStruct(const std::string &name, const PowParameter &pow_parameter);
 
  private:
   static int count;

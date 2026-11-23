@@ -6,7 +6,7 @@ mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo
 mindspore-lite/mindspore-lite/examples/base_models/qwen3_5_0.8b/export_qwen3_5_0_8b_onnx.py:forward
 mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_prompt_flash_attention/op_host/inner_prompt_flash_attention_infershape.cpp:ops::InferShapeInnerPromptFlashAttention
 mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_prompt_flash_attention/op_host/inner_prompt_flash_attention_tiling.cpp:optiling::InnerPromptFlashAttentionTiling::ConvertContextToPFAParams, optiling::InnerPromptFlashAttentionTiling::TilingGetTilingKeyAttentionAscendC, optiling::InnerPromptFlashAttentionTiling::TilingGetBaseApiTilingKeyAttentionAscendC, optiling::InnerPromptFlashAttentionTiling::InnerPromptFlashAttentionSplitNSNew, optiling::InnerPromptFlashAttentionTiling::SetSplitCoreMode, optiling::InnerPromptFlashAttentionTiling::InnerPromptFlashAttentionCheckBmm1, optiling::InnerPromptFlashAttentionTiling::InnerPromptFlashAttentionCheckBmm2, optiling::InnerPromptFlashAttentionTiling::InnerPromptFlashAttentionCheckArgsLegal, optiling::InnerPromptFlashAttentionTiling::CheckActualSeqLength, optiling::InnerPromptFlashAttentionTiling::CheckPATypeAndShape, optiling::InnerPromptFlashAttentionTiling::CheckAttenMaskShape, optiling::InnerPromptFlashAttentionTiling::SetBaseApiTilingData, optiling::InnerPromptFlashAttentionTiling::SetBaseApiSeqTilingData, optiling::InnerPromptFlashAttentionTiling::CheckInputShapeWhenLayoutIsTND, optiling::InnerPromptFlashAttentionTiling::RunBigKernelTilingWithParams, optiling::InnerPromptFlashAttentionTiling::CheckIOType, optiling::InnerPromptFlashAttentionTiling::CheckDimNums, optiling::InnerPromptFlashAttentionTiling::CheckBaseApiRequiredInput, optiling::InnerPromptFlashAttentionTiling::CheckBaseApiOptionalInput, optiling::InnerPromptFlashAttentionTiling::InferTilingMod, optiling::InnerPromptFlashAttentionTiling::FindOptimalTilingSouter, optiling::InnerPromptFlashAttentionTiling::FindOptimalTilingBasicBLock
-mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_prompt_flash_attention/op_kernel/inner_prompt_flash_attention_s1s2_bns1_x310_base.h:pfa310::InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::Init
+mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_prompt_flash_attention/op_kernel/inner_prompt_flash_attention_s1s2_bns1_x310_base.h:pfa310::InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::Init, pfa310::InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::SoftmaxBasicComputeFirstTail, pfa310::InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::SoftmaxBasicComputeTail, pfa310::InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::SoftmaxBasicComputeFirstTailTmp, pfa310::InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::SoftmaxBasicComputeTailTmp, pfa310::InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::CopyND2NZOnTheFly, SoftmaxBasicComputeFirstTail, SoftmaxBasicComputeTail, SoftmaxBasicComputeFirstTailTmp, SoftmaxBasicComputeTailTmp, CopyND2NZOnTheFly
 mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_prompt_flash_attention/op_kernel/inner_prompt_flash_attention_s1s2_bns1_x310.h:pfa310::InnerPromptFlashAttentionS1s2Bns1X310<PFAT>::ComputeEachCoreSInnerLoop
 #
 
@@ -302,4 +302,30 @@ mindspore-lite/mindspore-lite/lite_boost/python/model/qwen3_5_9b/graph_decode.py
 # one straight-line sequence of cube/vector steps.
 mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_silu/op_host/fused_causal_conv_silu_tiling.cpp:optiling::TilingFunc
 mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_silu/op_kernel/fused_causal_conv_silu.cpp:fused_causal_conv_silu
+mindspore-lite/mindspore-lite/src/litert/kernel/cpu/int8/reduce_int8.cc:mindspore::kernel::ReduceInt8CPUKernel::Prepare
+mindspore-lite/mindspore-lite/src/litert/kernel/cpu/fp32/cast_fp32.cc:mindspore::kernel::CastCPUKernel::CastToOthers
+
+mindspore-lite/mindspore-lite/tools/converter/micro/coder/generator/component/train_component.cc:mindspore::lite::micro::CodeWeightInitFuncForTrain
+mindspore-lite/mindspore-lite/tools/converter/micro/coder/train/training_memory_plan.h:mindspore::lite::micro::TrainingMemoryPlan::Finalize
 mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/fused_add_rms_norm_smooth_quant/op_kernel/fused_add_rms_norm_smooth_quant.h:FusedAddRmsNormSmoothQuant::FusedAddRmsNormSmoothQuant::ProcessBlock
+mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/base/mat_mul_integer.c:InitMatMulIntegerContext
+mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/fp32/matmul_fp32_base_coder.cc:mindspore::lite::micro::nnacl::MatMulFP32BaseCoder::DoCode
+mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/kernel/mat_mul_integer_kernel.c:ResolveMatMulIntegerTensors
+mindspore-lite/mindspore-lite/tools/converter/micro/coder/generator/generator.cc:mindspore::lite::micro::Generator::CodeCommonModelFile
+
+# --- dedup union: entries from #1597 / #1605 ---
+mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/kernel/where.c:WhereRunWithTripleInputs
+mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/fp32/where_fp32_coder.cc:mindspore::lite::micro::nnacl::WhereFP32Coder::DoCode
+mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/arithmetic_self_int8_coder.cc:mindspore::lite::micro::nnacl::ArithmeticSelfInt8Coder::Prepare
+mindspore-lite/mindspore-lite/tools/lite_exporter/anf_exporter.cc:mindspore::lite::AnfExporter::ConvertQuantParam
+mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_inputs_adjust.cc:mindspore::lite::OnnxInputAdjust::Adjust, mindspore::lite::AdjustStridedSlice
+mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_slice_parser.cc:mindspore::lite::OnnxSliceParser::Parse
+mindspore-lite/mindspore-lite/tools/converter/quantizer/insert_quant_node_manager.cc:mindspore::lite::quant::InsertQuantNodeManager::InsertCastNodeForFullQuant
+mindspore-lite/mindspore-lite/tools/converter/quantizer/full_quant_quantizer.cc:mindspore::lite::quant::FullQuantQuantizer::QuantNode
+mindspore-lite/mindspore-lite/tools/converter/converter.cc:mindspore::lite::ConverterImpl::ParseParam
+# hispark CPU int8/fp32 kernels and their converter/coder counterparts: parameter
+# validation and dispatch are straight-line switch/if-chains that legitimately
+# exceed the default CCN/NLOC thresholds.
+mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/reduce_int8_coder.cc:mindspore::lite::micro::nnacl::ReduceInt8Coder::Prepare
+mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_reduce_parser.cc:mindspore::lite::OnnxReduceParser::Parse
+mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/lstm_int8_coder.cc:mindspore::lite::micro::nnacl::LstmInt8Coder::DoCode

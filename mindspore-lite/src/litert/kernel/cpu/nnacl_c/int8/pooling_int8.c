@@ -18,6 +18,12 @@
 #include "nnacl_c/common_func.h"
 #include "nnacl_c/errorcode.h"
 
+static inline int8_t ClampPoolingOutput(int32_t value, const PoolingComputeParam *compute_args) {
+  int32_t activation_min = (int32_t)compute_args->minf;
+  int32_t activation_max = (int32_t)compute_args->maxf;
+  return (int8_t)MSMAX(activation_min, MSMIN(value, activation_max));
+}
+
 static const int kPoolingQ15Shift = 15;
 static const double kPoolingQ15MultiplierUpperBound = 65536.0;
 
@@ -121,17 +127,19 @@ int AvgPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, const Pooling
   int output_w = compute_args->output_w_;
   int out_plane = output_w * compute_args->output_h_;
   int out_tile_count = UP_DIV(out_plane, TILE_NUM);
-  thread_num = out_tile_count < thread_num ? out_tile_count : thread_num;
+  int temp_thread_num = out_tile_count < thread_num ? out_tile_count : thread_num;
   int input_zp = quant_args[0][0].zp_;
   int output_zp = quant_args[1][0].zp_;
   double real_multiplier = quant_args[0][0].scale_ / quant_args[1][0].scale_;
-  const int8_t out_min = INT8_MIN;
-  const int8_t out_max = INT8_MAX;
+#ifdef ENABLE_NEON
+  const int8_t out_min = (int8_t)compute_args->minf;
+  const int8_t out_max = (int8_t)compute_args->maxf;
+#endif
   NNACL_CHECK_ZERO_RETURN_ERR(output_w);
   for (int batch = 0; batch < compute_args->output_batch_; batch++) {
     int in_batch_offset = batch * compute_args->input_h_ * in_w * channel;
     int out_batch_offset = batch * compute_args->output_h_ * output_w * channel;
-    for (int thread_id = task_id; thread_id < out_tile_count; thread_id += thread_num) {
+    for (int thread_id = task_id; thread_id < out_tile_count; thread_id += temp_thread_num) {
       int cal_start_index = thread_id * TILE_NUM;
       int real_cal_num = (out_plane - cal_start_index) > TILE_NUM ? TILE_NUM : (out_plane - cal_start_index);
       for (int i = 0; i < real_cal_num; i++) {
@@ -194,13 +202,15 @@ int AvgPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, const Pooling
             tmp_data[l] = tmp_avg[0][l] + 128 * real_count;
             tmp_out[l] = (tmp_data[l] + real_count / 2) / real_count;
             tmp_out[l] -= 128;
-            tmp_out[l] = round((tmp_out[l] - input_zp) * real_multiplier) + output_zp;
+            int32_t quantized_out = (int32_t)round((tmp_out[l] - input_zp) * real_multiplier) + output_zp;
+            tmp_out[l] = ClampPoolingOutput(quantized_out, compute_args);
           }
           for (int l = 0; l < C8NUM; l++) {
             tmp_data1[l] = tmp_avg[1][l] + 128 * real_count;
             tmp_out1[l] = (tmp_data1[l] + real_count / 2) / real_count;
             tmp_out1[l] -= 128;
-            tmp_out1[l] = round((tmp_out1[l] - input_zp) * real_multiplier) + output_zp;
+            int32_t quantized_out = (int32_t)round((tmp_out1[l] - input_zp) * real_multiplier) + output_zp;
+            tmp_out1[l] = ClampPoolingOutput(quantized_out, compute_args);
           }
           int8x8_t real_out[2];
           int8x8_t output_min = vdup_n_s8(out_min);
@@ -217,10 +227,8 @@ int AvgPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, const Pooling
           for (int l = 0; l < C16NUM; ++l) {
             int16_t tmp_data = tmp_avg[l] + 128 * real_count;
             real_out[l] = (tmp_data + real_count / 2) / real_count - 128;
-            real_out[l] = (int8_t)(round((real_out[l] - input_zp) * real_multiplier) + output_zp);
-            real_out[l] = real_out[l] < out_min ? out_min : real_out[l];
-            real_out[l] = real_out[l] > out_max ? out_max : real_out[l];
-            *(output_ptr + out_channel_offset + l) = (int8_t)real_out[l];
+            int32_t tmp_out = (int32_t)round((real_out[l] - input_zp) * real_multiplier) + output_zp;
+            *(output_ptr + out_channel_offset + l) = ClampPoolingOutput(tmp_out, compute_args);
           }
 #endif
         }
@@ -260,7 +268,8 @@ int AvgPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, const Pooling
             tmp_data[l] = tmp_avg[l] + 128 * real_count;
             tmp_out[l] = (tmp_data[l] + real_count / 2) / real_count;
             tmp_out[l] -= 128;
-            tmp_out[l] = round((tmp_out[l] - input_zp) * real_multiplier) + output_zp;
+            int32_t quantized_out = (int32_t)round((tmp_out[l] - input_zp) * real_multiplier) + output_zp;
+            tmp_out[l] = ClampPoolingOutput(quantized_out, compute_args);
           }
           int8x8_t real_out;
           int8x8_t output_min = vdup_n_s8(out_min);
@@ -273,10 +282,8 @@ int AvgPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, const Pooling
           for (int l = 0; l < C8NUM; ++l) {
             int16_t tmp_data = tmp_avg[l] + 128 * real_count;
             real_out[l] = (tmp_data + real_count / 2) / real_count - 128;
-            real_out[l] = (int8_t)(round((real_out[l] - input_zp) * real_multiplier) + output_zp);
-            real_out[l] = real_out[l] < out_min ? out_min : real_out[l];
-            real_out[l] = real_out[l] > out_max ? out_max : real_out[l];
-            *(output_ptr + out_channel_offset + l) = (int8_t)real_out[l];
+            int32_t tmp_out = (int32_t)round((real_out[l] - input_zp) * real_multiplier) + output_zp;
+            *(output_ptr + out_channel_offset + l) = ClampPoolingOutput(tmp_out, compute_args);
           }
 #endif
         }
@@ -296,10 +303,8 @@ int AvgPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, const Pooling
             }  // win_w loop
           }  // win_h loop
           int16_t tmp_out = round((float)tmp_avg / (float)real_count + 128) - 128;
-          tmp_out = (int8_t)(round((tmp_out - input_zp) * real_multiplier) + output_zp);
-          int16_t real_out = tmp_out < out_min ? out_min : tmp_out;
-          real_out = real_out > out_max ? out_max : real_out;
-          *(output_ptr + out_channel_offset) = (int8_t)real_out;
+          int32_t quantized_out = (int32_t)round((tmp_out - input_zp) * real_multiplier) + output_zp;
+          *(output_ptr + out_channel_offset) = ClampPoolingOutput(quantized_out, compute_args);
         }  // channel_res loop
       }  // out_plane loop
     }  // out_batch loop
@@ -436,7 +441,7 @@ void MaxPoolingWithQuantInt8(const int8_t *input_ptr, int8_t *output_ptr, Poolin
   int output_w = compute_args->output_w_;
   int out_plane = output_w * compute_args->output_h_;
   int out_tile_count = UP_DIV(out_plane, TILE_NUM);
-  thread_num = out_tile_count < thread_num ? out_tile_count : thread_num;
+  int maxpool_thread_num = out_tile_count < thread_num ? out_tile_count : thread_num;
   int c16 = UP_DIV(channel, 16);
   // input channel is equal to output channel
   float input_scale = quant_args[0][0].scale_;
@@ -451,7 +456,7 @@ void MaxPoolingWithQuantInt8(const int8_t *input_ptr, int8_t *output_ptr, Poolin
   for (int batch = 0; batch < compute_args->output_batch_; batch++) {
     int in_batch_offset = batch * in_h * in_w * channel;
     int out_batch_offset = batch * compute_args->output_h_ * output_w * channel;
-    for (int thread_id = task_id; thread_id < out_tile_count; thread_id += thread_num) {
+    for (int thread_id = task_id; thread_id < out_tile_count; thread_id += maxpool_thread_num) {
       int cal_start_index = thread_id * TILE_NUM;
       int real_cal_num = (out_plane - cal_start_index) > TILE_NUM ? TILE_NUM : (out_plane - cal_start_index);
       for (int i = 0; i < real_cal_num; i++) {
@@ -489,15 +494,15 @@ void MaxPoolingWithQuantInt8(const int8_t *input_ptr, int8_t *output_ptr, Poolin
               }
             }  // win_w loop
           }  // win_h loop
-#ifdef ENABLE_NEON
           for (int l = 0; l < C16NUM; ++l) {
-            tmp_max[l] = (int8_t)(round((tmp_max[l] - input_zp) * real_multiplier) + output_zp);
+            int32_t tmp_out = (int32_t)round((tmp_max[l] - input_zp) * real_multiplier) + output_zp;
+            tmp_max[l] = ClampPoolingOutput(tmp_out, compute_args);
           }
+#ifdef ENABLE_NEON
           vst1q_s8(output_ptr + out_channel_offset, tmp_max);
 #else
           for (int l = 0; l < C16NUM; ++l) {
-            *(output_ptr + out_channel_offset + l) =
-              (int8_t)(round((tmp_max[l] - input_zp) * real_multiplier) + output_zp);
+            *(output_ptr + out_channel_offset + l) = tmp_max[l];
           }
 #endif
         }  // in_channel loop

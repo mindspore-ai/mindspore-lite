@@ -44,6 +44,7 @@ enum EltwiseOperator {
   Operator_Div = schema::PrimitiveType_DivFusion,
   Operator_LogicalAnd = schema::PrimitiveType_LogicalAnd,
   Operator_LogicalOr = schema::PrimitiveType_LogicalOr,
+  Operator_LogicalXor = schema::PrimitiveType_LogicalXor,
   Operator_Maximum = schema::PrimitiveType_Maximum,
   Operator_Minimum = schema::PrimitiveType_Minimum,
   Operator_FloorDiv = schema::PrimitiveType_FloorDiv,

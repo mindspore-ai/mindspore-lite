@@ -165,7 +165,11 @@ void Uint8ToFloat32(const uint8_t *input, float *output, int number) {
   }
 }
 
-void Int32ToFloat32(const int32_t *input, float *output, int number);
+void Int8ToFloat32(const int8_t *input, float *output, int number) {
+  for (int i = 0; i < number; ++i) {
+    output[i] = (float)input[i];
+  }
+}
 
 void Int64ToFloat32(const int64_t *input, float *output, int number) {
   for (int i = 0; i < number; ++i) {
@@ -268,5 +272,23 @@ void Float32ToBool(const float *input, bool *output, int number) {
 void Float32ToUint8(const float *input, uint8_t *output, int number) {
   for (int i = 0; i < number; ++i) {
     output[i] = (uint8_t)input[i];
+  }
+}
+
+void Float32ToInt8(const float *input, int8_t *output, int number) {
+  for (int i = 0; i < number; ++i) {
+    output[i] = (int8_t)input[i];
+  }
+}
+
+void Int8ToInt32(const int8_t *input, int32_t *output, int number) {
+  for (int i = 0; i < number; ++i) {
+    output[i] = (int32_t)input[i];
+  }
+}
+
+void Int32ToInt8(const int32_t *input, int8_t *output, int number) {
+  for (int i = 0; i < number; ++i) {
+    output[i] = (int8_t)input[i];
   }
 }

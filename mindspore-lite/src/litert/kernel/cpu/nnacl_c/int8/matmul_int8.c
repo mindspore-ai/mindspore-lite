@@ -447,6 +447,30 @@ void MatmulInt8LowMemoryInlineRequant(const int8_t *a, const int8_t *b, int8_t *
 
 #undef MATMUL_LOW_MEMORY_INLINE_REQUANT
 
+void MatmulInt8LowMemoryScaleOffset(const int8_t *a, const int8_t *b, int8_t *dst, int row, int col, int deep,
+                                    const int32_t *bias, int out_zp, const float *real_multipiler, int32_t in_zp,
+                                    int32_t filter_zp, bool transB) {
+  for (int r = 0; r < row; r++) {
+    size_t row_base = (size_t)r * col;
+    for (int c = 0; c < col; c++) {
+      int32_t value = 0;
+      for (int d = 0; d < deep; d++) {
+        int32_t ai = (r * deep + d);
+        int32_t bi = transB ? (c * deep + d) : (d * col + c);
+        value += (a[ai] - in_zp) * (b[bi] - filter_zp);
+      }
+      if (bias) {
+        value += bias[c];
+      }
+      if (real_multipiler) {
+        dst[row_base + (size_t)c] = (int8_t)Requant(value, 0, real_multipiler[c], out_zp);
+      } else {
+        ((int32_t *)dst)[row_base + (size_t)c] = value;
+      }
+    }
+  }
+}
+
 #ifndef ENABLE_ARM
 void MatmulInt8Opt(const int8_t *a, const int8_t *b, int8_t *dst, int row, int col, int deep16, const int32_t *a_sums,
                    const int32_t *bias, int mini, int maxi, int out_zp, const int32_t *multiplier,

@@ -19,6 +19,7 @@
 #include <string>
 #include "coder/opcoders/file_collector.h"
 #include "coder/opcoders/parallel.h"
+#include "tools/converter/micro/coder/config.h"
 #include "coder/wrapper/int8/matmul_int8_wrapper.h"
 #include "nnacl_c/int8/matmul_int8.h"
 #include "src/litert/kernel/cpu/fp32/matmul_fp32_base.h"
@@ -53,8 +54,11 @@ int MatMulBaseInt8Coder::CalcWeightBiasSumsMatrixBOffline() {
                            RowMajor, false);
       }
     }
-    MemoryAllocator::GetInstance()->FreeTensor(bias_tensor_);
-    bias_tensor_ = nullptr;
+    // Training codegen keeps bias as a writable model parameter for backward update.
+    if (Configurator::GetInstance()->code_mode() != CodeMode::Train) {
+      MemoryAllocator::GetInstance()->FreeTensor(bias_tensor_);
+      bias_tensor_ = nullptr;
+    }
   } else {
     for (int i = 0; i < param_->batch; ++i) {
       int8_t *cur_b = reinterpret_cast<int8_t *>(filter_tensor_->data()) + i * param_->deep_ * param_->col_;
@@ -114,6 +118,10 @@ int MatMulBaseInt8Coder::CalcWeightBiasSumsMatrixBOnline(std::string filter_tens
   return RET_OK;
 }
 int *MatMulBaseInt8Coder::MallocWeightBiasSums() {
+  if (UseOnlineWeightBiasSums()) {
+    // Online sums must be writable workspace because generated code recomputes them before each pass.
+    return reinterpret_cast<int *>(allocator_->Malloc(kNumberTypeInt32, weight_bias_sums_size_, kWorkspace));
+  }
   if (param_->b_const_) {
     if ((target_ == kCortex_M) || (target_ == kRiscV)) {
       return reinterpret_cast<int *>(allocator_->Malloc(kNumberTypeInt32, weight_bias_sums_size_, kOfflinePackWeight));
@@ -159,9 +167,8 @@ int MatMulBaseInt8Coder::InitTmpBuffer() {
   weight_bias_sums_ = MallocWeightBiasSums();
   MS_CHECK_PTR(weight_bias_sums_);
 
-  MS_CHECK_PTR(weight_bias_sums_);
   if (param_->b_const_) {
-    if (target_ == kRiscV) {
+    if (target_ == kRiscV && !UseOnlineWeightBiasSums()) {
       CalcWeightBiasSumsMatrixBOffline();
       if (!param_->b_transpose_) {
         repacked_b_ptr_size_ = static_cast<size_t>(param_->batch) * static_cast<size_t>(param_->deep_) *
@@ -415,6 +422,168 @@ void MatMulBaseInt8Coder::DoBatchCode(NNaclInt8Serializer *code_ptr) {
   }
 }
 
+bool MatMulBaseInt8Coder::UseOnlineWeightBiasSums() const {
+  // Non-constant weights already need runtime sums. RISC-V training also treats constant weights as RAM-backed
+  // trainable parameters, so cached offline sums would become stale after SGD updates.
+  return !param_->b_const_ || (target_ == kRiscV && Configurator::GetInstance()->code_mode() == CodeMode::Train);
+}
+
+int MatMulBaseInt8Coder::CollectTrainingInfo(TrainingMemoryPlan *plan) {
+  MS_CHECK_TRUE_MSG(plan != nullptr, RET_NULL_PTR, "training memory plan is nullptr.");
+  MS_CHECK_TRUE_MSG(filter_tensor_ != nullptr, RET_NULL_PTR, "matmul training filter tensor is nullptr.");
+  const size_t dy_bytes = output_tensor_->ElementsNum() * sizeof(float);
+  const size_t dx_bytes = input_tensor_->ElementsNum() * sizeof(float);
+  const size_t dw_bytes = filter_tensor_->ElementsNum() * sizeof(float);
+  // RISC-V const-B forward may fold bias into weight_bias_sums_ and release bias_tensor_ before training planning.
+  // The bias gradient shape is still the output column count, so derive db size from param_->col_ instead.
+  const size_t db_bytes = input_tensors_.size() == kInputSize2 ? static_cast<size_t>(param_->col_) * sizeof(float) : 0;
+  // MatMul training can tile weight-gradient/update code; the planner selects the tile size later.
+  TrainingTensorMemory tensor_memory(dy_bytes, dx_bytes, false);
+  const size_t tile_count = static_cast<size_t>(param_->col_);
+  const size_t tile_dw_bytes = static_cast<size_t>(param_->deep_) * sizeof(float);
+  const size_t tile_db_bytes = db_bytes == 0 ? 0 : sizeof(float);
+  TrainingParamGradMemory param_grad_memory(dw_bytes, db_bytes,
+                                            TrainingParamGradTile(tile_count, tile_dw_bytes, tile_db_bytes));
+  TrainingMemoryInfo memory_info(name(), tensor_memory, param_grad_memory);
+  plan->RegisterMemory(memory_info);
+  return RET_OK;
+}
+
+int MatMulBaseInt8Coder::PrepareTrainingScales(std::vector<float> *effective_scale,
+                                               std::vector<float> *weight_inv_scale_square,
+                                               std::vector<float> *bias_inv_scale_square) const {
+  MS_CHECK_TRUE_MSG(effective_scale != nullptr, RET_NULL_PTR, "effective scale is nullptr.");
+  MS_CHECK_TRUE_MSG(weight_inv_scale_square != nullptr, RET_NULL_PTR, "weight inv scale square is nullptr.");
+  MS_CHECK_TRUE_MSG(bias_inv_scale_square != nullptr, RET_NULL_PTR, "bias inv scale square is nullptr.");
+  MS_CHECK_TRUE_MSG(param_->col_ > 0, RET_ERROR, "matmul col is invalid.");
+  MS_CHECK_TRUE_MSG(weight_quant_num_ > 0, RET_ERROR, "matmul weight quant num is invalid.");
+
+  effective_scale->resize(param_->col_);
+  weight_inv_scale_square->resize(param_->col_);
+  bias_inv_scale_square->resize(param_->col_);
+  for (int col = 0; col < param_->col_; ++col) {
+    const int quant_idx = filter_per_channel_ ? col : 0;
+    MS_CHECK_TRUE_MSG(quant_.filter_zp_[quant_idx] == 0, RET_NOT_SUPPORT,
+                      "matmul int8 training only supports symmetric weight now.");
+    const float weight_scale = quant_.filter_scale_[quant_idx];
+    MS_CHECK_TRUE_MSG(weight_scale != 0.0f, RET_ERROR, "matmul weight scale is zero.");
+    const float bias_scale = quant_.input_.scale_ * weight_scale;
+    MS_CHECK_TRUE_MSG(bias_scale != 0.0f, RET_ERROR, "matmul bias scale is zero.");
+    effective_scale->at(col) = bias_scale / quant_.output_.scale_;
+    weight_inv_scale_square->at(col) = 1.0f / (weight_scale * weight_scale);
+    bias_inv_scale_square->at(col) = 1.0f / (bias_scale * bias_scale);
+  }
+  return RET_OK;
+}
+
+int MatMulBaseInt8Coder::DoTrainingTileCode(NNaclInt8Serializer *code) const {
+  MS_CHECK_TRUE_MSG(code != nullptr, RET_NULL_PTR, "code is nullptr.");
+  MS_CHECK_TRUE_MSG(training_memory_ != nullptr, RET_ERROR, "matmul training memory is nullptr.");
+  MS_CHECK_TRUE_MSG(training_memory_->param_grad.NeedTile(), RET_NOT_SUPPORT,
+                    "matmul training requires tiled param grad memory.");
+  MS_CHECK_TRUE_MSG(training_memory_->param_grad.tile_size > 0, RET_ERROR, "matmul training tile size is zero.");
+  MS_CHECK_TRUE_MSG(param_->batch == 1, RET_NOT_SUPPORT, "matmul int8 training only supports batch=1 now.");
+  // row_ > 1 is a normal multi-row activation inside one MatMul, not batched MatMul. The grad kernel accumulates
+  // dw/db across rows and writes dx by row offset, so only the true batched-matmul dimension above stays restricted.
+  MS_CHECK_TRUE_MSG(param_->row_ > 0, RET_ERROR, "matmul row is invalid.");
+  MS_CHECK_TRUE_MSG(!param_->a_transpose_, RET_NOT_SUPPORT, "matmul int8 training only supports non-transpose A.");
+  MS_CHECK_TRUE_MSG(param_->b_transpose_, RET_NOT_SUPPORT, "matmul int8 training only supports transpose B.");
+
+  const bool has_bias = input_tensors_.size() > kBiasIndex;
+  const auto dy_addr = TrainingDyAddr("float");
+  const auto dx_addr = TrainingDxAddr("float");
+  const auto dw_addr = TrainingDwAddr("float");
+  const auto db_addr = TrainingDbAddr("float");
+  const auto momentum_addr = TrainingOptimizerStateAddr("float");
+  MS_CHECK_TRUE_MSG(!dy_addr.empty() && !dx_addr.empty() && !dw_addr.empty() && !momentum_addr.empty(), RET_ERROR,
+                    "matmul training address is empty.");
+  MS_CHECK_TRUE_MSG(!has_bias || !db_addr.empty(), RET_ERROR, "matmul training bias grad address is empty.");
+
+  std::vector<float> effective_scale;
+  std::vector<float> weight_inv_scale_square;
+  std::vector<float> bias_inv_scale_square;
+  MS_CHECK_RET_CODE(PrepareTrainingScales(&effective_scale, &weight_inv_scale_square, &bias_inv_scale_square),
+                    "prepare matmul training scales failed.");
+
+  const std::string input_addr = allocator_->GetRuntimeAddr(input_tensor_);
+  const std::string weight_addr = allocator_->GetRuntimeAddr(filter_tensor_, true);
+  const std::string bias_addr = has_bias ? allocator_->GetRuntimeAddr(bias_tensor_, true) : "";
+  MS_CHECK_TRUE_MSG(!input_addr.empty() && !weight_addr.empty(), RET_ERROR, "matmul training tensor addr is empty.");
+  MS_CHECK_TRUE_MSG(!has_bias || !bias_addr.empty(), RET_ERROR, "matmul training bias addr is empty.");
+
+  code->precision(kPrecision);
+  code->CodeArray("effective_scale", effective_scale.data(), static_cast<int>(effective_scale.size()));
+  code->CodeArray("weight_inv_scale_square", weight_inv_scale_square.data(),
+                  static_cast<int>(weight_inv_scale_square.size()));
+  if (has_bias) {
+    code->CodeArray("bias_inv_scale_square", bias_inv_scale_square.data(),
+                    static_cast<int>(bias_inv_scale_square.size()));
+  }
+  *code << "    MatMulParameter matmul_param;\n";
+  *code << "    memset(&matmul_param, 0, sizeof(MatMulParameter));\n";
+  *code << "    matmul_param.has_bias_ = " << (has_bias ? "true" : "false") << ";\n";
+  *code << "    matmul_param.a_transpose_ = " << (param_->a_transpose_ ? "true" : "false") << ";\n";
+  *code << "    matmul_param.b_transpose_ = " << (param_->b_transpose_ ? "true" : "false") << ";\n";
+  *code << "    matmul_param.row_ = " << param_->row_ << ";\n";
+  *code << "    matmul_param.col_ = " << param_->col_ << ";\n";
+  *code << "    matmul_param.deep_ = " << param_->deep_ << ";\n";
+
+  const size_t tile_size = training_memory_->param_grad.tile_size;
+  const size_t tile_dw_elems = tile_size * static_cast<size_t>(param_->deep_);
+  const size_t tile_db_elems = has_bias ? tile_size : 0;
+  *code << "    for (int i = 0; i < " << input_tensor_->ElementsNum() << "; ++i) {\n";
+  *code << "      " << dx_addr << "[i] = 0.0f;\n";
+  *code << "    }\n";
+  *code << "    const int tile_size = " << tile_size << ";\n";
+  *code << "    for (int out_col = 0; out_col < " << param_->col_ << "; out_col += tile_size) {\n";
+  *code << "      const int cur_tile_size = MSMIN(tile_size, " << param_->col_ << " - out_col);\n";
+  *code << "      for (int i = 0; i < " << tile_dw_elems << "; ++i) {\n";
+  *code << "        " << dw_addr << "[i] = 0.0f;\n";
+  *code << "      }\n";
+  if (has_bias) {
+    *code << "      for (int i = 0; i < " << tile_db_elems << "; ++i) {\n";
+    *code << "        " << db_addr << "[i] = 0.0f;\n";
+    *code << "      }\n";
+  }
+  code->CodeFunction("MatMulInt8GradOutColTile", dy_addr, input_addr, weight_addr, "&matmul_param", "effective_scale",
+                     quant_.input_.zp_, "out_col", "cur_tile_size", dx_addr, dw_addr, has_bias ? db_addr : "NULL");
+  code->CodeFunction(
+    "SgdMomentumUpdateInt8", "((int8_t *)" + weight_addr + " + out_col * " + std::to_string(param_->deep_) + ")",
+    momentum_addr + " + out_col * " + std::to_string(param_->deep_), dw_addr, "weight_inv_scale_square + out_col",
+    "cur_tile_size", param_->deep_, Configurator::GetInstance()->train_param().learning_rate,
+    Configurator::GetInstance()->train_param().momentum);
+  if (has_bias) {
+    const std::string bias_momentum_addr = momentum_addr + " + " + std::to_string(filter_tensor_->ElementsNum());
+    code->CodeFunction("SgdMomentumUpdateInt32", "((int32_t *)" + bias_addr + " + out_col)",
+                       bias_momentum_addr + " + out_col", db_addr, "bias_inv_scale_square + out_col", "cur_tile_size",
+                       1, Configurator::GetInstance()->train_param().learning_rate,
+                       Configurator::GetInstance()->train_param().momentum);
+  }
+  *code << "    }\n";
+  return RET_OK;
+}
+
+int MatMulBaseInt8Coder::DoTrainingCode(CoderContext *const context) {
+  MS_CHECK_TRUE_MSG(context != nullptr, RET_NULL_PTR, "context is nullptr.");
+  Collect(context,
+          {
+            "nnacl_c/int8_grad/matmul_grad_int8.h",
+            "nnacl_c/int8_grad/sgd_int8.h",
+          },
+          {
+            "matmul_grad_int8.c",
+            "sgd_int8.c",
+          });
+
+  std::string memory_code;
+  MS_CHECK_RET_CODE(BuildTrainingMemoryPlanCode(&memory_code), "build matmul training memory plan code failed.");
+  NNaclInt8Serializer code;
+  code << memory_code;
+  MS_CHECK_RET_CODE(DoTrainingTileCode(&code), "do matmul training code failed.");
+  context->AppendCode(code.str());
+  return RET_OK;
+}
+
 int MatMulBaseInt8Coder::DoCode(CoderContext *const context) {
   Collect(context,
           {
@@ -458,7 +627,7 @@ int MatMulBaseInt8Coder::DoCode(CoderContext *const context) {
                         "init_filter_zp", bias_ptr_str, param_->b_transpose_, filter_per_channel_);
     }
   }
-  if (!param_->b_const_ && target_ == kRiscV) {
+  if (UseOnlineWeightBiasSums()) {
     CalcWeightBiasSumsMatrixBOnline(filter_tensor_name, bias_ptr_str, code);
     if (!param_->b_transpose_) {
       // Online variable weight: repack [batch, deep, col] -> [batch, col, deep] at runtime per inference.

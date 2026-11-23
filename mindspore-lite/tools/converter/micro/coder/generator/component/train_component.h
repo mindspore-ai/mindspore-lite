@@ -27,15 +27,26 @@
 
 namespace mindspore::lite::micro {
 void CodeMSModelSetTrainModeState(std::ofstream &ofs);
+void CodeMSModelGetLabelsCommon(std::ofstream &ofs);
+void CodeMSModelGetTrainModeCommon(std::ofstream &ofs);
 void CodeMSModelSetTrainModeCommon(std::ofstream &ofs);
 void CodeMSModelSetTrainMode(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx);
+void CodeMSModelSetTrainModeUnsupported(std::ofstream &ofs, const int model_index);
 void CodeMSModelRunStepState(std::ofstream &ofs);
 void CodeMSModelRunStepCommon(std::ofstream &ofs);
 void CodeMSModelRunStep(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx);
+void CodeMSModelRunStepUnsupported(std::ofstream &ofs, const int model_index);
 void CodeMSModelExportWeightState(std::ofstream &ofs);
 void CodeMSModelExportWeightCommon(std::ofstream &ofs);
 void CodeMSModelExportWeight(std::ofstream &ofs, const int model_index);
-void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx);
+void CodeMSModelExportWeightUnsupported(std::ofstream &ofs, const int model_index);
+void CodeMSModelLoadWeightState(std::ofstream &ofs);
+void CodeMSModelLoadWeightCommon(std::ofstream &ofs);
+void CodeMSModelLoadWeight(std::ofstream &ofs, const int model_index);
+void CodeMSModelLoadWeightUnsupported(std::ofstream &ofs, const int model_index);
+void CodeLoadTrainWeightState(std::ofstream &ofs, const int model_index);
+void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
+                                const Configurator &config);
 void CodeCopyTrainOutputsState(std::ofstream &ofs, const int model_index);
 void CodeCopyTrainOutputsImplement(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx);
 }  // namespace mindspore::lite::micro

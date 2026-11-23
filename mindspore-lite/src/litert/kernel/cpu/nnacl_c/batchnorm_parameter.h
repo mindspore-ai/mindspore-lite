@@ -26,4 +26,13 @@ typedef struct BatchNormParameter {
   float momentum_;
 } BatchNormParameter;
 
+typedef struct BatchNormQuantArg {
+  QuantArg in_;
+  QuantArg scale_;
+  QuantArg bias_;
+  QuantArg mean_;
+  QuantArg var_;
+  QuantArg out_;
+} BatchNormQuantArg;
+
 #endif  // NNACL_BATCHNORM_PARAMETER_H_

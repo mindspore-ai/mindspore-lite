@@ -14,9 +14,23 @@
  * limitations under the License.
  */
 
+/* Micro builds always use this self-contained copy (a superset of the framework
+ * header), so the lite-only operator types guarded by MSLITE_ENABLE_MICRO below
+ * are available there. To keep a translation unit from pulling in both copies,
+ * this header and the framework's op_base.h exclude each other in micro builds:
+ * whichever is included first wins. Other builds prefer the framework's
+ * op_base.h from the mindspore submodule. */
+#ifdef MSLITE_ENABLE_MICRO
+#ifdef MINDSPORE_CCSRC_PLUGIN_DEVICE_CPU_KERNEL_NNACL_OP_BASE_H_
+#define MINDSPORE_LITE_SRC_LITERT_KERNEL_CPU_NNACL_C_OP_BASE_H_
+#else
+#define MINDSPORE_CCSRC_PLUGIN_DEVICE_CPU_KERNEL_NNACL_OP_BASE_H_
+#endif
+#endif
+
 #ifndef MINDSPORE_LITE_SRC_LITERT_KERNEL_CPU_NNACL_C_OP_BASE_H_
 #define MINDSPORE_LITE_SRC_LITERT_KERNEL_CPU_NNACL_C_OP_BASE_H_
-#if __has_include("mindspore/mindspore/ops/kernel/cpu/nnacl/op_base.h")
+#if !defined(MSLITE_ENABLE_MICRO) && __has_include("mindspore/mindspore/ops/kernel/cpu/nnacl/op_base.h")
 #include "mindspore/mindspore/ops/kernel/cpu/nnacl/op_base.h"
 #undef MAX_SHAPE_SIZE
 #define MAX_SHAPE_SIZE 16
@@ -549,8 +563,16 @@ enum PrimType {
   PrimType_Tril = 219,
   PrimType_AdamWeightDecay = 220,
   PrimType_FillV2 = 221,
+#ifdef MSLITE_ENABLE_MICRO
+  PrimType_LogicalXor = 222,
+  PrimType_MatMulInteger = 223,
+#endif
   PrimType_MIN = PrimType_NONE,
+#ifdef MSLITE_ENABLE_MICRO
+  PrimType_MAX = PrimType_MatMulInteger + 1,
+#else
   PrimType_MAX = PrimType_FillV2 + 1,
+#endif
 
   // inner operators.
   PrimType_Inner_ToFormat = 10000,

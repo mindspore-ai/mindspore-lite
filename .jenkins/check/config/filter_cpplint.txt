@@ -68,3 +68,7 @@
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_prompt_flash_attention/op_host/"     "build/namespaces"
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_prompt_flash_attention/op_kernel/"   "build/include_subdir"
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_prompt_flash_attention/op_kernel/"   "build/namespaces"
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/fp32/gather_d_fp32_coder.cc"    "runtime/string"
+
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/gather_d_int8_coder.cc"    "runtime/string"
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/serializers/nnacl_serializer/nnacl_int8_serializer.cc"    "runtime/arrays"

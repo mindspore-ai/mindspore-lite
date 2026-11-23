@@ -70,13 +70,15 @@ else
 fi
 
 # get securec path
+# NOTE: .mslib may contain a stale older securec (e.g. 1.1.11) alongside the
+# current version; pick the newest by version so the include dir layout matches
+# the one securec.cmake builds (1.1.16). A plain `ls` sort would pick 1.1.11
+# first and its include layout differs, breaking `#include "include/securec.h"`.
 if [ ${MSLIBS_CACHE_PATH} ]; then
-  SECUREC_LIST=()
-  while IFS='' read -r line; do SECUREC_LIST+=("$line"); done < <(ls -d ${MSLIBS_CACHE_PATH}/securec_*)
-  SECUREC=${SECUREC_LIST[0]}
+  SECUREC=$(ls -d ${MSLIBS_CACHE_PATH}/securec_* | sort -V | tail -n 1)
   echo "SECUREC path is ${SECUREC}"
 else
-  SECUREC=$(ls -d build/.mslib/securec_*)
+  SECUREC=$(ls -d build/.mslib/securec_* | sort -V | tail -n 1)
   echo "SECUREC path is ${SECUREC}"
 fi
 

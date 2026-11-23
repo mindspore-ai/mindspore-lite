@@ -109,6 +109,41 @@ void CumsumReverse(const float *input, float *output, int out_dim, int axis_dim,
   }
 }
 
+// Runtime-axis micro models cannot precompute the three flattened dimensions in the coder.
+// This wrapper centralizes that small shape calculation instead of expanding it into every generated net*.c.
+void CumsumWithRuntimeAxis(const float *input, float *output, const int *shape, int rank, int axis, bool exclusive,
+                           bool reverse) {
+  if (input == NULL || output == NULL || shape == NULL) {
+    return;
+  }
+  if (rank <= 0) {
+    return;
+  }
+  // Normalize negative axis
+  if (axis < 0) {
+    axis += rank;
+  }
+  if (axis < 0 || axis >= rank) {
+    return;
+  }
+
+  int outer_dim = 1;
+  for (int i = 0; i < axis; ++i) {
+    outer_dim *= shape[i];
+  }
+  int axis_dim = shape[axis];
+  int inner_dim = 1;
+  for (int i = axis + 1; i < rank; ++i) {
+    inner_dim *= shape[i];
+  }
+
+  if (reverse) {
+    CumsumReverse(input, output, outer_dim, axis_dim, inner_dim, exclusive);
+  } else {
+    Cumsum(input, output, outer_dim, axis_dim, inner_dim, exclusive);
+  }
+}
+
 // (a, b, c) -> (a, a+b, a+b+c)  exclusive == false
 // (a, b, c) -> (0, a,   a+b)    exclusive == true
 void CumsumInt(const int32_t *input, int32_t *output, int out_dim, int axis_dim, int inner_dim, bool exclusive) {

@@ -422,8 +422,12 @@ int FusedBatchNormTrainComputeInit(FusedBatchNormStruct *fbn) {
 int FusedBatchNormCompute(KernelBase *self) {
   FusedBatchNormStruct *fused_batch_norm = (FusedBatchNormStruct *)self;
   NNACL_CHECK_NULL_RETURN_ERR(fused_batch_norm);
+  int ret = FusedBatchNormInitConstTensor(fused_batch_norm);
+  if (ret != NNACL_OK) {
+    return ret;
+  }
 
-  int ret = FusedBatchNormTrainComputeInit(fused_batch_norm);
+  ret = FusedBatchNormTrainComputeInit(fused_batch_norm);
   if (ret != NNACL_OK) {
     return ret;
   }
@@ -446,7 +450,7 @@ int FusedBatchNormReSize(KernelBase *self) {
 
   (void)self->Release(self);
 
-  return FusedBatchNormInitConstTensor(fused_batch_norm);
+  return NNACL_OK;
 }
 
 int FusedBatchNormPrepare(KernelBase *self) {

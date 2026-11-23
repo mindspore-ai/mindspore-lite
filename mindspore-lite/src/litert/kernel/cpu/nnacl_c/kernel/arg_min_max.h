@@ -47,6 +47,7 @@ typedef struct ArgMinMaxComputeParam {
   bool get_max_;
   bool keep_dims_;
   bool out_value_;
+  bool select_last_index_;
   int32_t in_strides_[COMM_SHAPE_SIZE];
   int32_t out_strides_[COMM_SHAPE_SIZE];
   ArgElement *arg_elements_;

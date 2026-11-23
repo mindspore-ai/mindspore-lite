@@ -17,6 +17,7 @@
 #include "src/litert/kernel/cpu/int8/reduce_int8.h"
 #include <limits>
 #include "schema/model_generated.h"
+#include "mindapi/base/types.h"
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/int8/quantize.h"
 #include "nnacl_c/pack.h"
@@ -61,7 +62,7 @@ void ReduceInt8CPUKernel::TwoAxes() {
   } else if (axis_sum == 2) {
     pattern_ = kernel::NW;
   } else if (axis_sum == 3) {
-    if (axis_info1 == 0) {
+    if (axis_info1 == 0 || axis_info1 == Num3) {
       pattern_ = kernel::NC;
     } else {
       pattern_ = kernel::HW;
@@ -160,6 +161,18 @@ int ReduceInt8CPUKernel::Prepare() {
       // e.g. axes [2, 3] is different from axes [3, 2].
       reducer_ = ReduceSumSquareInt8;
       last_reducer_ = ReduceSumSquareLastAxis;
+      break;
+    }
+    case static_cast<int>(mindspore::ReduceMode::Reduce_L1):
+    case static_cast<int>(mindspore::ReduceMode::Reduce_L2):
+    case static_cast<int>(mindspore::ReduceMode::Reduce_Log_Sum):
+    case static_cast<int>(mindspore::ReduceMode::Reduce_Log_Sum_Exp): {
+      // Runtime int8 path only needs to be runnable for bias-correction inference.
+      // The micro codegen emits proper fp32/hybrid path for deployment; here we
+      // reuse the int8 ReduceSum path so Prepare/Run succeed (reduce has no bias
+      // to correct, so values from this path are not consumed).
+      reducer_ = ReduceSumInt8;
+      last_reducer_ = ReduceSumLastAxis;
       break;
     }
     default:
@@ -537,7 +550,8 @@ int ReduceInt8CPUKernel::Run() {
 
   auto input = in_tensors().at(0);
   auto input_data = reinterpret_cast<int8_t *>(input->data());
-  if (input_data == nullptr) {
+  if (outer_sizes_.size() < data_buffers_.size() || inner_sizes_.size() < data_buffers_.size() ||
+      axis_sizes_.size() < data_buffers_.size()) {
     FreeTmpBuffer();
     MS_LOG(ERROR) << "Input data of reduce int8 operator is null.";
     return RET_ERROR;

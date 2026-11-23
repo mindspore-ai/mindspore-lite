@@ -33,6 +33,8 @@ class L2NormInt8CPUKernel : public L2NormCPUKernel {
   int DoExecute(int tId);
 
  private:
+  int L2NormalizationInt8Run(int task_id);
+  int L2NormalizationWithAxisInt8Run(int task_id);
   L2NormQuantArg *quant_param_ = nullptr;
 };
 }  // namespace mindspore::kernel

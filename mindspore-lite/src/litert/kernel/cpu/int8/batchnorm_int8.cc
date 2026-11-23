@@ -46,6 +46,51 @@ BatchnormInt8CPUKernel::~BatchnormInt8CPUKernel() {
     MSLiteFree(beta_addr_);
     beta_addr_ = nullptr;
   }
+  if (quant_param_ != nullptr) {
+    free(quant_param_);
+    quant_param_ = nullptr;
+  }
+}
+int BatchnormInt8CPUKernel::SetQuantArgs() {
+  CHECK_LESS_RETURN(in_tensors_.size(), THREE_TENSOR);
+  CHECK_LESS_RETURN(out_tensors_.size(), 1);
+  auto input = in_tensors_.at(kNumInput0);
+  auto scale = in_tensors_.at(kNumInput1);
+  auto offset = in_tensors_.at(kNumInput2);
+  auto output = out_tensors_.at(0);
+
+  CHECK_LESS_RETURN(input->quant_params().size(), 1);
+  CHECK_LESS_RETURN(scale->quant_params().size(), 1);
+  CHECK_LESS_RETURN(offset->quant_params().size(), 1);
+  CHECK_LESS_RETURN(output->quant_params().size(), 1);
+  quant_param_ = reinterpret_cast<BatchNormQuantArg *>(malloc(sizeof(BatchNormQuantArg)));
+  if (quant_param_ == nullptr) {
+    MS_LOG(ERROR) << "Malloc BatchNormQuantArg for BatchNorm int8 op failed!";
+    return RET_ERROR;
+  }
+  quant_param_->in_.zp_ = input->quant_params().at(0).zeroPoint;
+  quant_param_->scale_.zp_ = scale->quant_params().at(0).zeroPoint;
+  quant_param_->bias_.zp_ = offset->quant_params().at(0).zeroPoint;
+  quant_param_->out_.zp_ = output->quant_params().at(0).zeroPoint;
+  quant_param_->in_.scale_ = static_cast<float>(input->quant_params().at(0).scale);
+  quant_param_->scale_.scale_ = static_cast<float>(scale->quant_params().at(0).scale);
+  quant_param_->bias_.scale_ = static_cast<float>(offset->quant_params().at(0).scale);
+  quant_param_->out_.scale_ = static_cast<float>(output->quant_params().at(0).scale);
+
+  if (op_parameter_->type_ == PrimitiveType_FusedBatchNorm) {
+    CHECK_LESS_RETURN(in_tensors_.size(), DIMENSION_5D);
+    CHECK_NULL_RETURN(in_tensors_.at(kNumInput3));
+    auto mean = in_tensors_.at(kNumInput3);
+    CHECK_NULL_RETURN(in_tensors_.at(kNumInput4));
+    auto variance = in_tensors_.at(kNumInput4);
+    CHECK_LESS_RETURN(mean->quant_params().size(), 1);
+    CHECK_LESS_RETURN(variance->quant_params().size(), 1);
+    quant_param_->mean_.zp_ = mean->quant_params().at(0).zeroPoint;
+    quant_param_->var_.zp_ = variance->quant_params().at(0).zeroPoint;
+    quant_param_->mean_.scale_ = static_cast<float>(mean->quant_params().at(0).scale);
+    quant_param_->var_.scale_ = static_cast<float>(variance->quant_params().at(0).scale);
+  }
+  return RET_OK;
 }
 
 int BatchnormInt8CPUKernel::InitConstTensor() {
@@ -63,6 +108,7 @@ int BatchnormInt8CPUKernel::InitConstTensor() {
   auto var_ptr = reinterpret_cast<int8_t *>(variance->MutableData());
   CHECK_NULL_RETURN(var_ptr);
   MS_CHECK_GT(mean->ElementsNum(), 0, RET_ERROR);
+  MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(mean->ElementsNum(), sizeof(float)), RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(mean->ElementsNum()) * sizeof(float));
   alpha_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(mean->ElementsNum()) * sizeof(float)));
   if (alpha_addr_ == nullptr) {
@@ -70,6 +116,7 @@ int BatchnormInt8CPUKernel::InitConstTensor() {
     return RET_ERROR;
   }
   MS_CHECK_GT(variance->ElementsNum(), 0, RET_ERROR);
+  MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(variance->ElementsNum(), sizeof(float)), RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(variance->ElementsNum()) * sizeof(float));
   beta_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(variance->ElementsNum()) * sizeof(float)));
   if (beta_addr_ == nullptr) {
@@ -130,6 +177,7 @@ int BatchnormInt8CPUKernel::InitFusedConstTensor() {
   CHECK_NULL_RETURN(var_ptr);
 
   MS_CHECK_GT(mean->ElementsNum(), 0, RET_ERROR);
+  MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(mean->ElementsNum(), sizeof(float)), RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(mean->ElementsNum()) * sizeof(float));
   alpha_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(mean->ElementsNum()) * sizeof(float)));
   if (alpha_addr_ == nullptr) {
@@ -137,6 +185,7 @@ int BatchnormInt8CPUKernel::InitFusedConstTensor() {
     return RET_ERROR;
   }
   MS_CHECK_GT(variance->ElementsNum(), 0, RET_ERROR);
+  MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(variance->ElementsNum(), sizeof(float)), RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(variance->ElementsNum()) * sizeof(float));
   beta_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(variance->ElementsNum()) * sizeof(float)));
   if (beta_addr_ == nullptr) {
@@ -240,7 +289,7 @@ int BatchnormInt8CPUKernel::Prepare() {
     }
   }
 
-  return RET_OK;
+  return SetQuantArgs();
 }
 
 int BatchnormInt8CPUKernel::ReSize() {
@@ -253,7 +302,21 @@ int BatchnormInt8CPUKernel::ReSize() {
 }
 
 int BatchnormInt8CPUKernel::DoExecute(int task_id) {
-  BatchNormInt8(out_addr_, in_addr_, alpha_addr_, beta_addr_, task_id, unit_, units_, channel_);
+  if (is_static_input_) {
+    BatchNormInt8(out_addr_, in_addr_, alpha_addr_, beta_addr_, task_id, unit_, units_, channel_);
+  } else {
+    auto scale_int8_ptr_ = reinterpret_cast<int8_t *>(in_tensors_.at(C1NUM)->MutableData());
+    CHECK_NULL_RETURN(scale_int8_ptr_);
+    auto offset_int8_ptr_ = reinterpret_cast<int8_t *>(in_tensors_.at(C2NUM)->MutableData());
+    CHECK_NULL_RETURN(offset_int8_ptr_);
+    auto mean_int8_ptr_ = reinterpret_cast<int8_t *>(in_tensors_.at(C3NUM)->MutableData());
+    CHECK_NULL_RETURN(mean_int8_ptr_);
+    auto var_int8_ptr_ = reinterpret_cast<int8_t *>(in_tensors_.at(C4NUM)->MutableData());
+    CHECK_NULL_RETURN(var_int8_ptr_);
+    auto eps = reinterpret_cast<BatchNormParameter *>(op_parameter_)->epsilon_;
+    BatchNormDynamicInt8(out_addr_, in_addr_, scale_int8_ptr_, offset_int8_ptr_, mean_int8_ptr_, var_int8_ptr_,
+                         quant_param_, eps, task_id, unit_, units_, channel_);
+  }
   return RET_OK;
 }
 
@@ -273,6 +336,25 @@ int BatchnormInt8CPUKernel::Run() {
   CHECK_NULL_RETURN(in_addr_);
   out_addr_ = reinterpret_cast<int8_t *>(out_tensors_.at(0)->MutableData());
   CHECK_NULL_RETURN(out_addr_);
+  if (op_parameter_->type_ == PrimitiveType_FusedBatchNorm) {
+    CHECK_LESS_RETURN(in_tensors_.size(), FIVE_TENSOR);
+    if (in_tensors_.at(C1NUM)->IsConst() && in_tensors_.at(C2NUM)->IsConst() && in_tensors_.at(C3NUM)->IsConst() &&
+        in_tensors_.at(C4NUM)->IsConst()) {
+      is_static_input_ = true;
+      auto ret = InitFusedConstTensor();
+      if (ret != RET_OK) {
+        MS_LOG(ERROR) << "FusedBatchnorm int8 InitFusedConstTensor failed.";
+        return RET_ERROR;
+      }
+    }
+  } else {
+    is_static_input_ = true;
+    auto ret = InitConstTensor();
+    if (ret != RET_OK) {
+      MS_LOG(ERROR) << "Batchnorm int8 InitConstTensor failed.";
+      return RET_ERROR;
+    }
+  }
 
   auto ret = ParallelLaunch(this->ms_context_, BatchNormInt8Run, this, op_parameter_->thread_num_);
   if (ret != RET_OK) {

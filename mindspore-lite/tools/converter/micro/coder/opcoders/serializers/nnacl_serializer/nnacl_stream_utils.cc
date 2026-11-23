@@ -41,6 +41,11 @@ std::ostream &operator<<(std::ostream &code, const AddQuantQrgs &args) {
   return code;
 }
 
+std::ostream &operator<<(std::ostream &code, const QuantMulArg &arg) {
+  code << "{" << arg.multiplier_ << ", " << arg.left_shift_ << ", " << arg.right_shift_ << "}";
+  return code;
+}
+
 std::ostream &operator<<(std::ostream &code, const SliceQuantArg &arg) {
   code << "{" << arg.in_args_ << ", " << arg.out_args_ << ", " << arg.output_activation_min_ << ", "
        << arg.output_activation_max_ << "}";

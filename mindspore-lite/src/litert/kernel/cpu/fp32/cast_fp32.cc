@@ -75,6 +75,10 @@ int CastCPUKernel::CastToFp32(const lite::Tensor *input, lite::Tensor *output, i
       Uint8ToFloat32(reinterpret_cast<const uint8_t *>(input->data()) + offset,
                      reinterpret_cast<float *>(output_data) + offset, data_num);
       break;
+    case kNumberTypeInt8:
+      Int8ToFloat32(reinterpret_cast<const int8_t *>(input->data()) + offset,
+                    reinterpret_cast<float *>(output_data) + offset, data_num);
+      break;
     case kNumberTypeInt32:
       Int32ToFloat32(reinterpret_cast<const int32_t *>(input->data()) + offset,
                      reinterpret_cast<float *>(output_data) + offset, data_num);
@@ -165,6 +169,15 @@ int CastCPUKernel::CastToOthers(const lite::Tensor *input, lite::Tensor *output,
   } else if (input_data_type == kNumberTypeFloat32 && output_data_type == kNumberTypeUInt8) {
     Float32ToUint8(reinterpret_cast<const float *>(input->data()) + offset,
                    reinterpret_cast<uint8_t *>(output_data) + offset, data_num);
+  } else if (input_data_type == kNumberTypeFloat32 && output_data_type == kNumberTypeInt8) {
+    Float32ToInt8(reinterpret_cast<const float *>(input->data()) + offset,
+                  reinterpret_cast<int8_t *>(output_data) + offset, data_num);
+  } else if (input_data_type == kNumberTypeInt32 && output_data_type == kNumberTypeInt8) {
+    Int32ToInt8(reinterpret_cast<const int32_t *>(input->data()) + offset,
+                reinterpret_cast<int8_t *>(output_data) + offset, data_num);
+  } else if (input_data_type == kNumberTypeInt8 && output_data_type == kNumberTypeInt32) {
+    Int8ToInt32(reinterpret_cast<const int8_t *>(input->data()) + offset,
+                reinterpret_cast<int32_t *>(output_data) + offset, data_num);
   } else {
     MS_LOG(ERROR) << "Unsupported datatype from " << input_data_type << " to " << output_data_type;
     return RET_ERROR;
