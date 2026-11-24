@@ -1,16 +1,10 @@
-# Qwen3-VL-8B-Instruct ONNX 导出与 MindSpore Lite 推理
+# Qwen3-VL-8B-Instruct ONNX 导出与 MindSpore Lite TP=2 推理
 
-本目录提供 Qwen3-VL-8B-Instruct 导出为 ONNX 以及基于 MindSpore Lite 在昇腾 Ascend 上端到端推理的完整脚本。
+本目录提供 Qwen3-VL-8B-Instruct 导出为 ONNX、转换为 MindSpore Lite MindIR，
+并在昇腾 Ascend 上以 **TP=2（单卡双芯）** 方式完成端到端推理的示例。
 
-## 概览
-
-Qwen3-VL-8B-Instruct 是通义千问团队推出的**指令微调**多模态大模型（Vision-Language Model），具备图像理解、视觉问答、图文描述等多种能力。该模型在视觉编码后直接生成回答，适用于对话式图像理解场景。
-
-本目录提供：
-
-- **ONNX 导出**：将模型拆分为 Vision、LLM Prefill、LLM Decode 三个部分导出
-- **MindSpore Lite 集成**：将 ONNX 转换为 `.mindir` 以便在昇腾 Ascend 上部署
-- **端到端推理**：基于 MindSpore Lite 的完整推理流程
+模型为指令微调的多模态大模型（图像理解 / 视觉问答 / 图文描述），
+视觉编码后直接生成回答，无 thinking 阶段。
 
 ## 模型架构参数
 
@@ -26,6 +20,7 @@ Qwen3-VL-8B-Instruct 是通义千问团队推出的**指令微调**多模态大�
 | `intermediate_size` | 12288 |
 | `vocab_size` | 151936 |
 | `max_position_embeddings` | 262144 |
+| `rope_scaling` | mrope_interleaved，`mrope_section=[24,20,20]` |
 
 ### 视觉编码器
 
@@ -33,278 +28,210 @@ Qwen3-VL-8B-Instruct 是通义千问团队推出的**指令微调**多模态大�
 |---|---|
 | `depth` | 27 |
 | `hidden_size` | 1152 |
+| `intermediate_size` | 4304 |
 | `patch_size` | 16 |
 | `spatial_merge_size` | 2 |
-| `deepstack_visual_indexes` | [8, 16, 24] |
+| `deepstack_visual_indexes` | `[8, 16, 24]`（3 路 deepstack 特征） |
 
 ## 架构拆分
 
-模型被拆分为 3 个 ONNX 文件：
+模型拆为三段，每段独立导出/转换：
 
-1. **Vision Tower**（`qwen3_vl_vision.onnx`）：对图像进行编码，输出视觉特征及 DeepStack 特征
+1. **Vision Tower**：编码图像，输出 `image_embeds` 与 3 路 `deepstack_embeds`；
+2. **LLM Prefill**：一次处理完整 prompt（文本 + 图像 token），输出最后 token 的 logits 与 KV cache；
+3. **LLM Decode**：基于 KV cache 做自回归增量生成。
 
-2. **LLM Prefill**（`qwen3_vl_llm_prefill.onnx`）：一次性处理完整 prompt（文本 + 图像 token），输出 logits 与 KV cache
+## 示例文件
 
-3. **LLM Decode**（`qwen3_vl_llm_decode.onnx`）：基于 KV cache 做自回归增量生成
+| 文件 | 作用 |
+|------|------|
+| `export_qwen3_vl_8b_tp_onnx.py` | TP=2 导出（Vision 512px + Prefill 动态 seq + Decode 静态 KV） |
+| `infer_qwen3_vl_8b_tp_mslite.py` | TP=2 推理（双进程 HCCL，动态分档 + KV 分档） |
+| `configs/config.ini` | Vision 转换配置（`allow_fp32_to_fp16`） |
+| `configs/prefill_gears.json` | Prefill 动态档（`ge.dynamicDims`），默认 `[128, 256, 512, 1024, 2048]` |
 
-这种拆分避免每步生成都重复计算历史 token 的注意力，从而提升推理效率。
+## TP=2 并行推理
 
-## 环境依赖
+### 为什么用 TP=2
 
-### 依赖版本
+300I Duo 单芯 44GB 放不下 Vision(1.1GB) + Prefill(17.6GB) + Decode(16.5GB) 三段；
+TP=2 把 LLM 权重按 head 切分后，每芯仅需约 9GB（Prefill）/ 9GB（Decode），
+同一张卡的两个芯即可承载全部三段（Vision 在 rank0 芯执行后释放）。
+
+### 切分方式
+
+- 全注意力：q/k/v **列并行**（每 rank 16 q head / 4 kv head），`o_proj` **行并行 + AllReduce**；
+- MLP：`gate/up` 列并行，`down` 行并行 + AllReduce；
+- `embedding` / `q_norm` / `k_norm` / 各 layernorm / `lm_head` / Vision：复制；
+- 两个 rank 都产出相同 logits，token 由 rank0 计算后广播给 rank1。
+
+### 模型产物
+
+| 子模型 | 文件 | 形态 |
+|---|---|---|
+| Prefill | `rank{0,1}/qwen3_vl_llm_prefill_rank{0,1}_graph.mindir` | 单图，**动态 seq**（GE `ge.dynamicDims`，档位来自 `configs/prefill_gears.json`） |
+| Decode | `rank{0,1}/qwen3_vl_llm_decode_rank{0,1}_kv4608_graph.mindir` | **单图**，KV 容量固定 4608，统一服务所有长度 |
+| Vision | `vision/qwen3_vl_vision_512_graph.mindir` | **单图**，512px（256 image tokens） |
+
+要点：
+
+- Prefill 图内只计算**最后一个真实 token** 的 logits（`last_index` 输入 + 图内 Gather），
+  避免 seq=4096 时约 1.2GB 的 logits 主机拷贝；prompt 右补齐到动态档，pad 位置在 mask 中屏蔽。
+- Prefill 的 `image_embeds` 固定 1024 行（补 0），因此一张图同时支持文本与 512px 图像输入。
+- Prefill 的档位表在 `configs/prefill_gears.json`（默认 `[128, 256, 512, 1024, 2048]`），
+  脚本把它写进各 rank 的 GE 配置（`ge.dynamicDims`）；运行时按 prompt 长度自动选最小可容纳档。
+  若 prompt 超过表中的最大档，脚本会自动追加一个 512 对齐的档并提示（会增加该档的编译时间）。
+- Decode 单图模式为了统一接口；图内 `attention_mask` + `cache_pos` 控制有效长度。
+  若更看重 decode 延迟，可用 `--max-seq-lens 512,1024,2048,4608` 导出多档，
+  推理时自动选最小可容纳档（实测 cap512 为 82.6ms/token，cap4608 为 330.9ms/token）。
+
+### 环境依赖
 
 | 软件包 | 版本 |
 |---|---|
 | Python | 3.11 |
-| torch | 2.7.1 |
-| transformers | 5.9.0 |
-| onnx | - |
-| numpy | - |
-| pillow | - |
-| mindspore-lite | 2.9.0 |
-| CANN | 8.5.0 |
+| torch | 2.9（CPU 导出） |
+| transformers | 5.14.1 |
+| onnx / numpy / pillow | - |
+| CANN | 9.0.1 |
+| MindSpore Lite | 2.11.0（源码构建） |
+| 硬件 | Atlas 300I Duo（单卡双芯） |
 
-## 快速开始
+运行前需准备以下环境变量（路径按实际环境调整）：
 
-### 1. 导出 ONNX
-
-导出全部三段模型：
-
-```bash
-python export_qwen3_vl_8b_instruct_onnx.py \
-    --model-id ./Qwen3-VL-8B-Instruct \
-    --output-dir ./qwen3_vl_8b_onnx \
-    --device cpu \
-    --vision-image-size 128 \
-    --kv-cache-len 512
-```
-
-### 参数说明
-
-| 参数 | 说明 | 默认值 |
-|---|---|---|
-| `--model-id` | 模型路径或 ModelScope ID | `./Qwen3-VL-8B-Instruct` |
-| `--output-dir` | 导出输出目录 | `./qwen3_vl_8b_onnx` |
-| `--device` | 导出设备（cpu/cuda） | `cpu` |
-| `--vision-image-size` | Vision 导出图像尺寸（必须能被 patch_size=16 整除） | `128` |
-| `--kv-cache-len` | KV cache 固定长度（decode 导出固定 shape） | `512` |
-| `--no-custom-op` | 禁用导出 Custom 融合算子节点 | `False` |
-| `--no-fuse-weights` | 禁用权重融合（QKV/GateUp）以避免大模型外部数据问题 | `False` |
-
-### 导出产物
-
-每段子图独立保存到各自的子目录，避免 external data 文件重名冲突：
-
-```text
-qwen3_vl_8b_onnx/
-├── vision/
-│   └── qwen3_vl_vision.onnx
-├── prefill/
-│   └── qwen3_vl_llm_prefill.onnx
-└── decode/
-    └── qwen3_vl_llm_decode.onnx
-```
-
-- `vision/qwen3_vl_vision.onnx`：Vision Tower
-- `prefill/qwen3_vl_llm_prefill.onnx` + 外部权重文件：LLM Prefill
-- `decode/qwen3_vl_llm_decode.onnx` + 外部权重文件：LLM Decode
-
-## 模型 I/O 说明
-
-### Vision 模型
-
-**输入：**
-
-- `pixel_values`：`float16`，形状 `(seq_len, 1536)`
-  其中 `seq_len = grid_h * grid_w`，`grid_h = ceil(image_h / patch_size)`，`grid_w = ceil(image_w / patch_size)`。
-  注意：当前导出脚本会把 `grid_thw` 固化在模型内部，因此 Vision ONNX 仅有一个输入。
-
-**输出：**
-
-- `image_embeds`：`float32`，形状 `(num_image_tokens, 4096)`
-- `deepstack_embeds`：`float32`，形状 `(3, num_image_tokens, 4096)`
-
-### LLM Prefill 模型
-
-**输入：**
-
-- `input_ids`：`int64`，形状 `(batch, seq_len)`
-- `attention_mask`：`int64`，形状 `(batch, seq_len)`
-- `position_ids`：`int64`，形状 `(4, batch, seq_len)`
-- `image_embeds`：`float16`，形状 `(num_image_tokens, hidden_size)`
-- `deepstack_embeds`：`float16`，形状 `(num_deepstack, num_image_tokens, hidden_size)`
-
-**输出：**
-
-- `logits`：`float16`，形状 `(batch, seq_len, vocab_size)`
-- `present_key_values`：`float16`，形状 `(2*num_layers, batch, num_kv_heads, seq_len, head_dim)`
-  以 Qwen3-VL-8B-Instruct 为例：`2*num_layers=72`、`num_kv_heads=8`、`head_dim=128`。
-
-### LLM Decode 模型
-
-**输入：**
-
-- `input_ids`：`int64`，形状 `(1, 1)`（单 token，固定 batch=1）
-- `attention_mask`：`int64`，形状 `(1, 512)`（固定 max_seq_len=512）
-- `position_ids`：`int64`，形状 `(4, 1, 1)`
-- `past_key_values`：`float16`，形状 `(72, 1, 8, 512, 128)`（固定 cache）
-- `cache_pos`：`int64`，形状 `(1,)`（当前有效 cache 长度/位置）
-
-**输出：**
-
-- `logits`：`float16`，形状 `(1, 1, vocab_size)`
-- `present_key_values`：`float16`，形状 `(72, 1, 8, 512, 128)`
-
-## MindSpore Lite 模型转换
-
-将 ONNX 转换为 `.mindir`：
-
-```bash
-# 转换 Vision 模型
-converter_lite \
-    --fmk=ONNX \
-    --modelFile=./qwen3_vl_8b_onnx/vision/qwen3_vl_vision.onnx \
-    --outputFile=./qwen3_vl_8b_onnx/vision/qwen3_vl_vision \
-    --optimize=ascend_oriented \
-    --saveType=MINDIR \
-    --configFile=./configs/config.ini
-
-# 转换 Prefill 模型
-converter_lite \
-    --fmk=ONNX \
-    --modelFile=./qwen3_vl_8b_onnx/prefill/qwen3_vl_llm_prefill.onnx \
-    --outputFile=./qwen3_vl_8b_onnx/prefill/qwen3_vl_llm_prefill \
-    --optimize=ascend_oriented \
-    --saveType=MINDIR \
-    --configFile=./configs/config.ini
-
-# 转换 Decode 模型
-converter_lite \
-    --fmk=ONNX \
-    --modelFile=./qwen3_vl_8b_onnx/decode/qwen3_vl_llm_decode.onnx \
-    --outputFile=./qwen3_vl_8b_onnx/decode/qwen3_vl_llm_decode \
-    --optimize=ascend_oriented \
-    --saveType=MINDIR \
-    --configFile=./configs/config.ini
-```
-
-### config 文件示例
-
-#### `./configs/config.ini`
-
-```ini
-[acl_init_options]
-ge.exec.precision_mode = allow_fp32_to_fp16
-```
-
-## MindSpore Lite 推理
-
-### 单卡推理
-
-> **300I Duo 用户**：三段子模型权重合计约 35GB（vision ~1.1GB + prefill ~17.6GB + decode ~16.5GB），
-> 加上激活与 KV cache 后单卡 44GB 难以容纳，请直接使用下方的**多卡推理**（vision/prefill/decode 分别部署到不同卡）。
-> 单卡推理仅适用于显存充裕的卡型（如 800I A2）。
-
-```bash
-python infer_qwen3_vl_8b_instruct_mslite.py \
-    --vision-model ./qwen3_vl_8b_onnx/vision/qwen3_vl_vision_graph.mindir \
-    --prefill-model ./qwen3_vl_8b_onnx/prefill/qwen3_vl_llm_prefill_graph.mindir \
-    --decode-model ./qwen3_vl_8b_onnx/decode/qwen3_vl_llm_decode_graph.mindir \
-    --processor ./Qwen3-VL-8B-Instruct \
-    --image "https://qianwen-res.oss-cn-beijing.aliyuncs.com/Qwen-VL/assets/demo.jpeg" \
-    --prompt "Describe this image." \
-    --max-new-tokens 512 \
-    --image-size 128 \
-    --device ascend \
-    --device-id 0
-```
-
-### 多卡推理
-
-当单个昇腾卡的显存不足以容纳全部三个子模型时，可将不同子模型部署到不同卡上，通过 `--vision-device-id`、`--prefill-device-id`、`--decode-device-id` 指定各子模型所在设备。
-
-#### 300I Duo（单卡 ~44GB）显存约束
-
-三段子模型权重（fp16 外部数据）实测大小：
-
-| 子模型 | 权重大小 |
+| 变量 | 说明 |
 |---|---|
-| Vision | ~1.1GB |
-| Prefill | ~17.6GB |
-| Decode | ~16.5GB |
+| `ASCEND_HOME` | CANN 安装目录，需 `source ${ASCEND_HOME}/set_env.sh` |
+| `MSLITE_HOME_PATH` | MindSpore Lite 编译产物目录（`build/package/mindspore_lite`） |
+| `CONV` | `converter_lite` 可执行文件路径 |
+| `ASCEND_CUSTOM_OPP_PATH` | `${ASCEND_OPP_PATH}/vendors/mslite_custom_ops`（`InnerBatchMatMul` 等算子） |
+| `LD_LIBRARY_PATH` | 需包含 `${MSLITE_HOME_PATH}/lib`、converter 目录、vendor 的 `op_api/lib` 与 `op_tiling` |
+| `HCCL_NPU_SOCKET_PORT_RANGE` | TP 通信端口段，如 `21500-21600`（同机多组 TP 任务需错开） |
+| `OMP_NUM_THREADS` | 导出/转换线程数（建议 16） |
 
-`allow_fp32_to_fp16` 下的实测部署结论：
-
-- **单卡**放不下三段：合计 ~35GB 权重叠加激活/KV，超出 44GB。
-- **Prefill 与 Decode 不能共用一张卡**：两者权重合计 ~34GB，第二段加载时 `aclmdlLoadFromMem` 报 OOM（`ret=500002`）。
-- **300I Duo 推荐使用 3 张卡**：Vision / Prefill / Decode 各占一张（如下例，已验证可跑通）。
-
-#### 推荐：三段子模型分别在卡 0、1、2（已验证）
+### 权重获取
 
 ```bash
-python infer_qwen3_vl_8b_instruct_mslite.py \
-    --vision-model ./qwen3_vl_8b_onnx/vision/qwen3_vl_vision_graph.mindir \
-    --prefill-model ./qwen3_vl_8b_onnx/prefill/qwen3_vl_llm_prefill_graph.mindir \
-    --decode-model ./qwen3_vl_8b_onnx/decode/qwen3_vl_llm_decode_graph.mindir \
-    --processor ./Qwen3-VL-8B-Instruct \
-    --image "https://qianwen-res.oss-cn-beijing.aliyuncs.com/Qwen-VL/assets/demo.jpeg" \
-    --prompt "Describe this image." \
-    --max-new-tokens 512 \
-    --image-size 128 \
-    --device ascend \
-    --device-id 0 \
-    --vision-device-id 0 \
-    --prefill-device-id 1 \
-    --decode-device-id 2
+git clone https://www.modelscope.cn/Qwen/Qwen3-VL-8B-Instruct.git ./Qwen3-VL-8B-Instruct
 ```
 
-> **注意**：
-> - 未指定 `--vision-device-id`、`--prefill-device-id`、`--decode-device-id` 时，所有子模型默认使用 `--device-id` 指定的同一张卡。
-> - 若 Prefill 在昇腾卡上显存仍吃紧，可加 `--prefill-device cpu` 把 Prefill 卸载到 CPU 上运行（牺牲速度换显存）。
+### 导出 + 转换
 
-### 推理参数说明
+```bash
+mkdir -p ./qwen3_vl_8b_tp2_mindir/rank0 ./qwen3_vl_8b_tp2_mindir/rank1 \
+         ./qwen3_vl_8b_tp2_mindir/vision
 
-| 参数 | 说明 | 默认值 |
+# 1) 导出：Vision(512px) + Prefill(动态 seq) + Decode(KV=4608)
+python3 export_qwen3_vl_8b_tp_onnx.py --model-id ./Qwen3-VL-8B-Instruct \
+  --output-dir ./qwen3_vl_8b_tp2_onnx --component all \
+  --vision-image-size 512 --image-tokens 1024 --max-seq-lens 4608
+
+# 2) 转换：TP 图用 optimize=none（运行时由 provider=ge 在线编译）
+for r in 0 1; do
+  $CONV --fmk=ONNX --modelFile=./qwen3_vl_8b_tp2_onnx/rank$r/prefill/qwen3_vl_llm_prefill_rank$r.onnx \
+    --outputFile=./qwen3_vl_8b_tp2_mindir/rank$r/qwen3_vl_llm_prefill_rank$r \
+    --optimize=none --saveType=MINDIR
+  $CONV --fmk=ONNX --modelFile=./qwen3_vl_8b_tp2_onnx/rank$r/decode/qwen3_vl_llm_decode_rank$r.onnx \
+    --outputFile=./qwen3_vl_8b_tp2_mindir/rank$r/qwen3_vl_llm_decode_rank${r}_kv4608 \
+    --optimize=none --saveType=MINDIR
+done
+
+# 3) Vision：ascend_oriented
+$CONV --fmk=ONNX --modelFile=./qwen3_vl_8b_tp2_onnx/vision/qwen3_vl_vision_512.onnx \
+  --outputFile=./qwen3_vl_8b_tp2_mindir/vision/qwen3_vl_vision_512 \
+  --optimize=ascend_oriented --configFile=./configs/config.ini --saveType=MINDIR
+```
+
+> 冒烟：加 `--num-layers 2` 可只导出前 2 层，用于快速验证链路。
+
+### 推理
+
+```bash
+# 文本
+python3 infer_qwen3_vl_8b_tp_mslite.py \
+  --prefill-dir ./qwen3_vl_8b_tp2_mindir --decode-dir ./qwen3_vl_8b_tp2_mindir \
+  --no-image --prompt "你好，请用一句话介绍你自己。" --max-new-tokens 16 \
+  --device-ids 2,3
+
+# 图像（512px，prompt 约 270 token，需要档位表含 512 档）
+python3 infer_qwen3_vl_8b_tp_mslite.py \
+  --prefill-dir ./qwen3_vl_8b_tp2_mindir --decode-dir ./qwen3_vl_8b_tp2_mindir \
+  --vision-model ./qwen3_vl_8b_tp2_mindir/vision/qwen3_vl_vision_512_graph.mindir \
+  --image https://qianwen-res.oss-cn-beijing.aliyuncs.com/Qwen-VL/assets/demo.jpeg \
+  --image-size 512 --prompt "Describe this image." \
+  --max-new-tokens 8 --device-ids 2,3 --prefill-image-tokens 1024
+```
+
+## 性能结果
+
+测试环境：Atlas 300I Duo（单卡双芯），MindSpore Lite 2.11.0，TP=2。
+
+### Vision（单芯）
+
+| 分辨率 | image tokens | 时延 |
 |---|---|---|
-| `--vision-model` | Vision MindIR 路径 | 必填 |
-| `--prefill-model` | Prefill MindIR 路径 | 必填 |
-| `--decode-model` | Decode MindIR 路径 | 必填 |
-| `--processor` | Processor 模型路径或目录 | `./Qwen3-VL-8B-Instruct` |
-| `--image` | 图片路径或 URL | Qwen demo 图片 |
-| `--prompt` | 文本 prompt | `Describe this image.` |
-| `--max-new-tokens` | 最大生成 token 数 | `512` |
-| `--image-size` | Processor 图像尺寸 | `128` |
-| `--no-pad-to-square` | 禁用推理前将图片 pad 成正方形 | `False` |
-| `--device` | MindSpore Lite 设备（ascend/cpu） | `ascend` |
-| `--device-id` | 全局 Ascend device id | `0` |
-| `--vision-device-id` | Vision 模型所在设备 ID（不指定时与 `--device-id` 一致） | 同 `--device-id` |
-| `--prefill-device-id` | Prefill 模型所在设备 ID（不指定时与 `--device-id` 一致） | 同 `--device-id` |
-| `--decode-device-id` | Decode 模型所在设备 ID（不指定时与 `--device-id` 一致） | 同 `--device-id` |
-| `--prefill-device` | Prefill 模型设备类型，如 `cpu` 可将 Prefill 运行在 CPU 上 | 同 `--device` |
+| 512px | 256 | **203.8 ms** |
 
-## 性能数据
+### Prefill（TP=2，动态 seq）
 
-> **测量口径说明**：下表为**单次运行**（single run）实测，**未做多轮平均、也未隔离 warm-up**，仅作量级参考；实际数值会随图像尺寸、prompt 长度、采样参数波动。
->
-> 测试条件：300I Duo（3 卡部署：Vision/Prefill/Decode 分别在卡 0/1/2，`allow_fp32_to_fp16`，image-size=128，Qwen demo 图，`--max-new-tokens 64`）。
+| 序列长度 | 时延 |
+|---|---|
+| 128 | **79.2 ms** |
+| 256 | **102.1 ms** |
+| 512（512px 图像 prompt，270 token） | **177.4 ms** |
 
-| 指标 | 数值 | 来源 |
-|---|---|---|
-| Vision 编码 | ~18 ms | demo 图单次调用 |
-| Prefill（首 token） | ~248 ms | 单次调用 |
-| Decode（单步） | ~95 ms | 63 步平均 |
-| Decode 吞吐 | ~10.6 tokens/s | 由 `decode_steps / decode_total` 推算（非直接测量） |
-| 端到端（生成 64 个新 token） | ~6.9 s | 含 vision + prefill + decode |
+### Decode（TP=2，KV cache 容量 4608）
 
-> 说明：image-size=128 时 prompt 较短；增大图像尺寸或 prompt 长度会显著增加 Prefill 与 Decode 耗时。Decode 已开启 Ascend I/O buffer 复用（推理脚本 `_ensure_decode_io`），避免每步重复分配/拷贝 KV cache，从而降低单步延迟。
+| 场景 | 时延 |
+|---|---|
+| 文本 prompt | **330.9 ms/token** |
+| 512px 图像 prompt | **297.6 ms/token** |
+
+### 端到端（512px 图像，生成 8 token）
+
+| 阶段 | 时延 |
+|---|---|
+| Vision | 203.8 ms |
+| Prefill | 177.4 ms |
+| Decode | 297.6 ms/token × 8 |
+
+结论：Prefill 时延随序列长度近似线性增长；Decode 单步时延主要受 KV cache 读取带宽影响，
+缩短 KV 容量（或多档选档）可显著降低 Decode 时延。
+
+## 关键实现说明
+
+1. **RMSNorm 不用 ReduceSum**：GE 在线编译下隐藏轴 `ReduceSum` 对个别行会漏写
+   （实测第 7 层首个 token 归一化尺度错误，导致该 token 的 v 投影放大 22.5×，
+   k 因 RMSNorm 的尺度不变性看不出异常）。本示例把平方和改为
+   **cube MatMul(ones)** 分块累加，绕开该内核。
+2. **Prefill 只输出最后一个 token 的 logits**：图内 `Gather(axis=1)` + Host 传 `last_index`；
+   不能用 `index_select` 的 squeeze 形态（会导出成 ONNX `If`，MindIR 加载失败），
+   也不能用动态 `Slice`（GE 动态档拒绝符号维），导出后需固定输出 shape。
+3. **GE 配置必须列全图输入**：`ge.inputShape` 漏项会报 `FuncGraph input size N != M`。
+4. **Worker 用绝对路径**：两个 rank 会 chdir 到各自目录隔离 TBE `kernel_meta`。
+5. **失败要回收两个 rank**：否则对端卡在 HCCL barrier 并占住端口，导致后续
+   `Communication_Error_Bind_IP_Port`。
+6. **Decode 图每次重新编译**：从 GE cache 恢复会使 HcomAllReduce 任务加载失败。
+7. **大图转换前需把 `Constant` 节点提升为 initializer**：torch 把 InnerBatchMatMul 的
+   转置权重导成 `Constant` 属性张量，mslite 解析器会反复整读外部数据（实测 1.2TB、>15 分钟）；
+   提升后单图 44 秒完成（脚本内 `_constants_to_initializers` 自动处理）。
+8. **同名/重名产物**：prefill 与 decode 的外部数据文件必须分目录，否则互相覆盖。
+
+## 已知限制
+
+- 单图 KV=4608 的 decode 延迟较高（每步读约 340MB KV）；需要低延迟时请导出多档。
+- `RmsNorm` / `SwiGlu` / `RotaryMul` 的 Custom 融合节点在当前 `provider=ge` 在线编译路径下
+  不可用；`InnerBatchMatMul`、`PromptFlashAttention`（`--prefill-pfa`）、`Scatter`、
+  `IncreFlashAttention` 可用。
+- 同机多组 TP 任务需使用不同的 `HCCL_NPU_SOCKET_PORT_RANGE`（默认 21500-21600，
+  第二组可用 22500-22600），且不能共用同一组设备。
+- 共享机器上运行前请确认所有任务内存合计 < 80%（本机 250GB → 200GB）。
 
 ## 参考链接
 
 - [MindSpore Lite Ascend 推理](https://www.mindspore.cn/lite/)
 - [Qwen3-VL GitHub](https://github.com/QwenLM/Qwen3-VL)
 - [Qwen3-VL-8B-Instruct ModelScope](https://modelscope.cn/models/Qwen/Qwen3-VL-8B-Instruct)
-- [Qwen3-VL-8B-Instruct HuggingFace](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct)
-- [ONNX Runtime 文档](https://onnxruntime.ai/docs/)
 
 ## 许可证
 
