@@ -108,6 +108,9 @@ MSLLM_API MSLLMStatus MSLLMGetGenerationConfig(MSLLMModelHandle llm_model, MSLLM
  *         no chat template (runtime ships no builtin renderer),
  *         kMSLLM_ERROR_INVALID_ARGS if a message has an invalid role or NULL content, or
  *         another error code.
+ *
+ * Whether the trailing generation prompt (assistant-start marker) is appended
+ * is controlled by MSLLMGenerationConfig::add_generation_prompt (default false).
  */
 MSLLM_API MSLLMStatus MSLLMApplyChatTemplate(MSLLMModelHandle llm_model, const MSLLMChatMessage *messages,
                                              int num_messages, char *generated_prompt, int prompt_size);

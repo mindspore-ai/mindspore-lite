@@ -74,6 +74,8 @@ struct InternalEngine {
   std::unique_ptr<mslite_llm::Sampler> sampler;
 
   // ── Generation config ───────────────────────────────────────────────
+  static_assert(sizeof(MSLLMGenerationConfig) == 64,
+                "MSLLMGenerationConfig size must remain 64 bytes for ABI stability");
   MSLLMGenerationConfig gen_config = {};
   std::mutex config_mutex;
 
@@ -375,6 +377,7 @@ MSLLMModelHandle MSLLMCreateModel(void) {
   e->gen_config.top_k = 1;
   e->gen_config.top_p = 1.0f;
   e->gen_config.repetition_penalty = 1.0f;
+  e->gen_config.add_generation_prompt = false;
   return reinterpret_cast<MSLLMModelHandle>(e);
 }
 
@@ -507,10 +510,12 @@ MSLLMStatus MSLLMApplyChatTemplate(MSLLMModelHandle llm_model, const MSLLMChatMe
     return kMSLLM_ERROR_MODEL_LOAD;
   }
 
-  // Render without appending the generation prompt. If the trailing
-  // assistant-start marker is later needed, that will be introduced as a
-  // separate configuration; the current behavior is add_generation_prompt=false.
-  std::string rendered = e->tokenizer->ApplyChatTemplate(msgs, false);
+  bool add_generation_prompt = false;
+  {
+    std::lock_guard<std::mutex> lock(e->config_mutex);
+    add_generation_prompt = e->gen_config.add_generation_prompt;
+  }
+  std::string rendered = e->tokenizer->ApplyChatTemplate(msgs, add_generation_prompt);
   int64_t needed = static_cast<int64_t>(rendered.size()) + 1;
   if (needed < 0 || static_cast<size_t>(needed) > static_cast<size_t>(prompt_size)) {
     return kMSLLM_ERROR_BUFFER_TOO_SMALL;

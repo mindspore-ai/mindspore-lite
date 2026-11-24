@@ -320,15 +320,6 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  std::string rendered_prompt;
-  if (use_chat_template) {
-    if (!RenderUserPrompt(model, prompt, &rendered_prompt)) {
-      MSLLMDestroyModel(&model);
-      return 1;
-    }
-    prompt = rendered_prompt.c_str();
-  }
-
   MSLLMGenerationConfig config = {};
   config.max_new_tokens = max_tokens;
   config.do_sample = false;  // greedy (argmax)
@@ -336,6 +327,7 @@ int main(int argc, char **argv) {
   config.top_k = 1;
   config.top_p = 1.0f;
   config.repetition_penalty = 1.0f;
+  config.add_generation_prompt = true;
   PrintSamplingConfig(config);
   status = MSLLMSetGenerationConfig(model, config);
   if (status != kMSLLM_SUCCESS) {
@@ -344,6 +336,15 @@ int main(int argc, char **argv) {
     return 1;
   }
   DebugLog("config-ok");
+
+  std::string rendered_prompt;
+  if (use_chat_template) {
+    if (!RenderUserPrompt(model, prompt, &rendered_prompt)) {
+      MSLLMDestroyModel(&model);
+      return 1;
+    }
+    prompt = rendered_prompt.c_str();
+  }
 
   StreamSink sink;
   sink.t_start = std::chrono::steady_clock::now();

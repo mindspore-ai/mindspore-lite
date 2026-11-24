@@ -81,13 +81,17 @@ inline std::vector<uint8_t> BuildMinimalVocabBin(bool include_whitespace_tokens 
   }
 
   u32(0);  // num_merges
-  // Minimal chat-template IR (v1): for each message emit "role:content\n",
+  // Minimal chat-template IR (v1): for each message emit "role:content",
+  // emit "\n", optionally emit "assistant:" when add_generation_prompt is true,
   // then END.  Lets ApplyChatTemplate exercise the render path (buffer size,
-  // arbitrary role sequences) instead of short-circuiting with MODEL_LOAD.
+  // arbitrary role sequences, add_generation_prompt) instead of short-circuiting
+  // with MODEL_LOAD.
   // Bytes: magic(4) ver(1) | LOOP_START | EMIT_ROLE | EMIT_CONST(":") |
-  //        EMIT_CONTENT | LOOP_END | EMIT_CONST("\n") | END
-  const std::vector<uint8_t> tmpl = {0x49, 0x4c, 0x53, 0x4d, 0x01, 0x04, 0x02, 0x01, 0x01, 0x00, 0x00,
-                                     0x00, 0x3a, 0x03, 0x05, 0x01, 0x01, 0x00, 0x00, 0x00, 0x0a, 0x08};
+  //        EMIT_CONTENT | LOOP_END | EMIT_CONST("\n") | IF_ADD_GEN_START |
+  //        EMIT_CONST("assistant:") | IF_END | END
+  const std::vector<uint8_t> tmpl = {0x49, 0x4c, 0x53, 0x4d, 0x01, 0x04, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x3a,
+                                     0x03, 0x05, 0x01, 0x01, 0x00, 0x00, 0x00, 0x0a, 0x06, 0x01, 0x0a, 0x00, 0x00,
+                                     0x00, 0x61, 0x73, 0x73, 0x69, 0x73, 0x74, 0x61, 0x6e, 0x74, 0x3a, 0x07, 0x08};
   u32(static_cast<uint32_t>(tmpl.size()));
   b.insert(b.end(), tmpl.begin(), tmpl.end());
 
