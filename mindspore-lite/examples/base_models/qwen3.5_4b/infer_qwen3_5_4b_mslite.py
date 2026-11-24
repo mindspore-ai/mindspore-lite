@@ -20,9 +20,9 @@ Infer Qwen3.5-4B on Ascend with MindSpore Lite.
 Qwen3.5-4B is a multimodal VL model with hybrid linear attention
 (GatedDeltaNet) and full attention architecture. This script runs
 inference using three MindIR models:
-  - Vision Tower
-  - LLM Prefill (with image_embeds input)
-  - LLM Decode (with conv_state + recurrent_state + KV cache)
+  - Vision Tower (dynamic patch axis, 128/256/512 px)
+  - LLM Prefill (host-merged inputs_embeds, dynamic sequence gears)
+  - LLM Decode (fixed 4608 KV capacity, conv/recurrent/KV states)
 
 This script does NOT depend on torch -- all computation uses numpy.
 """
@@ -30,6 +30,9 @@ This script does NOT depend on torch -- all computation uses numpy.
 import sys
 import argparse
 import gc
+import glob
+import json
+import os
 import urllib.request
 import itertools
 import time
@@ -168,6 +171,51 @@ def _build_position_ids(cfg, input_ids, attention_mask, mm_token_type_ids, image
     return position_ids_4, rope_deltas
 
 
+# Sequence buckets compiled into the dynamic prefill graph (configs/config_prefill.ini).
+PREFILL_BUCKETS = (256, 512, 1024, 2048, 4096)
+# Patch counts compiled into the dynamic Vision tower (configs/config_vision.ini).
+# 64/256/1024 correspond to 128/256/512 px square images.
+VISION_PATCH_GEARS = (64, 256, 1024)
+
+
+def _prefill_bucket_for(seq):
+    """Return the smallest compiled Prefill gear covering ``seq`` tokens."""
+    bucket = next((b for b in PREFILL_BUCKETS if b >= seq), None)
+    if bucket is None:
+        raise ValueError(
+            f"sequence {seq} exceeds the largest prefill bucket {PREFILL_BUCKETS[-1]}"
+        )
+    return bucket
+
+
+def _pad_prefill_inputs(input_ids, attention_mask, position_ids_4, pad_id, bucket):
+    """Right-pad the prefill inputs to ``bucket``.
+
+    Padding rows use attention_mask=0 and position 0; the first generated token must therefore be
+    read from ``logits[real_len-1]``, not ``logits[-1]``. Position ids are computed on the real
+    tokens first and extended with 0.
+    """
+    seq = input_ids.shape[1]
+    if bucket < seq:
+        raise ValueError(f"sequence {seq} exceeds the prefill length {bucket}")
+    if bucket == seq:
+        return input_ids, attention_mask, position_ids_4, int(attention_mask.sum())
+    pad = bucket - seq
+    input_ids = np.concatenate(
+        [input_ids, np.full((input_ids.shape[0], pad), pad_id, dtype=input_ids.dtype)],
+        axis=1,
+    )
+    attention_mask = np.concatenate(
+        [attention_mask, np.zeros((attention_mask.shape[0], pad), dtype=attention_mask.dtype)],
+        axis=1,
+    )
+    pad_shape = position_ids_4.shape[:-1] + (pad,)
+    position_ids_4 = np.concatenate(
+        [position_ids_4, np.zeros(pad_shape, dtype=position_ids_4.dtype)], axis=-1
+    )
+    return input_ids, attention_mask, position_ids_4, int(seq)
+
+
 def _force_processor_image_size(processor, image_size):
     """
     Force processor image size.
@@ -187,6 +235,183 @@ def _mslite_tensor(np_array):
     if isinstance(np_array, mslite.Tensor):
         return np_array
     return mslite.Tensor(np_array)
+
+
+_MSLITE_NP_DTYPE = {
+    "BFLOAT16": np.float32,   # NumPy has no bf16; keep values in fp32.
+    "BOOL": np.bool_,
+    "FLOAT16": np.float16,
+    "FLOAT32": np.float32,
+    "FLOAT64": np.float64,
+    "INT8": np.int8,
+    "INT16": np.int16,
+    "INT32": np.int32,
+    "INT64": np.int64,
+    "UINT8": np.uint8,
+    "UINT16": np.uint16,
+    "UINT32": np.uint32,
+    "UINT64": np.uint64,
+}
+
+
+def _mslite_dtype_name(dtype):
+    """Canonical DataType name (``DataType.FLOAT32`` or ``FLOAT32``)."""
+    return getattr(dtype, "name", str(dtype)).split(".")[-1].upper()
+
+
+def _np_dtype_for_mslite(dtype):
+    """Map a MindSpore Lite DataType to a NumPy dtype."""
+    name = _mslite_dtype_name(dtype)
+    if name not in _MSLITE_NP_DTYPE:
+        raise TypeError(f"unsupported MindSpore Lite dtype {dtype}")
+    return np.dtype(_MSLITE_NP_DTYPE[name])
+
+
+def _mslite_tensor_like(value, dtype):
+    """Convert a feed value to a tensor whose dtype matches the model input.
+
+    Device-resident tensors are passed through untouched.  Converter versions
+    disagree on the exposed dtype of some inputs (for example a Decode graph
+    may declare FLOAT32 states while Prefill emits FLOAT16), so host arrays
+    must be cast per input descriptor or ``input data type not match`` is
+    raised at run time.
+    """
+    if isinstance(value, mslite.Tensor):
+        return value
+    np_dtype = _np_dtype_for_mslite(dtype)
+    return _mslite_tensor(np.ascontiguousarray(value, dtype=np_dtype))
+
+
+def _read_safetensors_header(path):
+    """Return the byte offset of the data section and the parsed header."""
+    with open(path, "rb") as handle:
+        header_size = int.from_bytes(handle.read(8), "little")
+        header = json.loads(handle.read(header_size))
+    return 8 + header_size, header
+
+
+class _TextEmbeddingTable:
+    """Memory-mapped text embedding table for host-side image merging.
+
+    The image prefill graph consumes ``inputs_embeds`` so the image-token
+    merge stays outside GE.  Only the rows referenced by a prompt are read
+    from the safetensors file and converted to the fp16 embedding dtype.
+    """
+
+    def __init__(self, model_dir):
+        """
+        Locate the token embedding tensor in the model directory.
+        """
+        self.path = None
+        self.offset = 0
+        self.info = None
+        for path in sorted(glob.glob(os.path.join(str(model_dir), "*.safetensors"))):
+            offset, header = _read_safetensors_header(path)
+            for key, info in header.items():
+                if key.endswith("embed_tokens.weight"):
+                    self.path = path
+                    self.offset = offset + info["data_offsets"][0]
+                    self.info = info
+                    break
+            if self.path is not None:
+                break
+        if self.path is None:
+            raise RuntimeError(
+                f"cannot find embed_tokens.weight in {model_dir}/*.safetensors"
+            )
+        self.shape = tuple(int(dim) for dim in self.info["shape"])
+        self.dtype = self.info["dtype"]
+
+    def lookup(self, input_ids):
+        """Return the fp16 embedding rows for a 1-D int64 token array."""
+        ids = np.asarray(input_ids, dtype=np.int64).reshape(-1)
+        dtype_map = {"BF16": np.uint16, "F16": np.float16, "F32": np.float32}
+        if self.dtype not in dtype_map:
+            raise RuntimeError(f"unsupported embedding dtype {self.dtype}")
+        raw = np.memmap(
+            self.path, dtype=dtype_map[self.dtype], mode="r", offset=self.offset,
+            shape=self.shape,
+        )
+        rows = np.array(raw[ids])
+        del raw
+        if self.dtype == "BF16":
+            rows = (rows.astype(np.uint32) << 16).view(np.float32).astype(np.float16)
+        elif self.dtype == "F32":
+            rows = rows.astype(np.float16)
+        return rows
+
+    def merge(self, input_ids, image_embeds=None, image_token_id=None):
+        """Embed tokens and scatter the vision embeddings into image slots."""
+        embeds = self.lookup(input_ids.reshape(-1)).astype(np.float16)
+        embeds = embeds.reshape(*np.shape(input_ids), self.shape[-1])
+        if image_embeds is not None:
+            positions = np.nonzero(
+                np.asarray(input_ids).reshape(-1) == int(image_token_id)
+            )[0]
+            if len(positions) != len(image_embeds):
+                raise RuntimeError(
+                    f"image_embeds length mismatch: embeds={len(image_embeds)} "
+                    f"vs image token count={len(positions)}"
+                )
+            embeds = embeds.reshape(-1, self.shape[-1])
+            embeds[positions] = np.asarray(image_embeds, dtype=np.float16)
+            embeds = embeds.reshape(*np.shape(input_ids), self.shape[-1])
+        return embeds
+
+
+def _build_vision_tensors(grid_thw, num_grid_per_side, spatial_merge_size):
+    """Build the host-side position tensors for the dynamic vision tower.
+
+    Mirrors ``get_vision_bilinear_indices_and_weights`` and
+    ``get_vision_position_ids`` for a single packed image.
+    """
+    _, grid_h, grid_w = (int(dim) for dim in np.asarray(grid_thw).reshape(-1)[:3])
+    side = int(num_grid_per_side)
+    merge = int(spatial_merge_size)
+    h_grid = np.linspace(0, side - 1, grid_h, dtype=np.float32)
+    w_grid = np.linspace(0, side - 1, grid_w, dtype=np.float32)
+    h_floor = h_grid.astype(np.int32)
+    w_floor = w_grid.astype(np.int32)
+    h_ceil = np.minimum(h_floor + 1, side - 1)
+    w_ceil = np.minimum(w_floor + 1, side - 1)
+    h_frac = h_grid - h_floor
+    w_frac = w_grid - w_floor
+    h_floor_offset = h_floor * side
+    h_ceil_offset = h_ceil * side
+    indices = np.stack([
+        (h_floor_offset[:, None] + w_floor[None, :]).reshape(-1),
+        (h_floor_offset[:, None] + w_ceil[None, :]).reshape(-1),
+        (h_ceil_offset[:, None] + w_floor[None, :]).reshape(-1),
+        (h_ceil_offset[:, None] + w_ceil[None, :]).reshape(-1),
+    ])
+    weights = np.stack([
+        ((1 - h_frac)[:, None] * (1 - w_frac)[None, :]).reshape(-1),
+        ((1 - h_frac)[:, None] * w_frac[None, :]).reshape(-1),
+        (h_frac[:, None] * (1 - w_frac)[None, :]).reshape(-1),
+        (h_frac[:, None] * w_frac[None, :]).reshape(-1),
+    ]).astype(np.float32)
+    h_idx = np.arange(grid_h).reshape(grid_h // merge, merge)
+    w_idx = np.arange(grid_w).reshape(grid_w // merge, merge)
+    reorder = (
+        h_idx[:, :, None, None] * grid_w + w_idx[None, None, :, :]
+    ).transpose(0, 2, 1, 3).reshape(-1)
+    indices = indices[:, reorder]
+    weights = weights[:, reorder]
+
+    hrow = np.arange(grid_h).reshape(-1, 1)
+    wcol = np.arange(grid_w).reshape(1, -1)
+    h_pos = np.broadcast_to(hrow, (grid_h, grid_w)).reshape(
+        grid_h // merge, merge, grid_w // merge, merge
+    ).transpose(0, 2, 1, 3).reshape(-1)
+    w_pos = np.broadcast_to(wcol, (grid_h, grid_w)).reshape(
+        grid_h // merge, merge, grid_w // merge, merge
+    ).transpose(0, 2, 1, 3).reshape(-1)
+    position_ids = np.stack([h_pos, w_pos], axis=-1)
+    # mslite.Tensor rejects non C-contiguous numpy arrays; the fancy-indexed
+    # ``indices``/``weights`` keep the transposed base strides.
+    return (np.ascontiguousarray(indices, dtype=np.int32),
+            np.ascontiguousarray(weights, dtype=np.float32),
+            np.ascontiguousarray(position_ids, dtype=np.int32))
 
 
 def _device_output_tensor(template, shape, device):
@@ -215,10 +440,13 @@ def _build_mslite_inputs(model, feed_dict, preferred_order=None):
             break
     if ok_by_name:
         for t in inputs:
-            tensors.append(_mslite_tensor(feed_dict[t.name]))
+            tensors.append(_mslite_tensor_like(feed_dict[t.name], t.dtype))
         return tensors
     if preferred_order:
-        return [_mslite_tensor(feed_dict[k]) for k in preferred_order]
+        return [
+            _mslite_tensor_like(feed_dict[k], t.dtype)
+            for k, t in zip(preferred_order, inputs)
+        ]
     raise RuntimeError(
         f"input mismatch. model inputs={[getattr(x, 'name', '') for x in inputs]} "
         f"feed keys={list(feed_dict.keys())}"
@@ -262,9 +490,15 @@ class Qwen354BInferencer:
 
     def __init__(self, vision_model_path, prefill_model_path, decode_model_path,
                  processor_id, device="ascend", device_id=0, image_size=128,
-                 device_resident_states=True, no_image=False):
+                 no_image=False, vision_patch_gears=VISION_PATCH_GEARS,
+                 pad_token_id=220):
         """
         Initialize the inferencer.
+
+        ``vision_patch_gears`` lists the patch counts compiled into the dynamic
+        Vision tower; it is checked only when the loaded MindIR actually
+        exposes a dynamic patch axis.  Decode is a fixed-capacity graph whose
+        KV length is detected from the loaded model.
         """
         if device not in ["cpu", "ascend"]:
             raise ValueError("device must be cpu or ascend")
@@ -280,8 +514,13 @@ class Qwen354BInferencer:
             self.context.ascend.device_id = device_id
         self.device = device
         self.device_id = device_id
-        self.device_resident_states = bool(device_resident_states and device == "ascend")
         self.no_image = bool(no_image)
+        self.vision_patch_gears = tuple(int(gear) for gear in vision_patch_gears)
+        # Filler id for masked padding rows.  GatedDeltaNet does not consume
+        # attention_mask, so the filler still enters the recurrent state; 220
+        # is the placeholder used by the validated reference runs.
+        self.pad_token_id = int(pad_token_id)
+        self._text_embedding = None
 
         # These three large models can exceed host memory when they are built
         # concurrently on a shared server.  Keep only one model alive at a
@@ -295,6 +534,7 @@ class Qwen354BInferencer:
         self.fixed_decode_max_seq_len = None
 
         print(f"Loading processor from {processor_id}...")
+        self.processor_id = str(processor_id)
         self.cfg = AutoConfig.from_pretrained(processor_id)
         self.processor = AutoProcessor.from_pretrained(processor_id)
         _force_processor_image_size(self.processor, image_size)
@@ -327,6 +567,44 @@ class Qwen354BInferencer:
         image_grid_thw = inputs.image_grid_thw.numpy().astype(np.int64)
         return input_ids, attention_mask, mm_token_type_ids, pixel_values, image_grid_thw
 
+    def _get_text_embedding(self):
+        """Load (once) the memory-mapped text embedding table."""
+        if self._text_embedding is None:
+            print(f"Loading text embedding for host-side merge from "
+                  f"{self.processor_id}...")
+            self._text_embedding = _TextEmbeddingTable(self.processor_id)
+        return self._text_embedding
+
+    def _build_vision_feed(self, pixel_values, image_grid_thw):
+        """Build the vision input feed for fixed or dynamic-resolution models."""
+        input_tensors = self.vision_model.get_inputs()
+        names = {getattr(tensor, "name", "") for tensor in input_tensors}
+        dynamic = any(
+            int(dim) < 0
+            for tensor in input_tensors
+            for dim in np.asarray(tensor.shape).reshape(-1)
+        )
+        patch_count = int(np.prod(np.asarray(image_grid_thw).reshape(-1)))
+        if dynamic and patch_count not in self.vision_patch_gears:
+            raise ValueError(
+                f"vision patch count {patch_count} is not one of the compiled "
+                f"gears {self.vision_patch_gears}; pick another --image-size "
+                f"(128/256/512) or re-export the Vision tower"
+            )
+        feed = {"pixel_values": np.asarray(pixel_values, dtype=np.float16)}
+        order = ["pixel_values"]
+        if "pos_indices" in names:
+            vision_cfg = self.cfg.vision_config
+            side = int(round(int(vision_cfg.num_position_embeddings) ** 0.5))
+            indices, weights, position_ids = _build_vision_tensors(
+                image_grid_thw, side, int(vision_cfg.spatial_merge_size)
+            )
+            feed["pos_indices"] = indices
+            feed["pos_weights"] = weights
+            feed["vision_position_ids"] = position_ids
+            order += ["pos_indices", "pos_weights", "vision_position_ids"]
+        return feed, order
+
     def _stream_print_token(self, token_id: int):
         """
         Stream print token.
@@ -339,21 +617,55 @@ class Qwen354BInferencer:
         if token_text:
             print(token_text, end="", flush=True)
 
+    _DECODE_INPUT_ORDER = ("input_ids", "attention_mask", "position_ids",
+                           "past_conv_states", "past_recurrent_states",
+                           "past_kv_cache")
+
+    def _decode_input_dtype(self, name, default=None):
+        """MindSpore Lite dtype advertised for a Decode input."""
+        inputs = self.decode_model.get_inputs()
+        for tensor in inputs:
+            if getattr(tensor, "name", "") == name:
+                return tensor.dtype
+        try:
+            index = self._DECODE_INPUT_ORDER.index(name)
+        except ValueError:
+            index = -1
+        if 0 <= index < len(inputs):
+            return inputs[index].dtype
+        if default is None:
+            raise RuntimeError(f"Decode input {name} not found")
+        return default
+
+    def _decode_input_np_dtype(self, name, default):
+        """NumPy dtype advertised for a Decode input.
+
+        Some converters emit FLOAT32 state inputs while others keep the fp16
+        ONNX dtype; the runtime must follow the loaded model's descriptor.
+        """
+        return _np_dtype_for_mslite(self._decode_input_dtype(
+            name, mslite.DataType.FLOAT16 if default is np.float16
+            else mslite.DataType.FLOAT32))
+
     def _initialize_decode_device_states(self, logits, past_conv, past_recurrent, past_kv):
         """Upload decode states and allocate reusable device output tensors."""
-        if not self.device_resident_states:
-            return past_conv, past_recurrent, past_kv, 0.0, None
-
+        conv_dtype = self._decode_input_np_dtype("past_conv_states", np.float16)
+        rec_dtype = self._decode_input_np_dtype("past_recurrent_states", np.float32)
+        kv_dtype = self._decode_input_np_dtype("past_kv_cache", np.float16)
+        conv_ms_dtype = self._decode_input_dtype("past_conv_states")
+        rec_ms_dtype = self._decode_input_dtype("past_recurrent_states")
+        kv_ms_dtype = self._decode_input_dtype("past_kv_cache")
         device_name = f"ascend:{self.device_id}"
         state_init_start = time.perf_counter()
         past_conv = mslite.Tensor(
-            past_conv.astype(np.float16), device=device_name
+            np.ascontiguousarray(past_conv, dtype=conv_dtype), device=device_name
         )
         past_recurrent = mslite.Tensor(
-            past_recurrent.astype(np.float32), device=device_name
+            np.ascontiguousarray(past_recurrent, dtype=rec_dtype),
+            device=device_name,
         )
         past_kv = mslite.Tensor(
-            past_kv.astype(np.float16), device=device_name
+            np.ascontiguousarray(past_kv, dtype=kv_dtype), device=device_name
         )
         output_templates = self.decode_model.get_outputs()
         if len(output_templates) != 4:
@@ -379,11 +691,28 @@ class Qwen354BInferencer:
                 output_templates[0], [1, 1, logits.shape[-1]], device_name
             ),
         }
-        if self.fixed_decode_max_seq_len is not None:
-            device_outputs["kv"] = [
-                _device_output_tensor(output_templates[3], past_kv.shape, device_name),
-                _device_output_tensor(output_templates[3], past_kv.shape, device_name),
-            ]
+        device_outputs["kv"] = [
+            _device_output_tensor(output_templates[3], past_kv.shape, device_name),
+            _device_output_tensor(output_templates[3], past_kv.shape, device_name),
+        ]
+        # Some converters advertise FLOAT32 state inputs but emit FLOAT16 state
+        # outputs.  Output buffers must keep the descriptor dtype, so mismatched
+        # states are copied into input-dtype device tensors between steps.
+        shadow = {}
+        for name, tensor, np_dtype, ms_dtype in (
+            ("conv", output_templates[1], conv_dtype, conv_ms_dtype),
+            ("recurrent", output_templates[2], rec_dtype, rec_ms_dtype),
+            ("kv", output_templates[3], kv_dtype, kv_ms_dtype),
+        ):
+            if _mslite_dtype_name(tensor.dtype) != _mslite_dtype_name(ms_dtype):
+                shape = past_kv.shape if name == "kv" else (
+                    past_conv.shape if name == "conv" else past_recurrent.shape)
+                shadow[name] = (
+                    mslite.Tensor(shape=list(shape), dtype=ms_dtype,
+                                  device=device_name),
+                    np.dtype(np_dtype),
+                )
+        device_outputs["shadow"] = shadow or None
         device_state_init_ms = (time.perf_counter() - state_init_start) * 1000
         print(f"Decode state upload time: {device_state_init_ms:.2f} ms")
         return past_conv, past_recurrent, past_kv, device_state_init_ms, device_outputs
@@ -400,22 +729,8 @@ class Qwen354BInferencer:
             "past_recurrent_states": past_recurrent,
             "past_kv_cache": past_kv,
         }
-        if not self.device_resident_states:
-            decode_feed["past_conv_states"] = past_conv.astype(np.float16)
-            decode_feed["past_recurrent_states"] = past_recurrent.astype(np.float32)
-            decode_feed["past_kv_cache"] = past_kv.astype(np.float16)
-            return decode_feed, None
-
         output_index = step_index & 1
-        output_templates = device_outputs["templates"]
-        if self.fixed_decode_max_seq_len is None:
-            kv_output_shape = list(past_kv.shape)
-            kv_output_shape[-2] += 1
-            kv_output = _device_output_tensor(
-                output_templates[3], kv_output_shape, device_outputs["device_name"]
-            )
-        else:
-            kv_output = device_outputs["kv"][output_index]
+        kv_output = device_outputs["kv"][output_index]
         output_buffers = [
             device_outputs["logits"],
             device_outputs["conv"][output_index],
@@ -447,7 +762,7 @@ class Qwen354BInferencer:
         """Validate and pad the initial Decode attention mask when required."""
         capacity = self.fixed_decode_max_seq_len
         if capacity is None:
-            return attention_mask.astype(np.int32)
+            raise RuntimeError("Decode graph does not declare a fixed KV capacity")
         if attention_mask.shape[0] != 1:
             raise ValueError("fixed Decode currently supports batch=1 only")
         if attention_mask.shape[1] > capacity:
@@ -474,10 +789,7 @@ class Qwen354BInferencer:
         """Append or expose one valid Decode position and return its index."""
         capacity = self.fixed_decode_max_seq_len
         if capacity is None:
-            attention_mask = np.concatenate(
-                [attention_mask, np.ones((1, 1), dtype=np.int32)], axis=1
-            )
-            return attention_mask, int(attention_mask.shape[1]) - 1
+            raise RuntimeError("Decode graph does not declare a fixed KV capacity")
         next_pos = int(attention_mask.sum())
         if next_pos >= capacity:
             raise ValueError(f"Decode reached fixed capacity {capacity}")
@@ -486,12 +798,12 @@ class Qwen354BInferencer:
 
     def _decode_generate(self, logits, past_conv, past_recurrent, past_kv,
                          attention_mask, rope_deltas, max_new_tokens, eos_token_id,
-                         stream=True):
+                         stream=True, logits_pos=-1):
         """
         Decode and generate text.
         """
         generated = []
-        generated.append(int(np.argmax(logits[0, -1])))
+        generated.append(int(np.argmax(logits[0, logits_pos])))
         if stream:
             self._stream_print_token(generated[-1])
 
@@ -540,12 +852,23 @@ class Qwen354BInferencer:
                 decode_out = self.decode_model.predict(decode_inputs, output_buffers)
             decode_times.append((time.time() - t_step) * 1000)
             logits = decode_out[0].get_data_to_numpy()
-            if self.device_resident_states:
-                past_conv, past_recurrent, past_kv = decode_out[1:]
-            else:
-                past_conv = decode_out[1].get_data_to_numpy()
-                past_recurrent = decode_out[2].get_data_to_numpy()
-                past_kv = decode_out[3].get_data_to_numpy()
+            past_conv, past_recurrent, past_kv = decode_out[1:]
+            shadow = (device_outputs or {}).get("shadow")
+            if shadow:
+                carried = []
+                for name, tensor in (
+                    ("conv", past_conv), ("recurrent", past_recurrent),
+                    ("kv", past_kv),
+                ):
+                    entry = shadow.get(name)
+                    if entry is None:
+                        carried.append(tensor)
+                        continue
+                    target, np_dtype = entry
+                    target.set_data_from_numpy(
+                        tensor.get_data_to_numpy().astype(np_dtype))
+                    carried.append(target)
+                past_conv, past_recurrent, past_kv = carried
             generated.append(int(np.argmax(logits[0, -1])))
             decode_wall_times.append((time.perf_counter() - wall_start) * 1000)
             if stream:
@@ -567,51 +890,44 @@ class Qwen354BInferencer:
               f"avg decode wall step: {avg_decode_wall_ms:.2f} ms")
         return generated, total_decode_wall_ms
 
-    def infer(self, image_path_or_url, text_prompt, max_new_tokens=128, stream=True):
-        """
-        Infer text from image.
-        """
-        input_ids, attention_mask, mm_token_type_ids, pixel_values, image_grid_thw = \
-            self._prepare_inputs(image_path_or_url, text_prompt)
-        position_ids_4, rope_deltas = _build_position_ids(
-            self.cfg, input_ids, attention_mask, mm_token_type_ids, image_grid_thw
-        )
+    def _run_vision(self, input_ids, pixel_values, image_grid_thw):
+        """Run the vision tower once and return the image embeddings and time."""
+        print(f"Loading vision model from {self.vision_model_path}...")
+        self.vision_model = mslite.Model()
+        try:
+            self.vision_model.build_from_file(
+                self.vision_model_path, mslite.ModelType.MINDIR, self.context
+            )
+            print("Running vision tower...")
+            t0 = time.time()
+            vision_feed, vision_order = self._build_vision_feed(
+                pixel_values, image_grid_thw
+            )
+            _resize_dynamic_model_inputs(
+                self.vision_model, vision_feed, preferred_order=vision_order
+            )
+            vision_out = self.vision_model.predict(
+                _build_mslite_inputs(self.vision_model, vision_feed,
+                                     preferred_order=vision_order)
+            )
+            image_embeds = vision_out[0].get_data_to_numpy()
+            vision_ms = (time.time() - t0) * 1000
+            print(f"Vision time: {vision_ms:.2f} ms")
+            del vision_out
+        finally:
+            self.vision_model = None
+            gc.collect()
 
-        if self.no_image:
-            # Text-only: skip vision, feed 16 rows of dummy image embeds (the
-            # prefill graph keeps a fixed dummy image input).
-            image_embeds = np.zeros((16, 2560), dtype=np.float16)
-            vision_ms = 0.0
-            print("No image input: skipping vision tower.")
-        else:
-            print(f"Loading vision model from {self.vision_model_path}...")
-            self.vision_model = mslite.Model()
-            try:
-                self.vision_model.build_from_file(
-                    self.vision_model_path, mslite.ModelType.MINDIR, self.context
-                )
-                print("Running vision tower...")
-                t0 = time.time()
-                vision_feed = {"pixel_values": pixel_values}
-                vision_out = self.vision_model.predict(
-                    _build_mslite_inputs(self.vision_model, vision_feed,
-                                         preferred_order=["pixel_values"])
-                )
-                image_embeds = vision_out[0].get_data_to_numpy()
-                vision_ms = (time.time() - t0) * 1000
-                print(f"Vision time: {vision_ms:.2f} ms")
-                del vision_out
-            finally:
-                self.vision_model = None
-                gc.collect()
+        image_token_cnt = int((input_ids == int(self.cfg.image_token_id)).sum())
+        if int(image_embeds.shape[0]) != image_token_cnt:
+            raise RuntimeError(
+                f"image_embeds length mismatch: embeds={image_embeds.shape[0]} "
+                f"vs image_token_cnt={image_token_cnt}"
+            )
+        return image_embeds, vision_ms
 
-            image_token_cnt = int((input_ids == int(self.cfg.image_token_id)).sum())
-            if int(image_embeds.shape[0]) != image_token_cnt:
-                raise RuntimeError(
-                    f"image_embeds length mismatch: embeds={image_embeds.shape[0]} "
-                    f"vs image_token_cnt={image_token_cnt}"
-                )
-
+    def _run_prefill(self, input_ids, attention_mask, position_ids_4, image_embeds):
+        """Run the prefill graph and return its outputs, real length and time."""
         print(f"Loading prefill model from {self.prefill_model_path}...")
         self.prefill_model = mslite.Model()
         try:
@@ -620,15 +936,26 @@ class Qwen354BInferencer:
             )
             print("Running LLM prefill...")
             t0 = time.time()
+            bucket = _prefill_bucket_for(input_ids.shape[1])
+            input_ids, attention_mask, position_ids_4, real_len = _pad_prefill_inputs(
+                input_ids, attention_mask, position_ids_4, self.pad_token_id, bucket
+            )
+            image_token_cnt = (
+                0 if image_embeds is None else int(np.shape(image_embeds)[0])
+            )
+            print(
+                f"Prefill: {real_len} real tokens padded to {bucket} "
+                f"(image tokens {image_token_cnt})"
+            )
+            merged_embeds = self._get_text_embedding().merge(
+                input_ids, image_embeds, int(self.cfg.image_token_id)
+            )
             prefill_feed = {
-                "input_ids": input_ids.astype(np.int32),
+                "inputs_embeds": merged_embeds,
                 "attention_mask": attention_mask.astype(np.int32),
                 "position_ids": position_ids_4.astype(np.int32),
-                "image_embeds": image_embeds.astype(np.float16),
             }
-            prefill_order = [
-                "input_ids", "attention_mask", "position_ids", "image_embeds"
-            ]
+            prefill_order = ["inputs_embeds", "attention_mask", "position_ids"]
             _resize_dynamic_model_inputs(
                 self.prefill_model, prefill_feed, preferred_order=prefill_order
             )
@@ -646,7 +973,11 @@ class Qwen354BInferencer:
         finally:
             self.prefill_model = None
             gc.collect()
+        return logits, past_conv, past_recurrent, past_kv, real_len, prefill_ms
 
+    def _run_decode(self, logits, past_conv, past_recurrent, past_kv,
+                    attention_mask, rope_deltas, max_new_tokens, real_len, stream):
+        """Run the decode graph and return the generated tokens and wall time."""
         print(f"Loading decode model from {self.decode_model_path}...")
         self.decode_model = mslite.Model()
         try:
@@ -663,12 +994,44 @@ class Qwen354BInferencer:
             generated, total_decode_ms = self._decode_generate(
                 logits, past_conv, past_recurrent, past_kv,
                 attention_mask, rope_deltas, max_new_tokens, eos_token_id,
-                stream=stream,
+                stream=stream, logits_pos=real_len - 1,
             )
         finally:
             self.decode_model = None
             self.fixed_decode_max_seq_len = None
             gc.collect()
+        return generated, total_decode_ms
+
+    def infer(self, image_path_or_url, text_prompt, max_new_tokens=128, stream=True):
+        """
+        Infer text from image.
+        """
+        input_ids, attention_mask, mm_token_type_ids, pixel_values, image_grid_thw = \
+            self._prepare_inputs(image_path_or_url, text_prompt)
+        position_ids_4, rope_deltas = _build_position_ids(
+            self.cfg, input_ids, attention_mask, mm_token_type_ids, image_grid_thw
+        )
+        # Padding is deferred until the prefill model is built: a static graph dictates its exact
+        # sequence length while the dynamic graph only accepts the compiled buckets.
+
+        if self.no_image:
+            # Text-only: skip vision.  The inputs-embeds Prefill graph has no
+            # image input at all; the legacy id-based graph gets 16 dummy rows.
+            image_embeds = None
+            vision_ms = 0.0
+            print("No image input: skipping vision tower.")
+        else:
+            image_embeds, vision_ms = self._run_vision(
+                input_ids, pixel_values, image_grid_thw
+            )
+
+        logits, past_conv, past_recurrent, past_kv, real_len, prefill_ms = \
+            self._run_prefill(input_ids, attention_mask, position_ids_4, image_embeds)
+
+        generated, total_decode_ms = self._run_decode(
+            logits, past_conv, past_recurrent, past_kv, attention_mask, rope_deltas,
+            max_new_tokens, real_len, stream
+        )
 
         total_ms = vision_ms + prefill_ms + total_decode_ms
         throughput = len(generated) / (total_ms / 1000) if total_ms > 0 else 0
@@ -697,18 +1060,14 @@ def main():
                         default="./demo.jpeg",
                         help="Image path or URL")
     parser.add_argument("--no-image", action="store_true",
-                        help="Text-only: skip the vision tower and feed dummy image embeds")
+                        help="Text-only: skip the vision tower (the Prefill graph "
+                             "is shared with the image path)")
     parser.add_argument("--prompt", type=str, default="Describe this image.", help="Text prompt")
     parser.add_argument("--max-new-tokens", type=int, default=128)
     parser.add_argument("--image-size", type=int, default=128,
-                        help="Force processor image size (must match exported vision model)")
-    parser.add_argument("--device", type=str, default="ascend", choices=["ascend", "cpu"],
-                        help="MindSpore Lite target device")
+                        help="Processor image size; 128/256/512 map to the three "
+                             "compiled Vision patch gears")
     parser.add_argument("--device-id", type=int, default=0, help="Ascend device ID")
-    parser.add_argument(
-        "--host-state-roundtrip", action="store_true",
-        help="Copy Conv/Recurrent/KV states through NumPy every decode step",
-    )
 
     args = parser.parse_args()
 
@@ -717,10 +1076,9 @@ def main():
         prefill_model_path=args.prefill_model,
         decode_model_path=args.decode_model,
         processor_id=args.processor,
-        device=args.device,
+        device="ascend",
         device_id=args.device_id,
         image_size=args.image_size,
-        device_resident_states=not args.host_state_roundtrip,
         no_image=args.no_image,
     )
     result = inferencer.infer(args.image, args.prompt, max_new_tokens=args.max_new_tokens)

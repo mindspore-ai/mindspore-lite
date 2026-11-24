@@ -173,43 +173,56 @@ uint32_t ComputeOutQueueBytes(uint32_t vs, uint32_t stateStrideK, uint32_t chunk
   return (stateBytes > chunkBytes) ? stateBytes : chunkBytes;
 }
 
+// Shape/window inputs of the UB budget solve below.
+struct VStepShape {
+  uint32_t dv;
+  uint32_t chunkSize;
+  uint32_t alignK;
+  bool allowScoresStateOverlap;
+};
+
+// UB bytes one vStep candidate needs: tmp buffers plus the output queue.
+uint64_t RequiredVStepBytes(const VStepShape &shape, uint32_t vStep) {
+  const uint64_t tmpBytes = static_cast<uint64_t>(
+    ComputeTmpBuffBytes(vStep, shape.dv, shape.chunkSize, shape.alignK, shape.allowScoresStateOverlap));
+  return tmpBytes + ComputeOutQueueBytes(vStep, shape.alignK, shape.chunkSize);
+}
+
+// Buffer sizes derived from the selected vStep (returned for tiling/debug).
+struct VStepBudget {
+  uint32_t vStep;
+  uint32_t tbufTotal;
+  uint32_t outQueueMax;
+  uint32_t restBytes;
+};
+
 // Find the largest vStep (FP32-block aligned, <= dv) whose tmpBuff + outQueue fits in UB.
-// Also returns the resulting buffer sizes for tiling/debug.
-bool SolveVStep(uint32_t dv, int64_t ubSize, uint32_t chunkSize, uint32_t alignK, bool allowScoresStateOverlap,
-                uint32_t preferredVStep, uint32_t &vStepVal, uint32_t &tbufTotal, uint32_t &outQueueMax,
-                uint32_t &restBytes) {
+bool SolveVStep(const VStepShape &shape, int64_t ubSize, uint32_t preferredVStep, VStepBudget &budget) {
   if (ubSize <= 0) {
     return false;
   }
-  uint32_t maxVStep = CeilAlign(dv, FP16_NUM_PER_BLOCK);
-  bool found = false;
+  const uint64_t ubLimit = static_cast<uint64_t>(ubSize);
+  uint32_t vStepVal = 0;
   // Prefer the regular Cube width even when Dv needs several tiles. This keeps
   // every full/tail tile on the same 64/80/96/128 fused implementation.
-  if (preferredVStep != 0) {
-    uint64_t preferredBytes =
-      static_cast<uint64_t>(ComputeTmpBuffBytes(preferredVStep, dv, chunkSize, alignK, allowScoresStateOverlap)) +
-      ComputeOutQueueBytes(preferredVStep, alignK, chunkSize);
-    if (preferredBytes <= static_cast<uint64_t>(ubSize)) {
-      vStepVal = preferredVStep;
-      found = true;
-    }
+  if (preferredVStep != 0 && RequiredVStepBytes(shape, preferredVStep) <= ubLimit) {
+    vStepVal = preferredVStep;
   }
-  for (uint32_t vs = maxVStep; !found && vs >= FP16_NUM_PER_BLOCK; vs -= FP16_NUM_PER_BLOCK) {
-    uint64_t requiredBytes =
-      static_cast<uint64_t>(ComputeTmpBuffBytes(vs, dv, chunkSize, alignK, allowScoresStateOverlap)) +
-      ComputeOutQueueBytes(vs, alignK, chunkSize);
-    if (requiredBytes <= static_cast<uint64_t>(ubSize)) {
+  for (uint32_t vs = CeilAlign(shape.dv, FP16_NUM_PER_BLOCK); vStepVal == 0 && vs >= FP16_NUM_PER_BLOCK;
+       vs -= FP16_NUM_PER_BLOCK) {
+    if (RequiredVStepBytes(shape, vs) <= ubLimit) {
       vStepVal = vs;
-      found = true;
-      break;
     }
   }
-  if (!found) {
+  if (vStepVal == 0) {
     return false;
   }
-  tbufTotal = ComputeTmpBuffBytes(vStepVal, dv, chunkSize, alignK, allowScoresStateOverlap);
-  outQueueMax = ComputeOutQueueBytes(vStepVal, alignK, chunkSize);
-  restBytes = (ubSize > static_cast<int64_t>(outQueueMax)) ? static_cast<uint32_t>(ubSize - outQueueMax) : 0;
+  budget.vStep = vStepVal;
+  budget.tbufTotal =
+    ComputeTmpBuffBytes(vStepVal, shape.dv, shape.chunkSize, shape.alignK, shape.allowScoresStateOverlap);
+  budget.outQueueMax = ComputeOutQueueBytes(vStepVal, shape.alignK, shape.chunkSize);
+  budget.restBytes =
+    (ubSize > static_cast<int64_t>(budget.outQueueMax)) ? static_cast<uint32_t>(ubSize - budget.outQueueMax) : 0;
   return true;
 }
 
@@ -280,6 +293,12 @@ static uint32_t ChunkGatedDeltaRuleTilingFunc(TilingContext *context) {
   if (!ParseShapeDims(context, dims)) {
     return GRAPH_FAILED;
   }
+  // The output/state write-back moves whole 16-column tiles (dav_m200 has no DataCopyPad), so a Dv
+  // that is not a multiple of 16 spills into the next value head's rows. Reject it on the host
+  // instead of writing a neighbour's data.
+  if (dims.dv % FP16_NUM_PER_BLOCK != 0) {
+    return GRAPH_FAILED;
+  }
 
   float scaleValueAttr = 1.0f;
   ParseAttrs(context, scaleValueAttr);
@@ -292,22 +311,20 @@ static uint32_t ChunkGatedDeltaRuleTilingFunc(TilingContext *context) {
   uint32_t cubeDk = SelectCubeDk(dims.dk);
   uint32_t alignK = (cubeDk == 0) ? CeilAlign(dims.dk, FP16_NUM_PER_BLOCK) : cubeDk;
 
-  uint32_t vStepVal = 0;
-  uint32_t tbufTotal = 0;
-  uint32_t outQueueMax = 0;
-  uint32_t restBytes = 0;
   // A V tile is an independent work item. Once the attention matrix has been
   // staged for its Cube product, the state tile can safely reuse the same UB
   // region, including when a head spans multiple V tiles.
-  bool allowScoresStateOverlap = true;
+  VStepShape vStepShape = {dims.dv, chunkSize, alignK, true};
   // Keep V and padded K on the same regular Cube tile. This enables the
   // fused path for every Dk in the 64/80/96/128 ranges, including non-aligned
   // dimensions whose valid tail is zero-padded by the kernel.
   uint32_t preferredVStep = cubeDk;
-  if (!SolveVStep(dims.dv, ubSize, chunkSize, alignK, allowScoresStateOverlap, preferredVStep, vStepVal, tbufTotal,
-                  outQueueMax, restBytes)) {
+  VStepBudget vStepBudget = {};
+  if (!SolveVStep(vStepShape, ubSize, preferredVStep, vStepBudget)) {
     return GRAPH_FAILED;
   }
+  uint32_t vStepVal = vStepBudget.vStep;
+  uint32_t restBytes = vStepBudget.restBytes;
 
   auto td = context->GetTilingData<ChunkGatedDeltaRuleTilingData>();
   if (td == nullptr) {
@@ -339,7 +356,8 @@ static uint32_t ChunkGatedDeltaRuleTilingFunc(TilingContext *context) {
   }
   context->SetTilingKey(tilingKey);
 
-  LogTiling(dims, chunkSize, numChunks, scaleValueAttr, ubSize, vStepVal, blockDim, outQueueMax, tbufTotal, restBytes);
+  LogTiling(dims, chunkSize, numChunks, scaleValueAttr, ubSize, vStepVal, blockDim, vStepBudget.outQueueMax,
+            vStepBudget.tbufTotal, restBytes);
 
   size_t *ws = context->GetWorkspaceSizes(kWorkspaceCount);
   if (ws != nullptr) {

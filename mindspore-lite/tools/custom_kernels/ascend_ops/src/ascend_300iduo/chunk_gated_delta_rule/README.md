@@ -36,7 +36,7 @@ state       = exp_g_last * state + (K * exp(g_last - g))^T @ v_new   # 跨 chunk
 
 - **Cube + Vector 三级流水**：Atlas 300I Duo 的 Cube 单元仅支持 FP16 输入（无 `f32f32f32` mmad），但所有递推逻辑（state 交互、`exp(g)` 衰减、衰减掩码）天然是 FP32。本算子采用 **FP16 高/低半部分拆分 + FP32 L0C 累加** 的补偿策略，在 Cube 上完成稠密矩阵乘（`attn@K^T`、`Q@K^T`、`attn@v_beta`、`k_cumdecay@state`、`Q@state`、`attn_i@v_new`、`K^T@v_new`），将 `O(chunk³)` 的算术从标量流水移至 Cube，同时保留接近 FP32 的数值稳定性。
 - **`tilingKey` 多桶特化**：按 `Dk` 落入的 64/80/96/128 Cube 桶位编译 4 份 kernel（`tilingKey=0/1/2/3`），尾部维度由 kernel 零填充到桶宽，使每个合法 `Dk` 都走融合快路径；超过 128 的形状回退到 `kSpecializedDk=96` 的通用实现。
-- **递归三角求逆向量化**：64×64 的 `(I-A)⁻¹` 严格下三角求逆按 2×2 分块（32→16）分解，16×16 对角块在 Vector 上用 `Gather+Brcb+MulAddDst` 做外积更新，跨块稠密积由补偿 Cube 完成。
+- **递归三角求逆向量化**：64×64 的 `(I-A)⁻¹` 严格下三角求逆按 2×2 分块（32→16）分解，16×16 对角块在 Vector 上用 `Gather+Brcb+MulAddDst` 做外积更新，跨块稠密积由补偿 Cube 完成。该路径需要 `chunkSize × vStep ≥ 4×32×32` 的 scratch，Dk=64 桶恰好满足（`vStep=64`）；实测 `dk64_dv128` 单 chunk **210.9 → 84.1 µs（2.5×）**，因此 Dk=64 也走这条路径（此前因历史阈值 80 落回矢量 O(n³) 递推）。
 - **UB 缓冲复用**：所有 FP32 临时张量共享一个 `tmpBuff`，按存活区间手工排布偏移；当单头 `Dv` 需要拆多个 V-tile 时，注意力矩阵 `chunkScoresFp32` 与状态 `stateInFp32` 复用同一 UB 区（状态在 scores 末次使用后才加载）。
 - **多核负载均衡**：一个 work item = (batch, value-head, V-tile) 三元组，按 `actual_seq_lengths` 真实长度做近似均匀的核间切分（`ComputeAvgload/IsCurrentBlock`），小头多 batch 输入也能打满所有 AIV 核。
 
@@ -102,10 +102,10 @@ host 侧 `ChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_hos
 | 输入格式 | `FORMAT_ND` | def 中 ND + `DynamicFormatFlag(true)` + `DynamicRankSupportFlag(true)`，支持动态 shape 与动态秩。 |
 | chunkSize | 固定 64 | `kDefaultChunkSize=64`，与 Atlas 800I A2 端口对齐；不可配置。 |
 | Dk（键头维） | ≤ 128 且需落入 64/80/96/128 桶位走快路径 | `SelectCubeDk` 将 Dk 上取整到 ≥ Dk 的最小桶宽（64/80/96/128）。**超过 128 走通用回退路径：不是推荐用法**——性能下降约一个数量级，且该路径历史上出现过非确定性 NaN 缺陷，见 3.2。 |
-| Dv（值头维） | 受 UB 容量约束，且须为 16 的倍数 | `SolveVStep` 按 FP32 块对齐（8 元素）反解最大可容纳 `vStep`；`Dv` 过大时自动拆多 V-tile，`vStep` 不得小于 16（`FP16_NUM_PER_BLOCK`），否则 tiling 失败返回 `GRAPH_FAILED`。`Dv % 16 != 0` 时输出会越界写，见 3.2.2。 |
+| Dv（值头维） | 受 UB 容量约束，且须为 16 的倍数 | `SolveVStep` 按 FP32 块对齐（8 元素）反解最大可容纳 `vStep`；`Dv` 过大时自动拆多 V-tile，`vStep` 不得小于 16（`FP16_NUM_PER_BLOCK`），否则 tiling 失败返回 `GRAPH_FAILED`。`Dv % 16 != 0` 由 tiling 直接拒绝（`GRAPH_FAILED`），见 3.2.2。 |
 | 头数关系 | 支持 GQA：`Hv` 可小于 `Hqk`，`nvPerNk = max(NV_/NK_, 1)`（`NV_≥NK_` 时取 `NV_/NK_`，否则按 1 复用同一 Q/K 头） | Q/K 头与 V 头通过 `head_i / nvPerNk` 映射。 |
 | batch | ≥ 1，由 `initial_state` 的第 0 维推导 | 多 batch 在核间切分；`actual_seq_lengths` 控制每 batch 真实长度，padding 跳过。 |
-| 动态 shape | 支持 | `DynamicCompileStaticFlag(true)` + `DynamicShapeSupportFlag(true)`；tiling 运行时按实际 shape 反解 `vStep`/`blockDim`/`tilingKey`。 |
+| 动态 shape | 支持 | `DynamicCompileStaticFlag(true)` + `DynamicShapeSupportFlag(true)`；tiling 运行时按实际 shape 反解 `vStep`/`blockDim`/`tilingKey`。注意：算子按 `actual_seq_lengths` 的真实长度工作；若上游按档位把序列 pad 到更大长度，**多出的 pad token 会照常参与计算**（不是算子缺陷——实测 272→512 档耗时比 1.6× 与 chunk 数比 8/5 一致）。 |
 | workspace | ≥ 32 MiB | `kWorkspaceBytes=32MB` 下限；实际取 `max(32MB, state_workspace + blockDim*raw_matmul_stage + blockDim*16KB)`。`state_workspace = B*Hv*Dk*ceil(Dv,8)*4B` 用于跨 chunk FP32 state 暂存；`raw_matmul_stage` 为 Cube 暂存 A_hi/A_lo/B_hi 的 GM 暂存区（每核 2 slot × 64KB）；每核另有 16KB 的 Kᵀ cache（状态更新复用）。 |
 
 ### 3.2 不支持的场景
@@ -114,7 +114,8 @@ host 侧 `ChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_hos
 - **`Dk > 128`（通用回退路径）**：`SelectCubeDk` 对 `Dk>128` 返回 0，kernel 走 `kSpecializedDk=96` 的通用回退路径（`tilingKey=2`），稠密积改为逐行 `Axpy` / 标量 `DotFp32`，性能下降约一个数量级（实测 `Dk=160, T=256` 单次 43 ms，同 T 的 `Dk=128` 为 1.5 ms）。**不报错，但非推荐用法**；详细缺陷记录见下方 3.2.1。
 - **`g` 输入类型非 float32**：def 固定 `g` 为 `ge::DT_FLOAT`；若上游以 FP16 传入 `g`，需在接入层先转换，否则类型校验失败。
 - **极小 `Dv` 无法容纳最小 V-tile**：当 UB 不足以容纳 `vStep=16`（FP32 块对齐下限）所需的 `tmpBuff+outQueue` 时，`SolveVStep` 返回 `false`，tiling 直接 `GRAPH_FAILED`，算子无法编译。
-- **`Dv % 16 != 0`（输出越界写）**：末尾 V-tile 宽度不是 16 的倍数时，`out` 会越界写坏同一 token 下一个 head 的 `v` 区，**不报错但结果错误**；`final_state` 不受影响。**`Dv` 请取 16 的倍数**（64 / 96 / 128 / 256 等均不受影响），机理、影响范围与修复建议见 3.2.2。
+- **`Dv % 16 != 0`（tiling 拒绝）**：末尾 V-tile 宽度不是 16 的倍数时，`out` 历史上会越界写坏同一 token 下一个 head 的 `v` 区（静默错误）。现在 tiling 对此类 shape 直接返回 `GRAPH_FAILED`；**`Dv` 必须取 16 的倍数**（64 / 96 / 128 / 256 等均不受影响），机理见 3.2.2。
+- **尾 chunk（长度 1..63）走 Vector 路径**：只有满 64 行的 chunk 使用 Cube 融合快路径。尾 chunk 的 `out` 正确，但状态更新链未按 `chunkLen` 收敛（`ComputeStateUpdateCube` 固定 64 行、读 `g_cumsum[63]`，Q 加载会越过序列末尾），因此**不要通过放宽判据把尾 chunk 接入 Cube 路径**（实测 final_state nrmse 0.38~0.79）。变长打包（`actual_seq_lengths` 非 64 倍数）的最后一个 chunk 恒为尾 chunk，性能按 Vector 路径计。
 - **FP32 Cube 路径**：Atlas 300I Duo Cube 的 mmad 不支持 `f32f32f32`（仅 FP16 输入）。因此 Atlas 800I A2 上“原生 FP32 Cube”的 CGDR 路径无法直接移植到 Atlas 300I Duo ；本实现以 FP16 拆分补偿替代。
 - **`SetAtomicAdd` 跨核累加**：dav_m200（Atlas 300I Duo）上 `SetAtomicAdd` 不可用，故状态更新不依赖原子加，而是按 (batch, value-head, V-tile) 切分保证核间写互不重叠。
 - **混合精度/任意 dtype**：仅支持上述固定类型组合，不支持 bfloat16 / int8 / FP32 输入输出。

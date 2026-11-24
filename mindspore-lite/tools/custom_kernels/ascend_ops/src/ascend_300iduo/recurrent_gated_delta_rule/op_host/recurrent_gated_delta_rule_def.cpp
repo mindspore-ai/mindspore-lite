@@ -45,6 +45,12 @@ class RecurrentGatedDeltaRule : public OpDef {
       .DataType({ge::DT_FLOAT16})
       .Format({ge::FORMAT_ND})
       .UnknownShapeFormat({ge::FORMAT_ND});
+    // NOTE: only int32 is registered. The tiling already honours
+    // GetDataType() == DT_INT64 (cuSeqlensIsInt64 / ssmStateIndicesIsInt64)
+    // and the kernel has 32/64-bit load paths, but CANN 9.0.1's custom-op
+    // opbuild rejects a multi-dtype list here ("The dtype size of input[0] ...
+    // is 0"), so the int64 path is not reachable through aclnn today.
+    // README 3.1 documents int32 only for this reason.
     this->Input("actual_seq_lengths")
       .ParamType(REQUIRED)
       .DataType({ge::DT_INT32})

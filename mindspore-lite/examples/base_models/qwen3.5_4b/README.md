@@ -24,8 +24,8 @@ Qwen3.5-4B 是图文多模态模型，语言部分采用 GatedDeltaNet 线性注
 模型拆分为三个 ONNX：
 
 1. **Vision Tower**（`qwen3_5_vision.onnx`）：输出 `image_embeds`
-2. **LLM Prefill**（`qwen3_5_llm_prefill_rank*.onnx`）：输出 logits、conv/recurrent state 与 KV cache
-3. **LLM Decode**（`qwen3_5_llm_decode_rank*.onnx`）：自回归单步生成
+2. **LLM Prefill**（1p: `qwen3_5_llm_prefill.onnx`；TP: `qwen3_5_llm_prefill_rank*.onnx`）：输出 logits、conv/recurrent state 与 KV cache
+3. **LLM Decode**（1p: `qwen3_5_llm_decode.onnx`；TP: `qwen3_5_llm_decode_rank*.onnx`）：自回归单步生成
 
 Vision 为独立模型，不参与 TP 切分；无图像输入时不导出、不加载 Vision。
 
@@ -46,18 +46,9 @@ Vision 为独立模型，不参与 TP 切分；无图像输入时不导出、不
 | `export_qwen3_5_4b_tp_onnx.py` | TP=2 导出（Prefill + Decode，双 rank） |
 | `infer_qwen3_5_4b_mslite.py` | 1p 推理（支持 `--no-image`） |
 | `infer_qwen3_5_4b_tp_mslite.py` | TP=2 推理（双进程 HCCL） |
-| `configs/config.ini` | 1p 转换配置（Vision / 静态 Prefill / Decode） |
-| `configs/config_prefill_img16.ini` | 无图 / 128px，seq 256~4096 动态档 |
-| `configs/config_prefill_img256.ini` | 512px（256 image token） |
-
-常用开关：
-
-| 开关 | 默认 | 说明 |
-|------|------|------|
-| `--enable-cgdr-custom` | off | Prefill 使用 `ChunkGatedDeltaRule` 自定义算子 |
-| `--enable-rgdr-custom` | off | Decode 使用 `RecurrentGatedDeltaRule` + 固定容量 KV |
-| `--no-vision` / `--no-image` | off | 无图部署 |
-| `--static-prefill` | off | 固定 seq Prefill 图（图像场景使用） |
+| `configs/config_vision.ini` | Vision 转换配置（patch 64/256/1024 三档，对应 128/256/512px） |
+| `configs/config_prefill.ini` | Prefill 转换配置（seq 256~4096 五档，有图/无图共用） |
+| `configs/config_decode.ini` | Decode 转换配置（固定 KV 容量 4608，单图） |
 
 ## 1. 环境准备
 
@@ -73,6 +64,7 @@ Vision 为独立模型，不参与 TP 切分；无图像输入时不导出、不
 | CANN | 9.0.1 |
 | MindSpore Lite | 2.11.0（源码构建） |
 | Ascend 硬件 | Atlas 300I Duo（单卡双芯） |
+| 自定义算子 vendor | `mslite_custom_ops`（需已安装，含 InnerBatchMatMul / ChunkGatedDeltaRule / RecurrentGatedDeltaRule） |
 
 ```bash
 source /path/to/CANN/set_env.sh
@@ -80,18 +72,6 @@ export MSLITE_HOME_PATH=/path/to/mindspore-lite-2.11.0-linux-aarch64
 export PATH="$MSLITE_HOME_PATH/tools/converter/converter:$PATH"
 export LD_LIBRARY_PATH="$MSLITE_HOME_PATH/tools/converter/lib:$MSLITE_HOME_PATH/runtime/lib:$LD_LIBRARY_PATH"
 ```
-
-### Custom 算子
-
-```bash
-export ASCEND_CUSTOM_OPP_PATH="$ASCEND_OPP_PATH/vendors/mslite_custom_ops"
-export MSLITE_OP_TILING="$ASCEND_CUSTOM_OPP_PATH/op_impl/ai_core/tbe/op_tiling"
-export LD_LIBRARY_PATH="$ASCEND_CUSTOM_OPP_PATH/op_api/lib:$MSLITE_OP_TILING/lib/linux/aarch64:$MSLITE_OP_TILING:$LD_LIBRARY_PATH"
-```
-
-自定义算子源码位于 `tools/custom_kernels/ascend_ops/`，可用
-`build_all_ops.sh <output_dir>` 构建。修改 kernel 后需清理
-`~/atc_data/kernel_cache/` 下与算子相关的 `te_*gateddeltarule*` 缓存，并重新执行转换。
 
 ### 权重获取
 
@@ -103,50 +83,54 @@ git clone https://www.modelscope.cn/Qwen/Qwen3.5-4B.git ./Qwen3.5-4B
 
 ### 2.1 1p
 
-无图部署：
+有图 / 无图共用同一次导出（Vision/Prefill 分档，Decode 固定 4608）：
 
 ```bash
 python export_qwen3_5_4b_onnx.py \
   --model-id ./Qwen3.5-4B --output-dir ./qwen3_5_4b_onnx \
-  --device cpu --dummy-seq-len 32 --max-seq-len 4608 \
-  --enable-cgdr-custom --enable-rgdr-custom --no-vision
+  --max-seq-len 4608
 ```
 
-有图部署（固定 seq Prefill）：
+- **Vision**：动态 patch 轴，一个 MindIR 覆盖 128/256/512px（patch 64/256/1024）。
+  导出时用固定占位尺寸 trace，不限制推理分辨率。
+- **Prefill**：`inputs_embeds` 图 + seq 256/512/1024/2048/4096 五档；图像 embedding 由 Host
+  合并，因此有图与 `--no-vision` 使用**同一张图、同一份转换配置**。
+- **Decode**：固定 KV 容量 4608 的单步图（不随 prompt 选档）；prompt + 生成长度需 ≤ 4608。
 
-```bash
-python export_qwen3_5_4b_onnx.py \
-  --model-id ./Qwen3.5-4B --output-dir ./qwen3_5_4b_img512_onnx \
-  --device cpu --vision-image-size 512 --dummy-seq-len 512 \
-  --max-seq-len 4608 --static-prefill \
-  --enable-cgdr-custom --enable-rgdr-custom
-```
+导出参数：
 
-- 256px 图像使用 `--vision-image-size 256 --dummy-seq-len 256`。
-- `--vision-image-size` 支持 128/256/512，image token 数为 `(size/32)^2`。
-- `--component all|vision|prefill|decode` 可单独导出。
+| 开关 | 默认 | 说明 |
+|---|---|---|
+| `--model-id` / `--output-dir` | `./Qwen3.5-4B` / `./qwen3_5_4b_onnx` | 模型目录 / 输出目录 |
+| `--max-seq-len` | 4608 | 固定 Decode KV 容量，同时是 Prefill KV 的补齐长度 |
+| `--dtype` | `fp16` | 导出精度 |
+| `--no-vision` | off | 无图部署，不导出 Vision |
 
 ### 2.2 TP=2
 
 ```bash
-# 无图
 python export_qwen3_5_4b_tp_onnx.py \
-  --model-id ./Qwen3.5-4B --output-dir ./qwen3_5_4b_tp_onnx \
-  --component all --no-vision --image-tokens 16 --dynamic-seq --max-seq-len 4608
-
-# 有图（image_tokens：256px→64，512px→256）
-python export_qwen3_5_4b_tp_onnx.py \
-  --model-id ./Qwen3.5-4B --output-dir ./qwen3_5_4b_tp512_onnx \
-  --component all --vision-image-size 512 --image-tokens 256 \
-  --dynamic-seq --max-seq-len 4608
+  --model-id ./Qwen3.5-4B --output-dir ./qwen3_5_4b_tp_onnx
 ```
+
+- TP Prefill 与 1p 一致使用 `inputs_embeds`（Host 合并图像），有图/无图共用同一张图。
+- TP Decode 保留 KV 容量分档（256~4608），运行时按档 resize。
+
+导出参数：
+
+| 开关 | 默认 | 说明 |
+|---|---|---|
+| `--model-id` / `--output-dir` | `./Qwen3.5-4B` / `./qwen3_5_4b_tp2_onnx` | 模型目录 / 输出目录 |
+| `--no-vision` | off | 无图部署，不导出 Vision |
 
 每个 rank 输出独立目录：
 
 ```text
 qwen3_5_4b_tp_onnx/
-├── rank0/{prefill,decode}/qwen3_5_llm_*_rank0.onnx
-└── rank1/{prefill,decode}/qwen3_5_llm_*_rank1.onnx
+├── rank0/prefill/qwen3_5_llm_prefill_rank0.onnx
+├── rank0/decode/qwen3_5_llm_decode_rank0.onnx
+├── rank1/prefill/qwen3_5_llm_prefill_rank1.onnx
+└── rank1/decode/qwen3_5_llm_decode_rank1.onnx
 ```
 
 ## 3. ONNX 转 MindIR
@@ -155,36 +139,53 @@ qwen3_5_4b_tp_onnx/
 
 ```bash
 Convert="$MSLITE_HOME_PATH/tools/converter/converter/converter_lite"
+mkdir -p qwen3_5_4b_mindir
 
 $Convert --fmk=ONNX --modelFile=qwen3_5_4b_onnx/vision/qwen3_5_vision.onnx \
   --outputFile=qwen3_5_4b_mindir/qwen3_5_vision \
-  --optimize=ascend_oriented --configFile=configs/config.ini --saveType=MINDIR
+  --optimize=ascend_oriented --configFile=configs/config_vision.ini --saveType=MINDIR
 
 $Convert --fmk=ONNX --modelFile=qwen3_5_4b_onnx/prefill/qwen3_5_llm_prefill.onnx \
   --outputFile=qwen3_5_4b_mindir/qwen3_5_llm_prefill \
-  --optimize=ascend_oriented --configFile=configs/config_prefill_img16.ini --saveType=MINDIR
-
-# Prefill（图像 / 固定 seq）
-$Convert --fmk=ONNX --modelFile=qwen3_5_4b_img512_onnx/prefill/qwen3_5_llm_prefill.onnx \
-  --outputFile=qwen3_5_4b_img512_mindir/qwen3_5_llm_prefill \
-  --optimize=ascend_oriented --configFile=configs/config.ini --saveType=MINDIR
+  --optimize=ascend_oriented --configFile=configs/config_prefill.ini --saveType=MINDIR
 
 $Convert --fmk=ONNX --modelFile=qwen3_5_4b_onnx/decode/qwen3_5_llm_decode.onnx \
-  --outputFile=qwen3_5_4b_mindir/qwen3_5_llm_decode \
-  --optimize=ascend_oriented --device=Ascend --configFile=configs/config.ini --saveType=MINDIR
+  --outputFile=qwen3_5_4b_mindir/qwen3_5_llm_decode --device=Ascend \
+  --optimize=ascend_oriented --configFile=configs/config_decode.ini --saveType=MINDIR
 ```
 
-- 无图 Prefill 使用 `config_prefill_img16.ini`（seq 256/512/1024/2048/4096 动态档）。
-- 图像静态 Prefill 使用 `configs/config.ini`（无 `input_shape` / `dynamicDims`），seq 与导出时
-  `--dummy-seq-len` 一致。
-- `config_prefill_img256.ini` 为 512px 动态档位配置，供需要动态 seq 的图像导出使用。
-- 图像场景的导出/转换目录为 `qwen3_5_4b_img512_onnx` / `qwen3_5_4b_img512_mindir`；
-  256px 场景改用对应的 `--vision-image-size 256 --dummy-seq-len 256` 与自定义目录。
+- 三份配置对应三个模型：`config_vision.ini`（patch 64/256/1024）、
+  `config_prefill.ini`（seq 256~4096，有图/无图共用）、`config_decode.ini`（固定 4608）。
+- Prefill 只吃 `inputs_embeds`，不含 image token 分支。
+- Decode 固定 4608 KV：decode 受权重带宽支配，KV 容量几乎不影响单步时延；
+  prompt + 生成长度须 ≤ `--max-seq-len`。
+- Prefill/Decode 权重约 9GB，日志中的 `ModelDef exceeded ... 2GB` 是 converter 自动改用
+  **外部权重**的正常回退，产物为 `<name>_graph.mindir` + `<name>_variables/`。
+- Decode 转换加 `--device=Ascend`；建议使用本仓库 `build/tools/converter` 构建的
+  converter（FP16 状态 IO，对应 5.1 的 69.9 ms/step）。
 
 ### 3.2 TP=2
 
+Vision 不参与 TP 切分，两个 rank 共用**同一份** Vision MindIR（只在 rank0 执行一次，
+image embeds 由 Host 分发）。因此 Vision 只需转换一次，与 1p 完全相同：
+
+```bash
+mkdir -p qwen3_5_4b_tp_mindir
+$Convert --fmk=ONNX \
+  --modelFile=qwen3_5_4b_tp_onnx/vision/qwen3_5_vision.onnx \
+  --outputFile=qwen3_5_4b_tp_mindir/qwen3_5_vision \
+  --optimize=ascend_oriented --configFile=configs/config_vision.ini --saveType=MINDIR
+```
+
+> 该 ONNX 与 1p 导出的 Vision 是同一张动态图，也可以直接复用 1p 已转换好的
+> `qwen3_5_vision.mindir`。无图部署（导出时 `--no-vision`）则跳过这一步与推理时的
+> `--vision-model`。
+
+Prefill / Decode 按 rank 各转一份：
+
 ```bash
 for r in 0 1; do
+  mkdir -p qwen3_5_4b_tp_mindir/rank$r
   $Convert --fmk=ONNX \
     --modelFile=qwen3_5_4b_tp_onnx/rank$r/prefill/qwen3_5_llm_prefill_rank$r.onnx \
     --outputFile=qwen3_5_4b_tp_mindir/rank$r/qwen3_5_llm_prefill_rank$r \
@@ -199,23 +200,30 @@ done
 TP 使用 `optimize=none`，运行时由 `provider=ge` + HCCL 编译，`rank_table.json` 与
 `ge.dynamicDims` 由推理脚本生成。
 
+> TP 动态 Decode 的输出在导出时 cast 为 FLOAT32，以匹配在线动态 GE 图的输出
+> descriptor；计算仍在 fp16。
+
 ## 4. 推理
 
 ### 4.1 1p
 
-有图：
+有图（128/256/512px 共用同一套 MindIR，只改 `--image-size`）：
 
 ```bash
 python infer_qwen3_5_4b_mslite.py \
-  --vision-model qwen3_5_4b_img512_mindir/qwen3_5_vision.mindir \
-  --prefill-model qwen3_5_4b_img512_mindir/qwen3_5_llm_prefill_graph.mindir \
-  --decode-model qwen3_5_4b_img512_mindir/qwen3_5_llm_decode_graph.mindir \
+  --vision-model qwen3_5_4b_mindir/qwen3_5_vision.mindir \
+  --prefill-model qwen3_5_4b_mindir/qwen3_5_llm_prefill_graph.mindir \
+  --decode-model qwen3_5_4b_mindir/qwen3_5_llm_decode_graph.mindir \
   --processor ./Qwen3.5-4B --image ./demo.jpeg --image-size 512 \
-  --prompt "Describe this image." --max-new-tokens 128 --device ascend --device-id 0
+  --prompt "Describe this image." --max-new-tokens 128 --device-id 0
 ```
 
-> 该示例使用 seq=512 的静态图像 Prefill；若“文本 + 图像 token”的实际总长度不是 512，需按
-> 6.3 节 pad 到 512，或导出对应 seq 的静态 Prefill 模型。
+> Prefill 会按“文本 + 图像 token”总长补齐到最小档（256/512/1024/2048/4096，填充行 mask=0）；
+> Decode 为固定 4608 KV 容量的单步图，prompt + 生成长度需 ≤ 4608。图像按正方形 padding
+> 后送入，保证 patch 数落在 Vision 的 64/256/1024 三档之一。
+> 推理脚本首次运行会从 `Qwen3.5-4B/*.safetensors` 以 memmap 方式读取
+> `embed_tokens.weight`，在 Host 完成 token embedding 与图像向量合并（输出日志
+> “Loading text embedding for host-side merge”）。
 
 无图：
 
@@ -224,8 +232,18 @@ python infer_qwen3_5_4b_mslite.py \
   --prefill-model qwen3_5_4b_mindir/qwen3_5_llm_prefill_graph.mindir \
   --decode-model qwen3_5_4b_mindir/qwen3_5_llm_decode_graph.mindir \
   --processor ./Qwen3.5-4B --prompt "你好，介绍一下你自己。" \
-  --max-new-tokens 128 --no-image --device ascend --device-id 0
+  --max-new-tokens 128 --no-image --device-id 0
 ```
+
+推理参数：
+
+| 开关 | 默认 | 说明 |
+|---|---|---|
+| `--vision-model` / `--prefill-model` / `--decode-model` | — | 三个 MindIR 路径（`--no-image` 时 vision 可省略） |
+| `--processor` / `--image` / `--image-size` | `./Qwen3.5-4B` / `./demo.jpeg` / 128 | 处理器目录、图片路径、图像尺寸（128/256/512 对应 Vision 三档） |
+| `--prompt` / `--max-new-tokens` | `Describe this image.` / 128 | 文本与生成上限 |
+| `--no-image` | off | 纯文本推理 |
+| `--device-id` | 0 | Ascend 设备号 |
 
 ### 4.2 TP=2
 
@@ -236,41 +254,83 @@ python infer_qwen3_5_4b_tp_mslite.py \
   --max-new-tokens 32 --device-ids 0,1
 ```
 
-有图时增加 `--vision-model`、`--image`、`--image-size`，并使用对应 image token 的 TP 模型。
-Vision 仅在 rank0 执行，image embeds 通过 Host 分发给两个 rank。两个 rank 必须同步执行
-`predict`（AllReduce 在图中）。
+有图时增加 `--vision-model`、`--image`、`--image-size`，TP Prefill/Decode 模型与无图完全相同
+（Prefill 吃 Host 合并的 `inputs_embeds`，Decode 按 KV 档位 resize）。
+Vision 仅在 rank0 执行一次，image embeds 通过 Host 分发给两个 rank。两个 rank 必须同步执行
+`predict`（AllReduce 在图中）。脚本会在自身目录下生成 `tp_work/`（rank_table 与每 rank 的
+GE 配置/缓存），删除该目录可强制重新编译。
+
+推理参数：
+
+| 开关 | 默认 | 说明 |
+|---|---|---|
+| `--prefill-dir` / `--decode-dir` | — | 含 `rank0`/`rank1` 的 MindIR 目录 |
+| `--processor` / `--prompt` / `--max-new-tokens` | `./Qwen3.5-4B` / `Describe this image.` / 32 | 处理器、文本、生成上限 |
+| `--vision-model` / `--image` / `--image-size` | — / `./demo.jpeg` / 128 | 有图时使用 |
+| `--no-image` | off | 纯文本推理 |
+| `--device-ids` | `0,1` | 两个 HCCL rank 的设备号 |
 
 ## 5. 性能数据
 
-测试环境：Atlas 300I Duo，CANN 9.0.1，MindSpore Lite 2.11.0；1p 单芯，TP=2 使用
-同卡 device 0/1；每次运行不复用模型缓存。
+测试环境：Atlas 300I Duo，CANN 9.0.1，MindSpore Lite 2.11.0。
+口径：热态（模型构建完成后），设备侧输出缓冲，不含 logits/states 回拷；每档 1~2 次
+warmup 后取 min，不含首次 GE/自定义算子编译时间。
 
-### 5.1 Prefill（无图，动态档位）
+### 5.1 Vision（1p 与 TP 共用）
 
-| seq | 1p | TP=2 |
+| 图像 | patch | image tokens | min (ms) | mean (ms) |
+|---|---:|---:|---:|---:|
+| 128px | 64 | 16 | 11.10 | 11.20 |
+| 256px | 256 | 64 | 27.02 | 27.35 |
+| 512px | 1024 | 256 | 168.52 | 168.65 |
+
+### 5.2 1p Prefill（`inputs_embeds`，五档）
+
+| seq | min (ms) | mean (ms) |
 |---:|---:|---:|
-| 256 | 198.1 ms | 112.6 ms |
-| 512 | 361.8 ms | 222.8 ms |
-| 1024 | 713.6 ms | 442.0 ms |
-| 2048 | 1484.6 ms | 943.4 ms |
-| 4096 | 3442.1 ms | 2156.0 ms |
+| 256 | 162.66 | 162.89 |
+| 512 | 279.47 | 279.91 |
+| 1024 | 583.95 | 584.27 |
+| 2048 | 1302.73 | 1304.28 |
+| 4096 | 3042.48 | 3053.86 |
 
-### 5.2 Decode（cap=4608，单步）
+### 5.3 1p Decode（固定 KV 4608）
 
-| 上下文 | 1p | TP=2 |
-|---:|---:|---:|
-| 256 | 115.8 ms | 56.8 ms |
-| 512 | 115.8 ms | 56.9 ms |
-| 1024 | 116.5 ms | 57.2 ms |
-| 2048 | 127.5 ms | 57.7 ms |
-| 4096 | 115.1 ms | 58.3 ms |
+| 项目 | 数值 |
+|---|---:|
+| 单步时延 | 69.9 ms/step |
 
-### 5.3 图像场景
+### 5.4 1p 端到端（8 token）
 
-| 图像尺寸 | image token | Vision | Prefill 1p | Prefill TP=2 | Decode 上下文 | Decode 1p | Decode TP=2 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 256×256 | 64 | 26.0 ms | 201.0 ms | 117.7 ms | 80 | 118.1 ms | 56.8 ms |
-| 512×512 | 256 | 170.9 ms | 363.7 ms | 223.3 ms | 272 | 118.1 ms | 56.8 ms |
+| 图像 | vision (ms) | prefill (ms) | decode 平均步 (ms) | 总时长 (ms) | tok/s |
+|---|---:|---:|---:|---:|---:|
+| 512px | 175.72 | 876.71 | 69.93 | 1605.42 | 4.98 |
+| 256px | 30.82 | 652.87 | 69.55 | 1228.25 | 6.51 |
+
+> 端到端 prefill 含 Host embedding 合并与输出回拷；kernel 口径见 5.2。
+
+### 5.5 TP=2
+
+**Prefill（动态 seq 五档）**
+
+| seq | 256 | 512 | 1024 | 2048 | 4096 |
+|---|---:|---:|---:|---:|---:|
+| min (ms) | 77.48 | 137.69 | 284.17 | 658.72 | 1636.45 |
+
+**Decode（动态 KV 分档）**
+
+| KV 档位 | 512 | 其他档 |
+|---|---:|---:|
+| ms/step | 57.6 | 未单独实测 |
+
+> 存量数据：2p 动态 Decode（静态 Prefill 喂状态）实测 **56.5 ms/step**。TP Decode 为
+> 单一动态图，按 KV 档位 resize；本次只对 512 档做了端到端实测，其余档位未单独计时。
+
+**端到端（512px 图像，prompt real_len=272，Prefill 512 档，Decode 512 档）**
+
+| vision (rank0) | prefill | decode | 输出 |
+|---:|---:|---:|---|
+| 172.4 ms | 137.7 ms | 57.6 ms/token | 与 1p 完全一致 |
 
 ## 6. 限制与注意事项
 
@@ -278,11 +338,15 @@ Vision 仅在 rank0 执行，image embeds 通过 Host 分发给两个 rank。两
 
 | 部分 | Shape 行为 | 说明 |
 |---|---|---|
-| Vision | **固定** | 按 `--vision-image-size` 固定分辨率和 grid；输出 image token 数固定（128→16、256→64、512→256）；换图像尺寸需重新导出 Vision |
-| 1p 无图 Prefill | **动态 seq** | `configs/config_prefill_img16.ini`，seq 256/512/1024/2048/4096 分档 |
-| 1p 图像 Prefill | **固定 seq** | `--static-prefill`，seq 由 `--dummy-seq-len` 固定；image token 数由 Vision 尺寸固定 |
-| TP Prefill | **动态 seq + 固定 image token 数** | seq 为 5 档；image token 数由 `--image-tokens` 固定 |
-| Decode | 容量固定 | step=1；KV 容量由 `--max-seq-len` 固定（默认 4608） |
+| Vision | **动态分档** | patch 轴三档 64/256/1024（128/256/512px）；位置张量在 Host 计算后作为输入，一个 MindIR 切档推理 |
+| 1p Prefill（有图/无图） | **动态 seq** | `configs/config_prefill.ini`，seq 256/512/1024/2048/4096 五档；图像 embedding 由 Host 合并，两类场景共用同一张图 |
+| TP Prefill | **动态 seq** | 同样走 `inputs_embeds`，有图/无图共用一张图；seq 5 档由运行时 `ge.dynamicDims` 编译 |
+| Decode（1p） | **固定容量** | step=1；KV 固定 4608，prompt + 生成长度需 ≤ 4608 |
+| Decode（TP） | **动态 KV 分档** | step=1；KV 容量 256~4608 五档（双芯下小档更快） |
+
+> **分档现状**：Vision 与 Prefill 为**档位化动态 shape**（`ge.dynamicDims`，非任意动态）；
+> 1p Decode 为**固定 4608 单图**（权重带宽 bound，容量几乎不影响单步时延）；
+> TP Decode 保留动态 KV 五档（双芯下小档有明显收益）。超出最大档需重新导出。
 
 ### 6.2 文本 + 图像混合输入
 
@@ -293,34 +357,31 @@ Vision 仅在 rank0 执行，image embeds 通过 Host 分发给两个 rank。两
   t/h/w 位置。
 - 仅支持单图；多图需要 Vision、processor 与导出脚本额外适配，当前未验证。
 
-### 6.3 1p 图像 Prefill 的固定 seq
+### 6.3 1p 图像 Prefill 的动态分档与补档
 
-- 300I Duo GE 对“动态 seq + 动态 `image_embeds` + 图内 image mask/merge”的 1p Prefill 图存在
-  `Batch_4 topological sort failed` 缺陷，因此 1p 图像 Prefill 导出为固定 seq 静态图
-  （`--static-prefill`）。
-- 文本长度可以在不超过固定 seq 的范围内变化，但“文本 + 图像 token”的总长度必须 pad 到该
-  固定 seq；否则运行时 `Model.resize` 会失败。
-- 当前 1p 推理脚本不会自动把输入 padding 到静态 Prefill 的 seq：需要按模型固定 seq 补齐
-  （例如在最后一个 token 前插入填充 token），或按实际 prompt 总长度导出对应 seq 的静态图。
-- TP 的 Prefill 为动态 seq 图，按 256/512/1024/2048/4096 选档后同样需要把总长度 pad 到档位。
-- 要彻底消除该限制，可把图像 embedding 合并移到 Host（`inputs_embeds` 输入），Prefill 只保留
-  按 seq 的动态分档。
+- 图像 embedding 合并在 Host 完成（Prefill 输入为 `inputs_embeds`），图内没有 image-token
+  分支，因此可以编译五档动态 seq。
+- 文本长度可以在不超过最大档的范围内变化；**推理脚本会自动补齐**到不小于实际总长的最小档
+  （256/512/1024/2048/4096）。填充行 `attention_mask=0`、position 0，首 token 取
+  `logits[real_len-1]`。填充 id 固定为 220（GDN 不消费 attention_mask，填充行会进入
+  conv/recurrent state，不同档位的 state 略有差异，但 logits/argmax/token 一致）。
+- 超出最大档的长度会直接报错，需要换更大的导出规格。
+- TP 的 Prefill 为动态 seq 图，推理脚本按 256/512/1024/2048/4096 选档并补齐。
 
 ### 6.4 无图部署
 
 - 使用 `--no-vision`（导出）/ `--no-image`（推理）时不导出、不加载 Vision。
-- Prefill 图仍保留 `image_embeds` 输入，推理时喂 16 行哑数据；`input_ids` 中不含 image token
-  时该输入不参与计算。
-- 不支持传入空 `(0, 2560)` 的 `image_embeds`，会在 gear/resize 校验时报错。
+- 默认 Prefill 图只接受 `inputs_embeds`，无图时 Host 只做 token embedding、不做图像 scatter，
+  因此**与有图场景共用同一张图与同一份 `config_prefill.ini`**。
 
 ### 6.5 其他
 
 1. Vision 不参与 TP 切分，TP 时仅在 rank0 执行一次，image embeds 通过 Host 分发给两个 rank。
-2. TP 固定 batch=1；Decode 为单步静态图，prompt 长度必须小于 `--max-seq-len`（默认 4608）。
-3. 图像尺寸支持 128/256/512；1024 分辨率未验证，对应配置已移除。
-4. 调试期间不使用模型缓存：删除 `model_build_cache_*` / `kernel_meta*`，每次新建
-   `ge.graph_compiler_cache_dir`；首次运行包含 GE 在线编译时间。
-5. 修改自定义算子 kernel 后需按第 1 节说明清理 kernel cache 并重新执行 converter。
+2. TP 固定 batch=1；Decode 为单步图，按 KV 档位（256/512/1024/2048/4608）resize，
+   prompt + 生成长度不得超过最大档。
+3. 图像尺寸支持 128/256/512；1024 分辨率未验证。
+4. 1p 与 TP 的 Prefill 均启用 `InnerBatchMatMul`（`in_proj_a/b`，N=32，保留内置）；
+   TP 包含 k/v（每 rank N=512）。
 
 ## 7. 参考
 

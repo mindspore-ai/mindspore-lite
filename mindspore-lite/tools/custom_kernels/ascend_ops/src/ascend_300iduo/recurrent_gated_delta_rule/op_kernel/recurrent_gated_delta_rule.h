@@ -287,10 +287,15 @@ class RGDR {
       if (seqLen <= 0) {
         continue;
       }
+      // Invalid sequence metadata used to fall through with a silent return, which left the output
+      // and the in-place state of this and every later batch unwritten while the caller saw a
+      // successful launch. Abort the device context instead so the misuse is visible at run time.
       if (seqLen > static_cast<int32_t>(MAX_MTP)) {
+        Trap();
         return;
       }
       if (seq0 < 0 || seq1 < 0 || seq0 > static_cast<int32_t>(T_) || seq1 > static_cast<int32_t>(T_) || seq0 > seq1) {
+        Trap();
         return;
       }
       ProcessBatch(batch_i, seq0, seq1, blockDim);
@@ -534,7 +539,11 @@ class RGDR {
     if (hasGamaK_ && gamaKScalar_) {
       DataCopyParams gamaKInParams{1, static_cast<uint16_t>(seqLen * NV_ * sizeof(float)), 0, 0};
       DataCopyCustom(gamaKScalarInUb, gamaKGm_[seq0 * NV_], gamaKInParams);
-      PipeBarrier<PIPE_MTE2>();
+      // MTE2 -> V ordering, same as the gama path above. PipeBarrier<PIPE_MTE2>
+      // only orders MTE2 against itself: Exp then ran before the copy landed
+      // and the raw gk overwrote its result, so the state was decayed by gk
+      // instead of exp(gk) (measured: implied gamaK == gk exactly).
+      SetWaitFlag<HardEvent::MTE2_V>(HardEvent::MTE2_V);
       uint32_t gamaKAlignSize = Ceil(seqLen * NV_, FP32_NUM_PER_BLOCK) * FP32_NUM_PER_BLOCK;
       Exp(gamaKScalarInUb, gamaKScalarInUb, gamaKAlignSize);
       PipeBarrier<PIPE_V>();
