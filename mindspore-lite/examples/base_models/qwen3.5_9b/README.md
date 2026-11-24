@@ -311,8 +311,10 @@ python infer_qwen3_5_9b_tp_mslite.py \
 
 | 场景（8 token） | 数值 |
 |---|---|
-| 文本，prompt 256 档 | prefill **115.6 ms** + decode **63.8 ms/token** |
-| 图文，512px（256 image token）→ 512 档 | vision **184.8 ms** + prefill **209.2 ms** + decode **67.9 ms/token** |
+| 文本，prompt 256 档 | prefill **111.8 ms** + decode **63.8 ms/token** |
+| 图文，512px（256 image token）→ 512 档 | vision **184.8 ms** + prefill **209.1 ms** + decode **67.9 ms/token** |
+
+> 各阶段耗时取自 §5.1~5.3 同一口径的实测值（prefill 为单次 `predict` 墙钟、预热后取 min）。
 
 ## 6. 限制与注意事项
 
