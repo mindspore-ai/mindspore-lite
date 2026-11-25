@@ -36,7 +36,7 @@ int TensorScatterAddRun(void *cdata, int task_id, float, float) {
 }  // namespace
 
 int TensorScatterAddCPUKernel::TensorScatterAdd(int task_id) {
-  auto data_type = in_tensors_[kScatterUpdateInputIndex]->data_type();
+  auto data_type = in_tensors_[kScatterInputIndex]->data_type();
   if (data_type != kNumberTypeFloat32 && data_type != kNumberTypeInt32) {
     MS_LOG(ERROR) << "TensorScatterAdd only support int32 and float32 input tensor, but got " << data_type;
     return RET_ERROR;

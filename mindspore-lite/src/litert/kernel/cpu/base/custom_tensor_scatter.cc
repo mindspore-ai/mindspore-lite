@@ -36,7 +36,7 @@ int TensorScatterRun(void *cdata, int task_id, float, float) {
 }  // namespace
 
 int CustomTensorScatterCPUKernel::TensorScatterDispatch(int task_id) {
-  auto data_type = in_tensors_[kScatterUpdateInputIndex]->data_type();
+  auto data_type = in_tensors_[kScatterInputIndex]->data_type();
   if (data_type != kNumberTypeFloat32) {
     MS_LOG(ERROR) << "TensorScatterMax only support float32 input tensor, but got " << data_type;
     return RET_ERROR;

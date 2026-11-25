@@ -107,14 +107,21 @@ int AssignGatherIndicesData(GatherStruct *gather, bool is_indices_int32) {
 int InitGatherDynamicStatus(GatherStruct *gather) {
   int *in_shape = gather->base_.in_[FIRST_INPUT]->shape_;
   int in_rank = (int)gather->base_.in_[FIRST_INPUT]->shape_size_;
-  NNACL_CHECK_TRUE_RET(gather->axis_ >= 0 && gather->axis_ < in_rank, NNACL_GATHER_AXIS_INVALID);
-  gather->limit_ = in_shape[gather->axis_];
+  NNACL_CHECK_TRUE_RET(gather->axis_ >= -(in_rank) && gather->axis_ < in_rank, NNACL_GATHER_AXIS_INVALID);
+  // Normalize the axis into a local variable: gather->axis_ keeps the original
+  // value read from the axis tensor in GatherPrepare, so a later Resize with a
+  // changed input rank can still interpret negative axes correctly.
+  int axis = gather->axis_;
+  if (axis < 0) {
+    axis += in_rank;
+  }
+  gather->limit_ = in_shape[axis];
   gather->outer_size_ = 1;
-  for (int i = 0; i < gather->axis_; ++i) {
+  for (int i = 0; i < axis; ++i) {
     gather->outer_size_ *= in_shape[i];
   }
   gather->byte_inner_size_ = (int)DataTypeCSize(gather->base_.out_[OUTPUT_INDEX]->data_type_);
-  for (int i = gather->axis_ + 1; i < in_rank; ++i) {
+  for (int i = axis + 1; i < in_rank; ++i) {
     gather->byte_inner_size_ *= in_shape[i];
   }
   gather->indices_size_ = NNACLGetElementNum(gather->base_.in_[SECOND_INPUT]);
