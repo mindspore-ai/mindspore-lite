@@ -27,8 +27,9 @@ using mindspore::schema::PrimitiveType_AbsGrad;
 
 namespace mindspore::kernel {
 
-constexpr int kDyIdx = 0;
-constexpr int kXIdx = 1;
+// Framework AbsGrad (op_def yaml) inputs: in[0]=x, in[1]=dout(dy).
+constexpr int kXIdx = 0;
+constexpr int kDyIdx = 1;
 constexpr int kDxIdx = 0;
 
 static bool IsSupportedDtype(TypeId dtype) {
