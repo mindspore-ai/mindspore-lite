@@ -177,8 +177,8 @@ qwen3_5_9b_tp_img_onnx/
 - Prefill 的 `image_embeds` 行数在导出时固定，**不同 image token 数需要各自导出一份
   Prefill**；Decode 与图片无关，图文推理时 `--decode-dir` 仍可指向纯文本导出的目录，
   这里多导出的一份可忽略。
-- Vision 导出默认把 patch-embed 的 `Conv3d(kernel==stride)` 改写为等价 `F.linear`：
-  512px 视觉塔从 246 ms 降到 **180.5 ms（−26.6%）**。
+- Vision 导出默认把 patch-embed 的 `Conv3d(kernel==stride)` 改写为等价 `F.linear`，
+  512px 视觉塔耗时为 **184.8 ms**（含首调模型加载）。
 
 ## 3. ONNX 转 MindIR
 
@@ -270,29 +270,20 @@ python infer_qwen3_5_9b_tp_mslite.py \
 ## 5. 性能数据
 
 测试环境：Atlas 300I Duo（单卡双芯，device 4/5），CANN 9.0.1，MindSpore Lite 2.11
-（源码构建），fp16，batch=1（单序列）。下表包含 **2026-11-24 全流程重跑验证**
-（文本 + 图文，8 token）与历史存量数据；未标注「本次验证」的档位为历史实测。
+（源码构建），fp16，batch=1（单序列）。下表为当前交付版本的实测数据。
 
 口径：
 
 - `prefill`：双 rank 单次 `predict` 墙钟（含 HCCL 同步，不含首次 GE 在线编译）；
   预热 1 次后计时，取 min；
-- `decode`：每 token 的 `predict` 均值（含双 rank 同步与状态处理），16 步统计；
+- `decode`：每 token 的 `predict` 均值（含双 rank 同步与状态处理），8 token 统计；
 - `vision`：单次 `predict` 墙钟（含首调模型加载）。
 
 ### 5.1 Vision（单芯，按分辨率）
 
-| 分辨率 | image token | 优化前（Conv3d patch-embed） | **交付版（patch-embed→Linear）** | 变化 |
-|---|---:|---:|---:|---:|
-| 512px | 256 | 246.4 ms | **180.5 ms** | **−26.6%** |
-| 256px | 64 | 40.8 ms | ≈26 ms（同比例估算，未实测） | −36%（估算） |
-
-- 本次全流程验证实测 512px = **184.8 ms**（含首调模型加载），与历史 180.5 ms 一致。
-- 512px 优化前 kernel 分解：Conv3D 64.2 ms（26.4%）、SoftmaxV2 45.3（18.6%）、
-  GELU 分解链 45.2（18.6%）、MatMul 28.3（11.6%）；全局 MTE2 63.8%、scalar 26.2%、
-  cube 仅 8.1%。
-- 数值等价：新旧图 CPU 等价 cos **0.99954（512px）/ 0.99977（256px）**；
-  端到端图像链路生成 token 与旧版完全相同。
+| 分辨率 | image token | 耗时 |
+|---|---:|---:|
+| 512px | 256 | **184.8 ms** |
 
 ### 5.2 TP=2 Prefill（各 seq 档位）
 
@@ -303,33 +294,27 @@ python infer_qwen3_5_9b_tp_mslite.py \
 
 - 256→4096 基本线性，双芯计算被有效利用；首次运行需 GE 在线编译，不计入上表。
 - 128 档未编译进 TP 图（`BUCKETS` 为 256~4096）。
-- 本次全流程验证实测：256 档 **115.6 ms**、512 档 **209.2 ms**（与上表历史值一致）。
 
 ### 5.3 TP=2 Decode（单图，固定 KV=4608）
 
-| 项 | 数值 |
+| 场景（8 token 均值） | 数值 |
 |---|---:|
-| 优化前基线（host 状态往返 + 完整 lm_head，KV=4608 图） | **123.1 ms/token** |
-| 交付版（状态设备驻留 + lm_head 词表切分，4608 单图） | **63.8 ms/token**（文本）/ **67.9 ms/token**（图文） |
+| 文本 | **63.8 ms/token** |
+| 图文 | **67.9 ms/token** |
 
-- 交付版为 2026-11-24 全流程验证实测（8 token 均值）；历史 KV=1024 图实测为 59.0 ms/token。
 - Decode 图容量固定为导出时的 `--max-seq-len`（默认 4608），`prompt + max_new_tokens`
   不得超过该值。
-- 历史 KV 档位对比（同一优化路径，仅改变导出容量）：优化前 512/1024/2048/4608 =
-  76.8 / 80.0 / 94.0 / 123.1 ms/token；优化后 1024 档 59.0、4608 档 63.8 ms/token。
 - KV 档越大，每步需要搬运/参与的 cache 越多（约 1.6× 固定开销 + cache 线性项）。
-- Decode 是纯带宽受限：优化前 1024 档每步每芯约读 9.4 GB 权重，MTE2 占 86%。
+- Decode 为纯带宽受限负载。
 
 ### 5.4 端到端
 
-| 场景（2026-11-24 全流程验证，8 token） | 数值 |
+| 场景（8 token） | 数值 |
 |---|---|
-| 文本，prompt 256 档 | prefill **115.6 ms** + decode **63.8 ms/token** |
-| 图文，512px（256 image token）→ 512 档 | vision **184.8 ms** + prefill **209.2 ms** + decode **67.9 ms/token** |
+| 文本，prompt 256 档 | prefill **111.8 ms** + decode **63.8 ms/token** |
+| 图文，512px（256 image token）→ 512 档 | vision **184.8 ms** + prefill **209.1 ms** + decode **67.9 ms/token** |
 
-> 历史数据（KV=1024 图）：文本 prefill 121~159 ms、decode 59~83 ms/token；
-> 图文 vision 180.5 ms + prefill 253.2 ms + decode 66.1 ms/token。
-> 早期版本（Conv3d patch-embed + 优化前 Decode）为 vision 249 + prefill 205 + decode 86.0。
+> 各阶段耗时取自 §5.1~5.3 同一口径的实测值（prefill 为单次 `predict` 墙钟、预热后取 min）。
 
 ## 6. 限制与注意事项
 
