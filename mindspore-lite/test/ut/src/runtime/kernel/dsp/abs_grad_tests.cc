@@ -89,7 +89,8 @@ class TestDSP_AbsGrad : public DSPCommonTest {
     kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, dtype, NHWC, schema::PrimitiveType_AbsGrad};
     auto creator = KernelRegistry::GetInstance()->GetCreator(key);
     ASSERT_NE(creator, nullptr);
-    auto *kernel = creator({dy_tensor, x_tensor}, {dx_tensor}, reinterpret_cast<OpParameter *>(param), ctx, key);
+    // Framework input order: in[0]=x, in[1]=dout(dy).
+    auto *kernel = creator({x_tensor, dy_tensor}, {dx_tensor}, reinterpret_cast<OpParameter *>(param), ctx, key);
     ASSERT_NE(kernel, nullptr);
     ASSERT_EQ(kernel->Prepare(), lite::RET_OK);
     ASSERT_EQ(kernel->Run(), lite::RET_OK);
@@ -130,7 +131,7 @@ class TestDSP_AbsGrad : public DSPCommonTest {
     kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_AbsGrad};
     auto creator = KernelRegistry::GetInstance()->GetCreator(key);
     ASSERT_NE(creator, nullptr);
-    auto *kernel = creator({dy, x}, {dx}, reinterpret_cast<OpParameter *>(param), ctx, key);
+    auto *kernel = creator({x, dy}, {dx}, reinterpret_cast<OpParameter *>(param), ctx, key);
     ASSERT_NE(kernel, nullptr);
     ASSERT_EQ(kernel->Prepare(), lite::RET_OK);
     EXPECT_NE(kernel->Run(), lite::RET_OK);
