@@ -43,15 +43,20 @@ class OPS_API AvgPoolFusion : public BaseOperator {
   /// \param[in] global Define a boolean value to indicate whether to do global pooling. If true, kernel_size will be
   ///            useless.
   /// \param[in] activation_type Define the activation type.
+  /// \param[in] is_same_lower Define whether auto_pad is SAME_LOWER instead of SAME_UPPER. The default value is
+  ///            false, which keeps the current SAME_UPPER behavior.
   void Init(const std::vector<int64_t> &kernel_size = {1}, const std::vector<int64_t> &stride = {1},
             const PadMode &pad_mode = VALID, const Format &format = NCHW,
             const std::vector<int64_t> &pad = {0, 0, 0, 0}, const RoundMode &round_mode = RoundMode::FLOOR,
-            const bool global = false, const ActivationType activation_type = NO_ACTIVATION);
+            const bool global = false, const ActivationType activation_type = NO_ACTIVATION,
+            const bool is_same_lower = false);
 
   /// \brief Set pad_mode.
   void set_pad_mode(const int64_t &pad_mode);
   /// \brief Set kernel_size.
   void set_kernel_size(const std::vector<int64_t> &kernel_size);
+  /// \brief Set count_include_pad.
+  void set_count_include_pad(const bool count_include_pad);
   /// \brief Set strides.
   void set_strides(const std::vector<int64_t> &strides);
   /// \brief Set format.
@@ -60,6 +65,10 @@ class OPS_API AvgPoolFusion : public BaseOperator {
   void set_pad(const std::vector<int64_t> &pad);
   /// \brief Set round_mode.
   void set_round_mode(const int64_t &round_mode);
+  /// \brief Set is_same_lower.
+  ///
+  /// \param[in] is_same_lower Define whether auto_pad is SAME_LOWER instead of SAME_UPPER.
+  void set_is_same_lower(const bool is_same_lower);
 
   /// \brief Get kernel_size.
   ///
@@ -81,6 +90,10 @@ class OPS_API AvgPoolFusion : public BaseOperator {
   ///
   /// \return pad.
   std::vector<int64_t> get_pad() const;
+  /// \brief Get count_include_pad.
+  ///
+  /// \return count_include_pad. Nodes without this attribute fall back to false, i.e. padded elements are excluded.
+  bool get_count_include_pad() const;
   /// \brief Get round_mode.
   ///
   /// \return round_mode.
@@ -106,6 +119,11 @@ class OPS_API AvgPoolFusion : public BaseOperator {
   ///
   /// \return activation type.
   ActivationType get_activation_type() const;
+
+  /// \brief Method to get is_same_lower attribute.
+  ///
+  /// \return whether auto_pad is SAME_LOWER. Nodes without this attribute fall back to false (SAME_UPPER).
+  bool get_is_same_lower() const;
 };
 
 abstract::AbstractBasePtr AvgPoolFusionInfer(const abstract::AnalysisEnginePtr &, const PrimitivePtr &primitive,

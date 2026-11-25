@@ -21,12 +21,28 @@
 
 namespace mindspore {
 namespace ops {
+namespace {
+// Fallback order for nodes converted before the `p` attribute existed (L2 normalization).
+constexpr int64_t kDefaultNormOrder = 2;
+}  // namespace
+
 MIND_API_OPERATOR_IMPL(L2NormalizeFusion, L2Normalize);
 void L2NormalizeFusion::Init(const std::vector<int64_t> &axis, const float epsilon,
-                             const ActivationType &activation_type) {
+                             const ActivationType &activation_type, const int64_t p) {
   this->set_axis(axis);
   this->set_epsilon(epsilon);
   this->set_activation_type(activation_type);
+  this->set_p(p);
+}
+
+void L2NormalizeFusion::set_p(const int64_t p) { (void)this->AddAttr(kP, api::MakeValue(p)); }
+
+int64_t L2NormalizeFusion::get_p() const {
+  auto value_ptr = GetAttr(kP);
+  if (value_ptr == nullptr) {
+    return kDefaultNormOrder;
+  }
+  return GetValue<int64_t>(value_ptr);
 }
 
 void L2NormalizeFusion::set_activation_type(const ActivationType &activation_type) {

@@ -186,6 +186,8 @@ if(MSLITE_ENABLE_CONVERTER)
         set(TEST_CONVERTER_UT_SRC
             ${TEST_CONVERTER_UT_SRC}
             ${TEST_DIR}/common/import_from_meta_graphT.cc
+            # Needs mslite_primitive_mid, linked by lite-test-converter in the non-cloud branch only.
+            ${TEST_DIR}/ut/src/common/ops/primitive_attr_compat_test.cc
         )
     endif()
 endif()

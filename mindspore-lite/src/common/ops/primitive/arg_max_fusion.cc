@@ -26,12 +26,19 @@
 
 namespace mindspore {
 namespace ops {
+namespace {
+// Not present in the shared op_name.h yet, so keep the key local to the arg min/max fusion classes.
+constexpr auto kSelectLastIndex = "select_last_index";
+}  // namespace
+
 MIND_API_OPERATOR_IMPL(ArgMaxFusion, BaseOperator);
-void ArgMaxFusion::Init(const bool keep_dims, const bool out_max_value, const int64_t top_k, const int64_t axis) {
+void ArgMaxFusion::Init(const bool keep_dims, const bool out_max_value, const int64_t top_k, const int64_t axis,
+                        const bool select_last_index) {
   set_axis(axis);
   set_keep_dims(keep_dims);
   set_out_max_value(out_max_value);
   set_top_k(top_k);
+  set_select_last_index(select_last_index);
 }
 
 void ArgMaxFusion::set_keep_dims(const bool keep_dims) { (void)this->AddAttr(kKeepDims, api::MakeValue(keep_dims)); }
@@ -56,6 +63,18 @@ int64_t ArgMaxFusion::get_top_k() const {
   return GetValue<int64_t>(topk);
 }
 
+void ArgMaxFusion::set_select_last_index(const bool select_last_index) {
+  (void)this->AddAttr(kSelectLastIndex, api::MakeValue(select_last_index));
+}
+
+bool ArgMaxFusion::get_select_last_index() const {
+  auto value_ptr = GetAttr(kSelectLastIndex);
+  if (value_ptr == nullptr) {
+    return false;
+  }
+  return GetValue<bool>(value_ptr);
+}
+
 void ArgMaxFusion::set_axis(const int64_t axis) { (void)this->AddAttr(kAxis, api::MakeValue(axis)); }
 
 void ArgMaxFusion::set_output_type(const TypeId output_type) {
@@ -67,7 +86,9 @@ int64_t ArgMaxFusion::get_axis() const { return GetValue<int64_t>(GetAttr(kAxis)
 TypeId ArgMaxFusion::get_output_type() const {
   auto output_type = GetAttr(kOutputType);
   MS_EXCEPTION_IF_NULL(output_type);
-  auto type_ptr = output_type->cast<api::TensorTypePtr>()->element();
+  auto tensor_type = output_type->cast<api::TensorTypePtr>();
+  MS_EXCEPTION_IF_NULL(tensor_type);
+  auto type_ptr = tensor_type->element();
   MS_EXCEPTION_IF_NULL(type_ptr);
   return type_ptr->type_id();
 }

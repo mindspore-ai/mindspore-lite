@@ -196,6 +196,8 @@ if [ "$ENABLE_CONVERTER_TEST" = true ]; then
   ./lite-test-converter --gtest_filter="ArgmaxFusionMapperTest*"
   ./lite-test-converter --gtest_filter="FusedBatchNormMapperTest*"
   ./lite-test-converter --gtest_filter="SVDTest*"
+  # Attribute contracts appended for !1505: old nodes without the new keys must not throw.
+  ./lite-test-converter --gtest_filter="PrimitiveAttrCompatTest.*"
 fi
 # The *InoutTest suites are compiled into the converter build tree; guard them
 # so a CONVERTER=off build (no lite-test-converter binary) doesn't abort under
