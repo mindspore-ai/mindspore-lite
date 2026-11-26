@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/convolution_int8_creator.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel/cpu/int8/convolution_int8.h"
 #include "src/litert/kernel/cpu/int8/convolution_1x1_int8.h"
 #include "src/litert/kernel/cpu/int8/convolution_3x3_int8.h"
@@ -133,7 +134,7 @@ kernel::LiteKernel *CpuConvInt8KernelCreator(const std::vector<lite::Tensor *> &
   }
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel is nullptr.";
-    free(op_parameter);
+    MSLiteFree(op_parameter);
     return nullptr;
   }
   return kernel;

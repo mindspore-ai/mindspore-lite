@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/fp32/activation_fp32.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -64,7 +65,7 @@ OpParameter *PopulateActivationOpParameter(const BaseOperatorPtr &base_operator)
       RELU, RELU6, LEAKY_RELU, SIGMOID, TANH, SWISH, HSWISH, HSIGMOID, HARD_TANH, GELU, SOFTPLUS, ELU, CELU};
     if (activation_types.find(activation_type) == activation_types.end()) {
       MS_LOG(ERROR) << "invalid activation type: " << activation_type;
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     param->type_ = static_cast<int>(activation_type);
@@ -78,7 +79,7 @@ OpParameter *PopulateActivationOpParameter(const BaseOperatorPtr &base_operator)
     auto iter = op_type_map.find(type_name);
     if (iter == op_type_map.end()) {
       MS_LOG(ERROR) << "invalid activation type: " << type_name;
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     param->type_ = static_cast<int>(iter->second);

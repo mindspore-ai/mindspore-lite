@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "src/common/ops/operator_populate/utils.h"
 #include "nnacl_c/pooling_parameter.h"
@@ -92,7 +93,7 @@ OpParameter *PopulateAvgPoolOpParameter(const BaseOperatorPtr &base_operator) {
   auto strides = op->get_strides();
   if (strides.size() < DIMENSION_2D) {
     MS_LOG(ERROR) << "strides is invalid!";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->stride_w_ = static_cast<int>(strides[1]);
@@ -108,7 +109,7 @@ OpParameter *PopulateAvgPoolOpParameter(const BaseOperatorPtr &base_operator) {
     auto kernel_size = op->get_kernel_size();
     if (kernel_size.size() < DIMENSION_2D) {
       MS_LOG(ERROR) << "kernel_size is invalid";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     param->window_w_ = static_cast<int>(*(kernel_size.begin() + 1));
@@ -123,7 +124,7 @@ OpParameter *PopulateAvgPoolOpParameter(const BaseOperatorPtr &base_operator) {
 
   if (CheckOpPoolingParam(param) != RET_OK) {
     MS_LOG(ERROR) << "param is invalid!";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);
@@ -148,7 +149,7 @@ OpParameter *PopulateMaxPoolOpParameter(const BaseOperatorPtr &base_operator) {
     auto strides = op->get_strides();
     if (kernel_size.size() < DIMENSION_2D || strides.size() < DIMENSION_2D) {
       MS_LOG(ERROR) << "kernel_size or strides is invalid";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     param->window_w_ = static_cast<int>(*(kernel_size.begin() + 1));
@@ -172,7 +173,7 @@ OpParameter *PopulateMaxPoolOpParameter(const BaseOperatorPtr &base_operator) {
 
   if (CheckOpPoolingParam(param) != RET_OK) {
     MS_LOG(ERROR) << "param is invalid!";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

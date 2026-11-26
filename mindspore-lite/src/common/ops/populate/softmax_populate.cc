@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/softmax_parameter.h"
 using mindspore::schema::PrimitiveType_Softmax;
@@ -28,7 +29,7 @@ OpParameter *PopulateSoftmaxParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<SoftmaxParameter *>(malloc(sizeof(SoftmaxParameter)));
+  auto *param = reinterpret_cast<SoftmaxParameter *>(MSLiteMalloc(sizeof(SoftmaxParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc SoftmaxParameter failed.";
     return nullptr;
@@ -39,12 +40,12 @@ OpParameter *PopulateSoftmaxParameter(const void *prim) {
   auto axis = value->axis();
   if (axis == nullptr) {
     MS_LOG(ERROR) << "axis is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (axis->size() != 1) {
     MS_LOG(ERROR) << "axis number invalid!number: " << axis->size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->axis_ = axis->data()[0];

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/batchnorm_parameter.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -29,7 +30,7 @@ OpParameter *PopulateBatchNormOpParameter(const BaseOperatorPtr &base_operator) 
   auto op = dynamic_cast<ops::BatchNorm *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to BatchNorm failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->epsilon_ = op->get_epsilon();

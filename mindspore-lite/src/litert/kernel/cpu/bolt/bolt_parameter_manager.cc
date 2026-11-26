@@ -15,6 +15,7 @@
  */
 
 #include "bolt/bolt_parameter_manager.h"
+#include "src/litert/allocator_dispatch.h"
 #include "bolt/bolt_utils.h"
 #include "nnacl_c/conv_parameter.h"
 #include "schema/ops_generated.h"
@@ -27,7 +28,7 @@ ParameterSpec *PopulateConv2DBoltParameter(const OpParameter *op_parameter) {
     MS_LOG(ERROR) << "Get nullptr OpParameter";
     return nullptr;
   }
-  auto bolt_param = reinterpret_cast<ParameterSpec *>(malloc(sizeof(ParameterSpec)));
+  auto bolt_param = reinterpret_cast<ParameterSpec *>(MSLiteMalloc(sizeof(ParameterSpec)));
   if (bolt_param == nullptr) {
     MS_LOG(ERROR) << "Malloc ParameterSpec ptr failed";
     return nullptr;

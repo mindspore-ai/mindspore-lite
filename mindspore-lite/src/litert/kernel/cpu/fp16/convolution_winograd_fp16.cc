@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp16/convolution_winograd_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::RET_ERROR;
 using mindspore::lite::RET_OK;
@@ -45,7 +46,7 @@ int ConvolutionWinogradFP16CPUKernel::MallocWeightBiasData() {
   if (!op_parameter_->is_train_session_) {
     if (packed_weight_ == nullptr) {
       CHECK_LESS_RETURN(MAX_MALLOC_SIZE, trans_matrix_data_size);
-      packed_weight_ = malloc(trans_matrix_data_size);
+      packed_weight_ = MSLiteMalloc(trans_matrix_data_size);
       if (packed_weight_ == nullptr) {
         MS_LOG(ERROR) << "malloc packed_weight_ failed.";
         return RET_ERROR;
@@ -71,7 +72,7 @@ int ConvolutionWinogradFP16CPUKernel::MallocWeightBiasData() {
 
   if (bias_data_ == nullptr) {
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, oc_block_num * col_tile_ * sizeof(float16_t));
-    bias_data_ = malloc(oc_block_num * col_tile_ * sizeof(float16_t));
+    bias_data_ = MSLiteMalloc(oc_block_num * col_tile_ * sizeof(float16_t));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "malloc bias_data_ failed.";
       return RET_ERROR;

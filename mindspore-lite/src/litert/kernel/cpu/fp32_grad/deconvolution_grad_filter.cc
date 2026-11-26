@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32_grad/deconvolution_grad_filter.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/pack.h"
 #include "nnacl_c/fp32_grad/pack_ext.h"
@@ -151,7 +152,7 @@ kernel::LiteKernel *CpuDeConvGradFilterFp32KernelCreator(const std::vector<lite:
   auto *kernel = new (std::nothrow) DeConvolutionGradFilterCPUKernel(opParameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new kernel fail!";
-    free(opParameter);
+    MSLiteFree(opParameter);
     return nullptr;
   }
   return kernel;

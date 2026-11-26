@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/gather_d.h"
 #include "nnacl_c/gather_parameter.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -110,7 +111,7 @@ int GatherDCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateGatherD(OpParameter *param, int data_type) {
-  GatherDStru *gather_d = (GatherDStru *)malloc(sizeof(GatherDStru));
+  GatherDStru *gather_d = (GatherDStru *)MSLiteMalloc(sizeof(GatherDStru));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(gather_d);
   gather_d->base.Prepare = GatherDPrepare;
   gather_d->base.Resize = GatherDResize;

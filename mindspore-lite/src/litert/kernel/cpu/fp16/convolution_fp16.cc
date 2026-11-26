@@ -22,6 +22,7 @@
 #include "nnacl_c/fp16/cast_fp16.h"
 #include "nnacl_c/fp16/pack_fp16.h"
 #include "nnacl_c/fp16/winograd_utils_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::RET_ERROR;
 using mindspore::lite::RET_OK;
@@ -53,7 +54,7 @@ int ConvolutionFP16CPUKernel::MallocWeightBiasData() {
   if (!op_parameter_->is_train_session_) {
     if (packed_weight_ == nullptr) {
       CHECK_LESS_RETURN(MAX_MALLOC_SIZE, pack_weight_size * sizeof(float16_t));
-      packed_weight_ = malloc(pack_weight_size * sizeof(float16_t));
+      packed_weight_ = MSLiteMalloc(pack_weight_size * sizeof(float16_t));
       if (packed_weight_ == nullptr) {
         MS_LOG(ERROR) << "malloc packed_weight_ failed.";
         return RET_ERROR;
@@ -64,7 +65,7 @@ int ConvolutionFP16CPUKernel::MallocWeightBiasData() {
   // init bias
   if (bias_data_ == nullptr) {
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, oc8 * sizeof(float16_t));
-    bias_data_ = malloc(oc8 * sizeof(float16_t));
+    bias_data_ = MSLiteMalloc(oc8 * sizeof(float16_t));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "malloc bias_data_ failed.";
       return RET_ERROR;

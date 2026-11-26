@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/softmax.h"
 #include "nnacl_c/nnacl_common.h"
 #include "nnacl_c/fp32/softmax_fp32.h"
@@ -140,7 +141,7 @@ int SoftmaxCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateSoftmax(OpParameter *param, int data_type) {
-  SoftmaxStruct *softmax = (SoftmaxStruct *)malloc(sizeof(SoftmaxStruct));
+  SoftmaxStruct *softmax = (SoftmaxStruct *)MSLiteMalloc(sizeof(SoftmaxStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(softmax);
   memset(softmax, 0, sizeof(SoftmaxStruct));
 

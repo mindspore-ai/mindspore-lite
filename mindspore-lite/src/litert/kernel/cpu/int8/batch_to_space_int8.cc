@@ -18,6 +18,7 @@
 #include <cmath>
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -28,11 +29,11 @@ using mindspore::schema::PrimitiveType_BatchToSpaceND;
 namespace mindspore::kernel {
 BatchToSpaceInt8CPUKernel::~BatchToSpaceInt8CPUKernel() {
   if (in_quant_arg_ != nullptr) {
-    free(in_quant_arg_);
+    MSLiteFree(in_quant_arg_);
     in_quant_arg_ = nullptr;
   }
   if (out_quant_arg_ != nullptr) {
-    free(out_quant_arg_);
+    MSLiteFree(out_quant_arg_);
     out_quant_arg_ = nullptr;
   }
 }
@@ -74,7 +75,7 @@ int BatchToSpaceInt8CPUKernel::Prepare() {
     return RET_ERROR;
   }
   MS_ASSERT(in_tensors_.front()->format() == mindspore::NHWC);
-  in_quant_arg_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  in_quant_arg_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (in_quant_arg_ == nullptr) {
     MS_LOG(ERROR) << "Malloc QuantArg for BatchToSpace int8 op failed!";
     return RET_ERROR;
@@ -85,7 +86,7 @@ int BatchToSpaceInt8CPUKernel::Prepare() {
   in_quant_arg_->scale_ = in_quant_args.front().scale;
   in_quant_arg_->zp_ = in_quant_args.front().zeroPoint;
 
-  out_quant_arg_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  out_quant_arg_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (out_quant_arg_ == nullptr) {
     MS_LOG(ERROR) << "Malloc QuantArg for BatchToSpace int8 op failed!";
     return RET_ERROR;

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "src/common/ops/populate/arithmetic_populate.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 using mindspore::schema::PrimitiveType_AbsGrad;
 using mindspore::schema::PrimitiveType_BiasAddGrad;
@@ -40,7 +41,7 @@ namespace lite {
 ArithmeticParameter *PopulateArithmeticCommonPara(const void *prim) {
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
   auto *primitive = static_cast<const schema::Primitive *>(prim);
-  auto *param = reinterpret_cast<ArithmeticParameter *>(malloc(sizeof(ArithmeticParameter)));
+  auto *param = reinterpret_cast<ArithmeticParameter *>(MSLiteMalloc(sizeof(ArithmeticParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ArithmeticParameter failed.";
     return nullptr;

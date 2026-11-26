@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/convolution_3x3_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/int8/conv3x3_int8.h"
 #include "include/errorcode.h"
 
@@ -36,7 +37,7 @@ int ProcessFilterUint8(const int8_t *origin_weight, int16_t *dst_weight, const C
 
   size_t tmp_size =
     static_cast<size_t>(output_channel) * static_cast<size_t>(iC8) * C8NUM * kernel_plane * sizeof(int16_t);
-  auto tmp_addr = reinterpret_cast<int16_t *>(malloc(tmp_size));
+  auto tmp_addr = reinterpret_cast<int16_t *>(MSLiteMalloc(tmp_size));
   if (tmp_addr == nullptr) {
     return RET_ERROR;
   }
@@ -44,7 +45,7 @@ int ProcessFilterUint8(const int8_t *origin_weight, int16_t *dst_weight, const C
   PackWeightToC8Int8(origin_weight, tmp_addr, conv_param);
   Conv3x3Int8FilterTransform(tmp_addr, dst_weight, iC8, output_channel, kernel_plane);
 
-  free(tmp_addr);
+  MSLiteFree(tmp_addr);
   return RET_OK;
 }
 
@@ -73,7 +74,7 @@ void Convolution3x3Int8CPUKernel::FreeTmpBuffer() {
 
 Convolution3x3Int8CPUKernel::~Convolution3x3Int8CPUKernel() {
   if (transformed_filter_addr_ != nullptr) {
-    free(transformed_filter_addr_);
+    MSLiteFree(transformed_filter_addr_);
     transformed_filter_addr_ = nullptr;
   }
   FreeQuantParam();
@@ -100,7 +101,7 @@ int Convolution3x3Int8CPUKernel::InitWeightBias() {
   size_t transformed_size =
     static_cast<size_t>(iC8) * C8NUM * static_cast<size_t>(oC4) * C4NUM * kUnitBufferMultipler * sizeof(int16_t);
   if (transformed_size > 0) {
-    transformed_filter_addr_ = reinterpret_cast<int16_t *>(malloc(transformed_size));
+    transformed_filter_addr_ = reinterpret_cast<int16_t *>(MSLiteMalloc(transformed_size));
     if (transformed_filter_addr_ == nullptr) {
       MS_LOG(ERROR) << "malloc transformed_filter_addr_ failed.";
       return RET_ERROR;
@@ -118,7 +119,7 @@ int Convolution3x3Int8CPUKernel::InitWeightBias() {
   // init bias
   size_t new_bias_size = static_cast<size_t>(oC4) * C4NUM * sizeof(int32_t);
   if (new_bias_size > 0) {
-    bias_data_ = reinterpret_cast<int32_t *>(malloc(new_bias_size));
+    bias_data_ = reinterpret_cast<int32_t *>(MSLiteMalloc(new_bias_size));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "malloc bias_data_ failed.";
       return RET_ERROR;

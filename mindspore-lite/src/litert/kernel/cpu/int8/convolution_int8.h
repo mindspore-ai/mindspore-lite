@@ -22,6 +22,7 @@
 #include "src/litert/kernel/cpu/base/convolution_base.h"
 #include "src/common/utils.h"
 #include "nnacl_c/int8/conv_int8.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::kernel {
 class ConvolutionInt8CPUKernel : public ConvolutionBaseCPUKernel {
@@ -32,15 +33,15 @@ class ConvolutionInt8CPUKernel : public ConvolutionBaseCPUKernel {
   ~ConvolutionInt8CPUKernel() override {
     FreeQuantParam();
     if (packed_weight_sub_ != nullptr) {
-      free(packed_weight_sub_);
+      MSLiteFree(packed_weight_sub_);
       packed_weight_sub_ = nullptr;
     }
     if (input_sum_ != nullptr) {
-      free(input_sum_);
+      MSLiteFree(input_sum_);
       input_sum_ = nullptr;
     }
     if (filter_zp_ptr_ != nullptr) {
-      free(filter_zp_ptr_);
+      MSLiteFree(filter_zp_ptr_);
       filter_zp_ptr_ = nullptr;
     }
   }

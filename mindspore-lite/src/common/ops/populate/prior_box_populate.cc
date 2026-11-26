@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/prior_box_parameter.h"
 using mindspore::schema::PrimitiveType_PriorBox;
@@ -25,7 +26,7 @@ OpParameter *PopulatePriorBoxParameter(const void *prim) {
   auto value = primitive->value_as_PriorBox();
   MS_CHECK_TRUE_MSG(value != nullptr, nullptr, "value is nullptr");
 
-  auto *param = reinterpret_cast<PriorBoxParameter *>(malloc(sizeof(PriorBoxParameter)));
+  auto *param = reinterpret_cast<PriorBoxParameter *>(MSLiteMalloc(sizeof(PriorBoxParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc PriorBoxParameter failed.";
     return nullptr;
@@ -36,12 +37,12 @@ OpParameter *PopulatePriorBoxParameter(const void *prim) {
   auto min_sizes = value->min_sizes();
   if (min_sizes == nullptr) {
     MS_LOG(ERROR) << "min_sizes is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (min_sizes->size() > MAX_SHAPE_SIZE) {
     MS_LOG(ERROR) << "PriorBox min_sizes size exceeds max num " << MAX_SHAPE_SIZE << ", got " << min_sizes->size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->min_sizes_size = static_cast<int32_t>(min_sizes->size());
@@ -50,12 +51,12 @@ OpParameter *PopulatePriorBoxParameter(const void *prim) {
   auto max_sizes = value->max_sizes();
   if (max_sizes == nullptr) {
     MS_LOG(ERROR) << "max_sizes is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (max_sizes->size() > MAX_SHAPE_SIZE) {
     MS_LOG(ERROR) << "PriorBox max_sizes size exceeds max num " << MAX_SHAPE_SIZE << ", got " << max_sizes->size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->max_sizes_size = static_cast<int32_t>(max_sizes->size());
@@ -64,13 +65,13 @@ OpParameter *PopulatePriorBoxParameter(const void *prim) {
   auto aspect_ratios = value->aspect_ratios();
   if (aspect_ratios == nullptr) {
     MS_LOG(ERROR) << "aspect_ratios is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (aspect_ratios->size() > MAX_SHAPE_SIZE) {
     MS_LOG(ERROR) << "PriorBox aspect_ratios size exceeds max num " << MAX_SHAPE_SIZE << ", got "
                   << aspect_ratios->size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->aspect_ratios_size = static_cast<int32_t>(aspect_ratios->size());
@@ -79,12 +80,12 @@ OpParameter *PopulatePriorBoxParameter(const void *prim) {
   auto variances = value->variances();
   if (variances == nullptr) {
     MS_LOG(ERROR) << "variances is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (variances->size() != COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "PriorBox variances size should be " << COMM_SHAPE_SIZE << ", got " << variances->size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   memcpy(param->variances, variances->data(), COMM_SHAPE_SIZE * sizeof(float));

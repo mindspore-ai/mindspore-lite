@@ -633,6 +633,7 @@ if(MSLITE_TARGET_RISCV)
             BUILD_BYPRODUCTS "${RISCV_BINARY_DIR}/nnacl/libnnacl.a"
             CMAKE_ARGS
             -DRISCV32=ON
+            -DNNACL_STANDALONE_BUILD=ON
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
             -DCMAKE_BUILD_TYPE=Release
             -DCMAKE_TOOLCHAIN_FILE=${CMAKE_SOURCE_DIR}/cmake/riscv.toolchain.cmake

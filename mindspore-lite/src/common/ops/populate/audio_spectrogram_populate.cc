@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/infer/audio_spectrogram_infer.h"
 using mindspore::schema::PrimitiveType_AudioSpectrogram;
@@ -28,7 +29,7 @@ OpParameter *PopulateAudioSpectrogramParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<AudioSpectrogramParameter *>(malloc(sizeof(AudioSpectrogramParameter)));
+  auto *param = reinterpret_cast<AudioSpectrogramParameter *>(MSLiteMalloc(sizeof(AudioSpectrogramParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc AudioSpectrogramParameter failed.";
     return nullptr;

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/log_adapter.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/conv_parameter.h"
@@ -64,7 +65,7 @@ OpParameter *PopulateDeconvParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ConvParameter *>(malloc(sizeof(ConvParameter)));
+  auto *param = reinterpret_cast<ConvParameter *>(MSLiteMalloc(sizeof(ConvParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ConvParameter failed.";
     return nullptr;
@@ -82,7 +83,7 @@ OpParameter *PopulateDeconvParameter(const void *prim) {
   if (kernel_size != nullptr) {
     if (kernel_size->size() < kMinShapeSizeTwo) {
       MS_LOG(ERROR) << "kernel size is invalid.";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     CHECK_LESS_RETURN_RET(INT32_MAX, *(kernel_size->begin()), nullptr, param);
@@ -95,7 +96,7 @@ OpParameter *PopulateDeconvParameter(const void *prim) {
   if (output_paddings != nullptr) {
     if (output_paddings->size() < kMinShapeSizeTwo) {
       MS_LOG(ERROR) << "output_paddings size is invalid.";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     CHECK_LESS_RETURN_RET(INT32_MAX, *(output_paddings->begin()), nullptr, param);
@@ -105,18 +106,18 @@ OpParameter *PopulateDeconvParameter(const void *prim) {
   }
   if (param->output_padding_h_ < 0 || param->output_padding_w_ < 0) {
     MS_LOG(ERROR) << "invalid output padding";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
   if (stride == nullptr || dilation == nullptr) {
     MS_LOG(ERROR) << "nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (stride->size() < kMinShapeSizeTwo || dilation->size() < kMinShapeSizeTwo) {
     MS_LOG(ERROR) << "stride size: " << stride->size() << ", dilation size: " << dilation->size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
@@ -158,7 +159,7 @@ OpParameter *PopulateDeconvParameter(const void *prim) {
   auto pad_mode = value->pad_mode();
   if (SetPadAndAct(pad_mode, act_type, param) != RET_OK) {
     MS_LOG(ERROR) << "SetPadAndAct failed.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 

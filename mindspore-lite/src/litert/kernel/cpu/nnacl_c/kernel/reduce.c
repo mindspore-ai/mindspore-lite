@@ -21,6 +21,7 @@
 #include "nnacl_c/nnacl_common.h"
 #include "nnacl_c/tensor_c_utils.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
+#include "litert/allocator_dispatch.h"
 
 void InitialReduceKernelList(KernelBase *base) {
   ReduceStruct *reduce = (ReduceStruct *)base;
@@ -414,7 +415,7 @@ int ReduceCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateReduce(OpParameter *param, int data_type) {
-  ReduceStruct *reduce = (ReduceStruct *)malloc(sizeof(ReduceStruct));
+  ReduceStruct *reduce = (ReduceStruct *)MSLiteMalloc(sizeof(ReduceStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(reduce);
   memset(reduce, 0, sizeof(ReduceStruct));
   reduce->data_type_ = data_type;

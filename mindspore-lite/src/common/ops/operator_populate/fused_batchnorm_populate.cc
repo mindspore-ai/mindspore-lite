@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/batchnorm_parameter.h"
 #include "infer/fused_batch_norm.h"
@@ -30,7 +31,7 @@ OpParameter *PopulateFusedBatchNormOpParameter(const BaseOperatorPtr &base_opera
   auto op = dynamic_cast<ops::FusedBatchNorm *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to FusedBatchNorm failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->epsilon_ = op->get_epsilon();
@@ -38,7 +39,7 @@ OpParameter *PopulateFusedBatchNormOpParameter(const BaseOperatorPtr &base_opera
   param->momentum_ = op->get_momentum();
   if (param->momentum_ < static_cast<float>(C0NUM) || param->momentum_ > static_cast<float>(C1NUM)) {
     MS_LOG(ERROR) << "invalid momentum value: " << param->momentum_;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/infer/control/tensorlist_reserve_infer.h"
 #include "nnacl_c/infer/infer_register.h"
 #include "nnacl_c/tensorlist_parameter.h"
@@ -61,13 +62,13 @@ int TensorListReserveInferShape(const TensorC *const *inputs, size_t inputs_size
 
   vvector tmp_shape;
   tmp_shape.size_ = (size_t)(num_elements);
-  tmp_shape.shape_ = (int **)malloc(tmp_shape.size_ * sizeof(int *));
+  tmp_shape.shape_ = (int **)MSLiteMalloc(tmp_shape.size_ * sizeof(int *));
   if (tmp_shape.shape_ == NULL) {
     return NNACL_NULL_PTR;
   }
-  tmp_shape.shape_size_ = (int *)malloc(tmp_shape.size_ * sizeof(int));
+  tmp_shape.shape_size_ = (int *)MSLiteMalloc(tmp_shape.size_ * sizeof(int));
   if (tmp_shape.shape_size_ == NULL) {
-    free(tmp_shape.shape_);
+    MSLiteFree(tmp_shape.shape_);
     return NNACL_NULL_PTR;
   }
 
@@ -76,8 +77,8 @@ int TensorListReserveInferShape(const TensorC *const *inputs, size_t inputs_size
     tmp_shape.shape_[i] = output->element_shape_;
   }
   int ret = MallocTensorListData(output, reserve_param->element_dtype_, &tmp_shape);
-  free(tmp_shape.shape_size_);
-  free(tmp_shape.shape_);
+  MSLiteFree(tmp_shape.shape_size_);
+  MSLiteFree(tmp_shape.shape_);
   return ret;
 }
 

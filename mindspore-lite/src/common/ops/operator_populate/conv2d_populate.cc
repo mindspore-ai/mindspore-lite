@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "src/common/ops/operator_populate/utils.h"
 #include "nnacl_c/conv_parameter.h"
@@ -73,7 +74,7 @@ OpParameter *PopulateConv2dOpParameter(const BaseOperatorPtr &base_operator) {
   auto op = dynamic_cast<ops::Conv2D *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "operator is not Adder.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
@@ -82,7 +83,7 @@ OpParameter *PopulateConv2dOpParameter(const BaseOperatorPtr &base_operator) {
   param->kernel_w_ = -1;
   if (kernel_size.size() < kMinShapeSizeTwo) {
     MS_LOG(ERROR) << "kernel size is invalid.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->kernel_h_ = static_cast<int>(*(kernel_size.begin()));
@@ -91,14 +92,14 @@ OpParameter *PopulateConv2dOpParameter(const BaseOperatorPtr &base_operator) {
   auto stride = op->get_stride();
   if (stride.size() < kMinShapeSizeTwo) {
     MS_LOG(ERROR) << " Invalid stride size: " << stride.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   for (size_t i = 0; i <= 1; i++) {
     auto stride_item = *(stride.begin() + i);
     if (stride_item < 0 || stride_item > static_cast<int64_t>(INT32_MAX)) {
       MS_LOG(ERROR) << "strides has invalid num.";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
   }
@@ -116,7 +117,7 @@ OpParameter *PopulateConv2dOpParameter(const BaseOperatorPtr &base_operator) {
       auto pad_item = *(pad_list.begin() + i);
       if (pad_item < 0 || pad_item > static_cast<int64_t>(INT32_MAX)) {
         MS_LOG(ERROR) << "pad list has invalid num.";
-        free(param);
+        MSLiteFree(param);
         return nullptr;
       }
     }
@@ -129,7 +130,7 @@ OpParameter *PopulateConv2dOpParameter(const BaseOperatorPtr &base_operator) {
   auto dilation = op->get_dilation();
   if (dilation.size() < kMinShapeSizeTwo) {
     MS_LOG(ERROR) << "Invalid dilation size: " << dilation.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   CHECK_LESS_RETURN_RET(INT32_MAX, *(dilation.begin()), nullptr, param);
@@ -149,7 +150,7 @@ OpParameter *PopulateConv2dOpParameter(const BaseOperatorPtr &base_operator) {
   auto pad_mode = static_cast<schema::PadMode>(op->get_pad_mode());
   if (SetPadModeAndActType(pad_mode, act_type, param) != RET_OK) {
     MS_LOG(ERROR) << "SetPadModeAndActType failed.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

@@ -88,6 +88,29 @@ void *DefaultAllocator::Malloc(size_t size) {
   return bufPtr;
 }
 
+void *DefaultAllocator::MallocAlign(size_t size, size_t aligned_size) {
+  if (aligned_size <= aligned_size_) {
+    // The pool already guarantees aligned_size_ alignment.
+    return Malloc(size);
+  }
+#ifdef _WIN32
+  // _aligned_malloc'd memory would need _aligned_free, which Free's not-found path cannot
+  // provide; decline so the dispatch reports a clean failure instead.
+  return nullptr;
+#else
+  // Serve stronger alignment requests straight from the system aligned allocator, bypassing
+  // the pool (whose alignment is weaker). The buffer is not registered in allocatedList_;
+  // Free's not-found path releases it with free(), which is valid for posix_memalign'd
+  // memory. MSLiteFreeAlign routes to FreeAlign, whose base default forwards to Free — this
+  // posix-memalign flavor needs no FreeAlign override.
+  void *buf = nullptr;
+  if (posix_memalign(&buf, aligned_size, size) != 0) {
+    return nullptr;
+  }
+  return buf;
+#endif
+}
+
 void DefaultAllocator::Free(void *buf) {
   if (buf == nullptr) {
     return;

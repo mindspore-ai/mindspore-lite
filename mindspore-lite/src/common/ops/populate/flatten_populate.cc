@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/flatten_parameter.h"
 using mindspore::schema::PrimitiveType_Flatten;
@@ -27,7 +28,7 @@ OpParameter *PopulateFlattenParameter(const void *prim) {
     MS_LOG(ERROR) << "param is nullptr";
     return nullptr;
   }
-  auto *param = reinterpret_cast<FlattenParameter *>(malloc(sizeof(FlattenParameter)));
+  auto *param = reinterpret_cast<FlattenParameter *>(MSLiteMalloc(sizeof(FlattenParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc FlattenParameter failed.";
     return nullptr;

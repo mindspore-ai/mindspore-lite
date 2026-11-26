@@ -179,6 +179,10 @@ void *ConvBaseGetConvPackWeightData(ConvolutionBaseStruct *conv, int data_size) 
     conv->is_sharing_pack_ = false;
   } else {
     data = conv->get_sharing_weight_(conv->shaing_manager_, weight_tensor->data_, data_size, &conv->weight_is_packed_);
+    // The sharing manager served this buffer: arm the release-side flag here instead of relying
+    // on the wrapper presetting it, so the free route follows the allocation branch for every
+    // creator. (The plain branch above already clears it symmetrically.)
+    conv->is_sharing_pack_ = true;
   }
   return data;
 }

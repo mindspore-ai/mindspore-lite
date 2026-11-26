@@ -32,6 +32,7 @@
 #include "src/litert/kernel/gpu/opencl/opencl_runtime.h"
 #endif
 #include "src/litert/inner_allocator.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl/cxx_utils.h"
 #include "src/litert/thread_pool_reuse_manager.h"
 
@@ -106,6 +107,23 @@ int InnerContext::Init() {
   if (this->allocator == nullptr) {
     this->allocator = mindspore::Allocator::Create();
     CHECK_NULL_RETURN(this->allocator);
+  }
+  // Register the session allocator as the process-global allocator so that bare malloc/free
+  // sites without a reachable Allocator instance (PackWeightManager, operator-populate params,
+  // infer-shape temps, model-load buffers, nnacl default env, etc.) also route through the
+  // user-injected custom allocator — "full takeover". The decision to register is made in
+  // ContextUtils::Convert (only when the user actually injected an allocator via
+  // CPUDeviceInfo::SetAllocator); default builds leave the global unset to preserve the
+  // original posix_memalign/malloc behavior and 64B packed-weight alignment.
+  if (this->register_global_allocator_) {
+    // Check-and-register in one critical section: concurrent builds racing a check-then-set
+    // pair would both pass the nullptr gate and interleave their registrations, routing each
+    // other's allocations across two different allocators.
+    if (!mindspore::SetGlobalAllocatorIfAbsent(this->allocator) &&
+        mindspore::GetGlobalAllocator().get() != this->allocator.get()) {
+      MS_LOG(WARNING) << "A process-global allocator is already registered by another session; this session's "
+                         "injected allocator will not serve the framework-wide allocation path.";
+    }
   }
   if (IsDeviceTypeEnabled(DT_NPU)) {
     MS_LOG(DEBUG) << "NPU enabled.";

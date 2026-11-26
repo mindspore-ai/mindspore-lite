@@ -22,6 +22,7 @@
 #include "include/errorcode.h"
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/int8/gatherNd_int8.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -32,7 +33,7 @@ using mindspore::schema::PrimitiveType_GatherNd;
 namespace mindspore::kernel {
 GatherNdInt8CPUKernel::~GatherNdInt8CPUKernel() {
   if (in_offset_ != nullptr) {
-    free(in_offset_);
+    MSLiteFree(in_offset_);
     in_offset_ = nullptr;
   }
 }
@@ -57,7 +58,7 @@ int GatherNdInt8CPUKernel::Prepare() {
 
 int GatherNdInt8CPUKernel::ReSize() {
   if (in_offset_ != nullptr) {
-    free(in_offset_);
+    MSLiteFree(in_offset_);
     in_offset_ = nullptr;
   }
   auto in_quant_args = in_tensors_.at(0)->quant_params();
@@ -80,7 +81,7 @@ int GatherNdInt8CPUKernel::ReSize() {
     MS_LOG(ERROR) << "count_ is invalid, count_: " << count_;
     return RET_ERROR;
   }
-  in_offset_ = reinterpret_cast<int *>(malloc(static_cast<size_t>(count_) * sizeof(int)));
+  in_offset_ = reinterpret_cast<int *>(MSLiteMalloc(static_cast<size_t>(count_) * sizeof(int)));
   if (in_offset_ == nullptr) {
     MS_LOG(ERROR) << "GatherNdInt8 Malloc in_offset_ error!";
     return RET_ERROR;

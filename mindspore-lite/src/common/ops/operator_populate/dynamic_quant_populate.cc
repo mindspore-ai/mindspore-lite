@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/dynamic_quant_parameter.h"
 #include "infer/dynamic_quant.h"
@@ -31,7 +32,7 @@ OpParameter *PopulateDynamicQuantOpParameter(const BaseOperatorPtr &base_operato
   auto op = dynamic_cast<ops::DynamicQuant *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to DynamicQuant failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 

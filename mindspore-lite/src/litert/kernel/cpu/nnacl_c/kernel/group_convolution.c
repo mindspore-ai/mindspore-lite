@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/group_convolution.h"
 #include "nnacl_c/kernel/convolution_delegate.h"
 #include "nnacl_c/base/conv_common_base.h"
@@ -32,7 +33,7 @@ int GroupConvBasePrepare(GroupConvolutionStruct *group_conv) {
 }
 
 int GroupConvCreatorNewInputTensor(GroupConvolutionStruct *group_conv, KernelBase *new_conv) {
-  TensorC *in_tensor = (TensorC *)malloc(sizeof(TensorC));
+  TensorC *in_tensor = (TensorC *)MSLiteMalloc(sizeof(TensorC));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(in_tensor);
   in_tensor->format_ = Format_NHWC;
   in_tensor->category_ = VarTensor;
@@ -44,7 +45,7 @@ int GroupConvCreatorNewInputTensor(GroupConvolutionStruct *group_conv, KernelBas
 }
 
 int GroupConvCreatorNewOutputTensor(GroupConvolutionStruct *group_conv, KernelBase *new_conv) {
-  TensorC *out_tensor = (TensorC *)malloc(sizeof(TensorC));
+  TensorC *out_tensor = (TensorC *)MSLiteMalloc(sizeof(TensorC));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(out_tensor);
   out_tensor->format_ = Format_NHWC;
   out_tensor->category_ = VarTensor;
@@ -58,7 +59,7 @@ int GroupConvCreatorNewOutputTensor(GroupConvolutionStruct *group_conv, KernelBa
 TensorC *CreateConstTensor(const TensorC *tensor, const int *shape, const int shape_size, const int index) {
   NNACL_CHECK_NULL_RETURN_NULL(tensor->data_);
 
-  TensorC *new_tensor = (TensorC *)malloc(sizeof(TensorC));
+  TensorC *new_tensor = (TensorC *)MSLiteMalloc(sizeof(TensorC));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(new_tensor);
   new_tensor->data_type_ = tensor->data_type_;
   new_tensor->format_ = Format_NHWC;
@@ -68,13 +69,13 @@ TensorC *CreateConstTensor(const TensorC *tensor, const int *shape, const int sh
 
   int size = NNACLGetSize(new_tensor);
   if (size <= 0) {
-    free(new_tensor);
+    MSLiteFree(new_tensor);
     return NULL;
   }
 
-  void *data = malloc(size);
+  void *data = MSLiteMalloc(size);
   if (data == NULL) {
-    free(new_tensor);
+    MSLiteFree(new_tensor);
     return NULL;
   }
   new_tensor->data_ = data;
@@ -151,10 +152,10 @@ int GroupConvSetSubConvInfo(GroupConvolutionStruct *group_conv, KernelBase *new_
   new_conv->in_size_ = group_conv->conv_base_.base_.in_size_;
   new_conv->out_size_ = group_conv->conv_base_.base_.out_size_;
 
-  new_conv->in_ = (TensorC **)malloc(new_conv->in_size_ * sizeof(TensorC *));
+  new_conv->in_ = (TensorC **)MSLiteMalloc(new_conv->in_size_ * sizeof(TensorC *));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(new_conv->in_);
   memset(new_conv->in_, 0, new_conv->in_size_ * sizeof(TensorC *));
-  new_conv->out_ = (TensorC **)malloc(new_conv->out_size_ * sizeof(TensorC *));
+  new_conv->out_ = (TensorC **)MSLiteMalloc(new_conv->out_size_ * sizeof(TensorC *));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(new_conv->out_);
   memset(new_conv->out_, 0, new_conv->out_size_ * sizeof(TensorC *));
 
@@ -351,7 +352,7 @@ int GroupConvolutionPrepare(KernelBase *self) {
 
   GroupConvCreatorSetShapeOfTensors(group_conv);
 
-  group_conv->group_convs_ = (KernelBase **)malloc(group_conv->group_ * sizeof(KernelBase *));
+  group_conv->group_convs_ = (KernelBase **)MSLiteMalloc(group_conv->group_ * sizeof(KernelBase *));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(group_conv->group_convs_);
   memset(group_conv->group_convs_, 0, group_conv->group_ * sizeof(KernelBase *));
 
@@ -360,9 +361,9 @@ int GroupConvolutionPrepare(KernelBase *self) {
     NNACL_MALLOC_CHECK_NULL_RETURN_ERR(new_conv);
     group_conv->group_convs_[i] = new_conv;
 
-    int ret = GroupConvSetSubConvInfo(group_conv, new_conv, i);
-    if (ret != NNACL_OK) {
-      return ret;
+    int sub_ret = GroupConvSetSubConvInfo(group_conv, new_conv, i);
+    if (sub_ret != NNACL_OK) {
+      return sub_ret;
     }
   }
   return GroupConvBasePrepare(group_conv);
@@ -374,26 +375,29 @@ void GroupConvReleaseSubConv(KernelBase *current_conv) {
   if (current_conv->in_ != NULL) {
     for (int j = 0; j < current_conv->in_size_; j++) {
       if (NNACLIsConst(current_conv->in_[j])) {
-        free(current_conv->in_[j]->data_);
+        // const tensor data/structs come from CreateConstTensor via MSLiteMalloc
+        // (the global dispatch); release through the same route so takeover
+        // alloc/free counting stays paired.
+        MSLiteFree(current_conv->in_[j]->data_);
         current_conv->in_[j]->data_ = NULL;
       }
       if (current_conv->in_[j] != NULL) {
-        free(current_conv->in_[j]);
+        MSLiteFree(current_conv->in_[j]);
         current_conv->in_[j] = NULL;
       }
     }
-    free(current_conv->in_);
+    MSLiteFree(current_conv->in_);
     current_conv->in_ = NULL;
   }
 
   if (current_conv->out_ != NULL) {
     for (int j = 0; j < current_conv->out_size_; j++) {
       if (current_conv->out_[j] != NULL) {
-        free(current_conv->out_[j]);
+        MSLiteFree(current_conv->out_[j]);
         current_conv->out_[j] = NULL;
       }
     }
-    free(current_conv->out_);
+    MSLiteFree(current_conv->out_);
     current_conv->out_ = NULL;
   }
 }
@@ -408,18 +412,20 @@ int GroupConvolutionRelease(KernelBase *self) {
     for (int i = 0; i < conv_param->group_; i++) {
       if (group_conv->group_convs_[i] != NULL) {
         GroupConvReleaseSubConv(group_conv->group_convs_[i]);
-        free(group_conv->group_convs_[i]);
+        // sub convs come from CreateConvlutionDelegate via MSLiteMalloc; release
+        // through the same route so takeover alloc/free counting stays paired.
+        MSLiteFree(group_conv->group_convs_[i]);
         group_conv->group_convs_[i] = NULL;
       }
     }
-    free(group_conv->group_convs_);
+    MSLiteFree(group_conv->group_convs_);
     group_conv->group_convs_ = NULL;
   }
   return NNACL_OK;
 }
 
 KernelBase *CreateGroupConvolution(ConvParameter *conv_param, TypeIdC data_type) {
-  GroupConvolutionStruct *group_conv = (GroupConvolutionStruct *)malloc(sizeof(GroupConvolutionStruct));
+  GroupConvolutionStruct *group_conv = (GroupConvolutionStruct *)MSLiteMalloc(sizeof(GroupConvolutionStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(group_conv);
   memset(group_conv, 0, sizeof(GroupConvolutionStruct));
 

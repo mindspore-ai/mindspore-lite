@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/arg_min_max_parameter.h"
 using mindspore::schema::PrimitiveType_ArgMinFusion;
@@ -28,7 +29,7 @@ OpParameter *PopulateArgMinParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ArgMinMaxParameter *>(malloc(sizeof(ArgMinMaxParameter)));
+  auto *param = reinterpret_cast<ArgMinMaxParameter *>(MSLiteMalloc(sizeof(ArgMinMaxParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ArgMinMaxParameter failed.";
     return nullptr;

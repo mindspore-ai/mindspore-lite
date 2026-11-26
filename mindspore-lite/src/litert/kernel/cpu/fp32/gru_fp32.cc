@@ -20,6 +20,7 @@
 #include "include/errorcode.h"
 #include "nnacl_c/fp32/gru_fp32.h"
 #include "nnacl_c/fp32/lstm_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -30,21 +31,21 @@ using mindspore::schema::PrimitiveType_GRU;
 namespace mindspore::kernel {
 void GruCPUKernel::FreeTmpBuffer() {
   if (weight_g_ptr_ != nullptr) {
-    free(weight_g_ptr_);
+    MSLiteFree(weight_g_ptr_);
     weight_g_ptr_ = nullptr;
   }
   if (input_bias_ != nullptr) {
-    free(input_bias_);
+    MSLiteFree(input_bias_);
     input_bias_ = nullptr;
   }
   if (!is_vec_) {
     if (weight_r_ptr_ != nullptr) {
-      free(weight_r_ptr_);
+      MSLiteFree(weight_r_ptr_);
       weight_r_ptr_ = nullptr;
     }
   }
   if (state_bias_ != nullptr) {
-    free(state_bias_);
+    MSLiteFree(state_bias_);
     state_bias_ = nullptr;
   }
 }
@@ -116,7 +117,7 @@ int GruCPUKernel::InitInputWeightBias() {
   MS_CHECK_INT_MUL_NOT_OVERFLOW(weight_batch_, gru_param_->input_col_align_, RET_ERROR);
   int weight_size = weight_batch_ * gru_param_->input_col_align_;
   MS_CHECK_INT_MUL_NOT_OVERFLOW(weight_size, gru_param_->input_size_, RET_ERROR);
-  weight_g_ptr_ = reinterpret_cast<float *>(malloc(weight_size * gru_param_->input_size_ * sizeof(float)));
+  weight_g_ptr_ = reinterpret_cast<float *>(MSLiteMalloc(weight_size * gru_param_->input_size_ * sizeof(float)));
   if (weight_g_ptr_ == nullptr) {
     MS_LOG(ERROR) << "GruCPUKernel malloc weight_g_ptr_ error.";
     return RET_ERROR;
@@ -127,7 +128,7 @@ int GruCPUKernel::InitInputWeightBias() {
                  gru_param_->input_col_align_, nullptr);
 
   // input bias
-  input_bias_ = reinterpret_cast<float *>(malloc(weight_size * sizeof(float)));
+  input_bias_ = reinterpret_cast<float *>(MSLiteMalloc(weight_size * sizeof(float)));
   if (input_bias_ == nullptr) {
     MS_LOG(ERROR) << "GruCPUKernel malloc input_bias_ error.";
     return RET_ERROR;
@@ -153,7 +154,8 @@ int GruCPUKernel::InitStateWeightBias() {
   int weight_plane_size = weight_batch_ * gru_param_->state_col_align_;
   if (!is_vec_) {
     MS_CHECK_INT_MUL_NOT_OVERFLOW(weight_plane_size, gru_param_->hidden_size_, RET_ERROR);
-    weight_r_ptr_ = reinterpret_cast<float *>(malloc(weight_plane_size * gru_param_->hidden_size_ * sizeof(float)));
+    weight_r_ptr_ =
+      reinterpret_cast<float *>(MSLiteMalloc(weight_plane_size * gru_param_->hidden_size_ * sizeof(float)));
     if (weight_r_ptr_ == nullptr) {
       MS_LOG(ERROR) << "GruCPUKernel malloc weight_r_ptr_ error.";
       return RET_ERROR;
@@ -165,7 +167,7 @@ int GruCPUKernel::InitStateWeightBias() {
   }
 
   // state bias
-  state_bias_ = reinterpret_cast<float *>(malloc(weight_plane_size * sizeof(float)));
+  state_bias_ = reinterpret_cast<float *>(MSLiteMalloc(weight_plane_size * sizeof(float)));
   if (state_bias_ == nullptr) {
     MS_LOG(ERROR) << "GruCPUKernel malloc state_bias_ error.";
     return RET_ERROR;

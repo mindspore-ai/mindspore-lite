@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/shape.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 
@@ -33,7 +34,7 @@ int ShapeResize(KernelBase *self) {
 }
 
 KernelBase *CreateShape(OpParameter *param, int data_type) {
-  ShapeStruct *shape = (ShapeStruct *)malloc(sizeof(ShapeStruct));
+  ShapeStruct *shape = (ShapeStruct *)MSLiteMalloc(sizeof(ShapeStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(shape);
   shape->base_.Release = DefaultRelease;
   shape->base_.Prepare = DefaultPrepare1In1Out;

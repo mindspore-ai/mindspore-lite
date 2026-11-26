@@ -16,6 +16,7 @@
 
 #include "src/litert/kernel/cpu/fp32/matmul_fp32_base.h"
 #include <algorithm>
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/fp32/matmul_fp32.h"
 #include "nnacl_c/fp32/pack_fp32.h"
 #include "nnacl_c/fp32/pack_fp32_opt.h"
@@ -45,18 +46,27 @@ int MatmulRun(void *cdata, int task_id, float, float) {
 MatmulFp32BaseCPUKernel::~MatmulFp32BaseCPUKernel() {
   // packed const-matrix will be delete by framework.
   if (out_need_aligned_ && output_data_ != nullptr) {
-    free(output_data_);
+    MSLiteFree(output_data_);
     output_data_ = nullptr;
   }
+  if (matrix_c_.has_origin) {
+    // BackupConstMatrix allocates the bias backup through the context allocator when the shape
+    // is not yet inferred; PackMatrixC only releases it when it actually consumes the backup
+    // (not when the bias was already packed, or when the session is torn down before a
+    // resize/run consumes it), so the destructor must free the remainder here.
+    ms_context_->allocator->Free(matrix_c_.origin_ptr);
+    matrix_c_.origin_ptr = nullptr;
+    matrix_c_.has_origin = false;
+  }
   if (matrix_c_.pack_ptr != nullptr) {
-    free(matrix_c_.pack_ptr);
+    MSLiteFree(matrix_c_.pack_ptr);
     matrix_c_.pack_ptr = nullptr;
   }
   if (params_->a_const_) {
     if (is_sharing_pack_) {
       lite::PackWeightManager::GetInstance()->Free(matrix_a_.pack_ptr);
     } else {
-      free(matrix_a_.pack_ptr);
+      MSLiteFree(matrix_a_.pack_ptr);
     }
   }
   if (params_->b_const_) {
@@ -66,7 +76,7 @@ MatmulFp32BaseCPUKernel::~MatmulFp32BaseCPUKernel() {
     if (is_sharing_pack_) {
       lite::PackWeightManager::GetInstance()->Free(matrix_b_.pack_ptr);
     } else {
-      free(matrix_b_.pack_ptr);
+      MSLiteFree(matrix_b_.pack_ptr);
     }
   }
 }
@@ -187,7 +197,7 @@ int MatmulFp32BaseCPUKernel::PackMatrixA() {
       data = lite::PackWeightManager::GetInstance()->GetPackData(
         in_tensors()[FIRST_INPUT]->data(), static_cast<size_t>(matrix_a_.pack_size) * sizeof(float), &is_packed);
     } else {
-      data = malloc(static_cast<size_t>(matrix_a_.pack_size) * sizeof(float));
+      data = MSLiteMalloc(static_cast<size_t>(matrix_a_.pack_size) * sizeof(float));
     }
     matrix_a_.pack_ptr = reinterpret_cast<float *>(data);
     if (matrix_a_.pack_ptr == nullptr) {
@@ -252,7 +262,7 @@ int MatmulFp32BaseCPUKernel::PackMatrixB() {
       data = lite::PackWeightManager::GetInstance()->GetPackData(
         in_tensors()[SECOND_INPUT]->data(), static_cast<size_t>(matrix_b_.pack_size) * sizeof(float), &is_packed);
     } else {
-      data = malloc(static_cast<size_t>(matrix_b_.pack_size) * sizeof(float));
+      data = MSLiteMalloc(static_cast<size_t>(matrix_b_.pack_size) * sizeof(float));
     }
     matrix_b_.pack_ptr = reinterpret_cast<float *>(data);
     if (matrix_b_.pack_ptr == nullptr) {
@@ -345,7 +355,8 @@ int MatmulFp32BaseCPUKernel::PackBiasMatrix() {
   auto bias_num = bias_tensor->ElementsNum();
   MS_CHECK_TRUE_MSG(bias_num > 0 && params_->col_align_ >= bias_num, RET_ERROR, "matrix-c is invalid.");
   matrix_c_.pack_size = params_->col_align_;
-  matrix_c_.pack_ptr = reinterpret_cast<float *>(malloc(static_cast<size_t>(matrix_c_.pack_size) * sizeof(float)));
+  matrix_c_.pack_ptr =
+    reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(matrix_c_.pack_size) * sizeof(float)));
   MS_CHECK_TRUE_MSG(matrix_c_.pack_ptr != nullptr, RET_ERROR, "matrix-c malloc failed.");
   if (bias_num == 1) {
     for (int i = 0; i < matrix_c_.pack_size; ++i) {
@@ -740,14 +751,14 @@ int MatmulFp32BaseCPUKernel::InitParameter() {
 int MatmulFp32BaseCPUKernel::InitTmpOutBuffer() {
   if (out_need_aligned_) {
     if (output_data_ != nullptr) {
-      free(output_data_);
+      MSLiteFree(output_data_);
     }
     // avx need to malloc dst aligned to C8NUM
     // avx512 need to malloc dst aligned to C16NUM
     int out_channel = params_->col_;
     int oc_block_num = UP_DIV(out_channel, col_tile_);
     output_data_ = reinterpret_cast<float *>(
-      malloc(params_->batch * params_->row_ * oc_block_num * col_tile_ * static_cast<int>(sizeof(float))));
+      MSLiteMalloc(params_->batch * params_->row_ * oc_block_num * col_tile_ * static_cast<int>(sizeof(float))));
     if (output_data_ == nullptr) {
       MS_LOG(ERROR) << "malloc tmp output data failed.";
       return RET_NULL_PTR;

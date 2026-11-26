@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32/convolution_depthwise_indirect_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "include/errorcode.h"
 #include "src/litert/pack_weight_manager.h"
 
@@ -25,11 +26,11 @@ using mindspore::lite::RET_OK;
 namespace mindspore::kernel {
 ConvolutionDepthwiseIndirectCPUKernel::~ConvolutionDepthwiseIndirectCPUKernel() {
   if (zero_ptr_ != nullptr) {
-    free(zero_ptr_);
+    MSLiteFree(zero_ptr_);
     zero_ptr_ = nullptr;
   }
   if (indirect_buffer_ != nullptr) {
-    free(indirect_buffer_);
+    MSLiteFree(indirect_buffer_);
     indirect_buffer_ = nullptr;
   }
 }
@@ -78,7 +79,7 @@ int ConvolutionDepthwiseIndirectCPUKernel::MallocIndirectBuffer() {
   MS_CHECK_INT_MUL_NOT_OVERFLOW(conv_param_->output_batch_, step_h_2d, RET_ERROR);
   int buffer_size = conv_param_->output_batch_ * step_h_2d;
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, buffer_size * sizeof(float *));
-  indirect_buffer_ = reinterpret_cast<float **>(malloc(buffer_size * sizeof(float *)));
+  indirect_buffer_ = reinterpret_cast<float **>(MSLiteMalloc(buffer_size * sizeof(float *)));
   if (indirect_buffer_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;
@@ -88,7 +89,7 @@ int ConvolutionDepthwiseIndirectCPUKernel::MallocIndirectBuffer() {
 
 int ConvolutionDepthwiseIndirectCPUKernel::ReSize() {
   if (indirect_buffer_ != nullptr) {
-    free(indirect_buffer_);
+    MSLiteFree(indirect_buffer_);
     indirect_buffer_ = nullptr;
   }
   auto ret = ConvolutionBaseCPUKernel::Prepare();
@@ -223,7 +224,7 @@ int ConvolutionDepthwiseIndirectCPUKernel::MallocWeightBiasData() {
   }
   if (bias_data_ == nullptr) {
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, batch_flag * div_flag * sizeof(float));
-    bias_data_ = malloc(batch_flag * div_flag * sizeof(float));
+    bias_data_ = MSLiteMalloc(batch_flag * div_flag * sizeof(float));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "Malloc buffer failed.";
       return RET_ERROR;
@@ -232,7 +233,7 @@ int ConvolutionDepthwiseIndirectCPUKernel::MallocWeightBiasData() {
   memset(bias_data_, 0, batch_flag * div_flag * sizeof(float));
 
   // malloc zero ptr
-  zero_ptr_ = reinterpret_cast<float *>(malloc(batch_flag * div_flag * sizeof(float)));
+  zero_ptr_ = reinterpret_cast<float *>(MSLiteMalloc(batch_flag * div_flag * sizeof(float)));
   if (zero_ptr_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;

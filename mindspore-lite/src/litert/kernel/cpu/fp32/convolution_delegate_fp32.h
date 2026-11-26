@@ -21,6 +21,7 @@
 #include "nnacl_c/conv_parameter.h"
 #include "nnacl_c/matmul_parameter.h"
 #include "nnacl_c/op_base.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::InnerContext;
 namespace mindspore::kernel {
@@ -33,7 +34,7 @@ class ConvolutionDelegateCPUKernel : public LiteKernel {
     FreeCopiedData();
     if (conv_kernel_ != nullptr) {
       if (matmul_param_ != nullptr) {
-        free(op_parameter_);
+        MSLiteFree(op_parameter_);
       }
       op_parameter_ = nullptr;  // op_parameter will be freed in conv_kernel
       delete conv_kernel_;
@@ -100,12 +101,12 @@ class ConvolutionDelegateCPUKernel : public LiteKernel {
   static float *CopyData(const lite::Tensor *tensor);
   void FreeCopiedData() {
     if (origin_weight_ != nullptr && need_free_weight_) {
-      free(origin_weight_);
+      MSLiteFree(origin_weight_);
       origin_weight_ = nullptr;
       need_free_weight_ = false;
     }
     if (origin_bias_ != nullptr && need_free_bias_) {
-      free(origin_bias_);
+      MSLiteFree(origin_bias_);
       origin_bias_ = nullptr;
       need_free_bias_ = false;
     }

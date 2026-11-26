@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/scale.h"
 #include "nnacl_c/common_func.h"
 #include "nnacl_c/scale_parameter.h"
@@ -314,7 +315,7 @@ int ScalePrepare(struct KernelBase *self) {
 }
 
 KernelBase *CreateScale(OpParameter *param, int data_type) {
-  ScaleStruct *scale = (ScaleStruct *)malloc(sizeof(ScaleStruct));
+  ScaleStruct *scale = (ScaleStruct *)MSLiteMalloc(sizeof(ScaleStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(scale);
   memset(scale, 0, sizeof(ScaleStruct));
   scale->data_type_ = data_type;

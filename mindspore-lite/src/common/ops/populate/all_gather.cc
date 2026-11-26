@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "src/litert/allocator_dispatch.h"
 #include "schema/ops_generated.h"
 #include "schema/model_generated.h"
 #include "nnacl_c/all_gather_parameter.h"
@@ -40,7 +41,7 @@ OpParameter *PopulateAllGatherParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = static_cast<AllGatherParameter *>(malloc(sizeof(AllGatherParameter)));
+  auto *param = static_cast<AllGatherParameter *>(MSLiteMalloc(sizeof(AllGatherParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "Malloc AllGatherParameter failed.";
     return nullptr;

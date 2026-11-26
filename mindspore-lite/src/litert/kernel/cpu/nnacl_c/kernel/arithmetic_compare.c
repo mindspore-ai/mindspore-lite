@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/arithmetic_compare.h"
 #include "nnacl_c/kernel/arithmetic.h"
 #include "nnacl_c/fp32/arithmetic_fp32.h"
@@ -127,7 +128,8 @@ int ArithmeticCompareResize(KernelBase *self) {
 }
 
 KernelBase *CreateArithmeticCompare(OpParameter *param, int data_type) {
-  ArithmeticCompareStruct *arithmetic_compare = (ArithmeticCompareStruct *)malloc(sizeof(ArithmeticCompareStruct));
+  ArithmeticCompareStruct *arithmetic_compare =
+    (ArithmeticCompareStruct *)MSLiteMalloc(sizeof(ArithmeticCompareStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(arithmetic_compare);
   memset(arithmetic_compare, 0, sizeof(ArithmeticCompareStruct));
 

@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32/convolution_delegate_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel_registry.h"
 #include "src/litert/kernel/cpu/fp32/convolution_im2col_fp32.h"
 #include "src/litert/kernel/cpu/fp32/convolution_1x1_fp32.h"
@@ -53,7 +54,7 @@ constexpr int kMaxDwConvSWSize = 32;
 }  // namespace
 
 float *ConvolutionDelegateCPUKernel::CopyData(const lite::Tensor *tensor) {
-  auto data = reinterpret_cast<float *>(malloc(tensor->Size()));
+  auto data = reinterpret_cast<float *>(MSLiteMalloc(tensor->Size()));
   if (data == nullptr) {
     MS_LOG(ERROR) << "Malloc data failed.";
     return nullptr;
@@ -238,7 +239,7 @@ bool ConvolutionDelegateCPUKernel::CheckAvxUseSWConv(const ConvParameter *conv_p
 kernel::LiteKernel *ConvolutionDelegateCPUKernel::CreateConv1x1MatmulKernel() {
   auto conv_param = reinterpret_cast<ConvParameter *>(op_parameter_);
 
-  matmul_param_ = reinterpret_cast<MatMulParameter *>(malloc(sizeof(MatMulParameter)));
+  matmul_param_ = reinterpret_cast<MatMulParameter *>(MSLiteMalloc(sizeof(MatMulParameter)));
   if (matmul_param_ == nullptr) {
     MS_LOG(WARNING) << "Memory allocation failed, Create Conv1x1 Matmul Kernel failed.";
     return nullptr;
@@ -405,7 +406,7 @@ kernel::LiteKernel *CpuConvFp32KernelCreator(const std::vector<lite::Tensor *> &
 
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel is nullptr.";
-    free(op_parameter);
+    MSLiteFree(op_parameter);
     return nullptr;
   }
   return kernel;

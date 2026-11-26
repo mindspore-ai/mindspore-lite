@@ -15,6 +15,7 @@
  */
 
 #ifdef ENABLE_ARM32
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_winograd_arm32.h"
 
 void ConvWinoARM32InitGlobalVariable(ConvolutionBaseStruct *conv) {
@@ -26,7 +27,7 @@ void ConvWinoARM32InitGlobalVariable(ConvolutionBaseStruct *conv) {
 
 ConvolutionWinogradBaseStruct *CreateConvWinogradARM32(ConvParameter *conv_param) {
   ConvolutionWinogradBaseStruct *winograd =
-    (ConvolutionWinogradBaseStruct *)malloc(sizeof(ConvolutionWinogradBaseStruct));
+    (ConvolutionWinogradBaseStruct *)MSLiteMalloc(sizeof(ConvolutionWinogradBaseStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(winograd);
   memset(winograd, 0, sizeof(ConvolutionWinogradBaseStruct));
 

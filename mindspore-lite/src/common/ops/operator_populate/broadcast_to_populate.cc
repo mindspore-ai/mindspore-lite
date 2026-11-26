@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/base/broadcast_to.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -32,7 +33,7 @@ OpParameter *PopulateBroadcastToOpParameter(const BaseOperatorPtr &base_operator
   auto op = dynamic_cast<ops::BroadcastTo *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to BroadcastTo failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
@@ -43,7 +44,7 @@ OpParameter *PopulateBroadcastToOpParameter(const BaseOperatorPtr &base_operator
     param->shape_size_ = dst_shape.size();
     if (param->shape_size_ > MAX_SHAPE_SIZE) {
       MS_LOG(ERROR) << "Invalid shape size: " << param->shape_size_;
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     for (size_t i = 0; i < param->shape_size_; ++i) {

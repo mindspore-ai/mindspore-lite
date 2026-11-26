@@ -16,6 +16,7 @@
 
 #ifdef _WIN32
 #include "src/litert/kernel/cpu/fp32/deconvolution_depthwise_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "include/errorcode.h"
 
 using mindspore::lite::RET_ERROR;
@@ -229,7 +230,7 @@ int DeconvolutionDepthwiseCPUKernel::MallocWeightBiasData() {
   }
   if (bias_data_ == nullptr) {
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, C4NUM * OC4 * sizeof(float));
-    bias_data_ = malloc(C4NUM * OC4 * sizeof(float));
+    bias_data_ = MSLiteMalloc(C4NUM * OC4 * sizeof(float));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "Malloc buffer failed.";
       return RET_ERROR;

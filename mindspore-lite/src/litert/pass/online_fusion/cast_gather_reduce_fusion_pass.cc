@@ -20,6 +20,7 @@
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/reduce_parameter.h"
 #include "include/model.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace {
 constexpr size_t kInitialSize = 1024;
@@ -119,7 +120,7 @@ int CastGatherReduceOnlineFusionPass::CreateCastGatherReduceCustomNode(LiteGraph
     schema::CreatePrimitive(fbb, static_cast<schema::PrimitiveType>(PrimType::PrimType_Custom), val_offset.o);
   fbb.Finish(prim_offset);
 
-  void *prim = malloc(fbb.GetSize());
+  void *prim = MSLiteMalloc(fbb.GetSize());
   if (prim == nullptr) {
     MS_LOG(ERROR) << "malloc CastGatherReduceFusion primitive failed.";
     return RET_ERROR;
@@ -128,7 +129,7 @@ int CastGatherReduceOnlineFusionPass::CreateCastGatherReduceCustomNode(LiteGraph
   auto online_fusion_prim = flatbuffers::GetRoot<schema::Primitive>(prim);
   if (online_fusion_prim == nullptr) {
     MS_LOG(ERROR) << "GetRoot CastGatherReduceFusion primitive failed.";
-    free(prim);
+    MSLiteFree(prim);
     fbb.Clear();
     return RET_ERROR;
   }
@@ -206,11 +207,11 @@ bool CastGatherReduceOnlineFusionPass::SatifyGatherReduceParse(SearchSubGraph::S
   }
   if (reduce_param->mode_ != mindspore::schema::ReduceMode_ReduceSum ||
       reduce_param->keep_dims_ == false) {  // only support reducesum
-    free(reduce_param);
+    MSLiteFree(reduce_param);
     reduce_param = nullptr;
     return false;
   }
-  free(reduce_param);
+  MSLiteFree(reduce_param);
   reduce_param = nullptr;
   subgraph->ends_.emplace_back(reduce_node1_index);
 

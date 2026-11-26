@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "src/common/ops/operator_populate/utils.h"
 #include "nnacl_c/conv_parameter.h"
@@ -69,7 +70,7 @@ OpParameter *PopulateDeconv2dOpParameter(const BaseOperatorPtr &base_operator) {
   auto op = dynamic_cast<ops::Conv2dTransposeFusion *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "operator is not Adder.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
@@ -78,7 +79,7 @@ OpParameter *PopulateDeconv2dOpParameter(const BaseOperatorPtr &base_operator) {
   param->kernel_w_ = -1;
   if (kernel_size.size() < kMinShapeSizeTwo) {
     MS_LOG(ERROR) << "kernel size is invalid.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   CHECK_LESS_RETURN_RET(INT32_MAX, *(kernel_size.begin()), nullptr, param);
@@ -89,7 +90,7 @@ OpParameter *PopulateDeconv2dOpParameter(const BaseOperatorPtr &base_operator) {
   auto stride = op->get_stride();
   if (stride.size() < kMinShapeSizeTwo) {
     MS_LOG(ERROR) << " Invalid stride size: " << stride.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   CHECK_LESS_RETURN_RET(INT32_MAX, *(stride.begin()), nullptr, param);
@@ -117,7 +118,7 @@ OpParameter *PopulateDeconv2dOpParameter(const BaseOperatorPtr &base_operator) {
   auto dilation = op->get_dilation();
   if (dilation.size() < kMinShapeSizeTwo) {
     MS_LOG(ERROR) << "Invalid dilation size: " << dilation.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   CHECK_LESS_RETURN_RET(INT32_MAX, *(dilation.begin()), nullptr, param);
@@ -130,7 +131,7 @@ OpParameter *PopulateDeconv2dOpParameter(const BaseOperatorPtr &base_operator) {
   param->output_padding_w_ = 0;
   if (output_paddings.size() < kMinShapeSizeTwo) {
     MS_LOG(ERROR) << "output_paddings size is invalid.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   CHECK_LESS_RETURN_RET(INT32_MAX, *(output_paddings.begin()), nullptr, param);
@@ -139,7 +140,7 @@ OpParameter *PopulateDeconv2dOpParameter(const BaseOperatorPtr &base_operator) {
   param->output_padding_w_ = static_cast<int>(*(output_paddings.begin() + 1));
   if (param->output_padding_h_ < 0 || param->output_padding_w_ < 0) {
     MS_LOG(ERROR) << "Invalid output padding";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
@@ -151,14 +152,14 @@ OpParameter *PopulateDeconv2dOpParameter(const BaseOperatorPtr &base_operator) {
   auto attr_pad_mode = base_operator->GetPrim()->GetAttr(kPadMode);
   if (attr_pad_mode == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kPadMode << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto pad_mode = static_cast<schema::PadMode>(GetValue<int64_t>(attr_pad_mode));
 
   if (SetPadModeAndAct(pad_mode, act_type, param) != RET_OK) {
     MS_LOG(ERROR) << "SetPadModeAndActType failed.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/constant_of_shape_parameter.h"
 #include "infer/constant_of_shape.h"
@@ -32,7 +33,7 @@ OpParameter *PopulateConstantOfShapeOpParameter(const BaseOperatorPtr &base_oper
   auto op = dynamic_cast<ops::ConstantOfShape *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to ConstantOfShape failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto value = op->get_value();
@@ -65,7 +66,7 @@ OpParameter *PopulateConstantOfShapeOpParameter(const BaseOperatorPtr &base_oper
       break;
     default:
       MS_LOG(ERROR) << "The value of constant of shape is invalid";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

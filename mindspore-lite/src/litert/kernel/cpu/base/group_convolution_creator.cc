@@ -15,6 +15,8 @@
  */
 
 #include "src/litert/kernel/cpu/base/group_convolution_creator.h"
+#include "include/securec.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::kernel {
 void CopyTensorQuantParam(lite::Tensor *dst, const lite::Tensor *src) {
@@ -24,7 +26,7 @@ void CopyTensorQuantParam(lite::Tensor *dst, const lite::Tensor *src) {
 }
 
 ConvParameter *CreateNewConvParameter(const ConvParameter *parameter) {
-  auto conv_parameter = reinterpret_cast<ConvParameter *>(malloc(sizeof(ConvParameter)));
+  auto conv_parameter = reinterpret_cast<ConvParameter *>(MSLiteMalloc(sizeof(ConvParameter)));
   if (conv_parameter == nullptr) {
     MS_LOG(ERROR) << "Malloc new conv parameter failed.";
     return nullptr;
@@ -36,7 +38,7 @@ ConvParameter *CreateNewConvParameter(const ConvParameter *parameter) {
 void FreeCurrentConv(ConvParameter *conv_param, std::vector<lite::Tensor *> *new_inputs,
                      std::vector<lite::Tensor *> *new_outputs) {
   if (conv_param != nullptr) {
-    free(conv_param);
+    MSLiteFree(conv_param);
     conv_param = nullptr;
   }
   if (new_inputs != nullptr) {
@@ -79,13 +81,17 @@ lite::Tensor *CreateConstTensor(const lite::Tensor *tensor, const std::vector<in
     return nullptr;
   }
   MS_CHECK_TRUE_MSG(tensor->data() != nullptr, nullptr, "tensor data is nullptr.");
-  void *new_tensor_data =
-    reinterpret_cast<void *>(reinterpret_cast<uint8_t *>(tensor->data()) + index * new_tensor->Size());
+  void *new_tensor_data = static_cast<void *>(static_cast<uint8_t *>(tensor->data()) + index * new_tensor->Size());
   if (new_tensor_data == nullptr) {
     delete new_tensor;
     return nullptr;
   }
-  (void)memcpy(new_tensor->data(), reinterpret_cast<void *>(new_tensor_data), new_tensor->Size());
+  auto copy_ret = memcpy_s(new_tensor->data(), new_tensor->Size(), new_tensor_data, new_tensor->Size());
+  if (copy_ret != EOK) {
+    delete new_tensor;
+    MS_LOG(ERROR) << "memcpy_s failed.";
+    return nullptr;
+  }
   return new_tensor;
 }
 

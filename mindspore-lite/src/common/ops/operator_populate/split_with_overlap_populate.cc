@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/split_parameter.h"
 #include "infer/split_with_overlap.h"
@@ -39,7 +40,7 @@ OpParameter *PopulateSplitWithOverlapOpParameter(const BaseOperatorPtr &base_ope
 
   if (param->num_split_ > SPLIT_MAX_SLICE_NUM) {
     MS_LOG(ERROR) << "SplitWithOverlap num_split_ error.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
@@ -49,7 +50,7 @@ OpParameter *PopulateSplitWithOverlapOpParameter(const BaseOperatorPtr &base_ope
   if (static_cast<int>(ratio.size()) != param->num_split_ || static_cast<int>(extend_top.size()) != param->num_split_ ||
       static_cast<int>(extend_bottom.size()) != param->num_split_) {
     MS_LOG(ERROR) << "SplitWithOverlap parameter dat size error.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 

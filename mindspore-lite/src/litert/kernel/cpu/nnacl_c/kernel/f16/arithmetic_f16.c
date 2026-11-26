@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/f16/arithmetic_f16.h"
 #include "nnacl_c/fp16/cast_fp16.h"
 #include "nnacl_c/fp16/arithmetic_fp16.h"
@@ -157,7 +158,7 @@ int ArithmeticF16Compute(KernelBase *self) {
 }
 
 KernelBase *CreateArithmeticF16(OpParameter *param, int data_type) {
-  ArithmeticF16Struct *arithmetic_f16 = (ArithmeticF16Struct *)malloc(sizeof(ArithmeticF16Struct));
+  ArithmeticF16Struct *arithmetic_f16 = (ArithmeticF16Struct *)MSLiteMalloc(sizeof(ArithmeticF16Struct));
   NNACL_CHECK_NULL_RETURN_NULL(arithmetic_f16);
   memset(arithmetic_f16, 0, sizeof(ArithmeticF16Struct));
 

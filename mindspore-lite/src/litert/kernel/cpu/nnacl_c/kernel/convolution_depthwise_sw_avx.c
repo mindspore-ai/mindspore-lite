@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #ifdef ENABLE_AVX
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_depthwise_sw_avx.h"
 #include "nnacl_c/kernel/convolution_base.h"
 #include "nnacl_c/fp32/conv_depthwise_fp32.h"
@@ -201,7 +202,7 @@ int ConvolutionDepthwiseSWAVXRelease(KernelBase *self) {
 
 KernelBase *CreateConvDwSWAVX(ConvParameter *conv_param) {
   ConvolutionDepthwiseSWAVXStruct *conv_dw =
-    (ConvolutionDepthwiseSWAVXStruct *)malloc(sizeof(ConvolutionDepthwiseSWAVXStruct));
+    (ConvolutionDepthwiseSWAVXStruct *)MSLiteMalloc(sizeof(ConvolutionDepthwiseSWAVXStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(conv_dw);
   memset(conv_dw, 0, sizeof(ConvolutionDepthwiseSWAVXStruct));
 

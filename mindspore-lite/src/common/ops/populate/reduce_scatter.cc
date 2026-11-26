@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "src/litert/allocator_dispatch.h"
 #include "schema/ops_generated.h"
 #include "schema/model_generated.h"
 #include "nnacl_c/reduce_scatter_parameter.h"
@@ -41,7 +42,7 @@ OpParameter *PopulateReduceScatterParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = static_cast<ReduceScatterParameter *>(malloc(sizeof(ReduceScatterParameter)));
+  auto *param = static_cast<ReduceScatterParameter *>(MSLiteMalloc(sizeof(ReduceScatterParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "Malloc ReduceScatterParameter failed.";
     return nullptr;

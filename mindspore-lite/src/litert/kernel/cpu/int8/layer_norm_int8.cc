@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "src/litert/kernel/cpu/int8/layer_norm_int8.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -28,19 +29,19 @@ constexpr int min_layernorm_output = 1;
 }  // namespace
 LayerNormInt8CPUKernel::~LayerNormInt8CPUKernel() {
   if (compute_ != nullptr) {
-    free(compute_);
+    MSLiteFree(compute_);
     compute_ = nullptr;
   }
   if (quant_param_ != nullptr) {
-    free(quant_param_);
+    MSLiteFree(quant_param_);
     quant_param_ = nullptr;
   }
   if (gamma_ptr_ != nullptr) {
-    free(gamma_ptr_);
+    MSLiteFree(gamma_ptr_);
     gamma_ptr_ = nullptr;
   }
   if (beta_ptr_ != nullptr) {
-    free(beta_ptr_);
+    MSLiteFree(beta_ptr_);
     beta_ptr_ = nullptr;
   }
 }
@@ -65,7 +66,7 @@ int LayerNormInt8CPUKernel::SetQuantArgs() {
   MS_CHECK_TRUE_MSG(!gamma_params.empty(), RET_ERROR, "Gamma quant param cannot be empty.");
   MS_CHECK_TRUE_MSG(!beta_params.empty(), RET_ERROR, "Beta quant param cannot be empty.");
   MS_CHECK_TRUE_MSG(!output_params.empty(), RET_ERROR, "Output quant param cannot be empty.");
-  compute_ = reinterpret_cast<LayerNormComputeParam *>(malloc(sizeof(LayerNormComputeParam)));
+  compute_ = reinterpret_cast<LayerNormComputeParam *>(MSLiteMalloc(sizeof(LayerNormComputeParam)));
   if (compute_ == nullptr) {
     MS_LOG(ERROR) << "Malloc LayerNormComputeParam for LayerNorm int8 op failed!";
     return RET_ERROR;
@@ -75,7 +76,7 @@ int LayerNormInt8CPUKernel::SetQuantArgs() {
   compute_->begin_norm_axis_ = param_->begin_norm_axis_;
   compute_->begin_params_axis_ = param_->begin_params_axis_;
 
-  quant_param_ = reinterpret_cast<LayerNormQuantArg *>(malloc(sizeof(LayerNormQuantArg)));
+  quant_param_ = reinterpret_cast<LayerNormQuantArg *>(MSLiteMalloc(sizeof(LayerNormQuantArg)));
   if (quant_param_ == nullptr) {
     MS_LOG(ERROR) << "Malloc LayerNormQuantArg for LayerNorm int8 op failed!";
     return RET_ERROR;
@@ -94,7 +95,7 @@ int LayerNormInt8CPUKernel::SetQuantArgs() {
 
   if (is_static_input_) {
     MS_CHECK_GT(gamma_tensor->ElementsNum(), 0, RET_ERROR);
-    gamma_ptr_ = reinterpret_cast<float *>(malloc(gamma_tensor->ElementsNum() * sizeof(float)));
+    gamma_ptr_ = reinterpret_cast<float *>(MSLiteMalloc(gamma_tensor->ElementsNum() * sizeof(float)));
     CHECK_NULL_RETURN(gamma_ptr_);
     int8_t *src_gamma = reinterpret_cast<int8_t *>(gamma_tensor->data());
     for (int i = 0; i < gamma_tensor->ElementsNum(); i++) {
@@ -102,10 +103,10 @@ int LayerNormInt8CPUKernel::SetQuantArgs() {
     }
 
     MS_CHECK_GT(beta_tensor->ElementsNum(), 0, RET_ERROR);
-    beta_ptr_ = reinterpret_cast<float *>(malloc(beta_tensor->ElementsNum() * sizeof(float)));
+    beta_ptr_ = reinterpret_cast<float *>(MSLiteMalloc(beta_tensor->ElementsNum() * sizeof(float)));
     if (beta_ptr_ == nullptr) {
       MS_LOG(ERROR) << "malloc beta_ptr_ failed";
-      free(gamma_ptr_);
+      MSLiteFree(gamma_ptr_);
       gamma_ptr_ = nullptr;
       return RET_ERROR;
     }

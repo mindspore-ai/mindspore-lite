@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/gather_parameter.h"
 using mindspore::schema::PrimitiveType_GatherD;
@@ -24,7 +25,7 @@ OpParameter *PopulateGatherDParameter(const void *prim) {
   auto primitive = static_cast<const schema::Primitive *>(prim);
   MS_ASSERT(primitive != nullptr);
 
-  auto *param = reinterpret_cast<GatherParameter *>(malloc(sizeof(GatherParameter)));
+  auto *param = reinterpret_cast<GatherParameter *>(MSLiteMalloc(sizeof(GatherParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc GatherParameter failed.";
     return nullptr;

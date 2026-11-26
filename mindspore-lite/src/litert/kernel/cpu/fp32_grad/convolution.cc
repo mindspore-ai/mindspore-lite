@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32_grad/convolution.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/fp32_grad/pack_ext.h"
 #include "nnacl_c/fp32_grad/gemm.h"
 #include "include/errorcode.h"
@@ -180,7 +181,7 @@ kernel::LiteKernel *CpuConvTrainFp32KernelCreator(const std::vector<lite::Tensor
   auto *kernel = new (std::nothrow) ConvolutionTrainCPUKernel(opParameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new ConvolutionTrainCPUKernel failed!";
-    free(opParameter);
+    MSLiteFree(opParameter);
     return nullptr;
   }
   return kernel;

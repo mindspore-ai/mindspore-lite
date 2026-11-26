@@ -16,6 +16,7 @@
 
 #include "nnacl_c/kernel/fused_batch_norm.h"
 #include <math.h>
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -485,7 +486,7 @@ int FusedBatchNormRelease(KernelBase *self) {
 }
 
 KernelBase *CreateFusedBatchNorm(OpParameter *param, int data_type) {
-  FusedBatchNormStruct *fused_batch_norm = (FusedBatchNormStruct *)malloc(sizeof(FusedBatchNormStruct));
+  FusedBatchNormStruct *fused_batch_norm = (FusedBatchNormStruct *)MSLiteMalloc(sizeof(FusedBatchNormStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(fused_batch_norm);
   memset(fused_batch_norm, 0, sizeof(FusedBatchNormStruct));
   fused_batch_norm->bn_.data_type_ = data_type;

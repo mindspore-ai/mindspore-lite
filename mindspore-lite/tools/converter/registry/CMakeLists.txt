@@ -18,6 +18,10 @@ set(REG_SRC ${CONVERT_REG_SRC}
         # ${TOP_DIR}/mindspore/ops/kernel/cpu/nnacl/tensor_c_utils.c
 #        ${TOP_DIR}/mindspore/lite/ops/kernel/cpu/nnacl/tensor_c_utils.c
         ${TOP_DIR}/mindspore-lite/src/common/file_utils.cc
+        # file_utils.cc calls MSLiteMalloc; the plugin is dlopen'd by arbitrary host processes (java
+        # runtime, extendrt), so it must not depend on the host exporting MSLiteMalloc — carry the
+        # dispatch next to its caller (same pattern as benchmark/converter_lite/cropper).
+        ${KERNEL_REG_DIR}/../litert/allocator_dispatch.cc
         )
 set_property(SOURCE ${REG_SRC} PROPERTY COMPILE_DEFINITIONS
         LOG_HDR_FILE_REL_PATH="mindspore-lite/../mindspore/mindspore/core/include/utils/log_adapter.h"

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/reverse_sequence_parameter.h"
 using mindspore::schema::PrimitiveType_ReverseSequence;
@@ -28,7 +29,7 @@ OpParameter *PopulateReverseSequenceParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<ReverseSequenceParameter *>(malloc(sizeof(ReverseSequenceParameter)));
+  auto *param = reinterpret_cast<ReverseSequenceParameter *>(MSLiteMalloc(sizeof(ReverseSequenceParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ReverseSequenceParameter failed.";
     return nullptr;

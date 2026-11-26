@@ -30,6 +30,7 @@
 #include "src/common/utils.h"
 #include "src/tensor.h"
 #include "src/litert/lite_model.h"
+#include "src/litert/allocator_dispatch.h"
 
 static constexpr int kPerTensor = 1;
 static constexpr int kBitNumMix = 0;
@@ -148,7 +149,7 @@ class MS_API WeightDecoder {
     auto quant_param = input_tensor->quant_params();
     auto input_tensor_element_num = input_tensor->ElementsNum();
     MS_CHECK_GT(input_tensor_element_num, 0, nullptr);
-    DT *dequant_datas = static_cast<DT *>(malloc(input_tensor_element_num * sizeof(DT)));
+    DT *dequant_datas = static_cast<DT *>(MSLiteMalloc(input_tensor_element_num * sizeof(DT)));
     if (dequant_datas == nullptr) {
       MS_LOG(ERROR) << "Malloc failed.";
       return nullptr;
@@ -162,12 +163,12 @@ class MS_API WeightDecoder {
         int8_t index = quant_datas[j];
         if (index > INT8_MAX || index < INT8_MIN) {
           MS_LOG(ERROR) << "KMeans param quant is error.";
-          free(dequant_datas);
+          MSLiteFree(dequant_datas);
           return nullptr;
         }
         if (abs(index - INT8_MIN) >= static_cast<int>(param.clusters.size())) {
           MS_LOG(ERROR) << "index exceed the boundary of param.clusters";
-          free(dequant_datas);
+          MSLiteFree(dequant_datas);
           return nullptr;
         }
         dequant_datas[j] = static_cast<DT>(param.clusters[index - INT8_MIN]);
@@ -188,7 +189,7 @@ class MS_API WeightDecoder {
     auto quant_param = input_tensor->quant_params();
     auto input_tensor_element_num = input_tensor->ElementsNum();
     MS_CHECK_GT(input_tensor_element_num, 0, nullptr);
-    DT *dequant_datas = static_cast<DT *>(malloc(input_tensor_element_num * sizeof(DT)));
+    DT *dequant_datas = static_cast<DT *>(MSLiteMalloc(input_tensor_element_num * sizeof(DT)));
     if (dequant_datas == nullptr) {
       MS_LOG(ERROR) << "Malloc failed.";
       return nullptr;
@@ -199,7 +200,7 @@ class MS_API WeightDecoder {
     if (channels != static_cast<size_t>(shapes.at(preferred_dim))) {
       MS_LOG(ERROR) << input_tensor->tensor_name() << " shapes at preferred_dim " << preferred_dim << " is "
                     << shapes.at(preferred_dim) << " != channels " << channels;
-      free(dequant_datas);
+      MSLiteFree(dequant_datas);
       return nullptr;
     }
     MS_CHECK_GT(channels, 0, nullptr);
@@ -253,7 +254,9 @@ class MS_API WeightDecoder {
   template <typename T>
   static int DecodeKMeansData(lite::Tensor *tensor, T **dequant_data) {
     CHECK_NULL_RETURN(dequant_data);
-    *dequant_data = static_cast<T *>(malloc(tensor->ElementsNum() * sizeof(T)));
+    CHECK_NULL_RETURN(tensor);
+    CHECK_NULL_RETURN(tensor->data());
+    *dequant_data = static_cast<T *>(MSLiteMalloc(tensor->ElementsNum() * sizeof(T)));
     CHECK_NULL_RETURN(*dequant_data);
     for (int64_t i = 0; i < tensor->ElementsNum(); i++) {
       auto index = static_cast<int8_t *>(tensor->data())[i] - INT8_MIN;

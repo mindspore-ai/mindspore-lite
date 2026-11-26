@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/transpose.h"
 #include "nnacl_c/fp32/transpose_fp32.h"
 #include "nnacl_c/fp32/pack_fp32.h"
@@ -111,7 +112,7 @@ int ResetTransposeStatus(TransposeStruct *transpose) {
 void TransposeFreeSegments(int **segments, int segments_size) {
   for (int i = 0; i < segments_size; i++) {
     if (segments[i] != NULL) {
-      free(segments[i]);
+      MSLiteFree(segments[i]);
       segments[i] = NULL;
     }
   }
@@ -171,7 +172,7 @@ int TransposeOptimizeShape(TransposeStruct *transpose) {
       segment[segment_size++] = perm_temp[i];
     }
 
-    segments[segments_size] = malloc(segment_size * sizeof(int));
+    segments[segments_size] = MSLiteMalloc(segment_size * sizeof(int));
     if (segments[segments_size] == NULL) {
       TransposeFreeSegments(segments, segments_size);
       return NNACL_NULL_PTR;
@@ -331,7 +332,7 @@ int TransposePrepare(struct KernelBase *self) {
 }
 
 KernelBase *CreateTranspose(OpParameter *param, int data_type) {
-  TransposeStruct *transpose = (TransposeStruct *)malloc(sizeof(TransposeStruct));
+  TransposeStruct *transpose = (TransposeStruct *)MSLiteMalloc(sizeof(TransposeStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(transpose);
   transpose->nhwc2nchw_ = PackNHWCToNCHWFp32;
   transpose->optimize_ = TransposeDimsFp32;
@@ -346,7 +347,7 @@ KernelBase *CreateTranspose(OpParameter *param, int data_type) {
     transpose->optimize_ = TransposeDimsFp16;
     transpose->compute_ = DoTransposeFp16;
 #else
-    free(transpose);
+    MSLiteFree(transpose);
     return NULL;
 #endif
   }

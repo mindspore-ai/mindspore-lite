@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/strided_slice_parameter.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -31,7 +32,7 @@ OpParameter *PopulateStridedSliceOpParameter(const BaseOperatorPtr &base_operato
   auto op = dynamic_cast<ops::StridedSlice *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to StridedSlice failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
@@ -44,7 +45,7 @@ OpParameter *PopulateStridedSliceOpParameter(const BaseOperatorPtr &base_operato
   if (param->begins_mask_ < C0NUM || param->ends_mask_ < C0NUM || param->ellipsisMask_ < C0NUM ||
       param->newAxisMask_ < C0NUM || param->shrinkAxisMask_ < C0NUM) {
     MS_LOG(ERROR) << "invalid StridedSliceParameter value";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

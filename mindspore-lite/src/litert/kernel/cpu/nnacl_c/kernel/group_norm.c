@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/group_norm.h"
 #include "nnacl_c/fp32/group_norm_fp32.h"
 #include "nnacl_c/group_norm_parameter.h"
@@ -52,8 +53,8 @@ int GroupNormPrepare(struct KernelBase *self) {
   NNACL_CHECK_FALSE(param->num_groups_ == 0, NNACL_GROUP_NORM_NUM_GROUPS_INVALID);
 
   size_t mean_var_elem_num = param->num_groups_;
-  param->mean_ = malloc(mean_var_elem_num * sizeof(float));
-  param->variance_ = malloc(mean_var_elem_num * sizeof(float));
+  param->mean_ = MSLiteMalloc(mean_var_elem_num * sizeof(float));
+  param->variance_ = MSLiteMalloc(mean_var_elem_num * sizeof(float));
   if (param->mean_ == NULL || param->variance_ == NULL) {
     self->Release(self);
     return NNACL_MALLOC_BUFFER_FAILED;
@@ -68,11 +69,11 @@ int GroupNormRelease(struct KernelBase *self) {
   NNACL_CHECK_NULL_RETURN_ERR(param);
 
   if (param->mean_ != NULL) {
-    free(param->mean_);
+    MSLiteFree(param->mean_);
     param->mean_ = NULL;
   }
   if (param->variance_ != NULL) {
-    free(param->variance_);
+    MSLiteFree(param->variance_);
     param->variance_ = NULL;
   }
 
@@ -108,7 +109,7 @@ int GroupNormCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateGroupNorm(OpParameter *param, int data_type) {
-  GroupNormStru *groupnorm = (GroupNormStru *)malloc(sizeof(GroupNormStru));
+  GroupNormStru *groupnorm = (GroupNormStru *)MSLiteMalloc(sizeof(GroupNormStru));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(groupnorm);
 
   groupnorm->base.Prepare = GroupNormPrepare;

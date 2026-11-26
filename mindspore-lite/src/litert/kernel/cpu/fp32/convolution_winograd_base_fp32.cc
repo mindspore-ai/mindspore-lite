@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32/convolution_winograd_base_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/fp32/conv_winograd_fp32.h"
 #include "nnacl_c/pack.h"
 #include "include/errorcode.h"
@@ -269,7 +270,7 @@ int ConvolutionWinogradBaseCPUKernel::MallocBiasData() {
   size_t new_bias_size = static_cast<size_t>(UP_ROUND(out_channel, C4NUM)) * sizeof(float);
   if (bias_data_ == nullptr) {
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, new_bias_size);
-    bias_data_ = malloc(new_bias_size);
+    bias_data_ = MSLiteMalloc(new_bias_size);
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "malloc bias_data_ failed.";
       return RET_MEMORY_FAILED;

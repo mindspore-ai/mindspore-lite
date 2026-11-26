@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/tile.h"
 #include "nnacl_c/tile_parameter.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -221,7 +222,7 @@ int TileCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateTile(OpParameter *param, int data_type) {
-  TileStruct *tile = (TileStruct *)malloc(sizeof(TileStruct));
+  TileStruct *tile = (TileStruct *)MSLiteMalloc(sizeof(TileStruct));
   NNACL_CHECK_NULL_RETURN_NULL(tile);
   tile->resize_done_ = false;
   tile->base_.Release = DefaultRelease;

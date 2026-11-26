@@ -19,6 +19,7 @@
 #include <vector>
 #include "src/litert/lite_kernel.h"
 #include "nnacl_c/base/unstack_base.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::kernel {
 class UnstackCPUKernel : public LiteKernel {
@@ -26,7 +27,7 @@ class UnstackCPUKernel : public LiteKernel {
   UnstackCPUKernel(OpParameter *parameter, const std::vector<lite::Tensor *> &inputs,
                    const std::vector<lite::Tensor *> &outputs, const lite::InnerContext *ctx)
       : LiteKernel(parameter, inputs, outputs, ctx) {}
-  ~UnstackCPUKernel() { free(output_addr_array_); }
+  ~UnstackCPUKernel() { MSLiteFree(output_addr_array_); }
 
   int Prepare() override;
   int ReSize() override;

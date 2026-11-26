@@ -20,6 +20,7 @@
 #include <regex>
 #include <algorithm>
 #include "src/litert/kernel_registry.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -143,7 +144,7 @@ kernel::LiteKernel *CpuNormalizeKernelCreator(const std::vector<lite::Tensor *> 
   auto *kernel = new (std::nothrow) NormalizeCPUKernel(parameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new NormalizeCPUKernel fail!";
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   return kernel;

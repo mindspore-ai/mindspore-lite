@@ -38,6 +38,7 @@ else()
             ${TEST_DIR}/ut/src/common/ops/crop_populate_test.cc
             ${TEST_DIR}/ut/src/common/ops/custom_populate_test.cc
             ${TEST_DIR}/st/multiple_device_test.cc
+            ${TEST_DIR}/st/allocator_dispatch_test.cc
             ${TEST_DIR}/st/mindrt_parallel_runtime_test.cc
             ${TEST_DIR}/st/mix_data_type_test.cc
             ${TEST_DIR}/ut/nnacl/fp32/*.cc
@@ -228,8 +229,16 @@ if(MSLITE_ENABLE_TRAIN)
 endif()
 
 if(PLATFORM_ARM AND NOT (MSLITE_ENABLE_CLOUD_FUSION_INFERENCE OR MSLITE_ENABLE_CLOUD_INFERENCE))
-    if(NOT TARGET_FT78 AND NOT TARGET_FT04)
+    if(NOT TARGET_FT78 AND NOT TARGET_FT04 AND NOT MACHINE_LINUX_ARM64)
         target_link_libraries(lite-test log)
+    endif()
+    if(MACHINE_LINUX_ARM64)
+        # linux-aarch64 has no Android liblog; link libm/pthread like the x86 branch. The runtime
+        # so is built with -ffast-math, whose __exp_finite-family references stay unversioned with
+        # older gcc and only resolve at runtime through the so's own DT_NEEDED libm, so skip the
+        # static shlib-undefined check for the test executable.
+        target_link_libraries(lite-test m pthread mindspore::securec)
+        target_link_options(lite-test PRIVATE -Wl,--allow-shlib-undefined)
     endif()
 else()
     target_link_libraries(lite-test mindspore::securec pthread)

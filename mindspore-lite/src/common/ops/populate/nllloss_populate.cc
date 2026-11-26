@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 
 #include "nnacl_c/nllloss_parameter.h"
@@ -44,7 +45,7 @@ OpParameter *PopulateNLLLossParameter(const void *prim) {
     reduction = value->reduction();
   }
 
-  auto *param = reinterpret_cast<NLLLossParameter *>(malloc(sizeof(NLLLossParameter)));
+  auto *param = reinterpret_cast<NLLLossParameter *>(MSLiteMalloc(sizeof(NLLLossParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc NLLLossParameter failed.";
     return nullptr;

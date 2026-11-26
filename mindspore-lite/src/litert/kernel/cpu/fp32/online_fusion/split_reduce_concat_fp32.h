@@ -20,6 +20,7 @@
 #include <vector>
 #include "src/litert/lite_kernel.h"
 #include "nnacl_c/split_parameter.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::kernel {
 class SplitReduceConcatFusionCPUKernel : public LiteKernel {
@@ -31,7 +32,7 @@ class SplitReduceConcatFusionCPUKernel : public LiteKernel {
   }
   ~SplitReduceConcatFusionCPUKernel() override {
     if (param_ != nullptr && param_->split_sizes_ != nullptr) {
-      free(param_->split_sizes_);
+      MSLiteFree(param_->split_sizes_);
       param_->split_sizes_ = nullptr;
     }
   }

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/fp32/one_hot_fp32.h"
 using mindspore::schema::PrimitiveType_OneHot;
@@ -28,7 +29,7 @@ OpParameter *PopulateOneHotParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<OneHotParameter *>(malloc(sizeof(OneHotParameter)));
+  auto *param = reinterpret_cast<OneHotParameter *>(MSLiteMalloc(sizeof(OneHotParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc OneHotParameter failed.";
     return nullptr;
@@ -39,7 +40,7 @@ OpParameter *PopulateOneHotParameter(const void *prim) {
   param->axis_ = value->axis();
   if (param->axis_ < -C1NUM) {
     MS_LOG(ERROR) << "OneHotParameter axis cannot less than -1.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

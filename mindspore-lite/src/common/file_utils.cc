@@ -26,7 +26,9 @@
 #endif
 
 #include <cstdlib>
+#include <limits>
 #include "include/securec.h"
+#include "src/litert/allocator_dispatch.h"
 
 #ifdef _MSC_VER
 #define PATH_MAX 1024
@@ -139,7 +141,7 @@ char *ReadFileSegment(const std::string &file, int64_t offset, int64_t len) {
     return nullptr;
   }
 
-  auto buf = reinterpret_cast<char *>(malloc(len));
+  auto buf = static_cast<char *>(MSLiteMalloc(len));
   if (buf == nullptr) {
     MS_LOG(ERROR) << "malloc buf failed.";
     ifs.close();
@@ -189,13 +191,23 @@ char *ReadFile(const char *file, size_t *size, std::shared_ptr<Allocator> alloca
     return nullptr;
   }
   *size = static_cast<size_t>(goffset);
+  // *size comes from the on-disk file (untrusted): reject an empty file and any size that would
+  // not round-trip through std::streamsize in the ifs->read() below. This is not a magnitude cap —
+  // converter reads multi-GB external-data files whole, so no MAX_MALLOC_SIZE bound here.
+  if (*size == 0 || *size > static_cast<size_t>(std::numeric_limits<std::streamsize>::max())) {
+    MS_LOG(ERROR) << "Invalid model buffer size: " << *size;
+    ifs->close();
+    delete ifs;
+    return nullptr;
+  }
+  const size_t buf_size = *size;  // validated above: non-zero and within streamsize range
   char *model_buf = nullptr;
   if (allocator != nullptr) {
     MS_LOG(INFO) << "read ms model buf in numa 0.";
-    auto buf = allocator->Malloc(*size);
+    auto buf = allocator->Malloc(buf_size);
     model_buf = static_cast<char *>(buf);
   } else {
-    model_buf = new (std::nothrow) char[*size];
+    model_buf = new (std::nothrow) char[buf_size];
   }
   if (model_buf == nullptr) {
     MS_LOG(ERROR) << "malloc buf failed.";

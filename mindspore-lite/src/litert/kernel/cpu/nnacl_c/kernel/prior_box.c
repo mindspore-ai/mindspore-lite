@@ -19,6 +19,7 @@
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/fp32/prior_box_fp32.h"
 #include "nnacl_c/tensor_c_utils.h"
+#include "litert/allocator_dispatch.h"
 
 int PriorBoxInitOutput(PriorBoxStruct *prior_box, const PriorBoxParameter *param, const float *different_aspect_ratios,
                        int different_aspect_ratios_size) {
@@ -175,7 +176,7 @@ int PriorBoxCompute(KernelBase *self) {
 }
 
 KernelBase *CreatePriorBox(OpParameter *param, int data_type) {
-  PriorBoxStruct *prior_box = (PriorBoxStruct *)malloc(sizeof(PriorBoxStruct));
+  PriorBoxStruct *prior_box = (PriorBoxStruct *)MSLiteMalloc(sizeof(PriorBoxStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(prior_box);
   memset(prior_box, 0, sizeof(PriorBoxStruct));
 

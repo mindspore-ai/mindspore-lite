@@ -17,7 +17,7 @@
 #include <cmath>
 #include "common/common_test.h"
 #include "nnacl_c/int8/quant_dtype_cast_int8.h"
-#ifdef ENABLE_ARM64
+#if defined(ENABLE_ARM64) && defined(ENABLE_FP16)
 #include "nnacl_c/fp16/quant_dtype_cast_fp16.h"
 #endif
 
@@ -60,7 +60,7 @@ void Fp32ToInt8Util(const float *real_values, int8_t *quant_values, float scale,
   return;
 }
 
-#ifdef ENABLE_ARM64
+#if defined(ENABLE_ARM64) && defined(ENABLE_FP16)
 void Fp16ToInt8Util(const float16_t *real_values, int8_t *quant_values, float scale, int32_t zp, int size) {
   if (quant_values == nullptr || real_values == nullptr) {
     return;
@@ -96,7 +96,8 @@ void ConstructFp16Int8Data(float16_t *real_values, int8_t *benchmark_data, int k
 
 TEST_F(QuantCastInt8Test, Fp16Int8Size3) {
   constexpr int kSize = 8;
-  float16_t real_values[kSize] = {-INFINITY, INFINITY, -0.5, 0.0, 0.5, 1.0, 2.0, 3.5};
+  float16_t real_values[kSize] = {float16_t(-INFINITY), float16_t(INFINITY), float16_t(-0.5), float16_t(0.0),
+                                  float16_t(0.5),       float16_t(1.0),      float16_t(2.0),  float16_t(3.5)};
   int32_t zp = -1;
   float scale = 0.3f;
 

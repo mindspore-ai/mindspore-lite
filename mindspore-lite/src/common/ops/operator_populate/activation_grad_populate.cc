@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/fp32_grad/activation_grad_fp32.h"
 #include "infer/grad/activation_grad.h"
@@ -30,7 +31,7 @@ OpParameter *PopulateActivationGradOpParameter(const BaseOperatorPtr &base_opera
   auto op = dynamic_cast<ops::ActivationGrad *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to ActivationGrad failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->type_ = static_cast<int>(op->get_activation_type());

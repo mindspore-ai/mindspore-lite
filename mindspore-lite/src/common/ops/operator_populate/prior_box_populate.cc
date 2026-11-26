@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/prior_box_parameter.h"
 #include "infer/prior_box.h"
@@ -36,7 +37,7 @@ OpParameter *PopulatePriorBoxOpParameter(const BaseOperatorPtr &base_operator) {
   auto min_sizes = op->get_min_sizes();
   if (min_sizes.size() > MAX_SHAPE_SIZE) {
     MS_LOG(ERROR) << "PriorBox min_sizes size exceeds max num " << MAX_SHAPE_SIZE << ", got " << min_sizes.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->min_sizes_size = static_cast<int32_t>(min_sizes.size());
@@ -47,7 +48,7 @@ OpParameter *PopulatePriorBoxOpParameter(const BaseOperatorPtr &base_operator) {
   auto max_sizes = op->get_max_sizes();
   if (max_sizes.size() > MAX_SHAPE_SIZE) {
     MS_LOG(ERROR) << "PriorBox max_sizes size exceeds max num " << MAX_SHAPE_SIZE << ", got " << max_sizes.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->max_sizes_size = static_cast<int32_t>(max_sizes.size());
@@ -59,7 +60,7 @@ OpParameter *PopulatePriorBoxOpParameter(const BaseOperatorPtr &base_operator) {
   if (aspect_ratios.size() > MAX_SHAPE_SIZE) {
     MS_LOG(ERROR) << "PriorBox aspect_ratios size exceeds max num " << MAX_SHAPE_SIZE << ", got "
                   << aspect_ratios.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->aspect_ratios_size = static_cast<int32_t>(aspect_ratios.size());
@@ -68,7 +69,7 @@ OpParameter *PopulatePriorBoxOpParameter(const BaseOperatorPtr &base_operator) {
   auto variances = op->get_variances();
   if (variances.size() != COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "PriorBox variances size should be " << COMM_SHAPE_SIZE << ", got " << variances.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   (void)memcpy(param->variances, variances.data(), COMM_SHAPE_SIZE * sizeof(float));

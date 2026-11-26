@@ -16,6 +16,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32_grad/assign.h"
+#include "src/litert/allocator_dispatch.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
@@ -82,7 +83,7 @@ kernel::LiteKernel *CpuAssignFp32KernelCreator(const std::vector<lite::Tensor *>
   auto *kernel = new (std::nothrow) AssignCPUKernel(opParameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new AssignCPUKernel fail!";
-    free(opParameter);
+    MSLiteFree(opParameter);
     return nullptr;
   }
   return kernel;

@@ -14,13 +14,14 @@
  * limitations under the License.
  */
 
-#include <algorithm>
 #include "src/litert/kernel/cpu/fp32_grad/convolution_grad_filter.h"
+#include <algorithm>
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/pack.h"
-#include "nnacl_c/fp32_grad/convolution_grad_filter.h"
 #include "nnacl_c/fp32_grad/pack_ext.h"
 #include "nnacl_c/fp32_grad/gemm.h"
+#include "nnacl_c/fp32_grad/convolution_grad_filter.h"
 #include "nnacl_c/errorcode.h"
 #include "include/errorcode.h"
 
@@ -151,80 +152,122 @@ int ConvolutionGradFilterCPUKernel::DoExecute(int task_id) {
   int stride = UP_DIV(conv_param->output_batch_, thread_num);
   int count = MSMIN(stride, conv_param->output_batch_ - stride * task_id);
   count = (count < 0) ? 0 : count;
-  int start = stride * task_id, end = start + count;
-  int real_chunk;
-  float *mat_a = nullptr, *mat_b = nullptr, *mat_c = nullptr, *im = nullptr;
+  int start = stride * task_id;
+  int end = start + count;
   // Accumulate into a per-thread private dW buffer (lock-free); falls back to the
   // shared dw_addr under lock_ when use_private_dw_ is false.
   float *dw_target = dw_addr;
   if (use_private_dw_) {
     dw_target = workspace_temp + static_cast<int>(dw_private_offset_) + task_id * static_cast<int>(dw_size_);
   }
-  if (do_dw_) {
-#ifdef ENABLE_ARM
-    stride = UP_DIV(k_h * k_w, thread_num);
-    count = MSMIN(stride, k_h * k_w - stride * task_id);
-    count = (count < 0) ? 0 : count;
-    start = stride * task_id;
-    ConvDwFilterGrad(x_addr, dy_addr, dw_addr, start, count, conv_param);
-#else
-    stride = UP_DIV(groups, thread_num);
-    count = MSMIN(stride, groups - stride * task_id);
-    start = stride * task_id;
-    end = start + count;
 
-    const int kernel_spatial = k_h * k_w;
-    for (int i = 0; i < conv_param->output_batch_; ++i) {
-      for (int ci = 0; ci < m; ci += chunk_) {
-        real_chunk = MSMIN(m - ci, chunk_);
-        mat_b = workspace_temp + task_id * ws_size_;
-        im = x_addr + (i * in_ch * in_h * in_w);
-        RollingIm2ColPackDwUnitFp32(im, conv_param, mat_b, real_chunk, ci);
-        for (int j = start; j < end; ++j) {
-          mat_a = dy_addr + (i * groups) * m * k + j * (out_ch / groups) + ci * out_ch;
-          mat_c = dw_addr + j * out_dw->ElementsNum() / groups;
-          GemmMatmul(1, 0, k, n, real_chunk, 1, mat_a, out_ch, mat_b + (j * kernel_spatial), n * groups, 1, mat_c, n,
-                     mat_workspace);
-        }
+  ExecuteArgs args;
+  args.conv_param = conv_param;
+  args.x_addr = x_addr;
+  args.dy_addr = dy_addr;
+  args.dw_addr = dw_addr;
+  args.dw_target = dw_target;
+  args.workspace_temp = workspace_temp;
+  args.mat_workspace = mat_workspace;
+  args.mat_tmp = mat_tmp;
+  args.m = m;
+  args.n = n;
+  args.k = k;
+  args.groups = groups;
+  args.out_ch = out_ch;
+  args.in_ch = in_ch;
+  args.in_h = in_h;
+  args.in_w = in_w;
+  args.k_h = k_h;
+  args.k_w = k_w;
+  args.start = start;
+  args.end = end;
+  args.dw_elements = out_dw->ElementsNum();
+
+  if (do_dw_) {
+    return ExecuteDw(args, task_id);
+  }
+  if (do_img2col_) {
+    return ExecuteImg2Col(args, task_id);
+  }
+  return ExecuteDirect(args);
+}
+
+int ConvolutionGradFilterCPUKernel::ExecuteDw(const ExecuteArgs &args, int task_id) {
+  int thread_num = op_parameter_->thread_num_;
+#ifdef ENABLE_ARM
+  int stride = UP_DIV(args.k_h * args.k_w, thread_num);
+  int count = MSMIN(stride, args.k_h * args.k_w - stride * task_id);
+  count = (count < 0) ? 0 : count;
+  int start = stride * task_id;
+  ConvDwFilterGrad(args.x_addr, args.dy_addr, args.dw_addr, start, count, args.conv_param);
+#else
+  int stride = UP_DIV(args.groups, thread_num);
+  int count = MSMIN(stride, args.groups - stride * task_id);
+  int start = stride * task_id;
+  int end = start + count;
+
+  const int kernel_spatial = args.k_h * args.k_w;
+  for (int i = 0; i < args.conv_param->output_batch_; ++i) {
+    for (int ci = 0; ci < args.m; ci += chunk_) {
+      int real_chunk = MSMIN(args.m - ci, chunk_);
+      float *mat_b = args.workspace_temp + task_id * ws_size_;
+      float *im = args.x_addr + (i * args.in_ch * args.in_h * args.in_w);
+      RollingIm2ColPackDwUnitFp32(im, args.conv_param, mat_b, real_chunk, ci);
+      for (int j = start; j < end; ++j) {
+        float *mat_a =
+          args.dy_addr + (i * args.groups) * args.m * args.k + j * (args.out_ch / args.groups) + ci * args.out_ch;
+        float *mat_c = args.dw_addr + j * args.dw_elements / args.groups;
+        GemmMatmul(1, 0, args.k, args.n, real_chunk, 1, mat_a, args.out_ch, mat_b + (j * kernel_spatial),
+                   args.n * args.groups, 1, mat_c, args.n, args.mat_workspace);
       }
     }
+  }
 #endif
-  } else if (do_img2col_) {
-    if (use_private_dw_) {
-      std::fill(dw_target, dw_target + dw_size_, 0.f);
-    }
-    for (int i = start; i < end; ++i) {
-      for (int ci = 0; ci < m; ci += chunk_) {
-        for (int j = 0; j < groups; ++j) {
-          real_chunk = MSMIN(m - ci, chunk_);
-          mat_a = dy_addr + (i * groups) * m * k + j * (out_ch / groups) + ci * out_ch;
-          mat_b = workspace_temp + task_id * static_cast<int>(ws_size_);
-          mat_c = dw_target + j * static_cast<int>(dw_size_) / groups;
-          im = x_addr + (i * in_ch * in_h * in_w) + j * (in_ch / groups);
-          RollingIm2ColPackUnitFp32(im, conv_param, mat_b, real_chunk, ci);
-          GemmMatmul(1, 0, k, n, real_chunk, 1, mat_a, out_ch, mat_b, n, 0, mat_tmp, n, mat_workspace);
-          AccumulateDw(mat_tmp, mat_c, k, n);
-        }
+  return RET_OK;
+}
+
+int ConvolutionGradFilterCPUKernel::ExecuteImg2Col(const ExecuteArgs &args, int task_id) {
+  if (use_private_dw_) {
+    std::fill(args.dw_target, args.dw_target + dw_size_, 0.f);
+  }
+  for (int i = args.start; i < args.end; ++i) {
+    for (int ci = 0; ci < args.m; ci += chunk_) {
+      for (int j = 0; j < args.groups; ++j) {
+        int real_chunk = MSMIN(args.m - ci, chunk_);
+        float *mat_a =
+          args.dy_addr + (i * args.groups) * args.m * args.k + j * (args.out_ch / args.groups) + ci * args.out_ch;
+        float *mat_b = args.workspace_temp + task_id * static_cast<int>(ws_size_);
+        float *mat_c = args.dw_target + j * static_cast<int>(dw_size_) / args.groups;
+        float *im = args.x_addr + (i * args.in_ch * args.in_h * args.in_w) + j * (args.in_ch / args.groups);
+        RollingIm2ColPackUnitFp32(im, args.conv_param, mat_b, real_chunk, ci);
+        GemmMatmul(1, 0, args.k, args.n, real_chunk, 1, mat_a, args.out_ch, mat_b, args.n, 0, args.mat_tmp, args.n,
+                   args.mat_workspace);
+        AccumulateDw(args.mat_tmp, mat_c, args.k, args.n);
       }
     }
-  } else {
-    NNACL_CHECK_ZERO_RETURN_ERR(conv_param->output_w_);
-    if (use_private_dw_) {
-      std::fill(dw_target, dw_target + dw_size_, 0.f);
-    }
-    mat_c = dw_target;
-    auto in_plane_size = in_ch * in_h * in_w;
-    for (int i = start; i < end; ++i) {
-      for (int ci = 0; ci < m; ci += chunk_) {
-        real_chunk = MSMIN(m - ci, chunk_);
-        mat_a = dy_addr + i * m * k + ci * out_ch;
-        im = x_addr + i * in_plane_size;
-        int input_h = ci / conv_param->output_w_ * conv_param->stride_h_;
-        int input_w = ci % conv_param->output_w_ * conv_param->stride_w_;
-        int offset = (input_h * in_w + input_w) * in_ch;
-        GemmMatmul(1, 0, k, n, real_chunk, 1, mat_a, out_ch, im + offset, n, 0, mat_tmp, n, mat_workspace);
-        AccumulateDw(mat_tmp, mat_c, k, n);
-      }
+  }
+  return RET_OK;
+}
+
+int ConvolutionGradFilterCPUKernel::ExecuteDirect(const ExecuteArgs &args) {
+  NNACL_CHECK_ZERO_RETURN_ERR(args.conv_param->output_w_);
+  if (use_private_dw_) {
+    std::fill(args.dw_target, args.dw_target + dw_size_, 0.f);
+  }
+  float *mat_c = args.dw_target;
+  auto in_plane_size = args.in_ch * args.in_h * args.in_w;
+  for (int i = args.start; i < args.end; ++i) {
+    for (int ci = 0; ci < args.m; ci += chunk_) {
+      int real_chunk = MSMIN(args.m - ci, chunk_);
+      float *mat_a = args.dy_addr + i * args.m * args.k + ci * args.out_ch;
+      float *im = args.x_addr + i * in_plane_size;
+      int input_h = ci / args.conv_param->output_w_ * args.conv_param->stride_h_;
+      int input_w = ci % args.conv_param->output_w_ * args.conv_param->stride_w_;
+      int offset = (input_h * args.in_w + input_w) * args.in_ch;
+      GemmMatmul(1, 0, args.k, args.n, real_chunk, 1, mat_a, args.out_ch, im + offset, args.n, 0, args.mat_tmp, args.n,
+                 args.mat_workspace);
+      AccumulateDw(args.mat_tmp, mat_c, args.k, args.n);
     }
   }
   return RET_OK;
@@ -319,7 +362,7 @@ kernel::LiteKernel *CpuConvGradFilterFp32KernelCreator(const std::vector<lite::T
   auto *kernel = new (std::nothrow) ConvolutionGradFilterCPUKernel(opParameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new kernel fail!";
-    free(opParameter);
+    MSLiteFree(opParameter);
     return nullptr;
   }
   return kernel;

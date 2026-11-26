@@ -22,6 +22,7 @@
 #include "nnacl_c/fp32/activation_fp32.h"
 #include "nnacl_c/fp32/splice_fp32.h"
 #include "src/common/utils.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -351,7 +352,7 @@ kernel::LiteKernel *AffineFp32CPUKernel::IncrementMatmulKernelCreate() {
 
 OpParameter *AffineFp32CPUKernel::MatmulParameterCreate() {
   auto origin_matmul = affine_parameter_->matmul_parameter_;
-  auto *matmul_param = reinterpret_cast<MatMulParameter *>(malloc(sizeof(MatMulParameter)));
+  auto *matmul_param = reinterpret_cast<MatMulParameter *>(MSLiteMalloc(sizeof(MatMulParameter)));
   if (matmul_param == nullptr) {
     MS_LOG(ERROR) << "malloc MatMulParameter failed.";
     return nullptr;

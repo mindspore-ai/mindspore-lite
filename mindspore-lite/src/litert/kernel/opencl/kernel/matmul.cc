@@ -21,6 +21,7 @@
 #include "src/litert/kernel/opencl/kernel/matmul.h"
 #include "src/litert/kernel/opencl/kernel/strassen.h"
 #include "src/litert/kernel/opencl/cl/matmul.cl.inc"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH::kGPU;
 using mindspore::lite::KernelRegistrar;
@@ -447,7 +448,7 @@ kernel::LiteKernel *OpenCLMatMulKernelCreator(const std::vector<lite::Tensor *> 
   }
   if (kernel == nullptr) {
     MS_LOG(WARNING) << "kernel " << opParameter->name_ << "is nullptr.";
-    free(opParameter);
+    MSLiteFree(opParameter);
     return nullptr;
   }
   if (!infer_shape_done) {

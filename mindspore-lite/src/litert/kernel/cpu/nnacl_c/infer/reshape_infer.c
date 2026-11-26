@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/infer/reshape_infer.h"
 #include "nnacl_c/infer/infer_register.h"
 #include "nnacl_c/op_base.h"
@@ -109,7 +110,7 @@ int CalShapeByType(const TensorC *const *inputs, size_t shape_size, int *out_sha
     return NNACL_ERR;
   }
   NNACL_CHECK_FALSE(INT_MUL_OVERFLOW((sizeof(int)), shape_size), NNACL_ERR);
-  int *data_int = (int *)malloc(sizeof(int) * shape_size);
+  int *data_int = (int *)MSLiteMalloc(sizeof(int) * shape_size);
   if (data_int == NULL) {
     return NNACL_ERR;
   }
@@ -121,7 +122,7 @@ int CalShapeByType(const TensorC *const *inputs, size_t shape_size, int *out_sha
       }
       int cal_ret = CalShape(data_int, inputs, out_shape, out_shape_size, shape_size);
       if (cal_ret != NNACL_OK) {
-        free(data_int);
+        MSLiteFree(data_int);
         return NNACL_ERR;
       }
     } break;
@@ -132,7 +133,7 @@ int CalShapeByType(const TensorC *const *inputs, size_t shape_size, int *out_sha
       }
       int cal_ret = CalShape(data_int, inputs, out_shape, out_shape_size, shape_size);
       if (cal_ret != NNACL_OK) {
-        free(data_int);
+        MSLiteFree(data_int);
         return NNACL_ERR;
       }
     } break;
@@ -143,7 +144,7 @@ int CalShapeByType(const TensorC *const *inputs, size_t shape_size, int *out_sha
       }
       int cal_ret = CalShape(data_int, inputs, out_shape, out_shape_size, shape_size);
       if (cal_ret != NNACL_OK) {
-        free(data_int);
+        MSLiteFree(data_int);
         return NNACL_ERR;
       }
     } break;
@@ -154,7 +155,7 @@ int CalShapeByType(const TensorC *const *inputs, size_t shape_size, int *out_sha
       }
       int cal_ret = CalShape(data_int, inputs, out_shape, out_shape_size, shape_size);
       if (cal_ret != NNACL_OK) {
-        free(data_int);
+        MSLiteFree(data_int);
         return NNACL_ERR;
       }
     } break;
@@ -165,16 +166,16 @@ int CalShapeByType(const TensorC *const *inputs, size_t shape_size, int *out_sha
       }
       int cal_ret = CalShape(data_int, inputs, out_shape, out_shape_size, shape_size);
       if (cal_ret != NNACL_OK) {
-        free(data_int);
+        MSLiteFree(data_int);
         return NNACL_ERR;
       }
     } break;
     default: {
-      free(data_int);
+      MSLiteFree(data_int);
       return NNACL_ERR;
     }
   }
-  free(data_int);
+  MSLiteFree(data_int);
   return NNACL_OK;
 }
 

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "src/litert/kernel/cpu/int8/l2_norm_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
 
@@ -25,7 +26,7 @@ using mindspore::schema::PrimitiveType_L2NormalizeFusion;
 namespace mindspore::kernel {
 L2NormInt8CPUKernel::~L2NormInt8CPUKernel() {
   if (quant_param_ != nullptr) {
-    free(quant_param_);
+    MSLiteFree(quant_param_);
     quant_param_ = nullptr;
   }
 }
@@ -46,7 +47,7 @@ int L2NormInt8CPUKernel::Prepare() {
   MS_ASSERT(input);
   MS_ASSERT(output);
 
-  quant_param_ = reinterpret_cast<L2NormQuantArg *>(malloc(sizeof(L2NormQuantArg)));
+  quant_param_ = reinterpret_cast<L2NormQuantArg *>(MSLiteMalloc(sizeof(L2NormQuantArg)));
   if (quant_param_ == nullptr) {
     MS_LOG(ERROR) << "Malloc L2NormQuantArg for L2Norm int8 op failed!";
     return RET_ERROR;

@@ -24,6 +24,7 @@
 #include "nnacl_c/custom_gru_parameter.h"
 #include "nnacl_c/fp16/custom_gru_fp16.h"
 #include "nnacl_c/fp16/matmul_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -62,7 +63,7 @@ int CustomGruFp16CPUKernel::InitWeightAndBias() {
     }
   }
   auto bias_pack_size = static_cast<size_t>(col_align) * sizeof(float16_t);
-  auto bias = reinterpret_cast<float16_t *>(malloc(bias_pack_size * C6NUM));
+  auto bias = reinterpret_cast<float16_t *>(MSLiteMalloc(bias_pack_size * C6NUM));
   if (bias == nullptr) {
     MS_LOG(ERROR) << "malloc for packing bias failed.";
     return lite::RET_NULL_PTR;
@@ -79,7 +80,7 @@ int CustomGruFp16CPUKernel::InitWeightAndBias() {
     (void)memcpy(bias + (C3NUM + i) * col_align, bias_hidden_src + i * hidden_size, hidden_size * sizeof(float16_t));
   }
   if (in_tensors_[SIXTH_INPUT]->IsConst()) {
-    init_h_ = malloc(in_tensors_[SIXTH_INPUT]->Size());
+    init_h_ = MSLiteMalloc(in_tensors_[SIXTH_INPUT]->Size());
     MS_CHECK_TRUE_MSG(init_h_ != nullptr, lite::RET_NULL_PTR, "malloc for init-h failed.");
     (void)memcpy(init_h_, in_tensors_[SIXTH_INPUT]->data(), in_tensors_[SIXTH_INPUT]->Size());
   }
@@ -122,7 +123,7 @@ int CustomGruFp16CPUKernel::Run() {
   if (ms_context_->allocator != nullptr) {
     ms_context_->allocator->Free(run_buffer_);
   } else {
-    free(run_buffer_);
+    MSLiteFree(run_buffer_);
   }
   run_buffer_ = nullptr;
   return RET_OK;

@@ -15,6 +15,7 @@
  */
 
 #include "src/control_flow/kernel/identity_kernel.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/tensor.h"
 #include "src/litert/lite_kernel.h"
 #include "src/common/tensor_util.h"
@@ -89,7 +90,7 @@ int IdentityKernel::ReSize() {
 
 KernelExec *IdentityKernel::Create(std::vector<lite::Tensor *> in_tensors, std::vector<lite::Tensor *> out_tensors,
                                    const lite::InnerContext *ctx) {
-  auto *param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  auto *param = reinterpret_cast<OpParameter *>(MSLiteMalloc(sizeof(OpParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc OpParameter failed.";
     return nullptr;

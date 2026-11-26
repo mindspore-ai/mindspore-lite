@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "src/common/ops/populate/strided_slice_populate.h"
+#include "src/litert/allocator_dispatch.h"
 using mindspore::schema::PrimitiveType_StridedSlice;
 
 namespace mindspore {
@@ -27,7 +28,7 @@ OpParameter *PopulateStridedSliceParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<StridedSliceParameter *>(malloc(sizeof(StridedSliceParameter)));
+  auto *param = reinterpret_cast<StridedSliceParameter *>(MSLiteMalloc(sizeof(StridedSliceParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc StridedSliceParameter failed.";
     return nullptr;
@@ -43,7 +44,7 @@ OpParameter *PopulateStridedSliceParameter(const void *prim) {
   if (param->begins_mask_ < C0NUM || param->ends_mask_ < C0NUM || param->ellipsisMask_ < C0NUM ||
       param->newAxisMask_ < C0NUM || param->shrinkAxisMask_ < C0NUM) {
     MS_LOG(ERROR) << "invalid StridedSliceParameter value";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

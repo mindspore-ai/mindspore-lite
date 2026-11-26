@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/group_norm_parameter.h"
 #include "src/common/ops/primitive/groupnorm_fusion.h"
@@ -31,7 +32,7 @@ OpParameter *PopulateGroupNormOpParameter(const BaseOperatorPtr &base_operator) 
   auto op = dynamic_cast<ops::GroupNormFusion *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to GroupNormFusion failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
@@ -40,7 +41,7 @@ OpParameter *PopulateGroupNormOpParameter(const BaseOperatorPtr &base_operator) 
   param->num_groups_ = static_cast<int>(op->get_num_groups());
   if (param->num_groups_ < C1NUM) {
     MS_LOG(ERROR) << "GroupNormParameter num_groups cannot less than 1.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

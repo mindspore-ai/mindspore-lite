@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/conv_parameter.h"
 #include "src/common/ops/populate/populate_register.h"
 using mindspore::schema::PrimitiveType_Conv2DFusion;
@@ -62,7 +63,7 @@ OpParameter *PopulateConvParameter(const void *prim) {
   auto value = primitive->value_as_Conv2DFusion();
   MS_CHECK_TRUE_MSG(value != nullptr, nullptr, "value is nullptr.");
 
-  auto *param = reinterpret_cast<ConvParameter *>(malloc(sizeof(ConvParameter)));
+  auto *param = reinterpret_cast<ConvParameter *>(MSLiteMalloc(sizeof(ConvParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ConvParameter failed.";
     return nullptr;
@@ -77,7 +78,7 @@ OpParameter *PopulateConvParameter(const void *prim) {
   if (kernel_size != nullptr) {
     if (kernel_size->size() < kMinShapeSizeTwo) {
       MS_LOG(ERROR) << "kernel size is invalid.";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     param->kernel_h_ = static_cast<int>(*(kernel_size->begin()));
@@ -88,19 +89,19 @@ OpParameter *PopulateConvParameter(const void *prim) {
   }
   if (stride == nullptr || dilation == nullptr) {
     MS_LOG(ERROR) << "kernel_size/stride/dilation is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (stride->size() < kMinShapeSizeTwo || dilation->size() < kMinShapeSizeTwo) {
     MS_LOG(ERROR) << "stride size: " << stride->size() << ", dilation size: " << dilation->size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   for (size_t i = 0; i <= 1; i++) {
     auto stride_item = *(stride->begin() + i);
     if (stride_item < 0 || stride_item > static_cast<int64_t>(INT32_MAX)) {
       MS_LOG(ERROR) << "strides has invalid num.";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
   }
@@ -119,7 +120,7 @@ OpParameter *PopulateConvParameter(const void *prim) {
       auto pad_item = *(pad_list->begin() + i);
       if (pad_item < 0 || pad_item > static_cast<int64_t>(INT32_MAX)) {
         MS_LOG(ERROR) << "pad list has invalid num.";
-        free(param);
+        MSLiteFree(param);
         return nullptr;
       }
     }
@@ -136,7 +137,7 @@ OpParameter *PopulateConvParameter(const void *prim) {
   auto act_type = value->activation_type();
   if (SetPadAndAct(pad_mode, act_type, param) != RET_OK) {
     MS_LOG(ERROR) << "SetPadAndAct failed.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

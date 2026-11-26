@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/reshape_parameter.h"
 using mindspore::schema::PrimitiveType_Reshape;
@@ -23,7 +24,7 @@ OpParameter *PopulateReshapeParameter(const void *prim) {
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
   auto *primitive = static_cast<const schema::Primitive *>(prim);
 
-  auto *param = reinterpret_cast<ReshapeParameter *>(malloc(sizeof(ReshapeParameter)));
+  auto *param = reinterpret_cast<ReshapeParameter *>(MSLiteMalloc(sizeof(ReshapeParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ReshapeParameter failed.";
     return nullptr;

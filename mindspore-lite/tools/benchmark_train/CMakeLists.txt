@@ -3,6 +3,9 @@ set(COMMON_SRC
         ${CMAKE_CURRENT_SOURCE_DIR}/../common/flag_parser.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/common/file_utils.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/common/utils.cc
+        # file_utils.cc calls MSLiteMalloc; compile the dispatch next to it so the executable does not
+        # depend on libmindspore-lite.so exporting the symbol at runtime (pattern as benchmark).
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/litert/allocator_dispatch.cc
         )
 
 include_directories(${NNACL_DIR}/../)

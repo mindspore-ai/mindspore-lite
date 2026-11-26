@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/infer/mfcc_infer.h"
 using mindspore::schema::PrimitiveType_Mfcc;
@@ -28,7 +29,7 @@ OpParameter *PopulateMfccParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<MfccParameter *>(malloc(sizeof(MfccParameter)));
+  auto *param = reinterpret_cast<MfccParameter *>(MSLiteMalloc(sizeof(MfccParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc MfccParameter failed.";
     return nullptr;

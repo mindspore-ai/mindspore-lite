@@ -29,8 +29,12 @@ void *DefaultAllocatorMalloc(void *allocator, size_t sz) {
     MS_LOG(ERROR) << "in param invalid";
     return nullptr;
   }
-  auto default_allocator = static_cast<mindspore::DefaultAllocator *>(allocator);
-  return default_allocator->Malloc(sz);
+  // Dispatch through the virtual Allocator interface instead of hard-casting to DefaultAllocator,
+  // so that a user-injected custom Allocator subclass (registered via CPUDeviceInfo::SetAllocator)
+  // also takes effect on the nnacl C-kernel env_->Alloc path. DefaultAllocator is-a Allocator,
+  // so the default path still resolves to DefaultAllocator::Malloc via virtual dispatch.
+  auto allocator_base = static_cast<mindspore::Allocator *>(allocator);
+  return allocator_base->Malloc(sz);
 }
 
 void DefaultAllocatorFree(void *allocator, void *ptr) {
@@ -38,8 +42,9 @@ void DefaultAllocatorFree(void *allocator, void *ptr) {
     MS_LOG(ERROR) << "in param invalid";
     return;
   }
-  auto default_allocator = static_cast<mindspore::DefaultAllocator *>(allocator);
-  return default_allocator->Free(ptr);
+  // See DefaultAllocatorMalloc: dispatch via the virtual Allocator interface.
+  auto allocator_base = static_cast<mindspore::Allocator *>(allocator);
+  return allocator_base->Free(ptr);
 }
 
 int DefaultThreadPoolParallelLunch(void *threadPool, void *task, void *param, int taskNr) {

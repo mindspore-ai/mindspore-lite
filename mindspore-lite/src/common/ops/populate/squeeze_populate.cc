@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/squeeze_parameter.h"
 using mindspore::schema::PrimitiveType_Squeeze;
@@ -28,7 +29,7 @@ OpParameter *PopulateSqueezeParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<SqueezeParameter *>(malloc(sizeof(SqueezeParameter)));
+  auto *param = reinterpret_cast<SqueezeParameter *>(MSLiteMalloc(sizeof(SqueezeParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc SqueezeParameter failed.";
     return nullptr;
@@ -41,7 +42,7 @@ OpParameter *PopulateSqueezeParameter(const void *prim) {
     param->axis_size_ = axis->size();
     if (param->axis_size_ > MAX_SHAPE_SIZE) {
       MS_LOG(ERROR) << "Invalid axis size " << param->axis_size_;
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     for (size_t i = 0; i < param->axis_size_; i++) {

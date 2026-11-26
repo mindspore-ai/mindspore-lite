@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/pow.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -65,7 +66,7 @@ int PowCompute(KernelBase *self) {
 }
 
 KernelBase *CreatePow(OpParameter *param, int data_type) {
-  PowStruct *pow = (PowStruct *)malloc(sizeof(PowStruct));
+  PowStruct *pow = (PowStruct *)MSLiteMalloc(sizeof(PowStruct));
   NNACL_CHECK_NULL_RETURN_NULL(pow);
   pow->data_type_ = data_type;
   pow->base_.Release = DefaultRelease;

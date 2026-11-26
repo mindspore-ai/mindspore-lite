@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/depth_to_space_parameter.h"
 #include "infer/depth_to_space.h"
@@ -31,7 +32,7 @@ OpParameter *PopulateDepthToSpaceOpParameter(const BaseOperatorPtr &base_operato
   auto op = dynamic_cast<ops::DepthToSpace *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to DepthToSpace failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
@@ -44,7 +45,7 @@ OpParameter *PopulateDepthToSpaceOpParameter(const BaseOperatorPtr &base_operato
   auto block_size = static_cast<int>(op->get_block_size());
   if (block_size < C2NUM) {
     MS_LOG(ERROR) << "invalid block_size value: " << block_size;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->block_size_ = block_size;

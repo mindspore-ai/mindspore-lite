@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/nllloss.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/fp32/nllloss_fp32.h"
@@ -51,7 +52,7 @@ int NlllossPrepare(KernelBase *self) {
 }
 
 KernelBase *CreateNLLLoss(OpParameter *param, int data_type) {
-  NLLLossStruct *nllloss = (NLLLossStruct *)malloc(sizeof(NLLLossStruct));
+  NLLLossStruct *nllloss = (NLLLossStruct *)MSLiteMalloc(sizeof(NLLLossStruct));
   NNACL_CHECK_NULL_RETURN_NULL(nllloss);
   nllloss->base_.Release = DefaultRelease;
   nllloss->base_.Prepare = NlllossPrepare;

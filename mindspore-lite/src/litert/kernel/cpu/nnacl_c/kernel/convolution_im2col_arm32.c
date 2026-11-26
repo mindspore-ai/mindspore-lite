@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #ifdef ENABLE_ARM32
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_im2col_arm32.h"
 #include "nnacl_c/fp32/pack_fp32.h"
 
@@ -25,7 +26,8 @@ void ConvIm2ColARM32InitGlobalVariable(ConvolutionBaseStruct *conv) {
 }
 
 ConvolutionBaseStruct *CreateConvIm2ColARM32(ConvParameter *conv_param) {
-  ConvolutionIm2ColBaseStruct *conv_im2col = (ConvolutionIm2ColBaseStruct *)malloc(sizeof(ConvolutionIm2ColBaseStruct));
+  ConvolutionIm2ColBaseStruct *conv_im2col =
+    (ConvolutionIm2ColBaseStruct *)MSLiteMalloc(sizeof(ConvolutionIm2ColBaseStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(conv_im2col);
   memset(conv_im2col, 0, sizeof(ConvolutionIm2ColBaseStruct));
 

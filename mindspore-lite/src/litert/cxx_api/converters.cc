@@ -156,9 +156,14 @@ std::shared_ptr<lite::InnerContext> ContextUtils::Convert(Context *context) {
     if (device->GetDeviceType() == kCPU) {
       auto cpu_context = device->Cast<CPUDeviceInfo>();
       MS_CHECK_TRUE_RET(cpu_context != nullptr, nullptr);
+      // Record whether the user actually injected a custom Allocator (full-takeover hook),
+      // before auto-filling a default DefaultAllocator below. InnerContext::Init uses this flag
+      // to decide whether to register the process-global allocator.
+      bool user_injected_allocator = (cpu_context->GetAllocator() != nullptr);
       if (cpu_context->GetAllocator() == nullptr) {
         cpu_context->SetAllocator(Allocator::Create());
       }
+      inner_context->register_global_allocator_ = user_injected_allocator;
       ret = AddCpuDevice(cpu_context->GetAllocator(), context->GetThreadAffinityMode(), cpu_context->GetEnableFP16(),
                          cpu_context->GetProvider(), cpu_context->GetProviderDevice(), inner_context.get());
     } else if (device->GetDeviceType() == kGPU) {

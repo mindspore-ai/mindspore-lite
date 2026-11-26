@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/all_gather_parameter.h"
 #include "infer/ops_func_impl/communication/all_gather.h"
@@ -31,20 +32,20 @@ OpParameter *PopulateAllGatherOpParameter(const BaseOperatorPtr &base_operator) 
   auto op = dynamic_cast<ops::AllGather *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to AllGather failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
   auto group = op->get_group();
   if (group.size() >= DEFAULT_GROUP_NAME_LEN) {
     MS_LOG(ERROR) << "group name size error: " << group.size() << ", which is larger than 100.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto ret = memcpy_s(param->group_, group.size(), group.c_str(), group.size());
   if (ret != EOK) {
     MS_LOG(ERROR) << "Failed to copy data, memcpy_s errorno: " << ret;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 

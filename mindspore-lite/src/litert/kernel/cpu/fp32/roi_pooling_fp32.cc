@@ -19,6 +19,7 @@
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -42,7 +43,7 @@ int ROIPoolingCPUKernel::Prepare() {
 
 int ROIPoolingCPUKernel::ReSize() {
   if (max_c_ != nullptr) {
-    free(max_c_);
+    MSLiteFree(max_c_);
     max_c_ = nullptr;
   }
   auto in_shape = in_tensors_.front()->shape();
@@ -73,7 +74,7 @@ int ROIPoolingCPUKernel::ReSize() {
   }
   param_->thread_num_ = MSMIN(param_->op_parameter_.thread_num_, out_shape.at(0));
   MS_CHECK_FALSE_MSG(INT_MUL_OVERFLOW(param_->input_c_, static_cast<int>(sizeof(float))), RET_ERROR, "mul overflow");
-  max_c_ = reinterpret_cast<float *>(malloc(param_->input_c_ * static_cast<int>(sizeof(float))));
+  max_c_ = reinterpret_cast<float *>(MSLiteMalloc(param_->input_c_ * static_cast<int>(sizeof(float))));
   if (max_c_ == nullptr) {
     MS_LOG(ERROR) << "malloc max_c failed.";
     return RET_MEMORY_FAILED;

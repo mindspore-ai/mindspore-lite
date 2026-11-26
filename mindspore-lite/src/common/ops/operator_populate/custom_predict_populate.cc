@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/predict_parameter.h"
 #include "infer/custom_predict.h"
@@ -30,7 +31,7 @@ OpParameter *PopulateCustomPredictOpParameter(const BaseOperatorPtr &base_operat
   auto op = dynamic_cast<ops::CustomPredict *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to CustomPredict failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->output_num = op->get_output_num();

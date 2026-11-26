@@ -15,6 +15,7 @@
  */
 
 #ifdef ENABLE_AVX
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_sw_1x1.h"
 #include "nnacl_c/kernel/matmul_base.h"
 #include "nnacl_c/kernel/matmul_create.h"
@@ -101,11 +102,11 @@ int ConvolutionSW1x1Release(KernelBase *self) {
     (void)sw_1x1->matmul_->base_.Release(&sw_1x1->matmul_->base_);
 
     if (sw_1x1->matmul_->base_.param_ != NULL) {
-      free(sw_1x1->matmul_->base_.param_);
+      MSLiteFree(sw_1x1->matmul_->base_.param_);
       sw_1x1->matmul_->base_.param_ = NULL;
     }
 
-    free(sw_1x1->matmul_);
+    MSLiteFree(sw_1x1->matmul_);
     sw_1x1->matmul_ = NULL;
   }
 
@@ -114,7 +115,7 @@ int ConvolutionSW1x1Release(KernelBase *self) {
 }
 
 ConvolutionBaseStruct *CreateConvolutionSW1x1(ConvParameter *conv_param, bool input_const, bool weight_const) {
-  ConvolutionSW1x1Struct *sw_1x1 = (ConvolutionSW1x1Struct *)malloc(sizeof(ConvolutionSW1x1Struct));
+  ConvolutionSW1x1Struct *sw_1x1 = (ConvolutionSW1x1Struct *)MSLiteMalloc(sizeof(ConvolutionSW1x1Struct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(sw_1x1);
   memset(sw_1x1, 0, sizeof(ConvolutionSW1x1Struct));
 
@@ -124,9 +125,9 @@ ConvolutionBaseStruct *CreateConvolutionSW1x1(ConvParameter *conv_param, bool in
   sw_1x1->conv_.base_.Prepare = ConvolutionSW1x1Prepare;
   sw_1x1->conv_.base_.Release = ConvolutionSW1x1Release;
 
-  OpParameter *param = (OpParameter *)malloc(sizeof(MatMulParameter));
+  OpParameter *param = (OpParameter *)MSLiteMalloc(sizeof(MatMulParameter));
   if (param == NULL) {
-    free(sw_1x1);
+    MSLiteFree(sw_1x1);
     return NULL;
   }
   MatMulParameter *matmul_param = (MatMulParameter *)param;
@@ -137,8 +138,8 @@ ConvolutionBaseStruct *CreateConvolutionSW1x1(ConvParameter *conv_param, bool in
 
   KernelBase *matmul = CreateMatmulKernel();
   if (matmul == NULL) {
-    free(sw_1x1);
-    free(param);
+    MSLiteFree(sw_1x1);
+    MSLiteFree(param);
     return NULL;
   }
 

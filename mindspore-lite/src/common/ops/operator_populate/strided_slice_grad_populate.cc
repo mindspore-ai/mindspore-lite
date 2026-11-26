@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/strided_slice_parameter.h"
 #include "infer/grad/strided_slice_grad.h"
@@ -42,7 +43,7 @@ OpParameter *PopulateStridedSliceGradOpParameter(const BaseOperatorPtr &base_ope
   if (param->begins_mask_ < C0NUM || param->ends_mask_ < C0NUM || param->ellipsisMask_ < C0NUM ||
       param->newAxisMask_ < C0NUM || param->shrinkAxisMask_ < C0NUM) {
     MS_LOG(ERROR) << "invalid StridedSliceGradParameter value";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/f16/arithmetic_compare_f16.h"
 #include "nnacl_c/kernel/f16/arithmetic_f16.h"
 #include "nnacl_c/fp16/arithmetic_fp16.h"
@@ -79,7 +80,7 @@ int ArithmeticCompareF16Compute(KernelBase *self) {
 
 KernelBase *CreateArithmeticCompareF16(OpParameter *param, int data_type) {
   ArithmeticCompareF16Struct *arithmetic_compare_f16 =
-    (ArithmeticCompareF16Struct *)malloc(sizeof(ArithmeticCompareF16Struct));
+    (ArithmeticCompareF16Struct *)MSLiteMalloc(sizeof(ArithmeticCompareF16Struct));
   NNACL_CHECK_NULL_RETURN_NULL(arithmetic_compare_f16);
   memset(arithmetic_compare_f16, 0, sizeof(ArithmeticF16Struct));
 

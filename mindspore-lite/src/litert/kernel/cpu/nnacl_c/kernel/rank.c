@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/rank.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 
@@ -31,7 +32,7 @@ int RankCompute(KernelBase *self) {
 }
 
 KernelBase *CreateRank(OpParameter *param, int data_type) {
-  RankStruct *rank = (RankStruct *)malloc(sizeof(RankStruct));
+  RankStruct *rank = (RankStruct *)MSLiteMalloc(sizeof(RankStruct));
   NNACL_CHECK_NULL_RETURN_NULL(rank);
   rank->base_.Release = DefaultRelease;
   rank->base_.Prepare = DefaultPrepare1In1Out;

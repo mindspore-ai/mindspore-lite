@@ -23,6 +23,7 @@
 #include "nnacl_c/fp32/pack_fp32.h"
 #include "nnacl_c/custom_gru_parameter.h"
 #include "nnacl_c/fp32/custom_gru_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -40,12 +41,12 @@ CustomGruCPUKernel::~CustomGruCPUKernel() {
     weight_hidden_ = nullptr;
   }
   if (bias_in_) {
-    free(bias_in_);
+    MSLiteFree(bias_in_);
     bias_in_ = nullptr;
     bias_hidden_ = nullptr;
   }
   if (in_tensors_[SIXTH_INPUT]->IsConst() && init_h_) {
-    free(init_h_);
+    MSLiteFree(init_h_);
     init_h_ = nullptr;
   }
 }
@@ -148,7 +149,7 @@ int CustomGruCPUKernel::InitWeightAndBias() {
     }
   }
   auto bias_pack_size = static_cast<size_t>(col_align) * sizeof(float);
-  auto bias = reinterpret_cast<float *>(malloc(bias_pack_size * C6NUM));
+  auto bias = reinterpret_cast<float *>(MSLiteMalloc(bias_pack_size * C6NUM));
   if (bias == nullptr) {
     MS_LOG(ERROR) << "malloc for packing bias failed.";
     return lite::RET_NULL_PTR;
@@ -165,7 +166,7 @@ int CustomGruCPUKernel::InitWeightAndBias() {
     (void)memcpy(bias + (C3NUM + i) * col_align, bias_hidden_src + i * hidden_size, hidden_size * sizeof(float));
   }
   if (in_tensors_[SIXTH_INPUT]->IsConst()) {
-    init_h_ = malloc(in_tensors_[SIXTH_INPUT]->Size());
+    init_h_ = MSLiteMalloc(in_tensors_[SIXTH_INPUT]->Size());
     MS_CHECK_TRUE_MSG(init_h_ != nullptr, lite::RET_NULL_PTR, "malloc for init-h failed.");
     (void)memcpy(init_h_, in_tensors_[SIXTH_INPUT]->data(), in_tensors_[SIXTH_INPUT]->Size());
   }
@@ -200,7 +201,7 @@ void CustomGruCPUKernel::MallocRunBuffer(size_t data_type_size) {
   if (ms_context_->allocator != nullptr) {
     run_buffer_ = ms_context_->allocator->Malloc(run_buffer_size);
   } else {
-    run_buffer_ = malloc(run_buffer_size);
+    run_buffer_ = MSLiteMalloc(run_buffer_size);
   }
 }
 
@@ -240,7 +241,7 @@ int CustomGruCPUKernel::Run() {
   if (ms_context_->allocator != nullptr) {
     ms_context_->allocator->Free(run_buffer_);
   } else {
-    free(run_buffer_);
+    MSLiteFree(run_buffer_);
   }
   run_buffer_ = nullptr;
   return RET_OK;

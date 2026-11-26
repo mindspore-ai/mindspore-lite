@@ -18,6 +18,7 @@
 #include "nnacl_c/infer/infer_register.h"
 #include "nnacl_c/tensorlist_c_utils.h"
 #include "nnacl_c/tensor_c_utils.h"
+#include "litert/allocator_dispatch.h"
 
 int TensorListFromTensorInferShape(const TensorC *const *inputs, size_t inputs_size, TensorC **outputs,
                                    size_t outputs_size, OpParameter *parameter) {
@@ -51,13 +52,13 @@ int TensorListFromTensorInferShape(const TensorC *const *inputs, size_t inputs_s
   NNACL_CHECK_NULL_RETURN_ERR(ele_shape_ptr);
   vvector tensor_shape;
   tensor_shape.size_ = (size_t)(dim0);
-  tensor_shape.shape_ = (int **)malloc(tensor_shape.size_ * sizeof(int *));
+  tensor_shape.shape_ = (int **)MSLiteMalloc(tensor_shape.size_ * sizeof(int *));
   if (tensor_shape.shape_ == NULL) {
     return NNACL_NULL_PTR;
   }
-  tensor_shape.shape_size_ = (int *)malloc(tensor_shape.size_ * sizeof(int));
+  tensor_shape.shape_size_ = (int *)MSLiteMalloc(tensor_shape.size_ * sizeof(int));
   if (tensor_shape.shape_size_ == NULL) {
-    free(tensor_shape.shape_);
+    MSLiteFree(tensor_shape.shape_);
     return NNACL_NULL_PTR;
   }
   for (int i = 0; i < dim0; i++) {
@@ -69,12 +70,12 @@ int TensorListFromTensorInferShape(const TensorC *const *inputs, size_t inputs_s
   output->element_num_ = (size_t)(dim0);
   int ret = MallocTensorListData(output, input0->data_type_, &tensor_shape);
   if (ret != NNACL_OK) {
-    free(tensor_shape.shape_);
-    free(tensor_shape.shape_size_);
+    MSLiteFree(tensor_shape.shape_);
+    MSLiteFree(tensor_shape.shape_size_);
     return NNACL_ERR;
   }
-  free(tensor_shape.shape_);
-  free(tensor_shape.shape_size_);
+  MSLiteFree(tensor_shape.shape_);
+  MSLiteFree(tensor_shape.shape_size_);
   return NNACL_OK;
 }
 

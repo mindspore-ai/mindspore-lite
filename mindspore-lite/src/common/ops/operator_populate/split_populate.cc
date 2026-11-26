@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "src/common/ops/operator_populate/utils.h"
 #include "nnacl_c/split_parameter.h"
@@ -31,7 +32,7 @@ void DestroySplitSizes(OpParameter *parameter) {
   MS_CHECK_PTR_IF_NULL(parameter);
   auto param = reinterpret_cast<SplitParameter *>(parameter);
   if (param->split_sizes_ != nullptr) {
-    free(param->split_sizes_);
+    MSLiteFree(param->split_sizes_);
     param->split_sizes_ = nullptr;
   }
 }
@@ -46,22 +47,22 @@ OpParameter *PopulateSplitOpParameter(const BaseOperatorPtr &base_operator) {
   mindspore::ValuePtr attr_output = base_operator->GetPrim()->GetAttr(kOutputNum);
   if (attr_output == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kOutputNum << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto output_num = GetValue<int64_t>(attr_output);
   if (output_num > std::numeric_limits<int>::max() / static_cast<int>(sizeof(int)) || output_num <= 0) {
     MS_LOG(ERROR) << "The value of param->num_split_ is not correct";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->num_split_ = static_cast<int>(output_num);
 
   /* free split_sizes_ in split op base */
-  param->split_sizes_ = reinterpret_cast<int *>(malloc(static_cast<size_t>(output_num) * sizeof(int)));
+  param->split_sizes_ = static_cast<int *>(MSLiteMalloc(static_cast<size_t>(output_num) * sizeof(int)));
   if (param->split_sizes_ == nullptr) {
     MS_LOG(ERROR) << "malloc param split_sizes_ error";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->op_parameter_.destroy_func_ = DestroySplitSizes;
@@ -82,14 +83,14 @@ OpParameter *PopulateSplitOpParameter(const BaseOperatorPtr &base_operator) {
   if (attr_axis == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kAxis << ") of operator(" << base_operator->name() << ") not exist";
     DestroySplitSizes(reinterpret_cast<OpParameter *>(param));
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto axis = GetValue<int64_t>(attr_axis);
   if (axis > std::numeric_limits<int>::max()) {
     MS_LOG(ERROR) << "The value of axis is not correct";
     DestroySplitSizes(reinterpret_cast<OpParameter *>(param));
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->split_dim_ = static_cast<int>(axis);

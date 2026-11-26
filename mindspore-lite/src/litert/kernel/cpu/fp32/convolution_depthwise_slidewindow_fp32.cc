@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32/convolution_depthwise_slidewindow_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/pack_weight_manager.h"
 #include "include/errorcode.h"
 
@@ -201,7 +202,7 @@ int ConvolutionDepthwiseSWCPUKernel::MallocWeightBiasData() {
   if (bias_data_ == nullptr) {
     CHECK_LESS_RETURN(malloc_size, 0);
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, malloc_size * sizeof(float));
-    bias_data_ = malloc(malloc_size * sizeof(float));
+    bias_data_ = MSLiteMalloc(malloc_size * sizeof(float));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "Malloc buffer failed.";
       return RET_ERROR;

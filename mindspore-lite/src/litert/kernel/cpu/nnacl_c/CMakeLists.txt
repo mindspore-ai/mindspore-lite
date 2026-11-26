@@ -3,6 +3,14 @@ project(nnacl)
 
 set(NNACL_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 include_directories(${NNACL_DIR}/..)
+# nnacl kernels include "litert/allocator_dispatch.h" (MSLiteMalloc/MSLiteFree). This directory is also
+# configured standalone as an ExternalProject (nnacl_riscv, cross-compiled without the parent
+# project's include paths), so the src/ include root must be provided here as well.
+include_directories(${NNACL_DIR}/../../../..)
+# allocator_dispatch.h additionally pulls "include/api/visible.h" (the MS_API export macro)
+# from the repo-root public include dir — six levels up from here, also missing from the
+# standalone nnacl_riscv ExternalProject configure.
+include_directories(${NNACL_DIR}/../../../../../..)
 
 set(NNACL_SIMD_DIR ${CMAKE_BINARY_DIR}/src/nnacl_c)
 include_directories(${NNACL_SIMD_DIR}/..)
@@ -110,6 +118,17 @@ set(KERNEL_AVX512_FILE  ${NNACL_DIR}/fp32/matmul_avx512_fp32.c
                         ${NNACL_DIR}/fp32/conv_im2col_avx512_fp32.c
 )
 list(REMOVE_ITEM KERNEL_SRC ${KERNEL_AVX512_FILE})
+
+# Standalone nnacl builds (the nnacl_riscv ExternalProject) configure this directory without the
+# parent project, so allocator_dispatch.cc (C++, litert) never enters the archive: without these
+# fallbacks every converted kernel's MSLiteMalloc/MSLiteFree reference stays undefined in
+# libnnacl.a and breaks downstream firmware links. The parent build must not compile them —
+# allocator_dispatch.cc owns the real definitions there, and libnnacl.so exports with default
+# visibility, so a duplicate would interpose the takeover dispatch. Kept in the standalone/
+# subdir precisely so the KERNEL_SRC globs above never pick the file up in the parent build.
+if(NNACL_STANDALONE_BUILD)
+    list(APPEND KERNEL_SRC ${NNACL_DIR}/standalone/allocator_dispatch_fallback.c)
+endif()
 
 set(KERNEL_AVX_FILE ${NNACL_DIR}/fp32/conv_sw_avx_fp32.c
                     ${NNACL_DIR}/fp32/conv_1x1_avx_fp32.c

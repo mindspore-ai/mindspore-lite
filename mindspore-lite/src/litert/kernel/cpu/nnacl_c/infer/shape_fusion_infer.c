@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/infer/shape_fusion_infer.h"
 #include "nnacl_c/infer/infer_register.h"
 
@@ -21,11 +22,14 @@ int CalculateOutput(const TensorC *in_tensor, const TensorC *matrix_tensor, Tens
                     size_t origin_out_size) {
   size_t out_size = out_tensor->shape_size_ == 0 ? 1 : (size_t)(out_tensor->shape_[0]);
   if (out_size != origin_out_size && out_tensor->data_ != NULL) {
-    free(out_tensor->data_);
+    // The shape-data buffer is handed to the lite tensor (own_data), whose FreeData releases it
+    // through the tensor allocator; allocate through the global dispatch so the alloc/free pair
+    // stays symmetric instead of mixing a bare malloc with an allocator-routed free.
+    MSLiteFree(out_tensor->data_);
     out_tensor->data_ = NULL;
   }
   size_t matrix_data_size = input_len * out_size * sizeof(float);
-  float *matrix_data = (float *)(malloc(matrix_data_size));
+  float *matrix_data = (float *)(MSLiteMalloc(matrix_data_size));
   NNACL_CHECK_NULL_RETURN_ERR(matrix_data);
   if (matrix_tensor->data_type_ == kNumberTypeFloat32 || matrix_tensor->data_type_ == kNumberTypeFloat) {
     memcpy(matrix_data, matrix_tensor->data_, matrix_data_size);
@@ -36,15 +40,15 @@ int CalculateOutput(const TensorC *in_tensor, const TensorC *matrix_tensor, Tens
     }
 #endif
   } else {
-    free(matrix_data);
+    MSLiteFree(matrix_data);
     return NNACL_ERR;
   }
   if (out_tensor->data_ == NULL) {
-    out_tensor->data_ = malloc(out_size * sizeof(int));
+    out_tensor->data_ = MSLiteMalloc(out_size * sizeof(int));
   }
   int *data = (int *)out_tensor->data_;
   if (data == NULL) {
-    free(matrix_data);
+    MSLiteFree(matrix_data);
     return NNACL_ERR;
   }
   memset(data, 0, out_size * sizeof(int));
@@ -54,7 +58,7 @@ int CalculateOutput(const TensorC *in_tensor, const TensorC *matrix_tensor, Tens
     }
     data[i] += (int)(matrix_data[i * input_len + input_len - 1]);
   }
-  free(matrix_data);
+  MSLiteFree(matrix_data);
   return NNACL_OK;
 }
 

@@ -33,6 +33,7 @@
 #include "ops/primitive_c.h"
 #include "mindspore/ops/op_def/op_name.h"
 #include "schema/ops_generated.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore {
 namespace lite {
@@ -86,7 +87,7 @@ class Registry {
 
 template <typename T>
 OpParameter *PopulateOpParameter() {
-  auto op_parameter_ptr = reinterpret_cast<OpParameter *>(malloc(sizeof(T)));
+  auto op_parameter_ptr = reinterpret_cast<OpParameter *>(MSLiteMalloc(sizeof(T)));
   if (op_parameter_ptr == nullptr) {
     MS_LOG(ERROR) << "malloc OpParameter ptr failed";
     return nullptr;
@@ -97,7 +98,7 @@ OpParameter *PopulateOpParameter() {
 
 template <typename T>
 OpParameter *PopulateOpParameter(const BaseOperatorPtr &base_operator) {
-  auto op_parameter_ptr = reinterpret_cast<OpParameter *>(malloc(sizeof(T)));
+  auto op_parameter_ptr = reinterpret_cast<OpParameter *>(MSLiteMalloc(sizeof(T)));
   if (op_parameter_ptr == nullptr) {
     MS_LOG(ERROR) << "malloc OpParameter ptr failed";
     return nullptr;

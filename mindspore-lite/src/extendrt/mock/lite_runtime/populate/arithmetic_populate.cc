@@ -15,6 +15,7 @@
  */
 #include "extendrt/mock/lite_runtime/populate/arithmetic_populate.h"
 #include "extendrt/mock/lite_runtime/populate/base_operator_populate_register.h"
+#include "src/litert/allocator_dispatch.h"
 #include "ops/base_operator.h"
 #include "ops/primitive_c.h"
 
@@ -45,7 +46,7 @@ ArithmeticParameter *PopulateArithmeticCommonPara(void *base_operator) {
     MS_LOG(ERROR) << "cast to BaseOperator failed";
     return nullptr;
   }
-  auto *param = reinterpret_cast<ArithmeticParameter *>(malloc(sizeof(ArithmeticParameter)));
+  auto *param = reinterpret_cast<ArithmeticParameter *>(MSLiteMalloc(sizeof(ArithmeticParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ArithmeticParameter failed.";
     return nullptr;

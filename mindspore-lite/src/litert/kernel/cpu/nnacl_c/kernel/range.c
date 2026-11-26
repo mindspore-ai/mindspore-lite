@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/range.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/range_parameter.h"
@@ -60,7 +61,7 @@ int RangeCompute(KernelBase *self) {
 }
 
 KernelBase *CreateRange(OpParameter *param, int data_type) {
-  RangeStruct *range = (RangeStruct *)malloc(sizeof(RangeStruct));
+  RangeStruct *range = (RangeStruct *)MSLiteMalloc(sizeof(RangeStruct));
   NNACL_CHECK_NULL_RETURN_NULL(range);
   range->base_.Release = DefaultRelease;
   range->base_.Prepare = DefaultPrepare1In1Out;

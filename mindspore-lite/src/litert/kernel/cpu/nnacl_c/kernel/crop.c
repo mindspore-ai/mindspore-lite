@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/crop.h"
 #include "nnacl_c/base/crop_base.h"
 #include "nnacl_c/fp32/crop_fp32.h"
@@ -88,7 +89,7 @@ int CropCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateCrop(OpParameter *param, int data_type) {
-  CropStruct *crop = (CropStruct *)malloc(sizeof(CropStruct));
+  CropStruct *crop = (CropStruct *)MSLiteMalloc(sizeof(CropStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(crop);
   memset(crop, 0, sizeof(CropStruct));
   crop->base_.Prepare = DefaultPrepare1In1Out;

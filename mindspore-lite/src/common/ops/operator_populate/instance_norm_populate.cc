@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/instance_norm_parameter.h"
 #include "infer/instance_norm.h"
@@ -33,7 +34,7 @@ OpParameter *PopulateInstanceNormOpParameter(const BaseOperatorPtr &base_operato
   auto attr_epsilon = base_operator->GetPrim()->GetAttr(kEpsilon);
   if (attr_epsilon == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kEpsilon << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->epsilon_ = GetValue<float>(attr_epsilon);

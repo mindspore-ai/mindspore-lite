@@ -16,6 +16,7 @@
 #include "nnacl_c/layer_norm_parameter.h"
 #include <cstdint>
 #include "src/common/ops/populate/populate_register.h"
+#include "src/litert/allocator_dispatch.h"
 using mindspore::schema::PrimitiveType_LayerNormFusion;
 
 namespace mindspore {
@@ -29,7 +30,7 @@ OpParameter *PopulateLayerNormParameter(const void *prim) {
     return nullptr;
   }
 
-  auto param = reinterpret_cast<LayerNormParameter *>(malloc(sizeof(LayerNormParameter)));
+  auto param = reinterpret_cast<LayerNormParameter *>(MSLiteMalloc(sizeof(LayerNormParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc LayerNormParameter failed.";
     return nullptr;

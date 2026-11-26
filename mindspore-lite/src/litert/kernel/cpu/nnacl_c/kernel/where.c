@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/where.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/common_func.h"
@@ -323,7 +324,7 @@ int WherePrepare(KernelBase *self) {
 }
 
 KernelBase *CreateWhere(OpParameter *param, int data_type) {
-  WhereStruct *where = (WhereStruct *)malloc(sizeof(WhereStruct));
+  WhereStruct *where = (WhereStruct *)MSLiteMalloc(sizeof(WhereStruct));
   NNACL_CHECK_NULL_RETURN_NULL(where);
   memset(where, 0, sizeof(WhereStruct));
   where->data_type_ = data_type;

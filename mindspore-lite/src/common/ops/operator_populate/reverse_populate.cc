@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/fp32/reverse_fp32.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -39,7 +40,7 @@ OpParameter *PopulateReverseOpParameter(const BaseOperatorPtr &base_operator) {
   param->num_axis_ = static_cast<int>(flatAxis.size());
   if (param->num_axis_ > REVERSE_SHAPE_MAX_SIZE) {
     MS_LOG(ERROR) << "Invalid axis size: " << param->num_axis_;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   int i = 0;

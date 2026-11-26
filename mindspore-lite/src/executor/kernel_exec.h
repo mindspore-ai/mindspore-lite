@@ -27,6 +27,7 @@
 #include <arm_neon.h>
 #endif
 #include "nnacl_c/op_base.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/inner_context.h"
 #include "src/tensor.h"
 #include "include/errorcode.h"
@@ -421,7 +422,7 @@ LiteKernel *LiteKernelCreator(const std::vector<lite::Tensor *> &inputs, const s
   auto *kernel = new (std::nothrow) T(parameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel: " << parameter->name_ << "is nullptr.";
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   return kernel;

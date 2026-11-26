@@ -15,6 +15,7 @@
  */
 
 #ifdef ENABLE_AVX
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_sw_avx.h"
 #include "nnacl_c/kernel/convolution_slidewindow.h"
 #include "nnacl_c/fp32/conv_1x1_avx_fp32.h"
@@ -52,7 +53,7 @@ int ConvSWAVXRunImpl(ConvolutionBaseStruct *conv, int task_id) {
 }
 
 ConvolutionBaseStruct *CreateConvolutionSWAVX(ConvParameter *conv_param) {
-  ConvolutionSWStruct *sw = (ConvolutionSWStruct *)malloc(sizeof(ConvolutionSWStruct));
+  ConvolutionSWStruct *sw = (ConvolutionSWStruct *)MSLiteMalloc(sizeof(ConvolutionSWStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(sw);
   memset(sw, 0, sizeof(ConvolutionSWStruct));
 

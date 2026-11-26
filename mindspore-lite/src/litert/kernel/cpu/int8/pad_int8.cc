@@ -19,6 +19,7 @@
 #include <cmath>
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/op_base.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::RET_ERROR;
 using mindspore::lite::RET_MEMORY_FAILED;
@@ -34,30 +35,30 @@ constexpr size_t kMirrorPadInputSize = 2;
 
 void PadInt8CPUKernel::FreeQuantParam() {
   if (pad_quant_arg_.in_quant_args_ != nullptr) {
-    free(pad_quant_arg_.in_quant_args_);
+    MSLiteFree(pad_quant_arg_.in_quant_args_);
     pad_quant_arg_.in_quant_args_ = nullptr;
   }
   if (pad_quant_arg_.out_quanr_args_ != nullptr) {
-    free(pad_quant_arg_.out_quanr_args_);
+    MSLiteFree(pad_quant_arg_.out_quanr_args_);
     pad_quant_arg_.out_quanr_args_ = nullptr;
   }
   if (pad_quant_arg_.constant_value_ != nullptr) {
-    free(pad_quant_arg_.constant_value_);
+    MSLiteFree(pad_quant_arg_.constant_value_);
     pad_quant_arg_.constant_value_ = nullptr;
   }
 }
 
 int PadInt8CPUKernel::SetQuantParam() {
   PadQuantArg *pad_quant_args = &pad_quant_arg_;
-  pad_quant_args->in_quant_args_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  pad_quant_args->in_quant_args_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (pad_quant_args->in_quant_args_ == nullptr) {
     return RET_MEMORY_FAILED;
   }
-  pad_quant_args->out_quanr_args_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg)));
+  pad_quant_args->out_quanr_args_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (pad_quant_args->out_quanr_args_ == nullptr) {
     return RET_MEMORY_FAILED;
   }
-  pad_quant_args->constant_value_ = reinterpret_cast<int8_t *>(malloc(sizeof(int8_t)));
+  pad_quant_args->constant_value_ = reinterpret_cast<int8_t *>(MSLiteMalloc(sizeof(int8_t)));
   if (pad_quant_args->constant_value_ == nullptr) {
     return RET_MEMORY_FAILED;
   }

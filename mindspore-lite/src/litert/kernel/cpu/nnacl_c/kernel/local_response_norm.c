@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/local_response_norm.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/fp32/local_response_norm_fp32.h"
@@ -63,7 +64,7 @@ int LrnCompute(KernelBase *self) {
 }
 
 KernelBase *CreateLocalResponseNorm(OpParameter *param, int data_type) {
-  LocalResponseNormStruct *lrn = (LocalResponseNormStruct *)malloc(sizeof(LocalResponseNormStruct));
+  LocalResponseNormStruct *lrn = (LocalResponseNormStruct *)MSLiteMalloc(sizeof(LocalResponseNormStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(lrn);
   memset(lrn, 0, sizeof(LocalResponseNormStruct));
 

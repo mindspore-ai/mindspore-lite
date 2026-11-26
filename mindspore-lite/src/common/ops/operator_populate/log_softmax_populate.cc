@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/softmax_parameter.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -32,7 +33,7 @@ OpParameter *PopulateLogSoftmaxOpParameter(const BaseOperatorPtr &base_operator)
   mindspore::ValuePtr attr = base_operator->GetPrim()->GetAttr(mindspore::ops::kAxis);
   if (attr == nullptr) {
     MS_LOG(ERROR) << "The attr(" << mindspore::ops::kAxis << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto axis = GetValue<int64_t>(attr);

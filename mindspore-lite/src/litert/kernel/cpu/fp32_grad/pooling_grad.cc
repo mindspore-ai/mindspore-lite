@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32_grad/pooling_grad.h"
+#include "src/litert/allocator_dispatch.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/fp32/pooling_fp32.h"
@@ -132,7 +133,7 @@ kernel::LiteKernel *CpuPoolingGradFp32KernelCreator(const std::vector<lite::Tens
   auto *kernel = new (std::nothrow) PoolingGradCPUKernel(opParameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new PoolingGradCPUKernel fail!";
-    free(opParameter);
+    MSLiteFree(opParameter);
     return nullptr;
   }
   return kernel;

@@ -32,6 +32,7 @@
 #include "nnacl_c/conv3d_parameter.h"
 #include "nnacl_c/grid_sampler_parameter.h"
 #include "nnacl_c/op_base.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::schema::PrimitiveType_Custom;
 
@@ -71,7 +72,7 @@ void DestroySplitReduceConcatParam(OpParameter *parameter) {
   MS_CHECK_PTR_IF_NULL(parameter);
   auto param = reinterpret_cast<SplitParameter *>(parameter);
   if (param->split_sizes_ != nullptr) {
-    free(param->split_sizes_);
+    MSLiteFree(param->split_sizes_);
     param->split_sizes_ = nullptr;
   }
 }
@@ -81,7 +82,7 @@ OpParameter *PopulateSplitReduceConcatFusionParam(const schema::Custom *value) {
   if (value->attr()->size() < kSplitReduceConcatAttrNum) {
     return nullptr;
   }
-  SplitParameter *param = static_cast<SplitParameter *>(malloc(sizeof(SplitParameter)));
+  SplitParameter *param = static_cast<SplitParameter *>(MSLiteMalloc(sizeof(SplitParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc SplitParameter failed.";
     return nullptr;
@@ -90,7 +91,7 @@ OpParameter *PopulateSplitReduceConcatFusionParam(const schema::Custom *value) {
   MS_CHECK_TRUE_MSG(ret == EOK, nullptr, "memset_s failed");
   if (!GetDataFromPrim(param, sizeof(SplitParameter), value, kSplitParamAttrIndex)) {
     MS_LOG(ERROR) << "Get SplitParameter value From prim fail.";
-    free(param);
+    MSLiteFree(param);
     param = nullptr;
     return nullptr;
   }
@@ -106,7 +107,7 @@ OpParameter *PopulateSplitReduceConcatFusionParam(const schema::Custom *value) {
   param->op_parameter_.quant_type_ = 0;
   if (param->num_split_ <= 0 || param->num_split_ > std::numeric_limits<int>::max() / static_cast<int>(sizeof(int))) {
     MS_LOG(ERROR) << "The value of param->num_split_ is not correct";
-    free(param);
+    MSLiteFree(param);
     param = nullptr;
     return nullptr;
   }
@@ -121,21 +122,21 @@ OpParameter *PopulateSplitReduceConcatFusionParam(const schema::Custom *value) {
   if (sizes_attr == nullptr || sizes_attr->data() == nullptr ||
       static_cast<size_t>(sizes_attr->data()->size()) != split_sizes_size) {
     MS_LOG(ERROR) << "Get split value From prim fail.";
-    free(param);
+    MSLiteFree(param);
     param = nullptr;
     return nullptr;
   }
-  param->split_sizes_ = reinterpret_cast<int *>(malloc(split_sizes_size));
+  param->split_sizes_ = static_cast<int *>(MSLiteMalloc(split_sizes_size));
   if (param->split_sizes_ == nullptr) {
     MS_LOG(ERROR) << "malloc split_sizes_ failed.";
-    free(param);
+    MSLiteFree(param);
     param = nullptr;
     return nullptr;
   }
   if (!GetDataFromPrim(param->split_sizes_, split_sizes_size, value, kSplitSizesAttrIndex)) {
     MS_LOG(ERROR) << "Get split value From prim fail.";
     DestroySplitReduceConcatParam(reinterpret_cast<OpParameter *>(param));
-    free(param);
+    MSLiteFree(param);
     param = nullptr;
     return nullptr;
   }
@@ -145,7 +146,7 @@ OpParameter *PopulateSplitReduceConcatFusionParam(const schema::Custom *value) {
 }
 
 OpParameter *CreateCustomIsInfParameter() {
-  auto *param = static_cast<CustomIsInfParameter *>(malloc(sizeof(CustomIsInfParameter)));
+  auto *param = static_cast<CustomIsInfParameter *>(MSLiteMalloc(sizeof(CustomIsInfParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc CustomIsInfParameter failed.";
     return nullptr;
@@ -157,7 +158,7 @@ OpParameter *CreateCustomIsInfParameter() {
 }
 
 OpParameter *CreateCustomTensorScatterMaxParameter() {
-  auto *param = static_cast<ScatterNDParameter *>(malloc(sizeof(ScatterNDParameter)));
+  auto *param = static_cast<ScatterNDParameter *>(MSLiteMalloc(sizeof(ScatterNDParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ScatterNDParameter failed.";
     return nullptr;
@@ -169,7 +170,7 @@ OpParameter *CreateCustomTensorScatterMaxParameter() {
 }
 
 OpParameter *CreateCustomMaskedFillParameter() {
-  auto *param = static_cast<CustomMaskedFillParameter *>(malloc(sizeof(CustomMaskedFillParameter)));
+  auto *param = static_cast<CustomMaskedFillParameter *>(MSLiteMalloc(sizeof(CustomMaskedFillParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc CustomMaskedFillParameter failed.";
     return nullptr;
@@ -181,7 +182,7 @@ OpParameter *CreateCustomMaskedFillParameter() {
 }
 
 OpParameter *CreateParam(PrimType param_type) {
-  auto *param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  auto *param = static_cast<OpParameter *>(MSLiteMalloc(sizeof(OpParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc DecoderLayer failed.";
     return nullptr;
@@ -193,7 +194,7 @@ OpParameter *CreateParam(PrimType param_type) {
 }
 
 OpParameter *CreateCustomGruParameter() {
-  auto *param = static_cast<CustomGruParameter *>(malloc(sizeof(CustomGruParameter)));
+  auto *param = static_cast<CustomGruParameter *>(MSLiteMalloc(sizeof(CustomGruParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc CustomGruParameter failed.";
     return nullptr;
@@ -205,7 +206,7 @@ OpParameter *CreateCustomGruParameter() {
 }
 
 OpParameter *CreateCustomConv3DParameter(const schema::Custom *value) {
-  auto *param = static_cast<Conv3DParameter *>(malloc(sizeof(Conv3DParameter)));
+  auto *param = static_cast<Conv3DParameter *>(MSLiteMalloc(sizeof(Conv3DParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc Conv3DParameter failed.";
     return nullptr;
@@ -218,7 +219,7 @@ OpParameter *CreateCustomConv3DParameter(const schema::Custom *value) {
 }
 
 OpParameter *CreateGridSamplerParameter(const schema::Custom *value) {
-  auto *param = static_cast<GridSamplerParameter *>(malloc(sizeof(GridSamplerParameter)));
+  auto *param = static_cast<GridSamplerParameter *>(MSLiteMalloc(sizeof(GridSamplerParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc GridSamplerParameter failed.";
     return nullptr;
@@ -227,17 +228,17 @@ OpParameter *CreateGridSamplerParameter(const schema::Custom *value) {
   MS_CHECK_TRUE_MSG(ret == EOK, nullptr, "memset_s failed");
   if (!GetDataFromPrim(&param->interpolation_mode_, sizeof(int64_t), value, 0)) {
     MS_LOG(ERROR) << "Get interpolation_mode from prim failed.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (!GetDataFromPrim(&param->padding_mode_, sizeof(int64_t), value, 1)) {
     MS_LOG(ERROR) << "Get padding_mode from prim failed.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (!GetDataFromPrim(&param->align_corners_, sizeof(bool), value, Index2)) {
     MS_LOG(ERROR) << "Get interpolation_mode from prim failed.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->op_parameter_.type_ = PrimType_Inner_GridSampler;
@@ -245,7 +246,7 @@ OpParameter *CreateGridSamplerParameter(const schema::Custom *value) {
 }
 
 OpParameter *CreateNpuOfflineModelParameter(const void *prim) {
-  auto *param = static_cast<CustomParameter *>(malloc(sizeof(CustomParameter)));
+  auto *param = static_cast<CustomParameter *>(MSLiteMalloc(sizeof(CustomParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "Malloc NpuOfflineModel Parameter failed.";
     return nullptr;
@@ -287,7 +288,7 @@ OpParameter *PopulateCustomParameter(const void *prim) {
   MS_CHECK_TRUE_RET(value->type() != nullptr, nullptr);
   std::string type = value->type()->c_str();
   if (type == "GraphKernel") {
-    auto *param = static_cast<CustomParameter *>(malloc(sizeof(CustomParameter)));
+    auto *param = static_cast<CustomParameter *>(MSLiteMalloc(sizeof(CustomParameter)));
     if (param == nullptr) {
       MS_LOG(ERROR) << "malloc CustomParameter failed.";
       return nullptr;

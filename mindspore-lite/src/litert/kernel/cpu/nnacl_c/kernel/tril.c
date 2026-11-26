@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/tril.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/common_func.h"
@@ -63,7 +64,7 @@ int TrilCompute(KernelBase *self) {
 }
 
 KernelBase *CreateTril(OpParameter *param, int data_type) {
-  TrilStruct *tril = (TrilStruct *)malloc(sizeof(TrilStruct));
+  TrilStruct *tril = (TrilStruct *)MSLiteMalloc(sizeof(TrilStruct));
   NNACL_CHECK_NULL_RETURN_NULL(tril);
   tril->base_.Release = DefaultRelease;
   tril->base_.Prepare = DefaultPrepare1In1Out;

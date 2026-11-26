@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/concat_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 
@@ -39,20 +40,20 @@ int ConcatInt8CPUKernel::Prepare() {
   input_shapes_ = nullptr;
   auto input_num = in_tensors_.size();
   MS_CHECK_FALSE_MSG(SIZE_MUL_OVERFLOW(sizeof(int8_t *), input_num), RET_ERROR, "mul overflow");
-  input_data_ = reinterpret_cast<int8_t **>(malloc(sizeof(int8_t *) * input_num));
+  input_data_ = reinterpret_cast<int8_t **>(MSLiteMalloc(sizeof(int8_t *) * input_num));
   if (input_data_ == nullptr) {
     MS_LOG(ERROR) << "malloc input_data_ failed.";
     return RET_ERROR;
   }
 
-  input_shapes_ = reinterpret_cast<int **>(malloc(sizeof(int *) * input_num));
+  input_shapes_ = reinterpret_cast<int **>(MSLiteMalloc(sizeof(int *) * input_num));
   if (input_shapes_ == nullptr) {
     MS_LOG(ERROR) << "malloc input_shapes_ failed.";
     return RET_ERROR;
   }
 
   MS_CHECK_FALSE_MSG(SIZE_MUL_OVERFLOW(sizeof(QuantArg), input_num), RET_ERROR, "mul overflow");
-  concat_param_->quant_arg_.in_args_ = reinterpret_cast<QuantArg *>(malloc(sizeof(QuantArg) * input_num));
+  concat_param_->quant_arg_.in_args_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg) * input_num));
   if (concat_param_->quant_arg_.in_args_ == nullptr) {
     MS_LOG(ERROR) << "Null pointer reference: quant_concat_parm_->in_quant_args_.";
     return RET_ERROR;

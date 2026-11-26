@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 using mindspore::schema::PrimitiveType_Cast;
 
@@ -22,7 +23,7 @@ OpParameter *PopulateCastParameter(const void *prim) {
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
   auto *primitive = static_cast<const schema::Primitive *>(prim);
 
-  auto *cast_param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  auto *cast_param = reinterpret_cast<OpParameter *>(MSLiteMalloc(sizeof(OpParameter)));
   if (cast_param == nullptr) {
     MS_LOG(ERROR) << "malloc CastParameter failed.";
     return nullptr;

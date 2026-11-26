@@ -16,6 +16,7 @@
 
 #include "nnacl_c/kernel/pooling.h"
 #include <float.h>
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/fp32/pooling_fp32.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/pooling_parameter.h"
@@ -172,7 +173,7 @@ int PoolingPrepare(KernelBase *self) {
 }
 
 KernelBase *CreatePooling(OpParameter *param, int data_type) {
-  PoolingStruct *pooling = (PoolingStruct *)malloc(sizeof(PoolingStruct));
+  PoolingStruct *pooling = (PoolingStruct *)MSLiteMalloc(sizeof(PoolingStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(pooling);
   memset(pooling, 0, sizeof(PoolingStruct));
   pooling->data_type_ = data_type;

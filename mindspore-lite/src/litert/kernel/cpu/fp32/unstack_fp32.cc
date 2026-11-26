@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32/unstack_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
 
@@ -58,11 +59,11 @@ int UnstackCPUKernel::ReSize() {
     }
   }
   if (output_addr_array_ != nullptr) {
-    free(output_addr_array_);
+    MSLiteFree(output_addr_array_);
     output_addr_array_ = nullptr;
   }
   MS_CHECK_FALSE_MSG(SIZE_MUL_OVERFLOW(sizeof(void *), out_tensors_.size()), RET_ERROR, "mul overflow");
-  output_addr_array_ = reinterpret_cast<void **>(malloc(sizeof(void *) * out_tensors_.size()));
+  output_addr_array_ = reinterpret_cast<void **>(MSLiteMalloc(sizeof(void *) * out_tensors_.size()));
   if (output_addr_array_ == nullptr) {
     MS_LOG(ERROR) << "Failed to malloc memory";
     return lite::RET_ERROR;

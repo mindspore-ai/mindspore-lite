@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "src/common/ops/operator_populate/utils.h"
 #include "nnacl_c/slice_parameter.h"
@@ -40,14 +41,14 @@ OpParameter *PopulateSliceOpParameter(const BaseOperatorPtr &base_operator) {
   if (!axes.empty()) {
     if (axes.size() > DIMENSION_8D) {
       MS_LOG(ERROR) << "Invalid axes size: " << axes.size();
-      free(param);
+      MSLiteFree(param);
       return nullptr;
     }
     for (size_t i = 0; i < axes.size(); ++i) {
       auto id = axes[i];
       if (id > INT32_MAX) {
         MS_LOG(ERROR) << "Invalid axes: " << id;
-        free(param);
+        MSLiteFree(param);
         return nullptr;
       }
       param->axis_[i] = id;

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "src/litert/kernel/cpu/fp16/instance_norm_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
@@ -31,13 +32,13 @@ namespace mindspore::kernel {
 void InstanceNormFp16CPUKernel::FreeTmpBuffer() {
   if (in_tensors_[1]->data_type() == kNumberTypeFloat32) {
     if (gamma_data_ != nullptr) {
-      free(gamma_data_);
+      MSLiteFree(gamma_data_);
       gamma_data_ = nullptr;
     }
   }
   if (in_tensors_[2]->data_type() == kNumberTypeFloat32) {
     if (beta_data_ != nullptr) {
-      free(beta_data_);
+      MSLiteFree(beta_data_);
       beta_data_ = nullptr;
     }
   }

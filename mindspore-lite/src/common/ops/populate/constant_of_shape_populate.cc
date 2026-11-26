@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "ir/dtype/type_id.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/constant_of_shape_parameter.h"
@@ -32,7 +33,7 @@ OpParameter *PopulateConstantOfShapeParameter(const void *prim) {
     MS_LOG(ERROR) << "The value of constant of shape is empty or more than 1.";
     return nullptr;
   }
-  auto *param = reinterpret_cast<ConstantOfShapeParameter *>(malloc(sizeof(ConstantOfShapeParameter)));
+  auto *param = reinterpret_cast<ConstantOfShapeParameter *>(MSLiteMalloc(sizeof(ConstantOfShapeParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ConstantOfShapeParameter failed.";
     return nullptr;
@@ -71,7 +72,7 @@ OpParameter *PopulateConstantOfShapeParameter(const void *prim) {
       break;
     default:
       MS_LOG(ERROR) << "The value of constant of shape is invalid";
-      free(param);
+      MSLiteFree(param);
       return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/triu.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/common_func.h"
@@ -63,7 +64,7 @@ int TriuCompute(KernelBase *self) {
 }
 
 KernelBase *CreateTriu(OpParameter *param, int data_type) {
-  TriuStruct *triu = (TriuStruct *)malloc(sizeof(TriuStruct));
+  TriuStruct *triu = (TriuStruct *)MSLiteMalloc(sizeof(TriuStruct));
   NNACL_CHECK_NULL_RETURN_NULL(triu);
   triu->base_.Release = DefaultRelease;
   triu->base_.Prepare = DefaultPrepare1In1Out;

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/predict_parameter.h"
 using mindspore::schema::PrimitiveType_CustomPredict;
@@ -28,7 +29,7 @@ OpParameter *PopulateCustomPredictParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<PredictParameter *>(malloc(sizeof(PredictParameter)));
+  auto *param = reinterpret_cast<PredictParameter *>(MSLiteMalloc(sizeof(PredictParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc param failed.";
     return nullptr;

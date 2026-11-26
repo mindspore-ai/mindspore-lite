@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/deconvolution_depthwise_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "include/errorcode.h"
 #include "nnacl_c/int8/conv_depthwise_int8.h"
 
@@ -28,7 +29,7 @@ DeconvolutionDepthwiseInt8CPUKernel::~DeconvolutionDepthwiseInt8CPUKernel() {
     sliding_ = nullptr;
   }
   if (packed_weight_sub_ != nullptr) {
-    free(packed_weight_sub_);
+    MSLiteFree(packed_weight_sub_);
     packed_weight_sub_ = nullptr;
   }
   FreeQuantParam();
@@ -50,7 +51,7 @@ int DeconvolutionDepthwiseInt8CPUKernel::InitWeightBias() {
   }
   int32_t OC4 = UP_DIV(channel, C4NUM);
   int64_t pack_weight_size = C4NUM * OC4 * height * width;
-  packed_weight_sub_ = reinterpret_cast<int16_t *>(malloc(pack_weight_size * sizeof(int16_t)));
+  packed_weight_sub_ = reinterpret_cast<int16_t *>(MSLiteMalloc(pack_weight_size * sizeof(int16_t)));
   if (packed_weight_sub_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;
@@ -58,7 +59,7 @@ int DeconvolutionDepthwiseInt8CPUKernel::InitWeightBias() {
   PackDeconvDepthwiseInt8Weight(origin_weight, packed_weight_sub_, height * width, channel,
                                 &(conv_param_->conv_quant_arg_));
 
-  bias_data_ = reinterpret_cast<int32_t *>(malloc(C4NUM * OC4 * sizeof(int32_t)));
+  bias_data_ = reinterpret_cast<int32_t *>(MSLiteMalloc(C4NUM * OC4 * sizeof(int32_t)));
   if (bias_data_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;

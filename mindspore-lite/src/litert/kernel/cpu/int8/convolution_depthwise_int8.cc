@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/convolution_depthwise_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "include/errorcode.h"
 #include "nnacl_c/int8/conv_depthwise_int8.h"
 
@@ -24,7 +25,7 @@ using mindspore::lite::RET_OK;
 namespace mindspore::kernel {
 ConvolutionDepthwiseInt8CPUKernel::~ConvolutionDepthwiseInt8CPUKernel() {
   if (packed_weight_sub_ != nullptr) {
-    free(packed_weight_sub_);
+    MSLiteFree(packed_weight_sub_);
     packed_weight_sub_ = nullptr;
   }
   FreeQuantParam();
@@ -53,17 +54,17 @@ int ConvolutionDepthwiseInt8CPUKernel::InitWeightBias() {
     MS_LOG(ERROR) << "get pack_weight_size from weight_tensor failed.";
     return RET_ERROR;
   }
-  auto tmp_weight = reinterpret_cast<int8_t *>(malloc(pack_weight_size * sizeof(int8_t)));
+  auto tmp_weight = reinterpret_cast<int8_t *>(MSLiteMalloc(pack_weight_size * sizeof(int8_t)));
   if (tmp_weight == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;
   }
   PackNCHWToNHWCInt8(origin_weight, tmp_weight, 1, height * width, channel);
 
-  packed_weight_sub_ = reinterpret_cast<int16_t *>(malloc(pack_weight_size * sizeof(int16_t)));
+  packed_weight_sub_ = reinterpret_cast<int16_t *>(MSLiteMalloc(pack_weight_size * sizeof(int16_t)));
   if (packed_weight_sub_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
-    free(tmp_weight);
+    MSLiteFree(tmp_weight);
     return RET_ERROR;
   }
 
@@ -79,16 +80,16 @@ int ConvolutionDepthwiseInt8CPUKernel::InitWeightBias() {
     int weight_zp = conv_param_->conv_quant_arg_.filter_quant_args_[0].zp_;
     if (element_num == 0 || element_num > pack_weight_size) {
       MS_LOG(ERROR) << "weight_tensor->ElementsNum() is 0 or larger than pack_weight_size.";
-      free(tmp_weight);
+      MSLiteFree(tmp_weight);
       return RET_ERROR;
     }
     for (int i = 0; i < element_num; i++) {
       packed_weight_sub_[i] = (int16_t)(tmp_weight[i] - weight_zp);
     }
   }
-  free(tmp_weight);
+  MSLiteFree(tmp_weight);
 
-  bias_data_ = reinterpret_cast<int32_t *>(malloc(channel * sizeof(int32_t)));
+  bias_data_ = reinterpret_cast<int32_t *>(MSLiteMalloc(channel * sizeof(int32_t)));
   if (bias_data_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;

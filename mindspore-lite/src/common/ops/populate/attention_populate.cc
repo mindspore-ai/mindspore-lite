@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/attention_parameter.h"
 
@@ -25,7 +26,7 @@ OpParameter *PopulateAttentionParameter(const void *prim) {
   MS_CHECK_TRUE_RET(primitive != nullptr, nullptr);
   auto value = primitive->value_as_Attention();
   MS_CHECK_TRUE_MSG(value != nullptr, nullptr, "value is nullptr.");
-  auto *param = reinterpret_cast<AttentionParameter *>(malloc(sizeof(AttentionParameter)));
+  auto *param = reinterpret_cast<AttentionParameter *>(MSLiteMalloc(sizeof(AttentionParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc AttentionParameter failed.";
     return nullptr;

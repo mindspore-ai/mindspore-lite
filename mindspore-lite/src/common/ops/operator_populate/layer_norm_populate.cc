@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/layer_norm_parameter.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
@@ -48,7 +49,7 @@ OpParameter *PopulateLayerNormOpParameter(const BaseOperatorPtr &base_operator) 
   auto attr_elementwise_affine = base_operator->GetPrim()->GetAttr(kElementwiseAffine);
   if (attr_elementwise_affine == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kElementwiseAffine << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->elementwise_affine_ = GetValue<bool>(attr_elementwise_affine);

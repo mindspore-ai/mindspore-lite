@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp16/deconvolution_depthwise_fp16.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/fp16/pack_fp16.h"
 #include "include/errorcode.h"
 
@@ -75,17 +76,17 @@ int DeconvolutionDepthwiseFp16CPUKernel::MallocWeightBiasData() {
 
   if (!op_parameter_->is_train_session_) {
     CHECK_LESS_RETURN(MAX_MALLOC_SIZE, pack_weight_size * sizeof(float16_t));
-    packed_weight_ = reinterpret_cast<float16_t *>(malloc(pack_weight_size * sizeof(float16_t)));
+    packed_weight_ = reinterpret_cast<float16_t *>(MSLiteMalloc(pack_weight_size * sizeof(float16_t)));
     if (packed_weight_ == nullptr) {
       MS_LOG(ERROR) << "Malloc buffer failed.";
       return RET_ERROR;
     }
   }
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, C8NUM * OC8 * sizeof(float16_t));
-  bias_data_ = malloc(C8NUM * OC8 * sizeof(float16_t));
+  bias_data_ = MSLiteMalloc(C8NUM * OC8 * sizeof(float16_t));
   if (bias_data_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
-    free(packed_weight_);
+    MSLiteFree(packed_weight_);
     packed_weight_ = nullptr;
     return RET_ERROR;
   }

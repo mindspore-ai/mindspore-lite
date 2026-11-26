@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/fp32_grad/softmax_grad.h"
 using mindspore::schema::PrimitiveType_SparseSoftmaxCrossEntropyWithLogits;
@@ -25,7 +26,7 @@ OpParameter *PopulateSparseSoftmaxCrossEntropyWithLogitsParameter(const void *pr
   auto value = primitive->value_as_SparseSoftmaxCrossEntropyWithLogits();
   MS_CHECK_TRUE_RET(value != nullptr, nullptr);
 
-  auto *param = reinterpret_cast<SoftmaxCrossEntropyParameter *>(malloc(sizeof(SoftmaxCrossEntropyParameter)));
+  auto *param = reinterpret_cast<SoftmaxCrossEntropyParameter *>(MSLiteMalloc(sizeof(SoftmaxCrossEntropyParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc SoftmaxCrossEntropyParameter failed.";
     return nullptr;

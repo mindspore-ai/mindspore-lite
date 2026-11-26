@@ -15,6 +15,7 @@
  */
 
 #if defined(ENABLE_ARM) || (defined(ENABLE_SSE) && !defined(ENABLE_AVX))
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_depthwise_3x3.h"
 #include "nnacl_c/kernel/convolution_base.h"
 #include "nnacl_c/fp32/conv_depthwise_fp32.h"
@@ -139,7 +140,7 @@ int ConvolutionDepthwise3x3Release(KernelBase *self) {
 
 KernelBase *CreateConvDw3x3(ConvParameter *conv_param) {
   ConvolutionDepthwise3x3Struct *conv_dw =
-    (ConvolutionDepthwise3x3Struct *)malloc(sizeof(ConvolutionDepthwise3x3Struct));
+    (ConvolutionDepthwise3x3Struct *)MSLiteMalloc(sizeof(ConvolutionDepthwise3x3Struct));
   NNACL_CHECK_NULL_RETURN_NULL(conv_dw);
   memset(conv_dw, 0, sizeof(ConvolutionDepthwise3x3Struct));
   conv_dw->conv_.pack_weight_ = ConvDw3x3PackWeight;

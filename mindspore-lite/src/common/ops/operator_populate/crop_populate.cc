@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "src/common/ops/operator_populate/utils.h"
 #include "nnacl_c/crop_parameter.h"
@@ -32,14 +33,14 @@ OpParameter *PopulateCropOpParameter(const BaseOperatorPtr &base_operator) {
   auto op = dynamic_cast<ops::Crop *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to Crop failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
   auto offset = GetAttrWithDefault<std::vector<int64_t>>(base_operator, ops::kOffsets, {});
   if (offset.size() > COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "param offset size(" << offset.size() << ") should <= " << COMM_SHAPE_SIZE;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->offset_size_ = static_cast<int>(offset.size());

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/call_parameter.h"
 using mindspore::schema::PrimitiveType_Call;
@@ -28,7 +29,7 @@ OpParameter *PopulateCallParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<CallParameter *>(malloc(sizeof(CallParameter)));
+  auto *param = reinterpret_cast<CallParameter *>(MSLiteMalloc(sizeof(CallParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc CallParameter failed.";
     return nullptr;

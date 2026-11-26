@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/strided_slice.h"
 #include "nnacl_c/strided_slice_parameter.h"
 #include "nnacl_c/nnacl_common.h"
@@ -273,7 +274,7 @@ int StridedSliceCompute(KernelBase *self) {
 }
 
 KernelBase *CreateStridedSlice(OpParameter *param, int data_type) {
-  StridedSliceStruct *strided_slice = (StridedSliceStruct *)malloc(sizeof(StridedSliceStruct));
+  StridedSliceStruct *strided_slice = (StridedSliceStruct *)MSLiteMalloc(sizeof(StridedSliceStruct));
   NNACL_CHECK_NULL_RETURN_NULL(strided_slice);
   strided_slice->data_type_ = data_type;
   strided_slice->base_.Release = DefaultRelease;

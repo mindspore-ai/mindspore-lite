@@ -21,6 +21,7 @@
 #include "nnacl_c/concat_parameter.h"
 #include "nnacl_c/reduce_parameter.h"
 #include "include/model.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace {
 constexpr size_t kInitialSize = 1024;
@@ -60,11 +61,11 @@ bool SplitReduceConcatOnlineFusionPass::SatifyReduceConcatParse(SearchSubGraph::
   }
   if (reduce_param->mode_ != mindspore::schema::ReduceMode_ReduceSum ||
       reduce_param->keep_dims_ == false) {  // only support reducesum
-    free(reduce_param);
+    MSLiteFree(reduce_param);
     reduce_param = nullptr;
     return false;
   }
-  free(reduce_param);
+  MSLiteFree(reduce_param);
   reduce_param = nullptr;
   subgraph->nodes_.emplace_back(reduce_node1_index);
 
@@ -83,11 +84,11 @@ bool SplitReduceConcatOnlineFusionPass::SatifyReduceConcatParse(SearchSubGraph::
     return false;
   }
   if (concat_param->axis_ != split_concat_axis) {
-    free(concat_param);
+    MSLiteFree(concat_param);
     concat_param = nullptr;
     return false;
   }
-  free(concat_param);
+  MSLiteFree(concat_param);
   concat_param = nullptr;
 
   if (subgraph->ends_.size() == 0) {
@@ -164,7 +165,7 @@ void SplitReduceConcatOnlineFusionPass::DoSplitReduceConcatFusion(uint32_t node_
     if (split_param->op_parameter_.destroy_func_ != nullptr) {
       split_param->op_parameter_.destroy_func_(&split_param->op_parameter_);
     }
-    free(split_param);
+    MSLiteFree(split_param);
   };
   auto split_concat_axis = split_param->split_dim_;
   if (split_concat_axis < 0) {
@@ -225,7 +226,7 @@ int SplitReduceConcatOnlineFusionPass::CreateCustomNode(LiteGraph::Node *node, S
     schema::CreatePrimitive(fbb, static_cast<schema::PrimitiveType>(PrimType::PrimType_Custom), val_offset.o);
   fbb.Finish(prim_offset);
 
-  void *prim = malloc(fbb.GetSize());
+  void *prim = MSLiteMalloc(fbb.GetSize());
   if (prim == nullptr) {
     MS_LOG(ERROR) << "malloc SplitReduceConcatFusion primitive failed.";
     return RET_ERROR;
@@ -234,7 +235,7 @@ int SplitReduceConcatOnlineFusionPass::CreateCustomNode(LiteGraph::Node *node, S
   auto online_fusion_prim = flatbuffers::GetRoot<schema::Primitive>(prim);
   if (online_fusion_prim == nullptr) {
     MS_LOG(ERROR) << "GetRoot SplitReduceConcatFusion primitive failed.";
-    free(prim);
+    MSLiteFree(prim);
     fbb.Clear();
     return RET_ERROR;
   }

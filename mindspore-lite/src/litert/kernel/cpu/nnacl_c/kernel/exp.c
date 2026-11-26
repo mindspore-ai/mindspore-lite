@@ -16,6 +16,7 @@
 
 #include "nnacl_c/kernel/exp.h"
 #include <math.h>
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/exp_parameter.h"
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/fp32/exp_fp32.h"
@@ -67,7 +68,7 @@ int ExpCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateExp(OpParameter *param, int data_type) {
-  ExpStruct *exp = (ExpStruct *)malloc(sizeof(ExpStruct));
+  ExpStruct *exp = (ExpStruct *)MSLiteMalloc(sizeof(ExpStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(exp);
   exp->base_.Prepare = ExpPrepare;
   exp->base_.Resize = ExpResize;

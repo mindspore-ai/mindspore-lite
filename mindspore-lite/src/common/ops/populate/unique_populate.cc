@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/fp32/unique_fp32.h"
 using mindspore::schema::PrimitiveType_Unique;
@@ -23,7 +24,7 @@ OpParameter *PopulateUniqueParameter(const void *prim) {
   auto primitive = static_cast<const schema::Primitive *>(prim);
   MS_ASSERT(primitive != nullptr);
 
-  auto *param = reinterpret_cast<UniqueParameter *>(malloc(sizeof(UniqueParameter)));
+  auto *param = reinterpret_cast<UniqueParameter *>(MSLiteMalloc(sizeof(UniqueParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc UniqueParameter failed.";
     return nullptr;

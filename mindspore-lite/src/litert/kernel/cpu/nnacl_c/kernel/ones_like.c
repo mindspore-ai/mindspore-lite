@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/ones_like.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -52,7 +53,7 @@ int OnesLikeCompute(KernelBase *self) {
 }
 
 KernelBase *CreateOnesLike(OpParameter *param, int data_type) {
-  OnesLikeStruct *ones_like = (OnesLikeStruct *)malloc(sizeof(OnesLikeStruct));
+  OnesLikeStruct *ones_like = (OnesLikeStruct *)MSLiteMalloc(sizeof(OnesLikeStruct));
   NNACL_CHECK_NULL_RETURN_NULL(ones_like);
   ones_like->data_type_ = data_type;
   ones_like->base_.Release = DefaultRelease;

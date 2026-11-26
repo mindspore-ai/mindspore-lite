@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/f16/concat_f16.h"
 #include "nnacl_c/kernel/concat.h"
 #include "nnacl_c/fp16/cast_fp16.h"
@@ -115,7 +116,7 @@ int ConcatF16Compute(KernelBase *self) {
 }
 
 KernelBase *CreateConcatF16(OpParameter *param, int data_type) {
-  ConcatF16Struct *concat_f16 = (ConcatF16Struct *)malloc(sizeof(ConcatF16Struct));
+  ConcatF16Struct *concat_f16 = (ConcatF16Struct *)MSLiteMalloc(sizeof(ConcatF16Struct));
   NNACL_CHECK_NULL_RETURN_NULL(concat_f16);
   memset(concat_f16, 0, sizeof(ConcatF16Struct));
 

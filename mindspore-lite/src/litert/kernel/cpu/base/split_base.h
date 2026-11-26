@@ -22,6 +22,7 @@
 #include "src/litert/lite_kernel.h"
 #include "nnacl_c/split_parameter.h"
 #include "nnacl_c/base/split_base.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::kernel {
 class SplitBaseCPUKernel : public LiteKernel {
@@ -33,7 +34,7 @@ class SplitBaseCPUKernel : public LiteKernel {
   }
   ~SplitBaseCPUKernel() override {
     if (param_ != nullptr && param_->split_sizes_ != nullptr) {
-      free(param_->split_sizes_);
+      MSLiteFree(param_->split_sizes_);
       param_->split_sizes_ = nullptr;
     }
   }

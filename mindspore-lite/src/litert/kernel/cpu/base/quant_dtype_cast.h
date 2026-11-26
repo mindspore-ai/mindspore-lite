@@ -19,6 +19,7 @@
 
 #include <vector>
 #include "src/litert/lite_kernel.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::kernel {
 class QuantDTypeCastCPUKernel : public LiteKernel {
@@ -28,11 +29,11 @@ class QuantDTypeCastCPUKernel : public LiteKernel {
       : LiteKernel(parameter, inputs, outputs, ctx), thread_num_(ctx->thread_num_) {}
   ~QuantDTypeCastCPUKernel() override {
     if (scale_ != nullptr) {
-      free(scale_);
+      MSLiteFree(scale_);
       scale_ = nullptr;
     }
     if (zero_point_ != nullptr) {
-      free(zero_point_);
+      MSLiteFree(zero_point_);
       zero_point_ = nullptr;
     }
   };

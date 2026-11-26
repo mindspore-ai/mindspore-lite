@@ -21,6 +21,7 @@
 #include "nnacl_c/int8/arithmetic_int8.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::lite::KernelRegistrar;
 using mindspore::lite::RET_ERROR;
@@ -45,7 +46,7 @@ int FillTileInputShape(const std::vector<int> &out_shape, const std::vector<int>
 namespace mindspore::kernel {
 DivInt8CPUKernel::~DivInt8CPUKernel() {
   if (quant_args_ != nullptr) {
-    free(quant_args_);
+    MSLiteFree(quant_args_);
     quant_args_ = nullptr;
   }
 }
@@ -64,7 +65,7 @@ int DivInt8CPUKernel::Prepare() {
   lite::Tensor *input1 = in_tensors_.at(1);
   lite::Tensor *output = out_tensors_.at(0);
 
-  quant_args_ = reinterpret_cast<DivQuantArg *>(malloc(sizeof(DivQuantArg)));
+  quant_args_ = reinterpret_cast<DivQuantArg *>(MSLiteMalloc(sizeof(DivQuantArg)));
   if (quant_args_ == nullptr) {
     MS_LOG(ERROR) << "Malloc DivQuantArg for Div int8 op failed!";
     return RET_ERROR;

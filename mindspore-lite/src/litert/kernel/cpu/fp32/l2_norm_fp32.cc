@@ -19,6 +19,7 @@
 #include "src/litert/kernel/cpu/fp32/l2_norm_fp32.h"
 #include "include/errorcode.h"
 #include "nnacl_c/fp32/l2_norm_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -42,13 +43,13 @@ int L2NormCPUKernel::Prepare() {
 int L2NormCPUKernel::MallocTmpBuffer() {
   auto shape = in_tensors_.at(kInputIndex)->shape();
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, shape.size() * sizeof(int));
-  l2_norm_param_->shape_ = reinterpret_cast<int *>(malloc(shape.size() * sizeof(int)));
+  l2_norm_param_->shape_ = reinterpret_cast<int *>(MSLiteMalloc(shape.size() * sizeof(int)));
   if (l2_norm_param_->shape_ == nullptr) {
     MS_LOG(ERROR) << "Malloc data failed";
     return RET_ERROR;
   }
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, kMaxThreadNum * sizeof(float));
-  tmp_sum_ = reinterpret_cast<float *>(malloc(kMaxThreadNum * sizeof(float)));
+  tmp_sum_ = reinterpret_cast<float *>(MSLiteMalloc(kMaxThreadNum * sizeof(float)));
   if (tmp_sum_ == nullptr) {
     MS_LOG(ERROR) << "Malloc data failed";
     return RET_ERROR;
@@ -58,11 +59,11 @@ int L2NormCPUKernel::MallocTmpBuffer() {
 
 void L2NormCPUKernel::FreeTmpBuffer() {
   if (l2_norm_param_->shape_ != nullptr) {
-    free(l2_norm_param_->shape_);
+    MSLiteFree(l2_norm_param_->shape_);
     l2_norm_param_->shape_ = nullptr;
   }
   if (tmp_sum_ != nullptr) {
-    free(tmp_sum_);
+    MSLiteFree(tmp_sum_);
     tmp_sum_ = nullptr;
   }
 }

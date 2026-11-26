@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/unsqueeze_parameter.h"
 using mindspore::schema::PrimitiveType_Unsqueeze;
@@ -25,7 +26,7 @@ OpParameter *PopulateUnsqueezeParameter(const void *prim) {
   auto value = primitive->value_as_Unsqueeze();
   MS_CHECK_TRUE_MSG(value != nullptr, nullptr, "value is nullptr");
 
-  auto *param = reinterpret_cast<UnSqueezeParameter *>(malloc(sizeof(UnSqueezeParameter)));
+  auto *param = reinterpret_cast<UnSqueezeParameter *>(MSLiteMalloc(sizeof(UnSqueezeParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc UnSqueezeParameter failed.";
     return nullptr;
@@ -36,13 +37,13 @@ OpParameter *PopulateUnsqueezeParameter(const void *prim) {
   auto axis = value->axis();
   if (axis == nullptr) {
     MS_LOG(ERROR) << "axis is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto flat_axis = std::vector<int>(axis->begin(), axis->end());
   if (flat_axis.size() > COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "Invalid axis size " << flat_axis.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->num_dim_ = flat_axis.size();

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/detection_post_process_parameter.h"
 #include "infer/detection_post_process.h"
@@ -32,14 +33,14 @@ OpParameter *PopulateDetectionPostProcessOpParameter(const BaseOperatorPtr &base
   auto op = dynamic_cast<ops::DetectionPostProcess *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "base_operator cast to DetectionPostProcess failed";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
   auto scale = op->get_scale();
   if (scale.size() < kMinShapeSizeFour) {
     MS_LOG(ERROR) << "Invalid scale shape size " << scale.size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->h_scale_ = *(scale.begin());

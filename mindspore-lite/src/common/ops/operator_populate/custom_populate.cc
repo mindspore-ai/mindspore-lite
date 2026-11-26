@@ -15,6 +15,7 @@
  */
 #include <limits>
 #include "include/securec.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/custom_parameter.h"
 #include "nnacl_c/split_parameter.h"
@@ -58,7 +59,7 @@ void DestroySplitReduceConcatOpParam(OpParameter *parameter) {
   MS_CHECK_PTR_IF_NULL(parameter);
   auto param = reinterpret_cast<SplitParameter *>(parameter);
   if (param->split_sizes_ != nullptr) {
-    free(param->split_sizes_);
+    MSLiteFree(param->split_sizes_);
     param->split_sizes_ = nullptr;
   }
 }
@@ -67,7 +68,7 @@ OpParameter *PopulateSplitReduceConcatFusionParam(const ops::Custom *op) {
   if (op == nullptr || op->get_attr().size() < kSplitReduceConcatAttrNum) {
     return nullptr;
   }
-  SplitParameter *param = static_cast<SplitParameter *>(malloc(sizeof(SplitParameter)));
+  SplitParameter *param = static_cast<SplitParameter *>(MSLiteMalloc(sizeof(SplitParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc SplitParameter failed.";
     return nullptr;
@@ -76,7 +77,7 @@ OpParameter *PopulateSplitReduceConcatFusionParam(const ops::Custom *op) {
   MS_CHECK_TRUE_MSG(ret == EOK, nullptr, "memset_s failed");
   if (!GetDataFromOp(param, sizeof(SplitParameter), op, kSplitParamAttrKey)) {
     MS_LOG(ERROR) << "Get SplitParameter value From prim fail.";
-    free(param);
+    MSLiteFree(param);
     param = nullptr;
     return nullptr;
   }
@@ -91,7 +92,7 @@ OpParameter *PopulateSplitReduceConcatFusionParam(const ops::Custom *op) {
   param->op_parameter_.quant_type_ = 0;
   if (param->num_split_ <= 0 || param->num_split_ > std::numeric_limits<int>::max() / static_cast<int>(sizeof(int))) {
     MS_LOG(ERROR) << "The value of param->num_split_ is not correct";
-    free(param);
+    MSLiteFree(param);
     param = nullptr;
     return nullptr;
   }
@@ -102,21 +103,21 @@ OpParameter *PopulateSplitReduceConcatFusionParam(const ops::Custom *op) {
   constexpr size_t kMaxMallocSize = static_cast<size_t>(2000) * 1024 * 1024;
   if (split_sizes_size >= kMaxMallocSize) {
     MS_LOG(ERROR) << "split_sizes_size(" << split_sizes_size << ") is too large";
-    free(param);
+    MSLiteFree(param);
     param = nullptr;
     return nullptr;
   }
-  param->split_sizes_ = reinterpret_cast<int *>(malloc(split_sizes_size));
+  param->split_sizes_ = static_cast<int *>(MSLiteMalloc(split_sizes_size));
   if (param->split_sizes_ == nullptr) {
     MS_LOG(ERROR) << "malloc split_sizes_ failed.";
-    free(param);
+    MSLiteFree(param);
     param = nullptr;
     return nullptr;
   }
   if (!GetDataFromOp(param->split_sizes_, split_sizes_size, op, kSplitSizesAttrKey)) {
     MS_LOG(ERROR) << "Get split value From prim fail.";
     DestroySplitReduceConcatOpParam(reinterpret_cast<OpParameter *>(param));
-    free(param);
+    MSLiteFree(param);
     param = nullptr;
     return nullptr;
   }
@@ -139,7 +140,7 @@ OpParameter *PopulateCustomOpParameter(const BaseOperatorPtr &base_operator) {
 
   auto type = op->get_type();
   if (type == "ShapeFusion") {
-    auto param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+    auto param = reinterpret_cast<OpParameter *>(MSLiteMalloc(sizeof(OpParameter)));
     if (param == nullptr) {
       MS_LOG(ERROR) << "malloc ShapeParameter failed.";
       return nullptr;
@@ -149,7 +150,7 @@ OpParameter *PopulateCustomOpParameter(const BaseOperatorPtr &base_operator) {
     param->type_ = PrimType_Inner_ShapeFusion;
     return reinterpret_cast<OpParameter *>(param);
   } else if (type == "GraphKernel") {
-    auto param = static_cast<CustomParameter *>(malloc(sizeof(CustomParameter)));
+    auto param = static_cast<CustomParameter *>(MSLiteMalloc(sizeof(CustomParameter)));
     if (param == nullptr) {
       MS_LOG(ERROR) << "malloc CustomParameter failed.";
       return nullptr;
@@ -162,7 +163,7 @@ OpParameter *PopulateCustomOpParameter(const BaseOperatorPtr &base_operator) {
     return PopulateSplitReduceConcatFusionParam(op);
   } else if (type == "EncoderLayer") {
     std::cout << "EncoderLayer populate" << std::endl;
-    auto *param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+    auto *param = reinterpret_cast<OpParameter *>(MSLiteMalloc(sizeof(OpParameter)));
     if (param == nullptr) {
       MS_LOG(ERROR) << "malloc EncoderLayer failed.";
       return nullptr;
@@ -172,7 +173,7 @@ OpParameter *PopulateCustomOpParameter(const BaseOperatorPtr &base_operator) {
     param->type_ = PrimType_Inner_EncoderLayer;
     return reinterpret_cast<OpParameter *>(param);
   } else if (type == "ACL") {
-    auto param = static_cast<CustomParameter *>(malloc(sizeof(CustomParameter)));
+    auto param = static_cast<CustomParameter *>(MSLiteMalloc(sizeof(CustomParameter)));
     if (param == nullptr) {
       MS_LOG(ERROR) << "malloc CustomParameter failed.";
       return nullptr;

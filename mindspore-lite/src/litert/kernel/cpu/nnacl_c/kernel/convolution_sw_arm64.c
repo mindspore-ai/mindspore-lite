@@ -15,6 +15,7 @@
  */
 
 #ifdef ENABLE_ARM64
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_sw_arm64.h"
 #include "nnacl_c/kernel/convolution_slidewindow.h"
 #include "nnacl_c/fp32/conv_sw_arm64_fp32.h"
@@ -40,7 +41,7 @@ int ConvSWARM64RunImpl(ConvolutionBaseStruct *conv, int task_id) {
 }
 
 ConvolutionBaseStruct *CreateConvolutionSWARM64(ConvParameter *conv_param) {
-  ConvolutionSWStruct *sw = (ConvolutionSWStruct *)malloc(sizeof(ConvolutionSWStruct));
+  ConvolutionSWStruct *sw = (ConvolutionSWStruct *)MSLiteMalloc(sizeof(ConvolutionSWStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(sw);
   memset(sw, 0, sizeof(ConvolutionSWStruct));
 

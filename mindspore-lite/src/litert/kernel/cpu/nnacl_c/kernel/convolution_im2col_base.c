@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_im2col_base.h"
 #include "nnacl_c/kernel/convolution_base.h"
 #include "nnacl_c/fp32/pack_fp32.h"
@@ -226,7 +227,8 @@ int ConvolutionIm2colBasePrepare(KernelBase *self) {
 }
 
 ConvolutionBaseStruct *CreateConvIm2ColBase(ConvParameter *conv_param) {
-  ConvolutionIm2ColBaseStruct *conv_im2col = (ConvolutionIm2ColBaseStruct *)malloc(sizeof(ConvolutionIm2ColBaseStruct));
+  ConvolutionIm2ColBaseStruct *conv_im2col =
+    (ConvolutionIm2ColBaseStruct *)MSLiteMalloc(sizeof(ConvolutionIm2ColBaseStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(conv_im2col);
   memset(conv_im2col, 0, sizeof(ConvolutionIm2ColBaseStruct));
 

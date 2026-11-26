@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_1x1.h"
 #include "nnacl_c/fp32/pack_fp32.h"
 #include "nnacl_c/base/conv1x1_base.h"
@@ -350,7 +351,7 @@ int Convolution1x1Compute(KernelBase *self) {
 }
 
 ConvolutionBaseStruct *CreateConvolution1x1(ConvParameter *conv_param) {
-  Convolution1x1Struct *conv1x1 = (Convolution1x1Struct *)malloc(sizeof(Convolution1x1Struct));
+  Convolution1x1Struct *conv1x1 = (Convolution1x1Struct *)MSLiteMalloc(sizeof(Convolution1x1Struct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(conv1x1);
   memset(conv1x1, 0, sizeof(Convolution1x1Struct));
 

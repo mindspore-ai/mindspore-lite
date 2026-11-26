@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/cast.h"
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/base/cast_base.h"
@@ -194,7 +195,7 @@ int cast_compute(struct KernelBase *self) {
 }
 
 KernelBase *CreateCast(OpParameter *param, int data_type) {
-  CastStruct *cast = (CastStruct *)malloc(sizeof(CastStruct));
+  CastStruct *cast = (CastStruct *)MSLiteMalloc(sizeof(CastStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(cast);
   memset(cast, 0, sizeof(CastStruct));
   cast->base_.Prepare = cast_prepare;

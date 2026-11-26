@@ -22,6 +22,7 @@
 #include "src/litert/lite_kernel.h"
 #include "src/litert/kernel/cpu/base/convolution_base.h"
 #include "nnacl_c/fp32/conv_depthwise_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::kernel {
 class ConvolutionDepthwiseCPUKernel : public ConvolutionBaseCPUKernel {
@@ -33,15 +34,15 @@ class ConvolutionDepthwiseCPUKernel : public ConvolutionBaseCPUKernel {
   ~ConvolutionDepthwiseCPUKernel() override {
     if (conv_dw_calc_param_ != nullptr) {
       if (conv_dw_calc_param_->num_pixels_ != nullptr) {
-        free(conv_dw_calc_param_->num_pixels_);
+        MSLiteFree(conv_dw_calc_param_->num_pixels_);
         conv_dw_calc_param_->num_pixels_ = nullptr;
       }
       if (conv_dw_calc_param_->out_w_start_ != nullptr) {
-        free(conv_dw_calc_param_->out_w_start_);
+        MSLiteFree(conv_dw_calc_param_->out_w_start_);
         conv_dw_calc_param_->out_w_start_ = nullptr;
       }
       if (conv_dw_calc_param_->out_w_end_ != nullptr) {
-        free(conv_dw_calc_param_->out_w_end_);
+        MSLiteFree(conv_dw_calc_param_->out_w_end_);
         conv_dw_calc_param_->out_w_end_ = nullptr;
       }
       delete conv_dw_calc_param_;

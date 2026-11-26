@@ -21,6 +21,7 @@
 #include <string>
 #include "src/common/version_manager.h"
 #include "schema/model_generated.h"
+#include "src/litert/allocator_dispatch.h"
 #ifdef ENABLE_LITE_HELPER
 #include "src/common/helper/infer_helpers.h"
 #endif
@@ -32,7 +33,7 @@ class SchemaTensorWrapper {
   SchemaTensorWrapper() = default;
   virtual ~SchemaTensorWrapper() {
     if (if_own_data_) {
-      free(data_);
+      MSLiteFree(data_);
       data_ = nullptr;
     }
     this->data_ = nullptr;

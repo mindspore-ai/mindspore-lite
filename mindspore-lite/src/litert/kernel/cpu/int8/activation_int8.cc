@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel/cpu/int8/relux_int8.h"
 #include "src/litert/kernel/cpu/int8/hswish_int8.h"
 #include "src/litert/kernel/cpu/int8/hsigmoid_int8.h"
@@ -80,7 +81,7 @@ kernel::LiteKernel *CpuActivationInt8KernelCreator(const std::vector<lite::Tenso
   }
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "Create kernel failed";
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   return kernel;

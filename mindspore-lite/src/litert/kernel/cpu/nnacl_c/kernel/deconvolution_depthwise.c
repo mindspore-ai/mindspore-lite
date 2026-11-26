@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/deconvolution_depthwise.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/fp32/conv_depthwise_fp32.h"
@@ -218,8 +219,15 @@ int DeConvDwCompute(KernelBase *self) {
   return ret;
 }
 
+int DeConvDwRelease(KernelBase *self) {
+  DeConvDwStruct *deconv_dw = (DeConvDwStruct *)self;
+  NNACL_CHECK_NULL_RETURN_ERR(deconv_dw);
+  ConvBaseRelease(&deconv_dw->conv_);
+  return NNACL_OK;
+}
+
 ConvolutionBaseStruct *CreateDeConvDw(ConvParameter *param) {
-  DeConvDwStruct *deconv_dw = (DeConvDwStruct *)malloc(sizeof(DeConvDwStruct));
+  DeConvDwStruct *deconv_dw = (DeConvDwStruct *)MSLiteMalloc(sizeof(DeConvDwStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(deconv_dw);
   memset(deconv_dw, 0, sizeof(DeConvDwStruct));
 
@@ -227,7 +235,10 @@ ConvolutionBaseStruct *CreateDeConvDw(ConvParameter *param) {
   deconv_dw->conv_.malloc_weight_bias_ = DeConvDwMallocWeightBiasData;
   deconv_dw->conv_.base_.Prepare = DeConvDwPrepare;
   deconv_dw->conv_.base_.Resize = DeConvDwResize;
-  deconv_dw->conv_.base_.Release = DefaultRelease;
+  // malloc_weight_bias_ allocates packed_weight_/bias_data_ through the exec env
+  // allocator; route the release through ConvBaseRelease so the pair stays
+  // symmetric (DefaultRelease frees nothing and the buffers leak).
+  deconv_dw->conv_.base_.Release = DeConvDwRelease;
   deconv_dw->conv_.base_.Compute = DeConvDwCompute;
   return &deconv_dw->conv_;
 }

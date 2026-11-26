@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/l2_norm_parameter.h"
 #include "infer/l2_normalize.h"
@@ -37,13 +38,13 @@ OpParameter *PopulateL2NormOpParameter(const BaseOperatorPtr &base_operator) {
   auto attr_axis = base_operator->GetPrim()->GetAttr(kAxis);
   if (attr_axis == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kAxis << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto axis_vec = GetValue<std::vector<int64_t>>(attr_axis);
   if (axis_vec.size() > MAX_SHAPE_SIZE) {
     MS_LOG(ERROR) << "axis size " << axis_vec.size() << " is invalid!";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->axis_num_ = axis_vec.size();
@@ -55,7 +56,7 @@ OpParameter *PopulateL2NormOpParameter(const BaseOperatorPtr &base_operator) {
   auto attr_epsilon = base_operator->GetPrim()->GetAttr(kEpsilon);
   if (attr_epsilon == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kEpsilon << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto epsilon = GetValue<float>(attr_epsilon);

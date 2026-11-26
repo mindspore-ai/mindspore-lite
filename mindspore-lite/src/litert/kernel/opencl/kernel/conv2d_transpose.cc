@@ -21,6 +21,7 @@
 #include "src/litert/kernel_registry.h"
 #include "src/litert/kernel/opencl/cl/conv2d_transpose.cl.inc"
 #include "src/litert/kernel/opencl/utils.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH::kGPU;
 using mindspore::lite::KernelRegistrar;
@@ -358,14 +359,14 @@ kernel::LiteKernel *OpenCLConv2dTransposeCreator(const std::vector<lite::Tensor 
   // case 1: depthwise Conv2dTranspose
   if (group == input_channel && group == output_channel) {
     MS_LOG(ERROR) << "OpenCL doesn't support depthwise Conv2dTranspose.";
-    free(conv_param);
+    MSLiteFree(conv_param);
     return nullptr;
   }
 
   // case 2: group Conv2dTranspose
   if (group != 1) {
     MS_LOG(ERROR) << "OpenCL doesn't support group Conv2dTranspose.";
-    free(conv_param);
+    MSLiteFree(conv_param);
     return nullptr;
   }
 

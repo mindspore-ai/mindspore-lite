@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/slice.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -61,7 +62,7 @@ int SliceCompute(KernelBase *self) {
 }
 
 KernelBase *CreateSlice(OpParameter *param, int data_type) {
-  SliceStruct *slice = (SliceStruct *)malloc(sizeof(SliceStruct));
+  SliceStruct *slice = (SliceStruct *)MSLiteMalloc(sizeof(SliceStruct));
   NNACL_CHECK_NULL_RETURN_NULL(slice);
   slice->data_type_size_ = DataTypeCSize(data_type);
   slice->base_.Release = DefaultRelease;

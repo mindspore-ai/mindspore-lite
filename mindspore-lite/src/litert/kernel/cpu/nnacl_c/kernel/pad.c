@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/pad.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
@@ -383,7 +384,7 @@ int PadPrepare(KernelBase *self) {
 }
 
 KernelBase *CreatePad(OpParameter *param, int data_type) {
-  PadStruct *pad = (PadStruct *)malloc(sizeof(PadStruct));
+  PadStruct *pad = (PadStruct *)MSLiteMalloc(sizeof(PadStruct));
   NNACL_CHECK_NULL_RETURN_NULL(pad);
   memset(pad, 0, sizeof(PadStruct));
 

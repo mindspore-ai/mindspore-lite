@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/skip_gram_parameter.h"
 #include "infer/skip_gram.h"
@@ -30,7 +31,7 @@ OpParameter *PopulateSkipGramOpParameter(const BaseOperatorPtr &base_operator) {
   auto op = dynamic_cast<ops::SkipGram *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "operator is not SkipGram.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->ngram_size = static_cast<int>(op->get_ngram_size());

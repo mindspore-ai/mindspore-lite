@@ -106,7 +106,7 @@ TEST_F(TestPack, PackInputFp32) {
   std::string file_path = "./test_data/conv/convfp32_packinput.txt";
   // mindspore::lite::WriteToTxt<float>(file_path, packed_data, in_batch * packed_input_size);
 
-  delete input_data;
+  free(input_data);
   delete conv_param;
   free(packed_input);
   MS_LOG(INFO) << "TestPackInputFp32 passed";
@@ -166,10 +166,10 @@ TEST_F(TestPack, PackInputFp16) {
   }
   std::cout << std::endl;
 
-  delete input_data;
+  free(input_data);
   delete[] fp16_input_data;
   delete conv_param;
-  delete packed_input;
+  free(packed_input);
   MS_LOG(INFO) << "TestPackInputFp16 passed";
 }
 #endif

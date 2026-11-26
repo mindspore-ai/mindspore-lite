@@ -22,6 +22,7 @@
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -176,12 +177,12 @@ kernel::LiteKernel *GatherInt8CPUKernelCreator(const std::vector<lite::Tensor *>
     kernel = new (std::nothrow) DynamicGatherInt8CPUKernel(parameter, inputs, outputs, ctx);
   } else {
     MS_LOG(ERROR) << "kernel: " << parameter->name_ << " is unsupported quant type:" << parameter->quant_type_;
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel: " << parameter->name_ << "is nullptr.";
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   return kernel;

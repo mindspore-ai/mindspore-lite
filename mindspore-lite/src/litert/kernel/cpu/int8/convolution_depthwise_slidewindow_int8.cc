@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/int8/convolution_depthwise_slidewindow_int8.h"
+#include "src/litert/allocator_dispatch.h"
 #include "include/errorcode.h"
 #include "nnacl_c/int8/conv_depthwise_int8.h"
 
@@ -28,7 +29,7 @@ ConvolutionDepthwiseSWInt8CPUKernel::~ConvolutionDepthwiseSWInt8CPUKernel() {
     sliding_ = nullptr;
   }
   if (packed_weight_sub_ != nullptr) {
-    free(packed_weight_sub_);
+    MSLiteFree(packed_weight_sub_);
     packed_weight_sub_ = nullptr;
   }
   FreeTmpQuant();
@@ -51,7 +52,8 @@ int ConvolutionDepthwiseSWInt8CPUKernel::InitWeightBias() {
   }
   int32_t OC8 = UP_DIV(channel, C8NUM);
   int64_t pack_weight_size = C8NUM * OC8 * height * width;
-  packed_weight_sub_ = reinterpret_cast<int16_t *>(malloc(static_cast<size_t>(pack_weight_size) * sizeof(int16_t)));
+  packed_weight_sub_ =
+    reinterpret_cast<int16_t *>(MSLiteMalloc(static_cast<size_t>(pack_weight_size) * sizeof(int16_t)));
   if (packed_weight_sub_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;
@@ -59,7 +61,7 @@ int ConvolutionDepthwiseSWInt8CPUKernel::InitWeightBias() {
   CHECK_NULL_RETURN(conv_param_);
   PackDepthwiseInt8Weight(origin_weight, packed_weight_sub_, height * width, channel, &(conv_param_->conv_quant_arg_));
 
-  bias_data_ = reinterpret_cast<int32_t *>(malloc(static_cast<size_t>(C8NUM * OC8) * sizeof(int32_t)));
+  bias_data_ = reinterpret_cast<int32_t *>(MSLiteMalloc(static_cast<size_t>(C8NUM * OC8) * sizeof(int32_t)));
   if (bias_data_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
     return RET_ERROR;
@@ -103,23 +105,23 @@ int ConvolutionDepthwiseSWInt8CPUKernel::InitPackedInputOutput() {
 
 void ConvolutionDepthwiseSWInt8CPUKernel::FreeTmpQuant() {
   if (input_scale_ != nullptr) {
-    free(input_scale_);
+    MSLiteFree(input_scale_);
     input_scale_ = nullptr;
   }
   if (input_zp_ != nullptr) {
-    free(input_zp_);
+    MSLiteFree(input_zp_);
     input_zp_ = nullptr;
   }
   if (weight_scale_ != nullptr) {
-    free(weight_scale_);
+    MSLiteFree(weight_scale_);
     weight_scale_ = nullptr;
   }
   if (output_scale_ != nullptr) {
-    free(output_scale_);
+    MSLiteFree(output_scale_);
     output_scale_ = nullptr;
   }
   if (output_zp_ != nullptr) {
-    free(output_zp_);
+    MSLiteFree(output_zp_);
     output_zp_ = nullptr;
   }
 }
@@ -127,27 +129,27 @@ void ConvolutionDepthwiseSWInt8CPUKernel::FreeTmpQuant() {
 int ConvolutionDepthwiseSWInt8CPUKernel::ReinitFreeBefore() {
   FreeTmpQuant();
   if (conv_quant_arg_->real_multiplier_ != nullptr) {
-    free(conv_quant_arg_->real_multiplier_);
+    MSLiteFree(conv_quant_arg_->real_multiplier_);
     conv_quant_arg_->real_multiplier_ = nullptr;
   }
   if (conv_quant_arg_->left_shift_ != nullptr) {
-    free(conv_quant_arg_->left_shift_);
+    MSLiteFree(conv_quant_arg_->left_shift_);
     conv_quant_arg_->left_shift_ = nullptr;
   }
   if (conv_quant_arg_->right_shift_ != nullptr) {
-    free(conv_quant_arg_->right_shift_);
+    MSLiteFree(conv_quant_arg_->right_shift_);
     conv_quant_arg_->right_shift_ = nullptr;
   }
   if (conv_quant_arg_->quant_multiplier_ != nullptr) {
-    free(conv_quant_arg_->quant_multiplier_);
+    MSLiteFree(conv_quant_arg_->quant_multiplier_);
     conv_quant_arg_->quant_multiplier_ = nullptr;
   }
   if (conv_quant_arg_->out_act_min_ != nullptr) {
-    free(conv_quant_arg_->out_act_min_);
+    MSLiteFree(conv_quant_arg_->out_act_min_);
     conv_quant_arg_->out_act_min_ = nullptr;
   }
   if (conv_quant_arg_->out_act_max_ != nullptr) {
-    free(conv_quant_arg_->out_act_max_);
+    MSLiteFree(conv_quant_arg_->out_act_max_);
     conv_quant_arg_->out_act_max_ = nullptr;
   }
   return RET_OK;
@@ -162,10 +164,10 @@ int ConvolutionDepthwiseSWInt8CPUKernel::ReinitQuantParam() {
 
   auto input_tensor = in_tensors_.at(kInputIndex);
   auto channel = conv_param_->input_channel_;
-  input_scale_ = reinterpret_cast<float *>(malloc(static_cast<size_t>(channel) * sizeof(float)));
+  input_scale_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(channel) * sizeof(float)));
   MSLITE_CHECK_PTR(input_scale_);
 
-  input_zp_ = reinterpret_cast<int8_t *>(malloc(static_cast<size_t>(channel) * sizeof(int8_t)));
+  input_zp_ = reinterpret_cast<int8_t *>(MSLiteMalloc(static_cast<size_t>(channel) * sizeof(int8_t)));
   MSLITE_CHECK_PTR(input_zp_);
 
   if (input_tensor->quant_params().size() == kPerTensor) {
@@ -184,10 +186,10 @@ int ConvolutionDepthwiseSWInt8CPUKernel::ReinitQuantParam() {
 
   auto output_tensor = out_tensors_.at(kOutputIndex);
   CHECK_NULL_RETURN(output_tensor);
-  output_scale_ = reinterpret_cast<float *>(malloc(static_cast<size_t>(channel) * sizeof(float)));
+  output_scale_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(channel) * sizeof(float)));
   MSLITE_CHECK_PTR(output_scale_);
 
-  output_zp_ = reinterpret_cast<int32_t *>(malloc(static_cast<size_t>(channel) * sizeof(int32_t)));
+  output_zp_ = reinterpret_cast<int32_t *>(MSLiteMalloc(static_cast<size_t>(channel) * sizeof(int32_t)));
   MSLITE_CHECK_PTR(output_zp_);
 
   if (output_tensor->quant_params().size() == kPerTensor) {
@@ -204,26 +206,31 @@ int ConvolutionDepthwiseSWInt8CPUKernel::ReinitQuantParam() {
     }
   }
 
-  conv_quant_arg_->real_multiplier_ = reinterpret_cast<double *>(malloc(static_cast<size_t>(channel) * sizeof(double)));
+  conv_quant_arg_->real_multiplier_ =
+    reinterpret_cast<double *>(MSLiteMalloc(static_cast<size_t>(channel) * sizeof(double)));
   MSLITE_CHECK_PTR(conv_quant_arg_->real_multiplier_);
 
-  conv_quant_arg_->left_shift_ = reinterpret_cast<int32_t *>(malloc(static_cast<size_t>(channel) * sizeof(int32_t)));
+  conv_quant_arg_->left_shift_ =
+    reinterpret_cast<int32_t *>(MSLiteMalloc(static_cast<size_t>(channel) * sizeof(int32_t)));
   MSLITE_CHECK_PTR(conv_quant_arg_->left_shift_);
 
-  conv_quant_arg_->right_shift_ = reinterpret_cast<int32_t *>(malloc(static_cast<size_t>(channel) * sizeof(int32_t)));
+  conv_quant_arg_->right_shift_ =
+    reinterpret_cast<int32_t *>(MSLiteMalloc(static_cast<size_t>(channel) * sizeof(int32_t)));
   MSLITE_CHECK_PTR(conv_quant_arg_->right_shift_);
 
   conv_quant_arg_->quant_multiplier_ =
-    reinterpret_cast<int32_t *>(malloc(static_cast<size_t>(channel) * sizeof(int32_t)));
+    reinterpret_cast<int32_t *>(MSLiteMalloc(static_cast<size_t>(channel) * sizeof(int32_t)));
   MSLITE_CHECK_PTR(conv_quant_arg_->quant_multiplier_);
 
-  conv_quant_arg_->out_act_min_ = reinterpret_cast<int32_t *>(malloc(static_cast<size_t>(channel) * sizeof(int32_t)));
+  conv_quant_arg_->out_act_min_ =
+    reinterpret_cast<int32_t *>(MSLiteMalloc(static_cast<size_t>(channel) * sizeof(int32_t)));
   MSLITE_CHECK_PTR(conv_quant_arg_->out_act_min_);
 
-  conv_quant_arg_->out_act_max_ = reinterpret_cast<int32_t *>(malloc(static_cast<size_t>(channel) * sizeof(int32_t)));
+  conv_quant_arg_->out_act_max_ =
+    reinterpret_cast<int32_t *>(MSLiteMalloc(static_cast<size_t>(channel) * sizeof(int32_t)));
   MSLITE_CHECK_PTR(conv_quant_arg_->out_act_max_);
 
-  weight_scale_ = reinterpret_cast<float *>(malloc(static_cast<size_t>(channel) * sizeof(float)));
+  weight_scale_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(channel) * sizeof(float)));
   MSLITE_CHECK_PTR(weight_scale_);
 
   auto weight_tensor = in_tensors_.at(kWeightIndex);

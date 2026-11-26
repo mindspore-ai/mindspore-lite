@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/convolution_depthwise.h"
 #include "nnacl_c/tensor_c_utils.h"
 #include "nnacl_c/base/conv_common_base.h"
@@ -215,7 +216,7 @@ int ConvolutionDepthwiseRelease(KernelBase *self) {
 }
 
 KernelBase *CreateConvDw(ConvParameter *conv) {
-  ConvolutionDepthwiseStruct *conv_dw = (ConvolutionDepthwiseStruct *)malloc(sizeof(ConvolutionDepthwiseStruct));
+  ConvolutionDepthwiseStruct *conv_dw = (ConvolutionDepthwiseStruct *)MSLiteMalloc(sizeof(ConvolutionDepthwiseStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(conv_dw);
   memset(conv_dw, 0, sizeof(ConvolutionDepthwiseStruct));
 

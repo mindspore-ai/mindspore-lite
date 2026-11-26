@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/gather.h"
 #include "nnacl_c/nnacl_common.h"
 #include "nnacl_c/op_base.h"
@@ -231,7 +232,7 @@ int GatherCompute(struct KernelBase *self) {
 }
 
 KernelBase *CreateGather(OpParameter *param, int data_type) {
-  GatherStruct *gather = (GatherStruct *)malloc(sizeof(GatherStruct));
+  GatherStruct *gather = (GatherStruct *)MSLiteMalloc(sizeof(GatherStruct));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(gather);
   gather->indices_data_ = NULL;
   gather->block_infos_size_ = 0;

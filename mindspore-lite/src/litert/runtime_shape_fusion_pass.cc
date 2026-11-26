@@ -19,6 +19,8 @@
 #include <set>
 #include <queue>
 #include <algorithm>
+#include "src/litert/allocator_dispatch.h"
+#include "src/litert/inner_allocator.h"
 #include "include/errorcode.h"
 #include "src/common/log_adapter.h"
 #include "nnacl_c/op_base.h"
@@ -42,32 +44,38 @@ int ShapeFusionPass::ConvertToShapeFusion(LiteGraph::Node *node) {
   auto prim_offset =
     schema::CreatePrimitive(fbb, static_cast<schema::PrimitiveType>(PrimType::PrimType_Custom), val_offset.o);
   fbb.Finish(prim_offset);
-  void *prim = malloc(fbb.GetSize());
+  void *prim = MSLiteMalloc(fbb.GetSize());
   if (prim == nullptr) {
     MS_LOG(ERROR) << "malloc primitive failed.";
     return RET_ERROR;
   }
   memcpy(prim, fbb.GetBufferPointer(), fbb.GetSize());
-  lite_model_->node_bufs_.push_back(prim);
   fbb.Clear();
 
   auto shape_fusion_prim = flatbuffers::GetRoot<schema::Primitive>(prim);
   if (shape_fusion_prim == nullptr) {
+    MSLiteFree(prim);
     MS_LOG(ERROR) << "shape_fusion_prim is nullptr";
     return RET_ERROR;
   }
   ShapeFusionMatrix shape_fusion_matrix(shape.size());
   if (node->output_indices_.empty()) {
+    MSLiteFree(prim);
     MS_LOG(ERROR) << "node->output_indices_ is empty";
     return RET_ERROR;
   }
   shape_fusion_matrices_[node->output_indices_.front()] = shape_fusion_matrix;
   auto shape_fusion_matrix_tensor = BuildTensorFromShapeFusionMatrix(shape_fusion_matrix);
   if (shape_fusion_matrix_tensor == nullptr) {
+    MSLiteFree(prim);
     MS_LOG(ERROR) << "shape_fusion_matrix_tensor is nullptr";
     return RET_ERROR;
   }
 
+  // Ownership of prim passes to the model's node_bufs_ only past the last failure
+  // check: MSLiteFree above must not leave a dangling entry behind that LiteModel::Free
+  // would release a second time.
+  lite_model_->node_bufs_.push_back(prim);
   node->name_ += "_fusion";
   node->primitive_ = shape_fusion_prim;
   node->node_type_ = PrimType::PrimType_Inner_ShapeFusion;
@@ -85,6 +93,12 @@ Tensor *ShapeFusionPass::BuildTensorFromShapeFusionMatrix(const ShapeFusionMatri
   matrix_shape.push_back(static_cast<int>(shape_fusion_matrix.shape_matrix.front().size()));
   auto tensor = new (std::nothrow) Tensor(kNumberTypeFloat32, matrix_shape, NUM_OF_FORMAT, Category::CONST_TENSOR);
   MS_CHECK_TRUE_RET(tensor != nullptr, nullptr);
+  // The matrix tensor is a const input without a producer node, so the subgraph's
+  // tensor-allocator wiring (which only reaches node outputs) never assigns it an allocator.
+  // Without one, MutableData falls back to a bare malloc, bypassing the process-global
+  // allocator dispatch (user-injected takeover allocators). Assign the context allocator so
+  // the data alloc/free pair routes through the same allocator as every other session tensor.
+  tensor->set_allocator(context_->allocator);
   auto matrix_data = tensor->MutableData();
   if (matrix_data == nullptr) {
     MS_LOG(ERROR) << "Mutable data failed for tensor: " << tensor->tensor_name();
@@ -325,6 +339,10 @@ int ShapeFusionPass::UpdateShapeFusionMatrix(const LiteGraph::Node *post_node, S
       MS_CHECK_TRUE_RET(indices_tensor != nullptr && indices_tensor->data() != nullptr, RET_ERROR);
       MS_CHECK_TRUE_RET(
         indices_tensor->data_type() == kNumberTypeInt || indices_tensor->data_type() == kNumberTypeInt32, RET_ERROR);
+      if (static_cast<size_t>(indices_tensor->ElementsNum()) > MAX_MALLOC_SIZE / sizeof(int)) {
+        MS_LOG(ERROR) << "indices tensor element num is too large.";
+        return RET_ERROR;
+      }
       std::vector<int> indices(indices_tensor->ElementsNum());
       memcpy(indices.data(), indices_tensor->data(), indices_tensor->Size());
       if (shape_fusion_matrix->Gather(indices) != RET_OK) {
@@ -358,6 +376,10 @@ int ShapeFusionPass::GetFusionMatrixFromConstantTensor(const lite::Tensor *tenso
                                                        int node_type, ShapeFusionMatrix *constant_matrix) {
   MS_ASSERT(tensor != nullptr && tensor->data() != nullptr && constant_matrix != nullptr);
   MS_CHECK_TRUE_RET(tensor->data_type() == kNumberTypeInt || tensor->data_type() == kNumberTypeInt32, RET_ERROR);
+  if (static_cast<size_t>(tensor->ElementsNum()) > MAX_MALLOC_SIZE / sizeof(int)) {
+    MS_LOG(ERROR) << "constant tensor element num is too large.";
+    return RET_ERROR;
+  }
   std::vector<int> value(tensor->ElementsNum());
   memcpy(value.data(), tensor->data(), tensor->Size());
   std::vector<std::vector<float>> shape_matrix;

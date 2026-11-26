@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/glu_parameter.h"
 using mindspore::schema::PrimitiveType_GLU;
@@ -28,7 +29,7 @@ OpParameter *PopulateGluParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<GluParameter *>(malloc(sizeof(GluParameter)));
+  auto *param = reinterpret_cast<GluParameter *>(MSLiteMalloc(sizeof(GluParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ExpParameter failed.";
     return nullptr;

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/log_adapter.h"
 #include "nnacl_c/arithmetic_self_parameter.h"
 #include "src/common/ops/populate/populate_register.h"
@@ -39,7 +40,7 @@ OpParameter *PopulateArithmeticSelf(const void *prim) {
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
   auto *primitive = static_cast<const schema::Primitive *>(prim);
 
-  auto *param = reinterpret_cast<ArithmeticSelfParameter *>(malloc(sizeof(ArithmeticSelfParameter)));
+  auto *param = reinterpret_cast<ArithmeticSelfParameter *>(MSLiteMalloc(sizeof(ArithmeticSelfParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ArithmeticSelfParameter failed.";
     return nullptr;

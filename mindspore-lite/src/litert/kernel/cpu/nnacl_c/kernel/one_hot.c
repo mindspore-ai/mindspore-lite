@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/one_hot.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/one_hot_parameter.h"
@@ -181,7 +182,7 @@ int OneHotResize(KernelBase *self) {
 }
 
 KernelBase *CreateOneHot(OpParameter *param, int data_type) {
-  OneHotStruct *one_hot = (OneHotStruct *)malloc(sizeof(OneHotStruct));
+  OneHotStruct *one_hot = (OneHotStruct *)MSLiteMalloc(sizeof(OneHotStruct));
   NNACL_CHECK_NULL_RETURN_NULL(one_hot);
   one_hot->base_.Release = DefaultRelease;
   one_hot->base_.Prepare = OneHotPrepare;

@@ -21,6 +21,7 @@
 #include "nnacl_c/reduce_parameter.h"
 #include "nnacl_c/concat_parameter.h"
 #include "include/model.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace {
 constexpr size_t kInitialSize = 1024;
@@ -45,11 +46,11 @@ bool ReduceConcatOnlineFusionPass::DoReduceConcatFusion(uint32_t node_id) {
     return false;
   }
   if (concat_param->axis_ != C2NUM && concat_param->axis_ != -1) {
-    free(concat_param);
+    MSLiteFree(concat_param);
     concat_param = nullptr;
     return false;
   }
-  free(concat_param);
+  MSLiteFree(concat_param);
   concat_param = nullptr;
 
   auto input_indices = node->input_indices_;
@@ -127,7 +128,7 @@ int ReduceConcatOnlineFusionPass::CreateReduceConcatCustomNode(LiteGraph::Node *
     schema::CreatePrimitive(fbb, static_cast<schema::PrimitiveType>(PrimType::PrimType_Custom), val_offset.o);
   fbb.Finish(prim_offset);
 
-  void *prim = malloc(fbb.GetSize());
+  void *prim = MSLiteMalloc(fbb.GetSize());
   if (prim == nullptr) {
     MS_LOG(ERROR) << "malloc ReduceConcatFusion primitive failed.";
     return RET_ERROR;
@@ -136,7 +137,7 @@ int ReduceConcatOnlineFusionPass::CreateReduceConcatCustomNode(LiteGraph::Node *
   auto online_fusion_prim = flatbuffers::GetRoot<schema::Primitive>(prim);
   if (online_fusion_prim == nullptr) {
     MS_LOG(ERROR) << "GetRoot ReduceConcatFusion primitive failed.";
-    free(prim);
+    MSLiteFree(prim);
     fbb.Clear();
     return RET_ERROR;
   }
@@ -220,11 +221,11 @@ bool ReduceConcatOnlineFusionPass::SatifyReduceConcatParse(uint32_t in_node, int
   }
   if (reduce_param->mode_ != mindspore::schema::ReduceMode_ReduceSum ||
       reduce_param->keep_dims_ == false) {  // only support reducesum model and keep_dim is true
-    free(reduce_param);
+    MSLiteFree(reduce_param);
     reduce_param = nullptr;
     return false;
   }
-  free(reduce_param);  // free reduce param data
+  MSLiteFree(reduce_param);  // free reduce param data
   reduce_param = nullptr;
   return true;
 }

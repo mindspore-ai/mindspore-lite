@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/fp32/embedding_lookup_fp32.h"
 #include "infer/embedding_lookup.h"
@@ -34,13 +35,13 @@ OpParameter *PopulateEmbeddingLookupOpParameter(const BaseOperatorPtr &base_oper
   auto attr_max_nrom = base_operator->GetPrim()->GetAttr(kMaxNorm);
   if (attr_max_nrom == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kMaxNorm << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto max_nrom = GetValue<float>(attr_max_nrom);
   if (max_nrom < 0) {
     MS_LOG(ERROR) << "Embedding lookup max norm should be positive number, got " << max_nrom;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->max_norm_ = max_nrom;

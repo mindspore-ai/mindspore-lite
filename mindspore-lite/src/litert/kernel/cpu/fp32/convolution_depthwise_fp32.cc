@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/cpu/fp32/convolution_depthwise_fp32.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/intrinsics/ms_simd_cpu_info.h"
 #include "include/errorcode.h"
 #include "src/litert/pack_weight_manager.h"
@@ -60,29 +61,29 @@ int ConvolutionDepthwiseCPUKernel::InitConvDwCalcInfo() {
   }
 
   if (conv_dw_calc_param_->num_pixels_ != nullptr && !in_tensors_.at(kWeightIndex)->IsConst()) {
-    free(conv_dw_calc_param_->num_pixels_);
+    MSLiteFree(conv_dw_calc_param_->num_pixels_);
     conv_dw_calc_param_->num_pixels_ = nullptr;
   }
   if (conv_dw_calc_param_->num_pixels_ == nullptr) {
-    conv_dw_calc_param_->num_pixels_ = malloc(conv_param_->kernel_w_ * sizeof(int));
+    conv_dw_calc_param_->num_pixels_ = MSLiteMalloc(conv_param_->kernel_w_ * sizeof(int));
     CHECK_NULL_RETURN(conv_dw_calc_param_->num_pixels_);
   }
 
   if (conv_dw_calc_param_->out_w_start_ != nullptr && !in_tensors_.at(kWeightIndex)->IsConst()) {
-    free(conv_dw_calc_param_->out_w_start_);
+    MSLiteFree(conv_dw_calc_param_->out_w_start_);
     conv_dw_calc_param_->out_w_start_ = nullptr;
   }
   if (conv_dw_calc_param_->out_w_start_ == nullptr) {
-    conv_dw_calc_param_->out_w_start_ = malloc(conv_param_->kernel_w_ * sizeof(int));
+    conv_dw_calc_param_->out_w_start_ = MSLiteMalloc(conv_param_->kernel_w_ * sizeof(int));
     CHECK_NULL_RETURN(conv_dw_calc_param_->out_w_start_);
   }
 
   if (conv_dw_calc_param_->out_w_end_ != nullptr && !in_tensors_.at(kWeightIndex)->IsConst()) {
-    free(conv_dw_calc_param_->out_w_end_);
+    MSLiteFree(conv_dw_calc_param_->out_w_end_);
     conv_dw_calc_param_->out_w_end_ = nullptr;
   }
   if (conv_dw_calc_param_->out_w_end_ == nullptr) {
-    conv_dw_calc_param_->out_w_end_ = malloc(conv_param_->kernel_w_ * sizeof(int));
+    conv_dw_calc_param_->out_w_end_ = MSLiteMalloc(conv_param_->kernel_w_ * sizeof(int));
     CHECK_NULL_RETURN(conv_dw_calc_param_->out_w_end_);
   }
 
@@ -206,7 +207,7 @@ int ConvolutionDepthwiseCPUKernel::MallocWeightBiasData() {
   }
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, channel * sizeof(float));
   if (bias_data_ == nullptr) {
-    bias_data_ = malloc(channel * sizeof(float));
+    bias_data_ = MSLiteMalloc(channel * sizeof(float));
     if (bias_data_ == nullptr) {
       MS_LOG(ERROR) << "Malloc buffer failed.";
       return RET_ERROR;

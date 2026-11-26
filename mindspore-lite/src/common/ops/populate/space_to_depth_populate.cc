@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/space_to_depth_parameter.h"
 using mindspore::schema::PrimitiveType_SpaceToDepth;
@@ -28,7 +29,7 @@ OpParameter *PopulateSpaceToDepthParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<SpaceToDepthParameter *>(malloc(sizeof(SpaceToDepthParameter)));
+  auto *param = reinterpret_cast<SpaceToDepthParameter *>(MSLiteMalloc(sizeof(SpaceToDepthParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc SpaceToDepthParameter failed.";
     return nullptr;
@@ -39,12 +40,12 @@ OpParameter *PopulateSpaceToDepthParameter(const void *prim) {
   param->block_size_ = value->block_size();
   if (param->block_size_ < C2NUM) {
     MS_LOG(ERROR) << "invalid block_size value: " << param->block_size_;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (value->format() != schema::Format::Format_NHWC) {
     MS_LOG(ERROR) << "Currently only NHWC format is supported.";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

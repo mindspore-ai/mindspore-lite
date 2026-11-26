@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/operator_populate/operator_populate_register.h"
 #include "nnacl_c/batch_to_space_parameter.h"
 #include "infer/batch_to_space.h"
@@ -36,7 +37,7 @@ OpParameter *PopulateBatchToSpaceOpParameter(const BaseOperatorPtr &base_operato
   auto attr_block_size = base_operator->GetPrim()->GetAttr(kBlockSize);
   if (attr_block_size == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kBlockSize << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto block_size = GetValue<std::vector<int64_t>>(attr_block_size);
@@ -47,21 +48,21 @@ OpParameter *PopulateBatchToSpaceOpParameter(const BaseOperatorPtr &base_operato
   auto block_shape = std::vector<int64_t>(block_size.begin(), block_size.end());
   if (block_shape.size() != BATCH_TO_SPACE_BLOCK_SHAPE_SIZE) {
     MS_LOG(ERROR) << "batch_to_space blockShape size should be " << BATCH_TO_SPACE_BLOCK_SHAPE_SIZE;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 
   auto attr_crop = base_operator->GetPrim()->GetAttr(kCrops);
   if (attr_crop == nullptr) {
     MS_LOG(ERROR) << "The attr(" << kCrops << ") of operator(" << base_operator->name() << ") not exist";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   auto crop = GetValue<std::vector<std::vector<int64_t>>>(attr_crop);
   auto fb_crops = crop.data();
   if (fb_crops == nullptr) {
     MS_LOG(ERROR) << "fb_crops is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   std::vector<int64_t> crops;
@@ -72,7 +73,7 @@ OpParameter *PopulateBatchToSpaceOpParameter(const BaseOperatorPtr &base_operato
   }
   if (crops.size() != COMM_SHAPE_SIZE) {
     MS_LOG(ERROR) << "batch_to_space crops size should be " << COMM_SHAPE_SIZE;
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
 

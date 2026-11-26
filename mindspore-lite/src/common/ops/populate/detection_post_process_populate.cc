@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/detection_post_process_parameter.h"
 using mindspore::schema::PrimitiveType_DetectionPostProcess;
@@ -28,7 +29,7 @@ OpParameter *PopulateDetectionPostProcessParameter(const void *prim) {
     return nullptr;
   }
 
-  auto *param = reinterpret_cast<DetectionPostProcessParameter *>(malloc(sizeof(DetectionPostProcessParameter)));
+  auto *param = reinterpret_cast<DetectionPostProcessParameter *>(MSLiteMalloc(sizeof(DetectionPostProcessParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc DetectionPostProcessParameter failed.";
     return nullptr;
@@ -39,12 +40,12 @@ OpParameter *PopulateDetectionPostProcessParameter(const void *prim) {
   auto scale = value->scale();
   if (scale == nullptr) {
     MS_LOG(ERROR) << "scale is nullptr";
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   if (scale->size() < kMinShapeSizeFour) {
     MS_LOG(ERROR) << "Invalid scale shape size " << scale->size();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   }
   param->h_scale_ = *(scale->begin());
