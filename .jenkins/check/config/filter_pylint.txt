@@ -17,6 +17,8 @@
 "mindspore-lite/mindspore-lite/test/st/ops/frame/optest.py"                                                   "invalid-name"
 "mindspore-lite/mindspore-lite/python/api/lite_infer.py"                                                      "arguments-differ"
 "mindspore-lite/mindspore-lite/test/st/python/test_inference_cloud.py"                                        "unused-argument"
+"mindspore-lite/mindspore-lite/test/st/ascend_custom_ops/common/aclnn_runtime.py"                             "broad-exception-caught"
+"mindspore-lite/mindspore-lite/test/st/ascend_custom_ops/common/run.py"                                       "broad-exception-caught"
 
 # nnacl
 "mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/experimental/HPC-generator/generator.py"         "redefined-builtin"
