@@ -2,7 +2,7 @@
 
 ## 1 功能说明
 
-`RecurrentGatedDeltaRule`（RGDR）是 Gated Delta Rule（门控 Delta 规则）的**逐 token 递归前向算子**，面向 MindSpore Lite 昇腾 Atlas 300I Duo 端侧推理的 **decode / 多 token 预测（MTP）** 场景。它与同目录的 [chunk_gated_delta_rule](../chunk_gated_delta_rule/README.md) 互补：后者按 `chunkSize=64` 分块做 chunkwise 前向（适合 prefill 长序列），本算子逐 token 递推（适合 decode 短序列，单 batch 每次至多 8 个 token）。
+`RecurrentGatedDeltaRule`（RGDR）是 Gated Delta Rule（门控 Delta 规则）的**逐 token 递归前向算子**，面向 MindSpore Lite 昇腾 Atlas 300I Duo 端侧推理的 **decode / 多 token 预测（MTP）** 场景。它与同目录的 [chunk_gated_delta_rule](../inner_chunk_gated_delta_rule/README.md) 互补：后者按 `chunkSize=64` 分块做 chunkwise 前向（适合 prefill 长序列），本算子逐 token 递推（适合 decode 短序列，单 batch 每次至多 8 个 token）。
 
 ### 1.1 算子语义
 
@@ -113,7 +113,7 @@ host 侧 `RecurrentGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op
 ### 3.2 不支持的场景
 
 - **非 Atlas 300I Duo 硬件**：部署到这些平台找不到编译产物。
-- **长序列 / prefill**：单 batch `seqLen > 8`（`MAX_MTP`）不支持；kernel 遇到时调用 `Trap()` 显式失败，而不是静默返回。长序列请用 [chunk_gated_delta_rule](../chunk_gated_delta_rule/README.md)。
+- **长序列 / prefill**：单 batch `seqLen > 8`（`MAX_MTP`）不支持；kernel 遇到时调用 `Trap()` 显式失败，而不是静默返回。长序列请用 [inner_chunk_gated_delta_rule](../inner_chunk_gated_delta_rule/README.md)。
 - **`Nv < Nk` 的 GQA**：不支持；tiling 的 `ValidateShapeDims()` 要求 `Nk > 0` 且 `Nv % Nk == 0`，否则 `GRAPH_FAILED`（此前会在 `head_i / (Nv/Nk)` 处除零）。
 - **`Dv` 不是 16 的倍数**：输出按 32B 步进写出，非 16 对齐会越过本头写出；tiling 现在直接 `GRAPH_FAILED`，请取 16 的倍数。
 - **`actual_seq_lengths` 前缀和样式 `[B+1]`**：tiling 当前固定 `cuSeqlensIsPrefix=0`，即只按 `[B]` 实际长度样式处理（`seq0` 由前序 batch 累加）；前缀和样式不会被启用。

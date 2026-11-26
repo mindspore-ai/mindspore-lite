@@ -5,7 +5,7 @@ lite_boost.ops.chunk_gated_delta_rule
 
     分块（prefill）Gated Delta Rule算子（A2）。
 
-    包装 ``torch.ops.lite_boost.chunk_gated_delta_rule``，对应A2上CANN的AscendC算子 ``aclnnChunkGatedDeltaRule``。将用户友好的BNSD布局转换为CANN算子要求的TND布局，``query``/``key``/``value``/``beta``/``initial_state`` 转换为低精度dtype（bf16或fp16，跟随输入dtype；fp32/其他默认bf16），可选门 ``g`` 保持float32，``actual_seq_lengths`` 直接透传（T = sum(actual_seq_lengths)）。
+    包装 ``torch.ops.lite_boost.chunk_gated_delta_rule``，对应A2上CANN的AscendC算子 ``aclnnInnerChunkGatedDeltaRule``。将用户友好的BNSD布局转换为CANN算子要求的TND布局，``query``/``key``/``value``/``beta``/``initial_state`` 转换为低精度dtype（bf16或fp16，跟随输入dtype；fp32/其他默认bf16），可选门 ``g`` 保持float32，``actual_seq_lengths`` 直接透传（T = sum(actual_seq_lengths)）。
 
     在每个时间步 :math:`t`，Gated Delta Rule按如下公式计算新的递推状态和注意力输出：
 

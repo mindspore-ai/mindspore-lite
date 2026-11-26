@@ -78,7 +78,7 @@ bool GetPlatformInfo(const TilingContext *context, uint32_t &aivNum) {
 }
 
 // Read the optional epsilon attr (idx 0, the only attr), falling back to the
-// OpDef default (same pattern as op B / ChunkGatedDeltaRule).
+// OpDef default (same pattern as op B / InnerChunkGatedDeltaRule).
 void ParseEpsilon(const TilingContext *context, float &epsilon) {
   epsilon = kDefaultEpsilon;
   auto attrs = context->GetAttrs();

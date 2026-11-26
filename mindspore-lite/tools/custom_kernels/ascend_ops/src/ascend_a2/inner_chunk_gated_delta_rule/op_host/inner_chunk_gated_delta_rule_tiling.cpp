@@ -16,13 +16,13 @@
  */
 
 /*!
- * \file chunk_gated_delta_rule_tiling.cpp
- * \brief Host tiling implementation for ChunkGatedDeltaRule (ascend910b / arch22).
+ * \file inner_chunk_gated_delta_rule_tiling.cpp
+ * \brief Host tiling implementation for InnerChunkGatedDeltaRule (ascend910b / arch22).
  *
  * Ported from ops-transformer. Every tiling-decision method body (shape/dtype/format
  * validation, derived-dim constraints, workspace sizing, matmul tiling, tiling-key, strides,
  * schedule config) is kept verbatim from the upstream op. Only the scaffolding differs from
- * upstream (see chunk_gated_delta_rule_tiling.h): the Ops::Transformer framework base class
+ * upstream (see inner_chunk_gated_delta_rule_tiling.h): the Ops::Transformer framework base class
  * and REGISTER_OPS_TILING_TEMPLATE/TilingRegistry are replaced by a standalone
  * IMPL_OP_OPTILING(...).Tiling(func, sizeof(struct)) registration, and the upstream error
  * macros (OP_CHECK_IF / OP_CHECK_NULL_WITH_CONTEXT / OP_LOGE / OPS_REPORT_CUBE_INNER_ERR from
@@ -31,14 +31,14 @@
  * copy (no memcpy_s/securec dependency).
  */
 
-#include "chunk_gated_delta_rule_tiling.h"
+#include "inner_chunk_gated_delta_rule_tiling.h"
 
 #include <string>
 
 #include "register/op_def_registry.h"
 #include "tiling/platform/platform_ascendc.h"
 #include "version/cann_version.h"
-#include "../op_kernel/chunk_gated_delta_rule_tiling_key.h"
+#include "../op_kernel/inner_chunk_gated_delta_rule_tiling_key.h"
 #if CANN_VERSION_NUM < 80600000
 #define SOC_VERSION_IS_NOT_950 true
 #else
@@ -88,7 +88,7 @@ constexpr uint32_t MASK_NUM = 4;
 constexpr int64_t P_NUM = 2;
 
 // Initialize compile info, read platform resources, and cache core counts into tilingData_
-void ChunkGatedDeltaRuleTiling::InitCompileInfo() {
+void InnerChunkGatedDeltaRuleTiling::InitCompileInfo() {
   auto platformInfoPtr = context_->GetPlatformInfo();
   if (platformInfoPtr == nullptr) {
     return;
@@ -104,10 +104,10 @@ void ChunkGatedDeltaRuleTiling::InitCompileInfo() {
   tilingData_.aiCoreNum = compileInfo_.aicNum;
 }
 
-ge::graphStatus ChunkGatedDeltaRuleTiling::GetPlatformInfo() { return ge::GRAPH_SUCCESS; }
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::GetPlatformInfo() { return ge::GRAPH_SUCCESS; }
 
 // Get input/output info and run context, dtype, shape, attr, optional-input and format checks in order
-ge::graphStatus ChunkGatedDeltaRuleTiling::GetShapeAttrsInfo() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::GetShapeAttrsInfo() {
   if (CheckContext() != ge::GRAPH_SUCCESS) {
     return ge::GRAPH_FAILED;
   }
@@ -132,7 +132,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::GetShapeAttrsInfo() {
   return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus ChunkGatedDeltaRuleTiling::DoOpTiling() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::DoOpTiling() {
   int64_t c = 64;     // chunk size is 64
   int64_t p = P_NUM;  // max chunks processed per core in a chunk group
   tilingData_.chunkSize = c;
@@ -174,7 +174,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::DoOpTiling() {
   return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus ChunkGatedDeltaRuleTiling::DoMatmulTiling() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::DoMatmulTiling() {
   // Adaptive Cube tile base (P0-2 perf opt, see PERFORMANCE.md). The op's matmuls are
   // ~chunkSize(64) x Dk x Dv; for small head_dim (Dk,Dv <= 64) they are 64^3-class. A fixed
   // 128 base makes the Cube run a 128-tile for a 64^3 matmul (pads M/N/K 2x -> wastes Cube
@@ -247,14 +247,14 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::DoMatmulTiling() {
   return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus ChunkGatedDeltaRuleTiling::DoLibApiTiling() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::DoLibApiTiling() {
   // bf16 and fp16 share tiling key 0 (they use the SAME tiling struct -- only the isFp16
   // flag differs; the device entry dispatches CGDR<half,float> vs CGDR<bfloat16_t,float> on
   // tilingData.isFp16, NOT on the tiling key). Introducing a separate fp16 tiling key (e.g.
   // 2) is NOT registered in CANN's autogen tiling_struct_expr_map and raises KeyError at
   // convert (gen_static_shape_v2). So keep the original 0/1 scheme; fp16 reuses key 0.
-  tilingKey_ = tilingData_.stateIsFp32 ? ChunkGatedDeltaRule::TILING_KEY_CGDR_FP32_STATE
-                                       : ChunkGatedDeltaRule::TILING_KEY_CGDR_BF16_STATE;
+  tilingKey_ = tilingData_.stateIsFp32 ? InnerChunkGatedDeltaRule::TILING_KEY_CGDR_FP32_STATE
+                                       : InnerChunkGatedDeltaRule::TILING_KEY_CGDR_BF16_STATE;
 
   // Run matmul tiling
   if (DoMatmulTiling() != ge::GRAPH_SUCCESS) {
@@ -264,17 +264,17 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::DoLibApiTiling() {
 }
 
 // Return tiling key
-uint64_t ChunkGatedDeltaRuleTiling::GetTilingKey() const { return tilingKey_; }
+uint64_t InnerChunkGatedDeltaRuleTiling::GetTilingKey() const { return tilingKey_; }
 
 // Compute workspace size
-ge::graphStatus ChunkGatedDeltaRuleTiling::GetWorkspaceSize() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::GetWorkspaceSize() {
   workspaceSize_ = SYS_WORKSPACE_SIZE;
   workspaceSize_ += tilingData_.interWorkspaceSz;
   workspaceSize_ += tilingData_.stageWorkspaceSz;
   return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus ChunkGatedDeltaRuleTiling::SetScheduleConfig() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::SetScheduleConfig() {
   constexpr uint32_t batchMode = 1U;
   auto ret = context_->SetScheduleMode(batchMode);
   if (ret != ge::GRAPH_SUCCESS) {
@@ -284,10 +284,10 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::SetScheduleConfig() {
 }
 
 // Write back tilingData and workspace info
-ge::graphStatus ChunkGatedDeltaRuleTiling::PostTiling() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::PostTiling() {
   context_->SetBlockDim(tilingData_.aiCoreNum);
 
-  auto td = context_->GetTilingData<ChunkGatedDeltaRuleTilingData>();
+  auto td = context_->GetTilingData<InnerChunkGatedDeltaRuleTilingData>();
   if (td == nullptr) {
     return ge::GRAPH_FAILED;
   }
@@ -306,7 +306,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::PostTiling() {
 }
 
 // Validate the presence of required inputs, optional inputs and outputs in the context
-ge::graphStatus ChunkGatedDeltaRuleTiling::CheckContext() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::CheckContext() {
   if (context_->GetInputShape(QUERY_INDEX) == nullptr) {
     return ge::GRAPH_FAILED;
   }
@@ -372,7 +372,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::CheckContext() {
 // follows that low dtype (fp32 state is ascend950-only); actual_seq_lengths is int32, optional g is float.
 // Split by dtype category into CheckLowDtype/CheckStateDtype/CheckAuxDtype, in the same order as the
 // original implementation, functionally equivalent.
-ge::graphStatus ChunkGatedDeltaRuleTiling::AnalyzeDtype() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::AnalyzeDtype() {
   if (CheckLowDtype() != ge::GRAPH_SUCCESS) {
     return ge::GRAPH_FAILED;
   }
@@ -386,7 +386,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::AnalyzeDtype() {
 }
 
 // Validate low dtype: q/k/v/beta/out must all be BF16 or all FP16, and cache isFp16 (used by state check).
-ge::graphStatus ChunkGatedDeltaRuleTiling::CheckLowDtype() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::CheckLowDtype() {
   auto queryDtype = context_->GetInputDesc(QUERY_INDEX)->GetDataType();
   auto keyDtype = context_->GetInputDesc(KEY_INDEX)->GetDataType();
   auto valueDtype = context_->GetInputDesc(VALUE_INDEX)->GetDataType();
@@ -406,7 +406,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::CheckLowDtype() {
 }
 
 // Validate state dtype: state/final_state must match; FP32 state is ascend950-only, follows low dtype on 910b.
-ge::graphStatus ChunkGatedDeltaRuleTiling::CheckStateDtype() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::CheckStateDtype() {
   auto stateDtype = context_->GetInputDesc(STATE_INDEX)->GetDataType();
   auto finalStateDtype = context_->GetOutputDesc(OUTPUT_FINAL_STATE_IDX)->GetDataType();
   if (stateDtype != ge::DT_BF16 && stateDtype != ge::DT_FLOAT && stateDtype != ge::DT_FLOAT16) {
@@ -433,7 +433,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::CheckStateDtype() {
 }
 
 // Validate auxiliary input dtype: actual_seq_lengths is INT32, optional g is FLOAT.
-ge::graphStatus ChunkGatedDeltaRuleTiling::CheckAuxDtype() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::CheckAuxDtype() {
   auto actualSeqLengthsDtype = context_->GetInputDesc(ACTUAL_SEQ_LENGTHS_INDEX)->GetDataType();
   if (actualSeqLengthsDtype != ge::DT_INT32) {
     return ge::GRAPH_FAILED;
@@ -449,7 +449,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::CheckAuxDtype() {
 }
 
 // Validate whether the number of shape dimensions matches the expectation
-bool ChunkGatedDeltaRuleTiling::CheckDim(const gert::Shape &shape, const size_t dim, const std::string &dimDesc) {
+bool InnerChunkGatedDeltaRuleTiling::CheckDim(const gert::Shape &shape, const size_t dim, const std::string &dimDesc) {
   (void)dimDesc;
   if (shape.GetDimNum() != dim) {
     return false;
@@ -458,7 +458,7 @@ bool ChunkGatedDeltaRuleTiling::CheckDim(const gert::Shape &shape, const size_t 
 }
 
 // Uniformly validate that all input/output shapes match the expected shapes
-ge::graphStatus ChunkGatedDeltaRuleTiling::CheckExpectedShapes(
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::CheckExpectedShapes(
   const gert::Shape &queryShape, const gert::Shape &keyShape, const gert::Shape &valueShape,
   const gert::Shape &betaShape, const gert::Shape &stateShape, const gert::Shape &actualSeqLengthsShape,
   const gert::Shape &outShape, const gert::Shape &finalStateShape, const gert::Shape *gShape) {
@@ -507,7 +507,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::CheckExpectedShapes(
 }
 
 // Validate the dimension constraints derived from shapes
-ge::graphStatus ChunkGatedDeltaRuleTiling::CheckDerivedDimConstraints() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::CheckDerivedDimConstraints() {
   if (tilingData_.t <= 0 || tilingData_.b <= 0 || tilingData_.nk <= 0 || tilingData_.dk <= 0 || tilingData_.nv <= 0 ||
       tilingData_.dv <= 0) {
     return ge::GRAPH_FAILED;
@@ -525,7 +525,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::CheckDerivedDimConstraints() {
 }
 
 // Uniformly validate input/output shape/rank constraints, and parse tilingData dimensions from anchor shapes
-ge::graphStatus ChunkGatedDeltaRuleTiling::AnalyzeShapes() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::AnalyzeShapes() {
   const auto &queryShape = context_->GetInputShape(QUERY_INDEX)->GetOriginShape();
   const auto &keyShape = context_->GetInputShape(KEY_INDEX)->GetOriginShape();
   const auto &valueShape = context_->GetInputShape(VALUE_INDEX)->GetOriginShape();
@@ -569,7 +569,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::AnalyzeShapes() {
 // GetPrimaryFormat() can absorb some derived formats, but layouts like NCL/NCHW are not folded back to ND.
 // Therefore only the currently unsupported FRACTAL_NZ is rejected here, to avoid falsely blocking other
 // valid ND-derived layouts.
-bool ChunkGatedDeltaRuleTiling::CheckFormat(const gert::CompileTimeTensorDesc *desc, const std::string &name) {
+bool InnerChunkGatedDeltaRuleTiling::CheckFormat(const gert::CompileTimeTensorDesc *desc, const std::string &name) {
   (void)name;
   auto primaryFormat = static_cast<ge::Format>(ge::GetPrimaryFormat(desc->GetStorageFormat()));
   if (primaryFormat == ge::FORMAT_FRACTAL_NZ) {
@@ -579,7 +579,7 @@ bool ChunkGatedDeltaRuleTiling::CheckFormat(const gert::CompileTimeTensorDesc *d
 }
 
 // Validate input/output format; optional gamma must also be validated when present
-ge::graphStatus ChunkGatedDeltaRuleTiling::AnalyzeFormat() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::AnalyzeFormat() {
   if (!CheckFormat(context_->GetInputDesc(QUERY_INDEX), "query") ||
       !CheckFormat(context_->GetInputDesc(KEY_INDEX), "key") ||
       !CheckFormat(context_->GetInputDesc(VALUE_INDEX), "value") ||
@@ -598,7 +598,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::AnalyzeFormat() {
   return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus ChunkGatedDeltaRuleTiling::GetScale() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::GetScale() {
   auto attrs = context_->GetAttrs();
   if (attrs == nullptr) {
     return ge::GRAPH_FAILED;
@@ -611,7 +611,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::GetScale() {
   return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus ChunkGatedDeltaRuleTiling::GetStrides() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::GetStrides() {
   auto strideState = context_->GetInputStride(STATE_INDEX);
   if (strideState != nullptr && strideState->GetDimNum() == STATE_DIM_NUM) {
     tilingData_.stateStride0 = strideState->GetStride(0);
@@ -624,7 +624,7 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::GetStrides() {
 }
 
 // Determines whether gamma exists and writes the status to tilingData_.hasGamma (0 or 1)
-ge::graphStatus ChunkGatedDeltaRuleTiling::GetOptionalInput() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::GetOptionalInput() {
   auto gDesc = context_->GetOptionalInputDesc(G_INDEX);
   auto gTensor = context_->GetOptionalInputTensor(G_INDEX);
   auto gShape = context_->GetOptionalInputShape(G_INDEX);
@@ -633,16 +633,17 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::GetOptionalInput() {
 }
 
 // Tiling dispatch entry: construct a standalone tiling object and run DoTiling.
-static ge::graphStatus ChunkGatedDeltaRuleTilingFunc(gert::TilingContext *context) {
+static ge::graphStatus InnerChunkGatedDeltaRuleTilingFunc(gert::TilingContext *context) {
   if (context == nullptr) {
     return ge::GRAPH_FAILED;
   }
-  ChunkGatedDeltaRuleTiling t(context);
+  InnerChunkGatedDeltaRuleTiling t(context);
   return t.DoTiling();
 }
 
 // Registration: standalone IMPL_OP_OPTILING (replaces upstream REGISTER_OPS_TILING_TEMPLATE + TilingRegistry).
 // The second parameter is the tiling-data size, by which the framework reserves the buffer for GetTilingData<>.
-IMPL_OP_OPTILING(ChunkGatedDeltaRule).Tiling(ChunkGatedDeltaRuleTilingFunc, sizeof(ChunkGatedDeltaRuleTilingData));
+IMPL_OP_OPTILING(InnerChunkGatedDeltaRule)
+  .Tiling(InnerChunkGatedDeltaRuleTilingFunc, sizeof(InnerChunkGatedDeltaRuleTilingData));
 
 }  // namespace optiling

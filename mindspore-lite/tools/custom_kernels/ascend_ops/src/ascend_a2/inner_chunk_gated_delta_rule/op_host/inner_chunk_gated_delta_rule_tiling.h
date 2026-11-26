@@ -16,10 +16,10 @@
  */
 
 /*!
- * \file chunk_gated_delta_rule_tiling.h
- * \brief Host tiling for ChunkGatedDeltaRule (ascend910b / arch22).
+ * \file inner_chunk_gated_delta_rule_tiling.h
+ * \brief Host tiling for InnerChunkGatedDeltaRule (ascend910b / arch22).
  *
- * Ported from ops-transformer. The upstream ChunkGatedDeltaRuleTiling inherits
+ * Ported from ops-transformer. The upstream InnerChunkGatedDeltaRuleTiling inherits
  * Ops::Transformer::OpTiling::TilingBaseClass (a framework class from the ops-transformer
  * common module that is NOT part of the CANN toolkit). This repo builds against the bare CANN
  * "customize" harness, so the tiling is de-frameworked into a plain class:
@@ -27,15 +27,15 @@
  *     with their bodies kept verbatim from upstream (same shape/dtype validation, workspace
  *     sizing, matmul tiling, tiling-key logic);
  *   - the TilingBaseClass::DoTiling() orchestrator that calls them in order is inlined as
- *     ChunkGatedDeltaRuleTiling::DoTiling();
+ *     InnerChunkGatedDeltaRuleTiling::DoTiling();
  *   - context_ / workspaceSize_ / tilingKey_ (formerly inherited) become members;
  *   - registration uses the standalone IMPL_OP_OPTILING(...).Tiling(func, sizeof(struct))
  *     instead of REGISTER_OPS_TILING_TEMPLATE + the TilingRegistry.
  * All tiling *logic* is identical to the open-source op.
  */
 
-#ifndef __OP_HOST_CHUNK_GATED_DELTA_RULE_TILING_H__
-#define __OP_HOST_CHUNK_GATED_DELTA_RULE_TILING_H__
+#ifndef __OP_HOST_INNER_CHUNK_GATED_DELTA_RULE_TILING_H__
+#define __OP_HOST_INNER_CHUNK_GATED_DELTA_RULE_TILING_H__
 
 #include <tiling/tiling_api.h>
 #include "register/tilingdata_base.h"
@@ -44,19 +44,19 @@
 #include "exe_graph/runtime/tiling_context.h"
 #include "exe_graph/runtime/shape.h"
 #include "exe_graph/runtime/compute_node_info.h"
-#include "../op_kernel/chunk_gated_delta_rule_tiling_data.h"
+#include "../op_kernel/inner_chunk_gated_delta_rule_tiling_data.h"
 
 namespace optiling {
 
-struct ChunkGatedDeltaRuleCompileInfo {
+struct InnerChunkGatedDeltaRuleCompileInfo {
   uint64_t aivNum{0UL};
   uint64_t aicNum{0UL};
 };
 
-class ChunkGatedDeltaRuleTiling {
+class InnerChunkGatedDeltaRuleTiling {
  public:
-  explicit ChunkGatedDeltaRuleTiling(gert::TilingContext *context) : context_(context) { InitCompileInfo(); }
-  ~ChunkGatedDeltaRuleTiling() = default;
+  explicit InnerChunkGatedDeltaRuleTiling(gert::TilingContext *context) : context_(context) { InitCompileInfo(); }
+  ~InnerChunkGatedDeltaRuleTiling() = default;
 
   // Inlined from Ops::Transformer::OpTiling::TilingBaseClass::DoTiling (the upstream
   // framework orchestrator). Runs the steps in order and sets the tiling key.
@@ -142,10 +142,10 @@ class ChunkGatedDeltaRuleTiling {
   uint64_t workspaceSize_{0UL};
   uint64_t tilingKey_{0UL};
 
-  ChunkGatedDeltaRuleCompileInfo compileInfo_;
-  ChunkGatedDeltaRuleTilingData tilingData_;
+  InnerChunkGatedDeltaRuleCompileInfo compileInfo_;
+  InnerChunkGatedDeltaRuleTilingData tilingData_;
   platform_ascendc::SocVersion socVersion_;
 };
 
 }  // namespace optiling
-#endif  // __OP_HOST_CHUNK_GATED_DELTA_RULE_TILING_H__
+#endif  // __OP_HOST_INNER_CHUNK_GATED_DELTA_RULE_TILING_H__

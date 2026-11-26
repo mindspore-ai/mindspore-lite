@@ -16,17 +16,17 @@
  */
 
 /*!
- * \file chunk_gated_delta_rule_stage3.h
+ * \file inner_chunk_gated_delta_rule_stage3.h
  * \brief
  */
-#ifndef CHUNK_GATED_DELTA_RULE_STAGE3_H
-#define CHUNK_GATED_DELTA_RULE_STAGE3_H
+#ifndef INNER_CHUNK_GATED_DELTA_RULE_STAGE3_H
+#define INNER_CHUNK_GATED_DELTA_RULE_STAGE3_H
 
 #include "kernel_tiling/kernel_tiling.h"
-#include "chunk_gated_delta_rule_utils.h"
-#include "../chunk_gated_delta_rule_tiling_data.h"
+#include "inner_chunk_gated_delta_rule_utils.h"
+#include "../inner_chunk_gated_delta_rule_tiling_data.h"
 
-namespace ChunkGatedDeltaRule {
+namespace InnerChunkGatedDeltaRule {
 using namespace AscendC;
 
 template <typename lowType>
@@ -238,5 +238,5 @@ class Stage3 {
   bool gOptional_;
 };
 
-}  // namespace ChunkGatedDeltaRule
-#endif  // CHUNK_GATED_DELTA_RULE_STAGE3_H
+}  // namespace InnerChunkGatedDeltaRule
+#endif  // INNER_CHUNK_GATED_DELTA_RULE_STAGE3_H

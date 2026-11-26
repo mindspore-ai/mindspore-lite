@@ -29,7 +29,7 @@ last hidden state the head reads, so the exported graphs contain no head weights
 Both graphs are batch-1 and fully dynamic in their sequence dimensions, which holds because
 every expensive subgraph is exported as the CANN operator that does the same arithmetic:
 
-* linear attention -> ``ChunkGatedDeltaRule``. The reference chunked delta rule unrolls
+* linear attention -> ``InnerChunkGatedDeltaRule``. The reference chunked delta rule unrolls
   ``seq_len // 64`` chunks at trace time and would freeze the dummy length into the graph, so it
   cannot be used for the deployed graph. This operator additionally needs the mslite vendor
   package; the ones below are CANN built-ins.
@@ -91,7 +91,7 @@ MASK_FILL = -10000.0
 #   <Op>Function            a torch.autograd.Function whose symbolic() emits exactly that node
 #   _<op>_custom(...)       adapter used by the traced model when the layouts differ
 #   _install_<group>_ops()  class-level monkey patch, paired with _patched_<module>_forward()
-CHUNK_GATED_DELTA_RULE_OP = "ChunkGatedDeltaRule"
+INNER_CHUNK_GATED_DELTA_RULE_OP = "InnerChunkGatedDeltaRule"
 GEMMA_RMS_NORM_OP = "GemmaRmsNorm"
 RMS_NORM_OP = "RmsNorm"
 # CANN Swish is y = x * sigmoid(scale * x); silu is the scale = 1 case.
@@ -119,7 +119,7 @@ def _chunk_gated_delta_rule(query, key, value, g, beta, initial_state, output_fi
     Reference chunked Gated DeltaNet rule (fp32 math).
 
     Trace-time ``range()`` loops make its graph shape-specific: it only runs inside
-    ``ChunkGatedDeltaRuleFunction.forward`` during tracing, where the graph length is the
+    ``InnerChunkGatedDeltaRuleFunction.forward`` during tracing, where the graph length is the
     exported dummy length.
     """
     initial_dtype = query.dtype
@@ -174,8 +174,8 @@ def _chunk_gated_delta_rule(query, key, value, g, beta, initial_state, output_fi
     return out.transpose(1, 2).contiguous().to(initial_dtype), state if output_final_state else None
 
 
-class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
-    """Export the Ascend ChunkGatedDeltaRule Custom operator (7 inputs, 2 outputs)."""
+class InnerChunkGatedDeltaRuleFunction(torch.autograd.Function):
+    """Export the Ascend InnerChunkGatedDeltaRule Custom operator (7 inputs, 2 outputs)."""
 
     @staticmethod
     def forward(ctx, query, key, value, beta, state, actual_seq_lengths, g_decay):
@@ -209,7 +209,7 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
         out, final_state = graph.op(
             "Custom",
             query, key, value, beta, state, actual_seq_lengths, g_decay,
-            type_s=CHUNK_GATED_DELTA_RULE_OP,
+            type_s=INNER_CHUNK_GATED_DELTA_RULE_OP,
             input_names_s=["query", "key", "value", "beta", "initial_state",
                            "actual_seq_lengths", "g"],
             optional_input_names_s=["g"],
@@ -437,7 +437,7 @@ def _chunk_gated_delta_rule_custom(query, key, value, g, beta, initial_state):
     else:
         state_custom = initial_state.transpose(-2, -1).contiguous().half()
     seq_lengths = torch.onnx.operators.shape_as_tensor(query)[1:2].to(torch.int32).expand(batch_size)
-    out, state_out = ChunkGatedDeltaRuleFunction.apply(
+    out, state_out = InnerChunkGatedDeltaRuleFunction.apply(
         query_flat.contiguous(), key_flat.contiguous(), value_flat.contiguous(),
         beta_flat.contiguous(), state_custom, seq_lengths, g_flat.contiguous(),
     )
@@ -762,7 +762,7 @@ def export_graphs(models, dummies, args):
     # it: the rule still runs for the recurrent cache, but nothing reads its output.
     gated_counts = {"state": args.num_linear - args.last_linear, "branch": args.num_linear}
     for kind, path in (("state", state_path), ("branch", branch_path)):
-        expected = {CHUNK_GATED_DELTA_RULE_OP: args.num_linear,
+        expected = {INNER_CHUNK_GATED_DELTA_RULE_OP: args.num_linear,
                     RMS_NORM_OP: gated_counts[kind],
                     SWISH_OP: mlp_counts[kind],
                     PROMPT_FLASH_ATTENTION_OP: pfa_counts[kind],

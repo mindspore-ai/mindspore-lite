@@ -1,8 +1,8 @@
-# ChunkGatedDeltaRule
+# InnerChunkGatedDeltaRule
 
 ## 1 功能说明
 
-`ChunkGatedDeltaRule`（CGDR）是 Gated Delta Rule（门控 Delta 规则）线性注意力/线性 RNN 前向算子，面向昇腾 Atlas 300I Duo 推理场景。
+`InnerChunkGatedDeltaRule`（CGDR）是 Gated Delta Rule（门控 Delta 规则）线性注意力/线性 RNN 前向算子，面向昇腾 Atlas 300I Duo 推理场景。
 
 ### 1.1 算子语义
 
@@ -69,7 +69,7 @@ state       = exp_g_last * state + (K * exp(g_last - g))^T @ v_new   # 跨 chunk
 
 ### 2.4 Tiling 数据结构
 
-host 侧 `ChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_host/chunk_gated_delta_rule_tiling.h` 与 `op_kernel/chunk_gated_delta_rule_tiling_data.h`），二者必须**字节一致**且位于全局命名空间（CANN tiling 宏要求），`#pragma pack(8)` + `alignas(8)`。
+host 侧 `InnerChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_host/inner_chunk_gated_delta_rule_tiling.h` 与 `op_kernel/inner_chunk_gated_delta_rule_tiling_data.h`），二者必须**字节一致**且位于全局命名空间（CANN tiling 宏要求），`#pragma pack(8)` + `alignas(8)`。
 
 | 字段 | 类型 | 含义 |
 |------|------|------|

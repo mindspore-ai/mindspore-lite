@@ -19,8 +19,8 @@
  * \file fused_qk_l2norm_chunk_gated_delta_rule_def.cpp
  * \brief Op prototype (op-def) for FusedQkL2NormChunkGatedDeltaRule.
  *
- * This is a *separate* AscendC operator, not a variant of ChunkGatedDeltaRule
- * (../chunk_gated_delta_rule, which stays untouched): it fuses the two host steps
+ * This is a *separate* AscendC operator, not a variant of InnerChunkGatedDeltaRule
+ * (../inner_chunk_gated_delta_rule, which stays untouched): it fuses the two host steps
  *   q = F.normalize(q, p=2, dim=-1);  k = F.normalize(k, p=2, dim=-1)   (L2 norm on q/k rows)
  * and
  *   out.masked_fill(pos >= actual_seq_len, 0)                           (zero the pad rows)

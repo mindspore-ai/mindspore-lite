@@ -20,7 +20,7 @@
  *        chunked (prefill) Gated Delta Rule.
  *
  * Wraps the AscendC `aclnnFusedQkL2NormChunkGatedDeltaRule` shipped under ascend_a2
- * (ascend910b). This is a standalone operator, separate from ChunkGatedDeltaRule: it fuses
+ * (ascend910b). This is a standalone operator, separate from InnerChunkGatedDeltaRule: it fuses
  * the two host-side steps that otherwise bracket that op —
  *
  *   q, k = F.normalize(q, p=2, dim=-1), F.normalize(k, p=2, dim=-1)   (row L2 norm)

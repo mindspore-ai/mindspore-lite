@@ -16,8 +16,8 @@
  */
 
 /*!
- * \file chunk_gated_delta_rule_def.cpp
- * \brief Op prototype (op-def) for ChunkGatedDeltaRule — interface matches the open-source
+ * \file inner_chunk_gated_delta_rule_def.cpp
+ * \brief Op prototype (op-def) for InnerChunkGatedDeltaRule — interface matches the open-source
  *        ops-transformer spec (TND layout, same input/output names, order, dtypes). Trimmed to
  *        the ascend910b (910B3) AICore config only. The 7 flexible tensors (query/key/value/beta/
  *        initial_state/out/final_state) accept BOTH BF16 and FP16 via DataTypeList/FormatList
@@ -51,9 +51,9 @@
 #include "register/op_def_registry.h"
 
 namespace ops {
-class ChunkGatedDeltaRule : public OpDef {
+class InnerChunkGatedDeltaRule : public OpDef {
  public:
-  explicit ChunkGatedDeltaRule(const char *name) : OpDef(name) {
+  explicit InnerChunkGatedDeltaRule(const char *name) : OpDef(name) {
     this->Input("query")
       .ParamType(REQUIRED)
       .DataTypeList({ge::DT_BF16, ge::DT_FLOAT16})
@@ -101,5 +101,5 @@ class ChunkGatedDeltaRule : public OpDef {
     this->AICore().AddConfig("ascend910b", aicoreConfig);
   }
 };
-OP_ADD(ChunkGatedDeltaRule);  // register operator info library
+OP_ADD(InnerChunkGatedDeltaRule);  // register operator info library
 }  // namespace ops

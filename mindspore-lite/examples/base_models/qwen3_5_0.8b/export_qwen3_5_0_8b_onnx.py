@@ -132,11 +132,11 @@ def _cann_pfa(query,key,value,attn_mask,num_heads,num_key_value_heads,scale_valu
     return _CustomPromptFlashAttention.apply(query,key,value,attn_mask,num_heads,num_key_value_heads,scale_value)
 
 
-class _ChunkGatedDeltaRuleOp(torch.autograd.Function):
+class _InnerChunkGatedDeltaRuleOp(torch.autograd.Function):
     """CGDR custom op (prefill_cgdr version) using _cgdr_config for ONNX export."""
     @staticmethod
     def forward(ctx, query, key, value, beta, g, initial_state, actual_seq_lengths):
-        """Forward pass for _ChunkGatedDeltaRuleOp."""
+        """Forward pass for _InnerChunkGatedDeltaRuleOp."""
         del ctx, actual_seq_lengths
         core_attn_out, final_state = _chunk_gated_delta_rule(
             query, key, value, g=g, beta=beta,
@@ -147,7 +147,7 @@ class _ChunkGatedDeltaRuleOp(torch.autograd.Function):
 
     @staticmethod
     def symbolic(g, query, key, value, beta, g_in, initial_state, actual_seq_lengths):
-        """Define ONNX custom op for ChunkGatedDeltaRule (prefill_cgdr)."""
+        """Define ONNX custom op for InnerChunkGatedDeltaRule (prefill_cgdr)."""
         del initial_state
         nk = _cgdr_config["nk"]
         nv = _cgdr_config["nv"]
@@ -198,7 +198,7 @@ class _ChunkGatedDeltaRuleOp(torch.autograd.Function):
             "Custom",
             q_tnd, k_tnd, v_tnd, beta_tnd, init_state_bf16, actual_seq_lengths, g_tnd,
             outputs=2,
-            type_s="ChunkGatedDeltaRule",
+            type_s="InnerChunkGatedDeltaRule",
             input_names_s=["query", "key", "value", "beta", "initial_state", "actual_seq_lengths", "g"],
             optional_input_names_s=["g"],
             output_names_s=["out", "final_state"],
@@ -499,7 +499,7 @@ def _linear_attn_prefill(
         query = query.repeat_interleave(layer.num_v_heads // layer.num_k_heads, dim=2)
         key = key.repeat_interleave(layer.num_v_heads // layer.num_k_heads, dim=2)
 
-    # _ChunkGatedDeltaRuleOp (prefill_cgdr version) does l2norm internally in symbolic,
+    # _InnerChunkGatedDeltaRuleOp (prefill_cgdr version) does l2norm internally in symbolic,
     # so skip external l2norm here.
     state0 = torch.zeros(
         1, layer.num_v_heads, layer.head_v_dim, layer.head_k_dim,
@@ -507,7 +507,7 @@ def _linear_attn_prefill(
     )
     shape = torch.onnx.operators.shape_as_tensor(hidden_states)
     cgdr_actual_seq_lengths = shape[1:2]
-    core_attn_out, last_recurrent_state = _ChunkGatedDeltaRuleOp.apply(
+    core_attn_out, last_recurrent_state = _InnerChunkGatedDeltaRuleOp.apply(
         query, key, value, beta, g, state0, cgdr_actual_seq_lengths,
     )
     core_attn_out = core_attn_out.reshape(-1, layer.head_v_dim)

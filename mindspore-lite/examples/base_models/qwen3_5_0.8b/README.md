@@ -12,7 +12,7 @@
 | `configs_fp16/` | `converter_lite` 转换配置文件（vision / prefill / decoder 各一份，**转换时必须全部指定**，**FP16 精度**） |
 | `README.md` | 本教程 |
 
-> **注意**：本工程导出/推理的 ONNX 包含 Ascend Custom 算子（如 `ChunkGatedDeltaRule`、`RecurrentGatedDeltaRule`、`IncreFlashAttention`、`VisionFlashAttention`、`PromptFlashAttention` 等），**无法使用 CPU/CUDA 上的 ONNX Runtime 直接推理**，仅用于通过 `converter_lite` 转换为 MindIR 后在 Ascend 部署。
+> **注意**：本工程导出/推理的 ONNX 包含 Ascend Custom 算子（如 `InnerChunkGatedDeltaRule`、`RecurrentGatedDeltaRule`、`IncreFlashAttention`、`VisionFlashAttention`、`PromptFlashAttention` 等），**无法使用 CPU/CUDA 上的 ONNX Runtime 直接推理**，仅用于通过 `converter_lite` 转换为 MindIR 后在 Ascend 部署。
 
 Qwen3.5-0.8B 是一个同时处理图像与文本的多模态大模型，采用混合线性注意力（GatedDeltaNet）与全注意力架构。模型被拆分为 3 个 ONNX 文件：
 
@@ -86,7 +86,7 @@ python export_qwen3_5_0_8b_onnx.py \
   --use-pfa
 ```
 
-> 注：导出时始终启用以下自定义算子：ChunkGatedDeltaRule（prefill 线性注意力）、VisionFlashAttention（vision 注意力）；prefill 全注意力是否使用 PromptFlashAttention 自定义算子由 `--use-pfa` 控制、decode 全注意力是否使用 IncreFlashAttention 自定义算子由 `--use-ifa` 控制，两者各自独立、仅影响对应算子，按部署硬件区分——**Atlas 300I Duo 应关闭**（默认即关闭），**Atlas 800I A2 应打开**（见上方命令）；RecurrentGatedDeltaRule（decode 线性注意力）默认**关闭**，需通过 `--use-rgdr-custom` 启用。
+> 注：导出时始终启用以下自定义算子：InnerChunkGatedDeltaRule（prefill 线性注意力）、VisionFlashAttention（vision 注意力）；prefill 全注意力是否使用 PromptFlashAttention 自定义算子由 `--use-pfa` 控制、decode 全注意力是否使用 IncreFlashAttention 自定义算子由 `--use-ifa` 控制，两者各自独立、仅影响对应算子，按部署硬件区分——**Atlas 300I Duo 应关闭**（默认即关闭），**Atlas 800I A2 应打开**（见上方命令）；RecurrentGatedDeltaRule（decode 线性注意力）默认**关闭**，需通过 `--use-rgdr-custom` 启用。
 
 ### 参数说明
 

@@ -16,17 +16,17 @@
  */
 
 /*!
- * \file chunk_gated_delta_rule_stage1.h
+ * \file inner_chunk_gated_delta_rule_stage1.h
  * \brief
  */
-#ifndef CHUNK_GATED_DELTA_RULE_STAGE1_H
-#define CHUNK_GATED_DELTA_RULE_STAGE1_H
+#ifndef INNER_CHUNK_GATED_DELTA_RULE_STAGE1_H
+#define INNER_CHUNK_GATED_DELTA_RULE_STAGE1_H
 
 #include "kernel_tiling/kernel_tiling.h"
-#include "chunk_gated_delta_rule_utils.h"
-#include "../chunk_gated_delta_rule_tiling_data.h"
+#include "inner_chunk_gated_delta_rule_utils.h"
+#include "../inner_chunk_gated_delta_rule_tiling_data.h"
 
-namespace ChunkGatedDeltaRule {
+namespace InnerChunkGatedDeltaRule {
 using namespace AscendC;
 
 template <typename lowType>
@@ -203,7 +203,7 @@ class Stage1 {
   }
 
   __aicore__ inline void Init(const GDRStageOneInitParams<lowType> &initParams, TPipe *pipe,
-                              const ChunkGatedDeltaRuleTilingData *tilingData) {
+                              const InnerChunkGatedDeltaRuleTilingData *tilingData) {
     pipe_ = pipe;
     tiling_ = tilingData;
     nk_ = tiling_->nk;
@@ -803,7 +803,7 @@ class Stage1 {
 
   TPipe *pipe_;
   StageOneMT<lowType> &mm;
-  const ChunkGatedDeltaRuleTilingData *tiling_;
+  const InnerChunkGatedDeltaRuleTilingData *tiling_;
   ChunkGroup cg_;
   uint32_t nk_;
   uint32_t nv_;
@@ -899,5 +899,5 @@ class Stage1 {
   LocalTensor<lowType> bf16InLocal_;
   LocalTensor<float> fp32InLocal_;
 };
-}  // namespace ChunkGatedDeltaRule
-#endif  // CHUNK_GATED_DELTA_RULE_STAGE1_H
+}  // namespace InnerChunkGatedDeltaRule
+#endif  // INNER_CHUNK_GATED_DELTA_RULE_STAGE1_H

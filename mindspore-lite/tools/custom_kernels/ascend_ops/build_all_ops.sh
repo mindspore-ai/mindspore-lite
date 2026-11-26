@@ -194,6 +194,42 @@ _run_build_target() {
   return "${rc}"
 }
 
+# Merge the contents of one operator's <op_host|op_kernel> dir into the merged
+# workspace, recursing through sub-directories. Directories are created for real
+# and only their *files* are symlinked; linking a directory itself would make the
+# later operators' `ln -s` fail silently, so only the first op's headers would
+# reach the vendor package. That is the "arch22/<op>.h file not found" failure:
+# several operators each ship an "arch22/" dir with different header names (and
+# 310P operators ship "utils/" plus a nested "utils/iterators/"), so the merge has
+# to walk every level and keep the union. Two operators providing the same
+# relative path is a hard error: silently keeping one of them is exactly how the
+# CGDR headers went missing. The final `cp -rL` packaging step then dereferences
+# the file links, so the shipped vendor contains real directories and files.
+merge_op_dir()
+{
+  local src_dir="$1" dst_dir="$2" entry name dst
+  for entry in "${src_dir}"/*; do
+    [[ -e "${entry}" || -L "${entry}" ]] || continue
+    name="$(basename "${entry}")"
+    dst="${dst_dir}/${name}"
+    if [[ -d "${entry}" ]]; then
+      if [[ -L "${dst}" || ( -e "${dst}" && ! -d "${dst}" ) ]]; then
+        echo "[ERROR] merge conflict: ${dst} is not a directory" >&2
+        return 1
+      fi
+      mkdir -p "${dst}"
+      merge_op_dir "${entry}" "${dst}" || return 1
+    else
+      if [[ -e "${dst}" || -L "${dst}" ]]; then
+        echo "[ERROR] merge conflict: ${entry} collides with an operator merged" \
+             "before it at ${dst}" >&2
+        return 1
+      fi
+      ln -s "${entry}" "${dst}"
+    fi
+  done
+}
+
 build_one_soc()
 {
   local soc_dir="$1"
@@ -247,10 +283,10 @@ build_one_soc()
       continue
     fi
     if [[ -d "${op_dir}/op_host" ]]; then
-      ln -s "${op_dir}"/op_host/* "${ws}/op_host/" 2>/dev/null || true
+      merge_op_dir "${op_dir}/op_host" "${ws}/op_host"
     fi
     if [[ -d "${op_dir}/op_kernel" ]]; then
-      ln -s "${op_dir}"/op_kernel/* "${ws}/op_kernel/" 2>/dev/null || true
+      merge_op_dir "${op_dir}/op_kernel" "${ws}/op_kernel"
     fi
     op_count=$((op_count + 1))
     echo "  include op: ${op_base}"

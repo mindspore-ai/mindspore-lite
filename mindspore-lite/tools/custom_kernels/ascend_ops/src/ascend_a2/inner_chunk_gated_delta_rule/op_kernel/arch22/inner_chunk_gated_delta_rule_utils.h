@@ -16,12 +16,12 @@
  */
 
 /*!
- * \file chunk_gated_delta_rule_utils.h
- * \brief Common constants for chunk_gated_delta_rule kernels
+ * \file inner_chunk_gated_delta_rule_utils.h
+ * \brief Common constants for inner_chunk_gated_delta_rule kernels
  */
 
-#ifndef CHUNK_GATED_DELTA_RULE_UTILS_H__
-#define CHUNK_GATED_DELTA_RULE_UTILS_H__
+#ifndef INNER_CHUNK_GATED_DELTA_RULE_UTILS_H__
+#define INNER_CHUNK_GATED_DELTA_RULE_UTILS_H__
 
 #if __has_include("kernel_vec_intf.h")
 #include "kernel_vec_intf.h"
@@ -32,7 +32,7 @@
 #include "kernel_operator_list_tensor_intf.h"
 #include "kernel_tiling/kernel_tiling.h"
 
-namespace ChunkGatedDeltaRule {
+namespace InnerChunkGatedDeltaRule {
 // sync signals
 constexpr uint64_t V_MTE3_EVENT = 0;
 constexpr uint64_t V_S_EVENT = 1;
@@ -56,6 +56,6 @@ constexpr uint32_t BLOCK_SIZE = 32;          // copypad aligned block size
 constexpr uint32_t BLOCK_FLOAT_NUM = 8;
 constexpr uint32_t BLOCK_BF16_NUM = 16;
 constexpr uint32_t TILE_LEN = 1024;  // 1024 = 1KB; tested, 1KB and 10KB show negligible performance difference
-}  // namespace ChunkGatedDeltaRule
+}  // namespace InnerChunkGatedDeltaRule
 
-#endif  // __CHUNK_GATED_DELTA_RULE_UTILS_H__
+#endif  // __INNER_CHUNK_GATED_DELTA_RULE_UTILS_H__

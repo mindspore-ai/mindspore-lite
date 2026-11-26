@@ -229,14 +229,14 @@ class TrimDynamic(torch.autograd.Function):
         return y
 
 
-class ChunkGatedDeltaRuleTP(torch.autograd.Function):
-    """TP-local ChunkGatedDeltaRule Custom op (q/k 8 heads, v 16 heads)."""
+class InnerChunkGatedDeltaRuleTP(torch.autograd.Function):
+    """TP-local InnerChunkGatedDeltaRule Custom op (q/k 8 heads, v 16 heads)."""
 
     @staticmethod
     def forward(ctx, query, key, value, beta, state, actual_seq_lengths, g_decay):
         del ctx, key, beta, actual_seq_lengths, g_decay
         if not torch.onnx.is_in_onnx_export():
-            raise RuntimeError("ChunkGatedDeltaRuleTP is export-only")
+            raise RuntimeError("InnerChunkGatedDeltaRuleTP is export-only")
         token_count, num_v_heads, value_dim = (int(v) for v in value.shape)
         return (
             query.new_empty((token_count, num_v_heads, value_dim)),
@@ -245,7 +245,7 @@ class ChunkGatedDeltaRuleTP(torch.autograd.Function):
 
     @staticmethod
     def symbolic(graph, query, key, value, beta, state, actual_seq_lengths, g_decay):
-        """Emit the TP-local ChunkGatedDeltaRule Custom node."""
+        """Emit the TP-local InnerChunkGatedDeltaRule Custom node."""
         # JIT Value types can lack concrete sizes during tracing; the TP shapes
         # are fixed by this script.
         num_v_heads = LIN_NV // TP_SIZE
@@ -256,7 +256,7 @@ class ChunkGatedDeltaRuleTP(torch.autograd.Function):
         out, final_state = graph.op(
             "Custom",
             query, key, value, beta, state, actual_seq_lengths, g_decay,
-            type_s="ChunkGatedDeltaRule",
+            type_s="InnerChunkGatedDeltaRule",
             input_names_s=[
                 "query", "key", "value", "beta", "initial_state",
                 "actual_seq_lengths", "g",
@@ -297,7 +297,7 @@ def _chunk_gated_delta_rule_tp(query, key, value, g, beta):
     )
     query_shape = torch.onnx.operators.shape_as_tensor(query)
     actual_seq_lengths = query_shape[1:2].to(torch.int32).expand(batch_size)
-    out, state_out = ChunkGatedDeltaRuleTP.apply(
+    out, state_out = InnerChunkGatedDeltaRuleTP.apply(
         query_flat, key_flat, value_flat, beta_flat,
         state_custom, actual_seq_lengths, g_flat,
     )

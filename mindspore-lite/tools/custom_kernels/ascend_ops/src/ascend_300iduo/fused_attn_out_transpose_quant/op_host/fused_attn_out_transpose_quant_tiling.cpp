@@ -86,7 +86,7 @@ bool GetPlatformInfo(TilingContext *context, uint32_t &aivNum, uint32_t &ubBudge
 }
 
 bool HasSmoothScale(TilingContext *context) {
-  // Same optional-input detection as op B (ChunkGatedDeltaRule gamma pattern).
+  // Same optional-input detection as op B (InnerChunkGatedDeltaRule gamma pattern).
   return context->GetOptionalInputDesc(kSmoothInput) != nullptr &&
          context->GetOptionalInputTensor(kSmoothInput) != nullptr &&
          context->GetOptionalInputShape(kSmoothInput) != nullptr;

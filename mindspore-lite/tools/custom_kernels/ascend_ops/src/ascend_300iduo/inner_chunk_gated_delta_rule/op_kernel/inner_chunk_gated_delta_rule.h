@@ -14,26 +14,26 @@
  * limitations under the License.
  */
 
-#ifndef CHUNK_GATED_DELTA_RULE_KERNEL_H_
-#define CHUNK_GATED_DELTA_RULE_KERNEL_H_
+#ifndef INNER_CHUNK_GATED_DELTA_RULE_KERNEL_H_
+#define INNER_CHUNK_GATED_DELTA_RULE_KERNEL_H_
 
-#include "kernel_operator.h"                     // NOLINT(build/include_subdir)
-#include "chunk_gated_delta_rule_tiling_data.h"  // NOLINT(build/include_subdir)
+#include "kernel_operator.h"                           // NOLINT(build/include_subdir)
+#include "inner_chunk_gated_delta_rule_tiling_data.h"  // NOLINT(build/include_subdir)
 
 using namespace AscendC;  // NOLINT(build/namespaces)
 
-// NOTE: only the kernel ENTRY (in chunk_gated_delta_rule.cpp) must stay in the
+// NOTE: only the kernel ENTRY (in inner_chunk_gated_delta_rule.cpp) must stay in the
 // global namespace: on some CANN toolchains the op-kernel autogen expands the
 // tiling macros (REGISTER_TILING_DEFAULT / GET_TILING_DATA) and, when a user
 // namespace is open around them, emits the tiling-data type / tiling-key as
 // <ns>::-qualified symbols that then fail to resolve ("unknown type
-// 'ChunkGatedDeltaRuleTilingData'", "undeclared identifier '..._tilingkey'")
+// 'InnerChunkGatedDeltaRuleTilingData'", "undeclared identifier '..._tilingkey'")
 // and aborts the device-kernel compile. The kernel class, its helpers and the
-// constants live in the ChunkGatedDeltaRule namespace (mirroring the ascend_a2
+// constants live in the InnerChunkGatedDeltaRule namespace (mirroring the ascend_a2
 // arch22 port); the entry refers to them with explicit qualification, which the
 // autogen tolerates (it is only an OPEN user namespace around the macros that
 // breaks symbol resolution). Each op is its own translation unit.
-namespace ChunkGatedDeltaRule {
+namespace InnerChunkGatedDeltaRule {
 
 constexpr uint64_t BUFFER_NUM = 1;
 constexpr uint64_t FP16_NUM_PER_BLOCK = 16;
@@ -108,9 +108,9 @@ struct CGDRInitParams {
 };
 
 template <typename inType, typename outType, uint32_t kSpecializedDk>
-class ChunkGatedDeltaRule {
+class InnerChunkGatedDeltaRule {
  public:
-  __aicore__ inline explicit ChunkGatedDeltaRule(const ChunkGatedDeltaRuleTilingData *tilingData) {
+  __aicore__ inline explicit InnerChunkGatedDeltaRule(const InnerChunkGatedDeltaRuleTilingData *tilingData) {
     B_ = tilingData->b;
     T_ = tilingData->t;
     NK_ = tilingData->hqk;
@@ -723,8 +723,8 @@ class ChunkGatedDeltaRule {
 
   // Build diag(A0, A1) into a contiguous 32x32 tile from two 16x16 sub-blocks
   // of a row-strided (ld) buffer; the off-diagonal 16x16 blocks are exact zeros.
-  __aicore__ inline void BuildBlockDiag32(LocalTensor<float> dst, LocalTensor<float> &buf, uint32_t ld, uint32_t r0,
-                                          uint32_t c0, uint32_t r1, uint32_t c1) {
+  __aicore__ inline void BuildBlockDiag32(LocalTensor<float> dst, const LocalTensor<float> &buf, uint32_t ld,
+                                          uint32_t r0, uint32_t c0, uint32_t r1, uint32_t c1) {
     Duplicate(dst, 0.0f, kBlockDiagWidth * kBlockDiagWidth);
     PipeBarrier<PIPE_V>();
     CopyRowsFp32(dst, kBlockDiagWidth, buf[r0 * ld + c0], ld, kBlockDiagHalf, kBlockDiagHalf);
@@ -732,8 +732,8 @@ class ChunkGatedDeltaRule {
                  kBlockDiagHalf, kBlockDiagHalf);
   }
 
-  __aicore__ inline void WriteBlockDiag32(LocalTensor<float> &buf, uint32_t ld, LocalTensor<float> src, uint32_t r0,
-                                          uint32_t c0, uint32_t r1, uint32_t c1) {
+  __aicore__ inline void WriteBlockDiag32(const LocalTensor<float> &buf, uint32_t ld, LocalTensor<float> src,
+                                          uint32_t r0, uint32_t c0, uint32_t r1, uint32_t c1) {
     CopyRowsFp32(buf[r0 * ld + c0], ld, src, kBlockDiagWidth, kBlockDiagHalf, kBlockDiagHalf);
     CopyRowsFp32(buf[r1 * ld + c1], ld, src[kBlockDiagHalf * kBlockDiagWidth + kBlockDiagHalf], kBlockDiagWidth,
                  kBlockDiagHalf, kBlockDiagHalf);
@@ -1954,7 +1954,6 @@ class ChunkGatedDeltaRule {
     constexpr uint32_t kMatmulM = 64;
     constexpr uint32_t kAttnK = 64;
     constexpr uint32_t kAAttnElements = kMatmulM * kAttnK;
-    constexpr uint32_t kBAttnElements = kAttnK * kMatmulN;
     constexpr uint32_t kAStateElements = kMatmulM * kStateK;
     constexpr uint32_t kBStateElements = kStateK * kMatmulN;
     constexpr uint32_t kCElements = kMatmulM * kMatmulN;
@@ -2507,6 +2506,6 @@ class ChunkGatedDeltaRule {
   uint64_t blockIdx_;
 };
 
-}  // namespace ChunkGatedDeltaRule
+}  // namespace InnerChunkGatedDeltaRule
 
-#endif  // CHUNK_GATED_DELTA_RULE_KERNEL_H_
+#endif  // INNER_CHUNK_GATED_DELTA_RULE_KERNEL_H_

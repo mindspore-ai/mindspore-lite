@@ -21,7 +21,7 @@
 #include "plugin/pytorch_npu_helper.h"
 
 namespace {
-constexpr std::string_view kOpNameChunkGatedDeltaRule = "aclnnChunkGatedDeltaRule";
+constexpr std::string_view kOpNameInnerChunkGatedDeltaRule = "aclnnInnerChunkGatedDeltaRule";
 }  // namespace
 
 namespace lite_boost {
@@ -39,8 +39,8 @@ std::tuple<at::Tensor, at::Tensor> ChunkGatedDeltaRuleLiteBoostImplNPU(const at:
   // aclnn arg order (ascend_a2 op prototype): query, key, value, beta, initial_state,
   // actual_seq_lengths, g(optional), scale_value(attr), out, final_state. (beta precedes g;
   // no cu_seqlens / ssm_state_indices / chunk_size — those belong to the ascend_300iduo op.)
-  EXEC_NPU_CMD<kOpNameChunkGatedDeltaRule>(query, key, value, beta, initial_state, actual_seq_lengths, tensors.g,
-                                           scale_value, tensors.out, tensors.final_state);
+  EXEC_NPU_CMD<kOpNameInnerChunkGatedDeltaRule>(query, key, value, beta, initial_state, actual_seq_lengths, tensors.g,
+                                                scale_value, tensors.out, tensors.final_state);
 
   return std::tuple<at::Tensor, at::Tensor>(tensors.out, tensors.final_state);
 }

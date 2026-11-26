@@ -19,7 +19,7 @@
  * \file fused_qk_l2norm_chunk_gated_delta_rule_tiling_data.h
  * \brief Host/device tiling-data contract for FusedQkL2NormChunkGatedDeltaRule (ascend910b / arch22).
  *
- * Mirror of the ChunkGatedDeltaRule tiling data plus one field: `outZeroPadRows`
+ * Mirror of the InnerChunkGatedDeltaRule tiling data plus one field: `outZeroPadRows`
  * (1 = the kernel zeroes output rows [actual_seq_len, T) itself). The q/k L2-normalization
  * needs no field — this operator always normalizes, so the flag is not part of the contract.
  *

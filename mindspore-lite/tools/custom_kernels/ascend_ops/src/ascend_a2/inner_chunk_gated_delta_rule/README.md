@@ -1,8 +1,8 @@
-# ChunkGatedDeltaRule
+# InnerChunkGatedDeltaRule
 
 ## 1 功能说明
 
-`ChunkGatedDeltaRule`（CGDR）是 Gated Delta Rule（门控 Delta 规则）线性注意力/线性 RNN 前向算子，面向 MindSpore Lite 昇腾 Atlas 800I A2云侧推理场景。算子从 [CANN ops-transformer](https://gitcode.com/cann/ops-transformer/tree/master/attention/chunk_gated_delta_rule) 移植，接口（TND layout、输入输出名/顺序/dtype）与开源 ops-transformer 完全一致。
+`InnerChunkGatedDeltaRule`（CGDR）是 Gated Delta Rule（门控 Delta 规则）线性注意力/线性 RNN 前向算子，面向 MindSpore Lite 昇腾 Atlas 800I A2云侧推理场景。算子从 [CANN ops-transformer](https://gitcode.com/cann/ops-transformer/tree/master/attention/chunk_gated_delta_rule) 移植，接口（TND layout、输入输出名/顺序/dtype）与开源 ops-transformer 完全一致。
 
 ### 1.1 算子语义
 
@@ -35,20 +35,20 @@ state       = kg^T @ v_new + exp(g_last) * state          # 跨 chunk 携带
 
 ### 1.2 实现要点
 
-- **arch22 三阶段流水（Cube + Vector，MIX_AIC_1_2）**：kernel 为 `KERNEL_TYPE_MIX_AIC_1_2` 构建（1 AIC : 2 AIV），三阶段在 `op_kernel/arch22/` 下分别由 `chunk_gated_delta_rule_stage1.h` / `stage2.h` / `stage3.h` 实现，通过 `CrossCoreSetFlag/WaitFlag` 在 Cube 与 Vector 间同步：
-  - **Stage 1（chunk 内预处理 + 递归三角求逆）**：AIV 负责 Q/K 连续化（从 TND layout Gather 成连续块）、`g_cumsum/exp(g_cum)`、衰减掩码 `decay=exp(g_cum[i]-g_cum[j])` 构造、`v_beta=V*beta`、`q_prime=Q*scale*exp_g`、`k_cumdecay=-K*beta*exp_g`、`kg=K*exp(g_last-g_cum)`，以及 64×64 的 `(I-A)⁻¹` 递归三角求逆（对角 32×32 块用 `Gather+Broadcast+MulAddDst` 外积更新，跨块稠密积由 AIC 完成）；AIC 负责 `K@K^T`、`Q@K^T`、`attn@k_cumdecay`、`attn@v_beta` 四个 Cube 矩阵乘。产物：`qkt`、`kCumDecay`、`vInner`、`qPrime`、`kg`、`gCumExp`。
-  - **Stage 2（chunk 间状态递归 + `out` 的 Q@state 项）**：按 chunk 顺序串行推进，AIV 把上一 chunk 的 state 用 `exp(g_last)` 缩放后写回，AIC 在 Cube 上完成 `v_inner += k_cumdecay @ state^T`（`v_new` 的减项）、`out += q_prime @ state^T`（`out` 的第一项 `(Q*exp_g)@state`）、`state_new = v_inner^T @ kg`（状态更新）；跨核 flag 保证“AIC 读旧 state → AIV 写缩放 state → AIC 写新 state”的有序性。
-  - **Stage 3（`out` 的 `attn_i@v_new` 项 + 因果 mask）**：AIV 用下三角含对角 mask（`stageThreeMask`）对 `qkt` 做 `scale * decay * mask` 得到 `masked_qkt`，AIC 在 Cube 上完成 `masked_qkt @ vInner` 并累加到 `out`，补上 `out` 公式的第二项 `attn_i@v_new`。
+- **arch22 三阶段流水（Cube + Vector，MIX_AIC_1_2）**：kernel 为 `KERNEL_TYPE_MIX_AIC_1_2` 构建（1 AIC : 2 AIV），三阶段在 `op_kernel/arch22/` 下分别由 `inner_chunk_gated_delta_rule_stage1.h` / `stage2.h` / `stage3.h` 实现，通过 `CrossCoreSetFlag/WaitFlag` 在 Cube 与 Vector 间同步：
+    - **Stage 1（chunk 内预处理 + 递归三角求逆）**：AIV 负责 Q/K 连续化（从 TND layout Gather 成连续块）、`g_cumsum/exp(g_cum)`、衰减掩码 `decay=exp(g_cum[i]-g_cum[j])` 构造、`v_beta=V*beta`、`q_prime=Q*scale*exp_g`、`k_cumdecay=-K*beta*exp_g`、`kg=K*exp(g_last-g_cum)`，以及 64×64 的 `(I-A)⁻¹` 递归三角求逆（对角 32×32 块用 `Gather+Broadcast+MulAddDst` 外积更新，跨块稠密积由 AIC 完成）；AIC 负责 `K@K^T`、`Q@K^T`、`attn@k_cumdecay`、`attn@v_beta` 四个 Cube 矩阵乘。产物：`qkt`、`kCumDecay`、`vInner`、`qPrime`、`kg`、`gCumExp`。
+    - **Stage 2（chunk 间状态递归 + `out` 的 Q@state 项）**：按 chunk 顺序串行推进，AIV 把上一 chunk 的 state 用 `exp(g_last)` 缩放后写回，AIC 在 Cube 上完成 `v_inner += k_cumdecay @ state^T`（`v_new` 的减项）、`out += q_prime @ state^T`（`out` 的第一项 `(Q*exp_g)@state`）、`state_new = v_inner^T @ kg`（状态更新）；跨核 flag 保证“AIC 读旧 state → AIV 写缩放 state → AIC 写新 state”的有序性。
+    - **Stage 3（`out` 的 `attn_i@v_new` 项 + 因果 mask）**：AIV 用下三角含对角 mask（`stageThreeMask`）对 `qkt` 做 `scale * decay * mask` 得到 `masked_qkt`，AIC 在 Cube 上完成 `masked_qkt @ vInner` 并累加到 `out`，补上 `out` 公式的第二项 `attn_i@v_new`。
 - **arch22 原生 BF16/FP16 Cube**：Atlas 800I A2 的 Cube 单元原生支持 BF16 与 FP16 输入的 `MMAD`（`MatmulImpl`，ND 格式），所有递推中的稠密矩阵乘（`K@K^T`、`Q@K^T`、`attn@k_cumdecay`、`attn@v_beta`、`q_prime@state`、`k_cumdecay@state`、`v_inner^T@kg`、`masked_qkt@vInner`）均直接在 Cube 上以输入 dtype 完成，无需 Atlas 300I Duo 版本的 FP16 高低半拆分补偿。
 - **BF16/FP16 双 dtype 编译（`DataTypeList`）**：def 中 7 个可变张量（query/key/value/beta/initial_state/out/final_state）用 `DataTypeList({ge::DT_BF16, ge::DT_FLOAT16})` + `FormatList({ge::FORMAT_ND, ge::FORMAT_ND})` 声明，配合 `DynamicFormatFlag(true)`，opbuild 会为每种 dtype 组合生成一份 kernel binary（`2^7 = 128` 份）。但 tiling 在运行时拒绝混合 dtype（`CheckLowDtype` 要求 7 张量同 BF16 或同 FP16），因此实际只会选中全 BF16 与全 FP16 两份 binary。device 入口按 `tilingData.isFp16` 分派 `CGDR<half, float>` 或 `CGDR<bfloat16_t, float>`，二者 `highType=float`。
 - **`tilingKey` 分桶**：BF16 与 FP16 **共用 tilingKey=0**（`TILING_KEY_CGDR_BF16_STATE`），因为二者使用同一份 tiling 结构、仅 `isFp16` 标志不同；为 FP16 单独引入 tilingKey（如 2）不会在 CANN autogen 的 `tiling_struct_expr_map` 中注册，会在 convert 阶段抛 `KeyError`。FP32 state 走 tilingKey=1（`TILING_KEY_CGDR_FP32_STATE`），但在 Atlas 800I A2 上被 tiling 拒绝（不支持 FP32 state），故该分支不可达。
 - **自适应 Cube tile base**：matmul tiling 在 `Dk` 与 `Dv` 均 ≤ 64 时用 64 base（小模型优化，避免 128 base 对 64³ 级 matmul 浪费 L0 带宽），否则用 128 base；base 与 dtype 无关（BF16/FP16 同 tiling）。
 - **与 Atlas 300I Duo 版本的核心差异**：
-  - Atlas 800I A2 原生支持 BF16 与 FP16 Cube，稠密矩阵乘直接走 `MatmulImpl`，**无需** Atlas 300I Duo 的 FP16 高/低半拆分 + FP32 L0C 累加补偿。
-  - Atlas 800I A2 通过 `DataTypeList` 原生支持 BF16 输入输出；Atlas 300I Duo 仅 FP16。
-  - Atlas 800I A2 采用 arch22 三阶段流水（Stage1 预处理+求逆、Stage2 状态递归+`Q@state`、Stage3 `attn_i@v_new`）+ `MIX_AIC_1_2` Cube/Vector 协同；Atlas 300I Duo 为基于 AIV 的补偿 Cube 方案。
-  - Atlas 800I A2 上 FP32 state **不支持**（tiling 显式拒绝，仅 ascend950 有），state 跨 chunk 以输入 dtype（BF16/FP16）携带于 `final_state` 输出张量；Atlas 300I Duo 则在 workspace 中以 FP32 保存跨 chunk state、仅末 chunk cast 回 FP16。
-  - Atlas 800I A2 的 tilingKey 仅按 dtype 类别（0=低精度 state / 1=FP32 state）分桶；Atlas 300I Duo 按 `Dk` 落入 64/80/96/128 Cube 桶位分 4 份 kernel。
+    - Atlas 800I A2 原生支持 BF16 与 FP16 Cube，稠密矩阵乘直接走 `MatmulImpl`，**无需** Atlas 300I Duo 的 FP16 高/低半拆分 + FP32 L0C 累加补偿。
+    - Atlas 800I A2 通过 `DataTypeList` 原生支持 BF16 输入输出；Atlas 300I Duo 仅 FP16。
+    - Atlas 800I A2 采用 arch22 三阶段流水（Stage1 预处理+求逆、Stage2 状态递归+`Q@state`、Stage3 `attn_i@v_new`）+ `MIX_AIC_1_2` Cube/Vector 协同；Atlas 300I Duo 为基于 AIV 的补偿 Cube 方案。
+    - Atlas 800I A2 上 FP32 state **不支持**（tiling 显式拒绝，仅 ascend950 有），state 跨 chunk 以输入 dtype（BF16/FP16）携带于 `final_state` 输出张量；Atlas 300I Duo 则在 workspace 中以 FP32 保存跨 chunk state、仅末 chunk cast 回 FP16。
+    - Atlas 800I A2 的 tilingKey 仅按 dtype 类别（0=低精度 state / 1=FP32 state）分桶；Atlas 300I Duo 按 `Dk` 落入 64/80/96/128 Cube 桶位分 4 份 kernel。
 
 ## 2 参数说明
 
@@ -79,7 +79,7 @@ state       = kg^T @ v_new + exp(g_last) * state          # 跨 chunk 携带
 
 ### 2.4 Tiling 数据结构
 
-host 侧 `ChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_host/chunk_gated_delta_rule_tiling.h` 与 `op_kernel/chunk_gated_delta_rule_tiling_data.h`），二者必须**字节一致**且位于全局命名空间（CANN tiling 宏 `REGISTER_TILING_DEFAULT` / `GET_TILING_DATA` 在本 repo 的 customize 构建下要求全局作用域，命名空间限定会使 autogen emit 的 tiling 符号无法解析），`#pragma pack(8)` + `alignas(8)`。
+host 侧 `InnerChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_host/inner_chunk_gated_delta_rule_tiling.h` 与 `op_kernel/inner_chunk_gated_delta_rule_tiling_data.h`），二者必须**字节一致**且位于全局命名空间（CANN tiling 宏 `REGISTER_TILING_DEFAULT` / `GET_TILING_DATA` 在本 repo 的 customize 构建下要求全局作用域，命名空间限定会使 autogen emit 的 tiling 符号无法解析），`#pragma pack(8)` + `alignas(8)`。
 
 | 字段 | 类型 | 含义 |
 |------|------|------|
@@ -104,7 +104,7 @@ host 侧 `ChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_hos
 | stateStride0 | int64_t | `final_state` 第 0 维 stride（batch 间 stride） |
 | stateStride1 | int64_t | `final_state` 第 1 维 stride（= `Dk*Dv`，缺省时由推导） |
 
-另在 `ChunkGatedDeltaRule` 命名空间内有 `ChunkGroup` 结构体（仅 kernel 类引用）：`startPos` / `length` / `chunkSize` / `coreStart` / `coreEnd`。
+另在 `InnerChunkGatedDeltaRule` 命名空间内有 `ChunkGroup` 结构体（仅 kernel 类引用）：`startPos` / `length` / `chunkSize` / `coreStart` / `coreEnd`。
 
 ## 3 约束说明
 
@@ -127,7 +127,7 @@ host 侧 `ChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_hos
 
 ### 3.2 不支持的场景
 
-- **非 Atlas 800I A2 硬件**：部署到这些平台会找不到编译产物。Atlas 300I Duo 请用 [`ascend_300iduo/chunk_gated_delta_rule`](../../ascend_300iduo/chunk_gated_delta_rule/README.md)。
+- **非 Atlas 800I A2 硬件**：部署到这些平台会找不到编译产物。Atlas 300I Duo 请用 [`ascend_300iduo/inner_chunk_gated_delta_rule`](../../ascend_300iduo/inner_chunk_gated_delta_rule/README.md)。
 - **混合 dtype**：7 个可变张量必须全 BF16 或全 FP16。`DataTypeList` 虽生成 `2^7=128` 份 binary，但 tiling 的 `CheckLowDtype` 在运行时拒绝混合组合，仅全 BF16 / 全 FP16 binary 会被选中。
 - **FP32 state（Atlas 800I A2）**：`CheckStateDtype` 中 `stateDtype == ge::DT_FLOAT && SOC_VERSION_IS_NOT_950` 直接 `GRAPH_FAILED`；FP32 state 路径（含 `matmulTilingFp32C`、`stateBf16Wk`）仅 ascend950 可用，Atlas 800I A2 上不可达。
 - **`g` 非 float32**：def 固定 `g` 为 `ge::DT_FLOAT`；若上游以 BF16/FP16 传入 `g`，需在接入层先转换，否则 `CheckAuxDtype` 失败。

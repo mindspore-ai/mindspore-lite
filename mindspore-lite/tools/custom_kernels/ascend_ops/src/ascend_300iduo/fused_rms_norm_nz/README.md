@@ -109,4 +109,4 @@ host 侧 `FusedRmsNormNZTilingData`（[fused_rms_norm_nz_tiling.h](op_host/fused
 
 - **CANN 算子开发指南**（Ascend C 算子开发，BlockReduceSum/vcgadd、counter mask、NZ 分形存储）
 - **CANN 内置 RmsNorm**：fp16-ND 语义（本算子存在的原因——需要 fp32 统计 + NZ 数据）。
-- **本仓库同族算子**：fused_gelu_tanh_nz（NZ 单格式注册与 MTE3 延迟 drain 先例）、chunk_gated_delta_rule（strided DataCopy 32B 口径先例）。
+- **本仓库同族算子**：fused_gelu_tanh_nz（NZ 单格式注册与 MTE3 延迟 drain 先例）、inner_chunk_gated_delta_rule（strided DataCopy 32B 口径先例）。

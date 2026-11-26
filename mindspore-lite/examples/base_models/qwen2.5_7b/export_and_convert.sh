@@ -57,12 +57,22 @@ DTYPE="fp16"
 
 echo "=== TP_SIZE=$TP_SIZE  dtype=$DTYPE ==="
 
-# ---- Step 0: Remove CGDR (breaks hccl_graph_optimizer, TP>=2 only) ----
+# ---- Step 0: Remove a legacy vendor CGDR (breaks hccl_graph_optimizer, TP>=2 only) ----
+# The vendor op that used to shadow CANN's built-in ``ChunkGatedDeltaRule`` is now
+# registered as ``InnerChunkGatedDeltaRule``, so this step is a no-op on current
+# vendor packages.  It is kept for older ones, and matches the legacy names exactly:
+# a substring match would also delete the Inner-prefixed op (the two names share
+# ``chunk_gated_delta_rule`` as a suffix).
 if [ "$TP_SIZE" -ge 2 ]; then
-  echo "=== [0] Removing CGDR ==="
+  echo "=== [0] Removing legacy CGDR ==="
   python3 -c "
 import json, glob, os, shutil
 V = os.environ['ASCEND_OPP_PATH'] + '/vendors'
+LEGACY_OP = 'ChunkGatedDeltaRule'
+LEGACY_PREFIXES = ('chunk_gated_delta_rule', 'aclnn_chunk_gated_delta_rule')
+def legacy_file(path):
+    name = os.path.basename(path)
+    return name.startswith(LEGACY_PREFIXES)
 for vendor in os.listdir(V):
     base = f'{V}/{vendor}'
     if not os.path.isdir(base): continue
@@ -74,15 +84,15 @@ for vendor in os.listdir(V):
             global changed
             if isinstance(o, dict):
                 for k in list(o):
-                    if 'ChunkGatedDeltaRule' in k: del o[k]; changed = True
+                    if k == LEGACY_OP: del o[k]; changed = True
                     else: strip(o[k])
             elif isinstance(o, list):
                 for it in o: strip(it)
         strip(d)
         if changed: json.dump(d, open(jf, 'w'), indent=2)
 for f in glob.glob(f'{V}/**/*chunk_gated_delta_rule*', recursive=True):
-    if not f.endswith('.cgdrbak'): shutil.rmtree(f, ignore_errors=True)
-print('CGDR removed')
+    if legacy_file(f) and not f.endswith('.cgdrbak'): shutil.rmtree(f, ignore_errors=True)
+print('legacy CGDR removed')
 "
 fi
 

@@ -18,7 +18,7 @@
  * @file chunk_gated_delta_rule_common.h
  * @brief Output/optional-input preparation shared by the two chunked Gated Delta Rule plugins.
  *
- * ChunkGatedDeltaRule and FusedQkL2NormChunkGatedDeltaRule call different aclnn ops (the
+ * InnerChunkGatedDeltaRule and FusedQkL2NormChunkGatedDeltaRule call different aclnn ops (the
  * fused one L2-normalizes query/key in-kernel and zeroes pad rows), but their tensors are
  * laid out identically: `out` mirrors value's TND shape, `final_state` mirrors
  * initial_state, and an absent `g` is passed to the op-api as an *empty* tensor. Keeping
