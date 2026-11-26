@@ -28,18 +28,19 @@ decode 图；之后每个请求只拷贝静态输入、replay 图，不再做任
 
 ## 前置条件
 
-- 昇腾 NPU，**CANN 9.0.0**（8.5.2 缺少 decode 路径用到的
+- 昇腾 NPU，**CANN 9.2.0**（9.2 起内置同名 `ChunkGatedDeltaRule`，自定义算子须为
+  改名后的 `InnerChunkGatedDeltaRule`；8.5.2 缺少 decode 路径用到的
   `aclnnRecurrentGatedDeltaRule` 参数，会在第一个 decode step 报
   `gk parameter is not supported`）。
 - Qwen3.5-9B bf16 权重目录，通过 `QWEN35_9B_MODEL_DIR` 指定。
 - 单卡可直接运行；双卡用 `QWEN35_9B_TP=2`，由 conftest 自动起 torchrun。
   双卡方案由 `QWEN35_9B_MODE` 选择：
-  - `tp`（默认）：注意力头 / GDN head / MLP 行切分 + 行并行 all-reduce，
-    prefill 和 decode 都被切分；
-  - `cp`（Ulysses 序列并行）：只把 8 个 full-attention 层的 forward 换成
-    head-split + `all_gather_seq`，GDN/MLP 在各 rank 上复制。decode 序列长度
-    为 1、小于 world size，CP 自动退回每 rank 静态 full-attention，**只有
-    prefill 被并行**，decode 无收益（实测每 token 与 1P 持平）。
+    - `tp`（默认）：注意力头 / GDN head / MLP 行切分 + 行并行 all-reduce，
+      prefill 和 decode 都被切分；
+    - `cp`（Ulysses 序列并行）：只把 8 个 full-attention 层的 forward 换成
+      head-split + `all_gather_seq`，GDN/MLP 在各 rank 上复制。decode 序列长度
+      为 1、小于 world size，CP 自动退回每 rank 静态 full-attention，**只有
+      prefill 被并行**，decode 无收益（实测每 token 与 1P 持平）。
 
 缺少权重或卡数不够时用例 skip，不会失败。
 
