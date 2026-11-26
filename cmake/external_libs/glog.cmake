@@ -30,6 +30,8 @@ endif()
 
 if(NOT ENABLE_GLIBCXX)
     set(glog_CXXFLAGS "${glog_CXXFLAGS} -D_GLIBCXX_USE_CXX11_ABI=0")
+else()
+    set(glog_CXXFLAGS "${glog_CXXFLAGS} -D_GLIBCXX_USE_CXX11_ABI=1")
 endif()
 
 if(ENABLE_GITEE OR ENABLE_GITEE_EULER) # Channel GITEE_EULER is NOT supported now, use GITEE instead.
@@ -47,6 +49,12 @@ if(WIN32 AND NOT MSVC)
     if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         set(glog_option ${glog_option} -DHAVE_DBGHELP=ON)
     endif()
+endif()
+
+# glog is a mindspore_add_pkg sub-project and does not inherit the parent
+# toolchain file; pass it through so glog builds with the same compiler.
+if(CMAKE_TOOLCHAIN_FILE AND NOT ANDROID_NDK)
+    set(glog_option ${glog_option} "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
 endif()
 
 if(ANDROID_NDK)

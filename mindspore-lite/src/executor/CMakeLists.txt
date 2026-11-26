@@ -194,7 +194,7 @@ set(MSLITE_GE_LITERT_SRC
     ${LITE_DIR}/src/extendrt/delegate/graph_executor/litert/litert_plugin_impl.cc
     )
 
-if(NOT MSLITE_SIMPLEST_CLOUD_INFERENCE)
+if(NOT MSLITE_TARGET_SITEAI)
     add_library(unified_runtime_lite_src_mid OBJECT ${LITE_SRC})
     add_dependencies(unified_runtime_lite_src_mid fbs_src fbs_inner_src)
     add_dependencies(unified_runtime_lite_src_mid lite_src_common_mid)
@@ -222,7 +222,8 @@ if(NOT MSLITE_SIMPLEST_CLOUD_INFERENCE)
         target_link_libraries(lite-unified-executor mindrt_mid)
     endif()
 
-    if(PLATFORM_ARM32 OR PLATFORM_ARM64 AND NOT TARGET_HIMIX
+    if(PLATFORM_ARM32 AND NOT MACHINE_LINUX_ARM32
+            OR PLATFORM_ARM64 AND NOT TARGET_HIMIX
             AND NOT TARGET_MIX210 AND NOT TARGET_OHOS_LITE AND NOT MACHINE_LINUX_ARM64
             AND NOT TARGET_FT78 AND NOT TARGET_FT04)
         target_link_libraries(lite-unified-executor log)

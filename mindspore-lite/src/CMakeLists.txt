@@ -198,6 +198,8 @@ if(MSLITE_ENABLE_RUNTIME_GLOG)
         #    TODO(jjfeing)
         set(LITE_SRC ${LITE_SRC}
                 ${CORE_DIR}/utils/log_adapter.cc)
+        set_source_files_properties(${CORE_DIR}/utils/log_adapter.cc PROPERTIES
+                COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fexceptions>")
     endif()
 endif()
 
@@ -263,9 +265,6 @@ endif()
 file(GLOB TRAIN_SRC
         ${API_TRAIN_SRC}
         ${TRAIN_SRC_WITH_MD}
-        ${CMAKE_CURRENT_SOURCE_DIR}/common/utils.cc
-        ${CMAKE_CURRENT_SOURCE_DIR}/tensor.cc
-        ${CMAKE_CURRENT_SOURCE_DIR}/executor/kernel_exec.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/litert/cxx_api/train/*.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/train/*.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/train/optimizer/common/fusion_utils.cc
@@ -489,7 +488,8 @@ if(SUPPORT_NPU)
     target_link_libraries(mindspore-lite_static npu_kernel_mid)
 endif()
 
-if(PLATFORM_ARM32 OR PLATFORM_ARM64 AND NOT TARGET_HIMIX
+if(PLATFORM_ARM32 AND NOT MACHINE_LINUX_ARM32
+        OR PLATFORM_ARM64 AND NOT TARGET_HIMIX
         AND NOT TARGET_MIX210 AND NOT TARGET_OHOS_LITE AND NOT MACHINE_LINUX_ARM64
         AND NOT TARGET_OHOS AND NOT TARGET_FT78 AND NOT TARGET_FT04)
     if(NOT TARGET_AOS_ARM)

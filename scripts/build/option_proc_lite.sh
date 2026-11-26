@@ -61,8 +61,10 @@ build_option_proc_upper_w()
     export X86_64_SIMD="$OPTARG"
   fi
   if [[ "$OPTARG" == "neon" ]]; then
-    export ARM_SIMD="$OPTARG"
-  fi  
+    export ARM_SIMD="on"
+  elif [[ "$OPTARG" == "off" ]]; then
+    export ARM_SIMD="off"
+  fi
 }
 
 build_option_proc_upper_s()

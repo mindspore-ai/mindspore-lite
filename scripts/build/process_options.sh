@@ -20,8 +20,9 @@ set -e
 process_options()
 {
   # Process the options
-  while getopts 'dfhirvA:I:O:S:W:a:c:g:j:n:t:' opt
+  while getopts 'dfhirvA:I:O:S:W:a:c:g:j:n:t:T:' opt
   do
+    CASE_SENSIVE_ARG=${OPTARG}
     OPTARG=$(echo ${OPTARG} | tr '[A-Z]' '[a-z]')
     case "${opt}" in
       d)
@@ -67,6 +68,8 @@ process_options()
         build_option_proc_upper_w ;;
       f)
         export FASTER_BUILD_FOR_PLUGINS="on" ;;
+      T)
+        export TOOLCHAIN_FILE="$CASE_SENSIVE_ARG" ;;
       *)
         echo "Unknown option ${opt}!"
         usage

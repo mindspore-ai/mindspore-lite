@@ -24,32 +24,32 @@
 extern "C" {
 #endif
 
-inline void BoolToFloat16(const bool *input, float16_t *output, int number) {
+static inline void BoolToFloat16(const bool *input, float16_t *output, int number) {
   for (int i = 0; i < number; ++i) {
     output[i] = (float16_t)input[i];
   }
 }
 
-inline void Uint8ToFloat16(const uint8_t *input, float16_t *output, int number) {
+static inline void Uint8ToFloat16(const uint8_t *input, float16_t *output, int number) {
   for (int i = 0; i < number; ++i) {
     output[i] = (float16_t)input[i];
   }
 }
 
-inline void Float16ToInt32(const float16_t *input, int32_t *output, int number) {
+static inline void Float16ToInt32(const float16_t *input, int32_t *output, int number) {
   for (int i = 0; i < number; ++i) {
     output[i] = (int32_t)input[i];
   }
 }
 
-inline void Float16ToInt64(const float16_t *input, int64_t *output, int number) {
+static inline void Float16ToInt64(const float16_t *input, int64_t *output, int number) {
   for (int i = 0; i < number; ++i) {
     output[i] = (int64_t)input[i];
   }
 }
 
 #ifdef ENABLE_ARM64
-inline void Float32ToFloat16(const float *__restrict input, float16_t *__restrict output, int number) {
+static inline void Float32ToFloat16(const float *__restrict input, float16_t *__restrict output, int number) {
   int count = (number & ~(C8NUM - 1));
   int i = 0;
   for (; i < count; i += C8NUM) {
@@ -65,7 +65,7 @@ inline void Float32ToFloat16(const float *__restrict input, float16_t *__restric
   }
 }
 
-inline void Float16ToFloat32(const float16_t *__restrict input, float *__restrict output, int number) {
+static inline void Float16ToFloat32(const float16_t *__restrict input, float *__restrict output, int number) {
   int count = number & ~(C8NUM - 1);
   int i = 0;
   for (; i < count; i += C8NUM) {

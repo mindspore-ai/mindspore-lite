@@ -6,7 +6,7 @@ set_property(SOURCE ${DECOMPOSER} PROPERTY COMPILE_DEFINITIONS SUBMODULE_ID=mind
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-error=maybe-uninitialized")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-error=maybe-uninitialized")
 
-if(NOT MSLITE_SIMPLEST_CLOUD_INFERENCE)
+if(NOT MSLITE_TARGET_SITEAI)
     add_library(decomposer_mid OBJECT ${DECOMPOSER})
 
     add_dependencies(decomposer_mid fbs_src)

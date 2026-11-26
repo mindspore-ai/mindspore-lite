@@ -78,7 +78,7 @@ option(MSLITE_ENABLE_TRAIN "enable train" on)
 option(MSLITE_ENABLE_WEIGHT_DECODE "enable weight decode" on)
 
 # supported custom platform
-option(MSLITE_TARGET_SITEAI "target siteai" off)
+option(MSLITE_TARGET_SITEAI "enable simple inference (prune unified-runtime executor/decomposer/ops, no pybind11)" off)
 set(MSLITE_REGISTRY_DEVICE "off" CACHE STRING "Compile Mindspore Lite that supports specific devices, \
     currently supported devices: Hi3516D/Hi3519A/Hi3559A/SD3403")
 
@@ -128,6 +128,9 @@ endif()
 
 if(DEFINED ENV{MSLITE_REGISTRY_DEVICE})
     set(MSLITE_REGISTRY_DEVICE $ENV{MSLITE_REGISTRY_DEVICE})
+endif()
+if(DEFINED ENV{MSLITE_USE_CXX_ABI})
+    set(MSLITE_USE_CXX_ABI $ENV{MSLITE_USE_CXX_ABI})
 endif()
 if(DEFINED ENV{MSLITE_MICRO_PLATFORM})
     set(MSLITE_MICRO_PLATFORM $ENV{MSLITE_MICRO_PLATFORM})
@@ -248,9 +251,13 @@ endif()
 if(DEFINED ENV{MSLITE_ENABLE_W_NO_ERROR})
     set(MSLITE_ENABLE_W_NO_ERROR $ENV{MSLITE_ENABLE_W_NO_ERROR})
 endif()
-
-if(MSLITE_TARGET_SITEAI)
-    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/providers/siteai)
+# Env entry for -T to declare an arm-Linux (non-Android) target,
+# which skips the Android-only -llog link.
+if(DEFINED ENV{MACHINE_LINUX_ARM32})
+    set(MACHINE_LINUX_ARM32 $ENV{MACHINE_LINUX_ARM32})
+endif()
+if(DEFINED ENV{MACHINE_LINUX_ARM64})
+    set(MACHINE_LINUX_ARM64 $ENV{MACHINE_LINUX_ARM64})
 endif()
 
 if(DEFINED ENV{MSLITE_ENABLE_MODEL_PRE_INFERENCE})
@@ -313,6 +320,10 @@ if(MACHINE_LINUX_ARM64)
     add_compile_definitions(MACHINE_LINUX_ARM64)
     add_compile_definitions(LINUX_RUNTIME)
 endif()
+if(MACHINE_LINUX_ARM32)
+    add_compile_definitions(MACHINE_LINUX_ARM32)
+    add_compile_definitions(LINUX_RUNTIME)
+endif()
 if(PLATFORM_X86_64)
     add_compile_definitions(LINUX_RUNTIME)
 endif()
@@ -366,7 +377,12 @@ endif()
 
 if(PLATFORM_ARM64)
     if(MSLITE_GPU_BACKEND STREQUAL "")
-        set(MSLITE_GPU_BACKEND "opencl")
+        if(MACHINE_LINUX_ARM64)
+            # arm-Linux target has no OpenCL runtime; the opencl default only fits Android
+            set(MSLITE_GPU_BACKEND "off")
+        else()
+            set(MSLITE_GPU_BACKEND "opencl")
+        endif()
     endif()
     if((NOT MSLITE_GPU_BACKEND STREQUAL "opencl") AND (NOT MSLITE_GPU_BACKEND STREQUAL "off"))
         message("invalid MSLITE_GPU_BACKEND value ${MSLITE_GPU_BACKEND} for arm64, MSLITE_GPU_BACKEND is set to off.")
@@ -399,7 +415,7 @@ if(PLATFORM_ARM64 OR PLATFORM_ARM32)
     set(MSLITE_ENABLE_SSE off)
     set(MSLITE_ENABLE_AVX off)
     set(MSLITE_ENABLE_AVX512 off)
-    if(NOT MACHINE_LINUX_ARM64)
+    if(NOT MACHINE_LINUX_ARM64 AND NOT MACHINE_LINUX_ARM32)
         set(MSLITE_ENABLE_CONVERTER off)
     endif()
     if(MSLITE_ENABLE_CLOUD_FUSION_INFERENCE OR MSLITE_ENABLE_CLOUD_INFERENCE)
@@ -510,6 +526,19 @@ if(MSLITE_GPU_BACKEND STREQUAL cuda)
     set(MSLITE_ENABLE_RUNTIME_GLOG on)
 endif()
 
+if(MSLITE_TARGET_SITEAI)
+    # The prune profile provides defaults, not mandates: converter and train
+    # stay off unless enabled via their env switches. Kept after the
+    # converter-on forcing sites so the default wins over automatic enabling.
+    if(NOT DEFINED ENV{MSLITE_ENABLE_CONVERTER})
+        set(MSLITE_ENABLE_CONVERTER off)
+    endif()
+    if(NOT DEFINED ENV{MSLITE_ENABLE_TRAIN})
+        set(MSLITE_ENABLE_TRAIN off)
+        set(SUPPORT_TRAIN off)
+    endif()
+endif()
+
 if(MSLITE_ENABLE_CONVERTER)
     set(MSLITE_ENABLE_RUNTIME_GLOG on)
     add_compile_definitions(ENABLE_CONVERTER)
@@ -582,34 +611,37 @@ message(STATUS "\tMSLITE_ENABLE_MODEL_PRE_INFERENCE          = \t${MSLITE_ENABLE
 message(STATUS "\tMSLITE_ENABLE_PACKAGE_WHEEL                = \t${MSLITE_ENABLE_PACKAGE_WHEEL}")
 message(STATUS "\tMSLITE_ENABLE_OPENCV                       = \t${MSLITE_ENABLE_OPENCV}")
 message(STATUS "\tMSLITE_TARGET_SITEAI                       = \t${MSLITE_TARGET_SITEAI}")
+message(STATUS "\tMSLITE_USE_CXX_ABI                         = \t${MSLITE_USE_CXX_ABI}")
 message(STATUS "\tMSLITE_ENABLE_W_NO_ERROR                   = \t${MSLITE_ENABLE_W_NO_ERROR}")
 message(STATUS "\tMSLITE_ENABLE_FAST_HASH_TABLE              = \t${MSLITE_ENABLE_FAST_HASH_TABLE}")
 message(STATUS "\tMSLITE_TARGET_RISCV                        = \t${MSLITE_TARGET_RISCV}")
 message(STATUS "\tMSLITE_ENABLE_CROPPER                      = \t${MSLITE_ENABLE_CROPPER}")
 
-if(NOT MSLITE_TARGET_SITEAI)
-    if((MSLITE_ENABLE_CONVERTER OR MSLITE_ENABLE_TESTCASES) AND (
-            NOT MSLITE_ENABLE_MINDRT
-            OR NOT MSLITE_ENABLE_STRING_KERNEL
-            OR NOT MSLITE_ENABLE_CONTROLFLOW
-            OR NOT MSLITE_ENABLE_WEIGHT_DECODE
-            OR NOT MSLITE_ENABLE_CUSTOM_KERNEL))
-        message(FATAL_ERROR "If one of 'MSLITE_ENABLE_MINDRT MSLITE_ENABLE_STRING_KERNEL "
-                "MSLITE_ENABLE_CONTROLFLOW MSLITE_ENABLE_WEIGHT_DECODE MSLITE_ENABLE_CUSTOM_KERNEL'"
-                "is configured as off, MSLITE_ENABLE_CONVERTER and MSLITE_ENABLE_TESTCASES must also be configured as
-                off")
-    endif()
-else()
-    if((MSLITE_ENABLE_CONVERTER OR MSLITE_ENABLE_TESTCASES) AND (
-            NOT MSLITE_ENABLE_STRING_KERNEL
-            OR NOT MSLITE_ENABLE_CONTROLFLOW
-            OR NOT MSLITE_ENABLE_WEIGHT_DECODE
-            OR NOT MSLITE_ENABLE_CUSTOM_KERNEL))
-        message(FATAL_ERROR "If one of 'MSLITE_ENABLE_STRING_KERNEL "
-                "MSLITE_ENABLE_CONTROLFLOW MSLITE_ENABLE_WEIGHT_DECODE MSLITE_ENABLE_CUSTOM_KERNEL'"
-                "is configured as off, MSLITE_ENABLE_CONVERTER and MSLITE_ENABLE_TESTCASES must also be configured as
-                off")
-    endif()
+# MINDRT is not a link-level prerequisite of the converter (its sources are
+# pruned cleanly when off). CONTROLFLOW is: the converter builds the
+# control-flow scheduler unconditionally and references control_flow kernels
+# that are only pruned in the src scope, so controlflow off breaks the link.
+# Testcases need the full feature set as well.
+if(MSLITE_ENABLE_CONVERTER AND (
+        NOT MSLITE_ENABLE_STRING_KERNEL
+        OR NOT MSLITE_ENABLE_CONTROLFLOW
+        OR NOT MSLITE_ENABLE_WEIGHT_DECODE
+        OR NOT MSLITE_ENABLE_CUSTOM_KERNEL))
+    message(FATAL_ERROR "If one of 'MSLITE_ENABLE_STRING_KERNEL "
+            "MSLITE_ENABLE_CONTROLFLOW MSLITE_ENABLE_WEIGHT_DECODE MSLITE_ENABLE_CUSTOM_KERNEL'"
+            "is configured as off, MSLITE_ENABLE_CONVERTER must also be configured as
+            off")
+endif()
+if(MSLITE_ENABLE_TESTCASES AND (
+        NOT MSLITE_ENABLE_MINDRT
+        OR NOT MSLITE_ENABLE_STRING_KERNEL
+        OR NOT MSLITE_ENABLE_CONTROLFLOW
+        OR NOT MSLITE_ENABLE_WEIGHT_DECODE
+        OR NOT MSLITE_ENABLE_CUSTOM_KERNEL))
+    message(FATAL_ERROR "If one of 'MSLITE_ENABLE_MINDRT MSLITE_ENABLE_STRING_KERNEL "
+            "MSLITE_ENABLE_CONTROLFLOW MSLITE_ENABLE_WEIGHT_DECODE MSLITE_ENABLE_CUSTOM_KERNEL'"
+            "is configured as off, MSLITE_ENABLE_TESTCASES must also be configured as
+            off")
 endif()
 
 if((MSLITE_ENABLE_NPU OR MSLITE_ENABLE_COREML) AND (
@@ -743,7 +775,7 @@ if(PLATFORM_ARM64)
     endif()
 elseif(PLATFORM_ARM32)
     set(RUNTIME_COMPONENT_NAME "android-aarch32")
-    if(TARGET_HIMIX200 OR TARGET_FT04 OR TARGET_FT78)
+    if(TARGET_HIMIX200 OR TARGET_FT04 OR TARGET_FT78 OR MACHINE_LINUX_ARM32)
         set(RUNTIME_COMPONENT_NAME "linux-aarch32")
     elseif(TARGET_OHOS_LITE)
         set(RUNTIME_COMPONENT_NAME "ohos-aarch32")
@@ -887,9 +919,19 @@ if(MSLITE_GPU_BACKEND STREQUAL cuda)
     endif()
 endif()
 
+if(DEFINED ENV{MSLITE_USE_CXX_ABI})
+    if(MSLITE_USE_CXX_ABI)
+        set(ENABLE_GLIBCXX ON)
+    else()
+        set(ENABLE_GLIBCXX OFF)
+    endif()
+endif()
+
 if(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
     if(NOT ENABLE_GLIBCXX)
         add_compile_definitions(_GLIBCXX_USE_CXX11_ABI=0)
+    else()
+        add_compile_definitions(_GLIBCXX_USE_CXX11_ABI=1)
     endif()
 endif()
 
@@ -1023,7 +1065,7 @@ if(MSLITE_ENABLE_TOOLS)
             add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/tools/converter/micro/providers/nnie nnie_micro)
         endif()
     endif()
-    if(SUPPORT_TRAIN)
+    if(SUPPORT_TRAIN AND (NOT MSLITE_TARGET_SITEAI))
         add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/tools/benchmark_train)
     endif()
     if(NOT PLATFORM_ARM AND NOT WIN32 AND NOT (MSLITE_ENABLE_CLOUD_FUSION_INFERENCE OR MSLITE_ENABLE_CLOUD_INFERENCE))
