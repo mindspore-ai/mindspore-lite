@@ -88,6 +88,31 @@ def test_unquantized_embedding_defaults_to_fp16():
     assert mp.manifest_to_kv(manifest)["npu.embedding_format"] == "FP16"
 
 
+def test_kvjson_embedding_package_round_trip(tmp_path):
+    """Retain embedding task and vision resources when packing from KVJSON."""
+    vision_path = "npu_offline/vision.omc"
+    weight_path = "vision_weights/SubGraph_0.weight"
+    manifest = {
+        "task": "embedding",
+        "litert": {"vision": vision_path, "vision_weight": weight_path},
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for name in (vision_path, weight_path):
+        resource = tmp_path / name
+        resource.parent.mkdir()
+        resource.write_bytes(name.encode("utf-8"))
+    config = f"OUTPUT_PATH:out.msl\nKVJSON:manifest.json\nENTRY:{vision_path} 0\nENTRY:{weight_path} 0"
+    package, kv, resources = mp.parse_config(config, str(tmp_path))
+    mp.pack(package, kv, resources)
+    unpacked = tmp_path / "unpacked"
+    metadata = mp.unpack(package, str(unpacked))
+    assert metadata["model.task"] == "embedding"
+    assert metadata["litert.vision.path"] == vision_path
+    assert metadata["litert.vision.weight.path"] == weight_path
+    for name in (vision_path, weight_path):
+        assert (unpacked / name).read_bytes() == (tmp_path / name).read_bytes()
+
+
 def test_golden_reproducible():
     """Re-packing the same inputs must produce byte-identical output."""
     with tempfile.TemporaryDirectory(prefix="golden_repro_") as tmp:

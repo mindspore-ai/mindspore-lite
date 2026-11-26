@@ -170,3 +170,43 @@ def load_file_from_tensors(tensors, embedding_weight_save_path,
         else:
             raise ValueError(f"Unexpected GGUF tensor {name}")
     return name2weight
+
+
+def load_vision_file_from_tensors(tensors, packed_linears=True):
+    """Read mmproj (vision-tower) GGUF tensors into a name->weight map.
+
+    Vision tensors follow the llama.cpp ``v.*`` / ``mm.*`` vocabulary.  The
+    caller injects these into the W4A16 vision skeleton (CLI path: Q4_0
+    sources pass their NZF-packed bytes straight through, F16/Q8_0 sources
+    are requantized into ``MatMul_quant`` blobs) or a raw fp16 graph:
+
+    * norm / bias tensors -> fp16 as-is;
+    * ``v.position_embd.weight`` (llama.cpp name; the bare ``v.position_embd``
+      spelling is accepted too) -> fp16 raw table (the caller recomputes the
+      folded interpolated constant from it);
+    * Q4_0 weights -> ``rearrange_q4_0_g32`` (community-quantized mmproj);
+    * Q8_0 weights -> dequantized to fp32 then cast fp16;
+    * F16 / F32 weights (official mmproj) -> fp16 as-is.
+
+    Raises:
+        ValueError: on an unexpected tensor name.
+    """
+    name2weight = {}
+    for tensor_item in tensors:
+        name = tensor_item.name
+        qtype = tensor_item.tensor_type
+        if not (name.startswith("v.") or name.startswith("mm.")):
+            raise ValueError(f"Unexpected vision GGUF tensor {name}")
+        if name == "v.position_embd":
+            name = "v.position_embd.weight"
+        # Only dense projection matrices can pass straight through to a packed linear.
+        # Position tables and temporal patch slices are transformed in floating point.
+        linear = (tensor_item.data.ndim == 2 and name.endswith(".weight")
+                  and name != "v.position_embd.weight" and not name.startswith("v.patch_embd."))
+        if packed_linears and linear and qtype == GGMLQuantizationType.Q4_0:
+            name2weight[name] = rearrange_q4_0_g32(tensor_item.data)
+        elif qtype in (GGMLQuantizationType.F16, GGMLQuantizationType.F32):
+            name2weight[name] = tensor_item.data.astype(np.float16, copy=False)
+        else:
+            name2weight[name] = dequantize(tensor_item.data, qtype).astype(np.float16)
+    return name2weight

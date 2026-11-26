@@ -22,7 +22,7 @@ shapes, and each is a named constant below.
 
 Ported from ``mindspore-lite-llm/llm_converter/qwen2.5/qwen_2_5_exporter.py``
 and adapted to the graph I/O contract consumed by the mslite-llm NNRT executor
-(``lite_llm/src/executor/nnrt/nnrt_executor.cc``):
+(``lite_llm/src/backend/nnrt/models/single_graph_decoder.cc``):
 
     inputs:  [valid_seq_len, lmhead_idx, rope_cos, rope_sin, inputs_embeds,
               attention_mask, embedding_weight] + past_key_i/past_val_i (per layer)

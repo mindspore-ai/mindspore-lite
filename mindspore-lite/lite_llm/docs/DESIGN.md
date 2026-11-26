@@ -7,6 +7,7 @@
 > |------|---------|
 > | 公共 C API（MSLLM\*） | [LLM-API.md](LLM-API.md) |
 > | .msl v1 交付格式 | [PROTOCOL.md](PROTOCOL.md) |
+> | 多模态 embedding 双图导出 | [导出指南的 NNRT 图契约](EXPORTER-GUIDE.md#3-nnrt-图契约) |
 > | 关键架构决策 | 见本文档 §3 |
 > | 导出工具使用 | [../export/README.md](../export/README.md) |
 
@@ -101,7 +102,7 @@ Set-GetGenerationConfig / GetUsage / Destroy。理由：
 
 ### 3.5 采样在主机侧
 
-生成循环中采样在 CPU 完成，NPU 只做前向：`NnrtExecutor::Forward` 暴露最终 logits tensor 的只读 ION 视图，生成循环在下一次 forward 前立即交给 `Sampler`。视图随下一次执行或后端销毁失效，不复制整份 logits 到 host vector。无惩罚、无 bias、无需温度缩放的 greedy 路径直接扫描视图；需要修改 logits 的其他采样路径仍创建工作副本。其他后端可继续返回自有 logits vector；公开 C ABI 不变。
+生成循环中采样在 CPU 完成，NPU 只做前向：`SingleGraphDecoder::Prefill` 和 `SingleGraphDecoder::Decode` 暴露最终 logits tensor 的只读 ION 视图，生成循环在下一次 forward 前立即交给 `Sampler`。视图随下一次执行或后端销毁失效，不复制整份 logits 到 host vector。无惩罚、无 bias、无需温度缩放的 greedy 路径直接扫描视图；需要修改 logits 的其他采样路径仍创建工作副本。其他后端可继续返回自有 logits vector；公开 C ABI 不变。
 
 ### 3.6 Chat template 导出时固化
 

@@ -36,18 +36,26 @@ file(GLOB LLM_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/manifest/*.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/tokenizer/*.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/sampler/*.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/vision/*.cc
 )
+
+if(NOT MSLITE_LLM_IMAGE_DECODE)
+    list(REMOVE_ITEM LLM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/vision/image_decode.cc")
+endif()
 
 add_library(mslite_llm SHARED ${LLM_SOURCES})
 set_target_properties(mslite_llm PROPERTIES
     OUTPUT_NAME mindspore-lite-llm
 )
 target_compile_features(mslite_llm PUBLIC cxx_std_17)
+if(MSLITE_LLM_IMAGE_DECODE)
+    target_compile_definitions(mslite_llm PRIVATE MSLITE_LLM_IMAGE_DECODE)
+endif()
 
 # Merge the backend OBJECT libraries (each compiled once, linked into both
 # engines): the list is filled by backend/ and its subdirectories.
 # securec supplies memcpy_s/memset_s/snprintf_s (statically linked).
-target_link_libraries(mslite_llm PRIVATE ${MSLITE_LLM_BACKENDS} securec::securec)
+target_link_libraries(mslite_llm PRIVATE ${MSLITE_LLM_BACKENDS} securec::securec ${MSLITE_LLM_IMAGE_LIBS})
 
 # Note: unit tests link against internal C++ classes (MslPackageReader etc.),
 # so the shared library currently exports all symbols; the MSLLM_API-marked
@@ -92,8 +100,11 @@ set_target_properties(mslite_llm_static PROPERTIES
     OUTPUT_NAME mindspore-lite-llm
 )
 target_compile_features(mslite_llm_static PUBLIC cxx_std_17)
+if(MSLITE_LLM_IMAGE_DECODE)
+    target_compile_definitions(mslite_llm_static PRIVATE MSLITE_LLM_IMAGE_DECODE)
+endif()
 
-target_link_libraries(mslite_llm_static PRIVATE ${MSLITE_LLM_BACKENDS} securec::securec)
+target_link_libraries(mslite_llm_static PRIVATE ${MSLITE_LLM_BACKENDS} securec::securec ${MSLITE_LLM_IMAGE_LIBS})
 target_sources(mslite_llm_static PRIVATE ${SECUREC_OBJS})
 
 target_include_directories(mslite_llm_static PUBLIC

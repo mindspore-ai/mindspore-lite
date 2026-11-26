@@ -18,9 +18,8 @@ Requires the CANN/DDK environment. The omg tool is located inside the DDK tree
 relative to the ``DDK_PATH`` env var (``$DDK_PATH/tools/tools_omg/omg``) and is
 *not* expected to be on PATH; source the DDK env first, e.g.
 ``source $DDK/tools/tools_ascendc/set_ascendc_env.sh``. The Ms* custom ops must
-already be registered in the DDK; install them from the vendored custom_ops
-operator library (``../custom_ops``, see the README appendix) via
-``build.py --ops ... --install``.
+already be registered in the DDK; build and install them from the AscendC
+operator repository (see the README appendix, ``build.sh --all --install``).
 """
 
 import logging
@@ -34,6 +33,9 @@ from utils.quantization import QuantType, get_quant_preset
 from utils import load_custom_op
 
 logger = logging.getLogger(__name__)
+
+# Fixed filename produced by omg when external model weights are enabled.
+EXTERNAL_WEIGHT_FILE = "SubGraph_0.weight"
 
 # Candidate omg locations relative to DDK_PATH, newest layout first.
 _OMG_RELATIVE_CANDIDATES = (
@@ -68,7 +70,7 @@ def resolve_omg(ddk_path=None):
     )
 
 
-def _omg_invocation(omg):
+def build_omg_invocation(omg):
     """How to invoke omg: version wrapper scripts may lack the exec bit."""
     try:
         with open(omg, "rb") as f:
@@ -101,9 +103,37 @@ def embedding_weight_elems(vocab_size, hidden_size, quant: Optional[QuantType]):
     raise ValueError(f"quant {quant} not supported")
 
 
+def _generation_input_shapes(config, max_seq_len, embedding_quant):
+    """Describe the generation graph inputs, including the tied LM-head weights."""
+    embedding_quant = QuantType.parse(embedding_quant)
+    num_layers = config.get("num_layers", config.get("num_hidden_layers"))
+    hidden_size = config["hidden_size"]
+    num_kv_heads = config.get("num_kv_heads", config.get("num_key_value_heads"))
+    num_heads = config.get("num_heads", config.get("num_attention_heads"))
+    head_dim = int(config.get("head_dim") or hidden_size // num_heads)
+
+    parts = ["valid_seq_len:1", "lmhead_idx:1"]
+    parts += [f"rope_cos:1,-1,{head_dim}", f"rope_sin:1,-1,{head_dim}"]
+    parts += [f"inputs_embeds:1,-1,{hidden_size}"]
+    parts += [f"attention_mask:1,1,-1,{max_seq_len}"]
+    if embedding_quant == QuantType.S16S4:
+        preset = get_quant_preset(embedding_quant)
+        vocab_size = config["vocab_size"]
+        parts += [f"embedding_weight:{vocab_size},{hidden_size // 2}"]
+        parts += [f"embedding_scale:{vocab_size // 128},{hidden_size // preset.group_size},128,"
+                  f"{preset.scale_encoding.byte_size}"]
+    else:
+        vocab_size = config["vocab_size"]
+        parts += [f"embedding_weight:{embedding_weight_elems(vocab_size, hidden_size, embedding_quant)}"]
+    for i in range(num_layers):
+        parts += [f"past_key_{i}:1,{num_kv_heads},{max_seq_len},{head_dim}"]
+        parts += [f"past_val_{i}:1,{num_kv_heads},{max_seq_len},{head_dim}"]
+    return parts
+
+
 def build_omg_command(onnx_path, omc_path, config, max_seq_len, chunk_sizes, embedding_quant,
-                      platform="kirin9020", omg=None, save_external_weights=False):
-    """Build the omg command for a Qwen2.5-0.5B NNRT graph."""
+                      platform="kirin9020", omg=None, save_external_weights=False, input_shapes=None):
+    """Build a text-graph command using generation inputs or explicit model inputs."""
     embedding_quant = QuantType.parse(embedding_quant)
     if embedding_quant is not None:
         preset = get_quant_preset(embedding_quant)
@@ -111,33 +141,14 @@ def build_omg_command(onnx_path, omc_path, config, max_seq_len, chunk_sizes, emb
             preset.validate_target(platform)
     if omg is None:
         omg = resolve_omg()
-    vocab_size = config["vocab_size"]
-    num_layers = config.get("num_layers", config.get("num_hidden_layers"))
-    hidden_size = config["hidden_size"]
-    num_kv_heads = config.get("num_kv_heads", config.get("num_key_value_heads"))
-    num_heads = config.get("num_heads", config.get("num_attention_heads"))
-    head_dim = config.get("head_dim") or (hidden_size // num_heads)
+    if input_shapes is None:
+        input_shapes = _generation_input_shapes(config, max_seq_len, embedding_quant)
+    input_shape = ";".join(input_shapes)
+    # Every dynamic axis uses the same sequence-length gear.
+    dynamic_rank = sum(shape.split(":", 1)[1].split(",").count("-1") for shape in input_shapes)
+    dynamic_dims = ";".join(",".join([str(c)] * dynamic_rank) for c in chunk_sizes)
 
-    emb_elems = embedding_weight_elems(vocab_size, hidden_size, embedding_quant)
-
-    parts = ["valid_seq_len:1", "lmhead_idx:1"]
-    parts += [f"rope_cos:1,-1,{head_dim}", f"rope_sin:1,-1,{head_dim}"]
-    parts += [f"inputs_embeds:1,-1,{hidden_size}"]
-    parts += [f"attention_mask:1,1,-1,{max_seq_len}"]
-    if embedding_quant == QuantType.S16S4:
-        parts += [f"embedding_weight:{vocab_size},{hidden_size // 2}"]
-        parts += [f"embedding_scale:{vocab_size // 128},{hidden_size // preset.group_size},128,"
-                  f"{preset.scale_encoding.byte_size}"]
-    else:
-        parts += [f"embedding_weight:{emb_elems}"]
-    for i in range(num_layers):
-        parts += [f"past_key_{i}:1,{num_kv_heads},{max_seq_len},{head_dim}"]
-        parts += [f"past_val_{i}:1,{num_kv_heads},{max_seq_len},{head_dim}"]
-    input_shape = ";".join(parts)
-
-    dynamic_dims = ";".join(",".join([str(c)] * 4) for c in chunk_sizes)
-
-    cmd = _omg_invocation(omg) + [
+    cmd = build_omg_invocation(omg) + [
         f"--model={onnx_path}",
         "--framework=5",
         f"--output={omc_path}",
@@ -152,14 +163,14 @@ def build_omg_command(onnx_path, omc_path, config, max_seq_len, chunk_sizes, emb
 
 
 def compile_omc(onnx_path, config, max_seq_len=1024, chunk_sizes=(128,), embedding_quant=QuantType.Q4_0,
-                omc_path=None, platform="kirin9020", save_external_weights=False):
+                omc_path=None, platform="kirin9020", save_external_weights=False, input_shapes=None):
     """Compile onnx -> .omc. Returns the .omc path."""
     if omc_path is None:
         omc_path = os.path.splitext(onnx_path)[0]
     cmd = build_omg_command(
-        onnx_path, omc_path, config, max_seq_len, chunk_sizes, embedding_quant,
-        platform, save_external_weights=save_external_weights,
-    )
+        onnx_path, omc_path, config, max_seq_len, chunk_sizes,
+        embedding_quant, platform, save_external_weights=save_external_weights,
+        input_shapes=input_shapes)
     logger.info("Running omg: %s", " ".join(cmd))
     env = os.environ.copy()
     # The AscendC kernel store reads SOC_VERSION while it initializes platform

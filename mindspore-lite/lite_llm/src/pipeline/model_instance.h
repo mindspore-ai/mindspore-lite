@@ -69,6 +69,19 @@ class ModelInstance {
   MSLlmStatus ExecuteTensor(const std::vector<float> &input_tensor, const std::vector<int64_t> &input_shape,
                             std::vector<float> &output_tensor, std::vector<int64_t> &output_shape);
 
+  /// Embedding task: run the full token sequence through the backend and
+  /// receive the pooled hidden row (NOT L2-normalized — normalization stays
+  /// with the API layer). Generation-task models return
+  /// MSLLM_ERROR_NOT_SUPPORTED from their backend.
+  MSLlmStatus Embed(const std::vector<int32_t> &input_ids, std::vector<float> &embedding);
+
+  /// Multimodal embedding (single image): same contract as Embed, plus the
+  /// image token span inside input_ids and the preprocessed pixel_values
+  /// (IEEE fp16 bits, [patch_rows, in_dim] row-major) for the vision graph.
+  MSLlmStatus EmbedMultimodal(const std::vector<int32_t> &input_ids,
+                              const std::vector<mslite_llm::EmbedImageSpan> &image_spans,
+                              std::vector<uint16_t> pixel_values, std::vector<float> &embedding);
+
   const ModelWeights &GetWeights() const;
   Backend *GetBackend();
   const ModelManifest &GetManifest() const;
@@ -81,7 +94,9 @@ class ModelInstance {
 
   bool IsLoaded() const;
 
+  /// Clear backend generation state before starting a new sequence.
   MSLlmStatus ResetGenerationState();
+
   int32_t GetContextLimit() const;
 
  private:

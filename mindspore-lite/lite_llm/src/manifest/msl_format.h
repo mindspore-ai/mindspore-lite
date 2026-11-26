@@ -114,6 +114,9 @@ inline constexpr const char kModelName[] = "model.name";
 inline constexpr const char kModelVersion[] = "model.version";
 inline constexpr const char kModelFormatVersion[] = "model.format_version";
 inline constexpr const char kModelDtype[] = "model.dtype";
+// Task contract: "generation" (default, lm_head + sampling loop) or
+// "embedding" (pooled hidden-state output, no in-graph lm_head).
+inline constexpr const char kModelTask[] = "model.task";
 
 inline constexpr const char kArchName[] = "arch.name";
 inline constexpr const char kArchNumLayers[] = "arch.num_layers";
@@ -127,6 +130,25 @@ inline constexpr const char kArchMaxPositionEmbeddings[] = "arch.max_position_em
 inline constexpr const char kArchTieWordEmbeddings[] = "arch.tie_word_embeddings";
 inline constexpr const char kArchRopeTheta[] = "arch.rope_theta";
 inline constexpr const char kArchNormEps[] = "arch.norm_eps";
+// Multimodal deepstack inputs on the embedding-task text graph.
+inline constexpr const char kArchNumDeepstack[] = "arch.num_deepstack";
+// Interleaved MRoPE section split "t,h,w" of the head half-dimension
+// (Qwen3-VL default "24,20,20"; the rotary layout is always interleaved).
+inline constexpr const char kArchMropeSection[] = "arch.mrope_section";
+// Default system instruction for embedding inputs.
+inline constexpr const char kArchEmbeddingInstruction[] = "arch.embedding_instruction";
+// Vision tower contract for multimodal embedding packages (grid geometry for
+// the runtime position table and the special token ids of the prompt format).
+inline constexpr const char kArchVisionImageSize[] = "arch.vision.image_size";
+// Rectangular-grid width in pixels (absent/0 = square, image_size both sides).
+inline constexpr const char kArchVisionImageWidth[] = "arch.vision.image_width";
+inline constexpr const char kArchVisionPatchSize[] = "arch.vision.patch_size";
+inline constexpr const char kArchVisionTemporalPatchSize[] = "arch.vision.temporal_patch_size";
+inline constexpr const char kArchVisionSpatialMergeSize[] = "arch.vision.spatial_merge_size";
+inline constexpr const char kArchVisionInChannels[] = "arch.vision.in_channels";
+inline constexpr const char kArchVisionImageTokenId[] = "arch.vision.image_token_id";
+inline constexpr const char kArchVisionStartTokenId[] = "arch.vision.vision_start_token_id";
+inline constexpr const char kArchVisionEndTokenId[] = "arch.vision.vision_end_token_id";
 
 inline constexpr const char kLitertPrefillPath[] = "litert.prefill.path";
 inline constexpr const char kLitertPrefillSeqLen[] = "litert.prefill.seq_len";
@@ -135,6 +157,10 @@ inline constexpr const char kLitertDecodeDynamicPastLen[] = "litert.decode.dynam
 inline constexpr const char kLitertDecodePastLen[] = "litert.decode.past_len";
 inline constexpr const char kLitertDecodeMaxPastLen[] = "litert.decode.max_past_len";
 inline constexpr const char kLitertDecodeVariants[] = "litert.decode_variants";
+// Dual-graph multimodal packages: the vision tower .omc and its external
+// weight blob (consumed by the runtime vision executor).
+inline constexpr const char kLitertVisionPath[] = "litert.vision.path";
+inline constexpr const char kLitertVisionWeightPath[] = "litert.vision.weight.path";
 
 inline constexpr const char kNpuMaxLength[] = "npu.max_length";
 inline constexpr const char kNpuChunkSize[] = "npu.chunk_size";

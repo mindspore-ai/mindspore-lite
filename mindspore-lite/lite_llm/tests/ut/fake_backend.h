@@ -17,6 +17,7 @@
 #define LLM_TEST_FAKE_BACKEND_H
 
 #include <condition_variable>
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -33,6 +34,8 @@ namespace mslite_llm_test {
 ///  - Both repeat their last scripted result for prefill and decode calls.
 ///  - QueueError(status, at_call): make the `at_call`-th (1-based) backend
 ///    call return `status`.
+///  - QueueEmbedding(values): serve `values` (verbatim, no normalization) as
+///    the Embed() output.
 ///  - ScriptInit(status): make Init() return `status`.
 ///  - BlockExecute()/UnblockExecute(): hold backend calls until unblocked, so a
 ///    test can keep a generation in-flight deterministically.
@@ -41,6 +44,8 @@ class FakeBackend : public mslite_llm::Backend {
   void QueueLogits(std::vector<float> logits) { script_.push_back({std::move(logits), false}); }
 
   void QueueLogitsView(std::vector<float> logits) { script_.push_back({std::move(logits), true}); }
+
+  void QueueEmbedding(std::vector<float> embedding) { embedding_ = std::move(embedding); }
 
   void QueueError(MSLlmStatus status, int at_call) { error_script_[at_call] = status; }
 
@@ -58,6 +63,20 @@ class FakeBackend : public mslite_llm::Backend {
 
   int execute_calls() const { return execute_calls_; }
 
+  int embed_calls() const { return embed_calls_; }
+
+  bool WaitForEmbed() {
+    std::unique_lock<std::mutex> lock(block_mu_);
+    constexpr auto kEmbedStartTimeout = std::chrono::seconds(5);
+    return block_cv_.wait_for(lock, kEmbedStartTimeout, [this] { return embed_started_; });
+  }
+
+  // Last multimodal Embed() attachment (empty on text-only calls).
+  const std::vector<mslite_llm::EmbedImageSpan> &last_image_spans() const { return last_image_spans_; }
+  size_t last_pixel_count() const { return last_pixel_count_; }
+  // Last Embed() token ids (for prompt-wrap assertions).
+  const std::vector<int32_t> &last_embed_ids() const { return last_embed_ids_; }
+
   MSLlmStatus Init(const mslite_llm::BackendConfig &) override { return init_status_; }
 
   MSLlmStatus Prefill(const mslite_llm::BackendInput &input, mslite_llm::BackendOutput *output) override {
@@ -66,6 +85,21 @@ class FakeBackend : public mslite_llm::Backend {
 
   MSLlmStatus Decode(const mslite_llm::BackendInput &input, mslite_llm::BackendOutput *output) override {
     return RunForward(input, output);
+  }
+
+  MSLlmStatus Embed(const mslite_llm::BackendInput &input, mslite_llm::BackendOutput *output) override {
+    {
+      std::unique_lock<std::mutex> lock(block_mu_);
+      embed_started_ = true;
+      block_cv_.notify_all();
+      block_cv_.wait(lock, [this] { return !block_; });
+    }
+    ++embed_calls_;
+    last_image_spans_ = input.image_spans;
+    last_pixel_count_ = input.pixel_values.size();
+    last_embed_ids_ = input.input_ids;
+    output->embedding = embedding_;
+    return MSLLM_SUCCESS;
   }
 
   MSLlmStatus Reset() override { return MSLLM_SUCCESS; }
@@ -110,12 +144,18 @@ class FakeBackend : public mslite_llm::Backend {
   };
 
   std::vector<ScriptedLogits> script_;
+  std::vector<float> embedding_;
   std::map<int, MSLlmStatus> error_script_;
   MSLlmStatus init_status_ = MSLLM_SUCCESS;
   int execute_calls_ = 0;
+  int embed_calls_ = 0;
+  std::vector<mslite_llm::EmbedImageSpan> last_image_spans_;
+  size_t last_pixel_count_ = 0;
+  std::vector<int32_t> last_embed_ids_;
   std::mutex block_mu_;
   std::condition_variable block_cv_;
   bool block_ = false;
+  bool embed_started_ = false;
 };
 
 }  // namespace mslite_llm_test

@@ -328,6 +328,19 @@ MSLlmStatus LoadModelResourcesFromSingleFile(const std::string &msl_path, ModelR
     return status;
   }
 
+  // ── Vision tower (dual-graph multimodal packages; optional) ───────────
+  if (manifest.litert.has_vision && !manifest.litert.vision_path.empty()) {
+    if (!ResolveEntry(*resources->package_reader, "vision", manifest.litert.vision_path, true, &resources->vision_path,
+                      error_message)) {
+      return MSLLM_ERROR_MODEL_LOAD;
+    }
+    if (!manifest.litert.vision_weight_path.empty() &&
+        !ResolveEntry(*resources->package_reader, "vision_weight", manifest.litert.vision_weight_path, true,
+                      &resources->vision_weight_path, error_message)) {
+      return MSLLM_ERROR_MODEL_LOAD;
+    }
+  }
+
   // ── Assets ───────────────────────────────────────────────────────────
   if (auto status = ResolveSingleFileAssets(manifest, resources, is_nnrt, error_message); status != MSLLM_SUCCESS) {
     return status;
@@ -379,6 +392,23 @@ MSLlmStatus LoadModelResources(const std::string &package_root, ModelResources *
   if (auto status = ResolveDirectoryGraphs(canonical_root, manifest, resources, error_message);
       status != MSLLM_SUCCESS) {
     return status;
+  }
+
+  // ── Vision tower (dual-graph multimodal packages; optional) ───────────
+  if (manifest.litert.has_vision && !manifest.litert.vision_path.empty()) {
+    if (!ResolvePackagePath(canonical_root, manifest.litert.vision_path, &resources->vision_path)) {
+      if (error_message != nullptr) {
+        *error_message = "vision graph path is invalid: " + manifest.litert.vision_path;
+      }
+      return MSLLM_ERROR_MODEL_LOAD;
+    }
+    if (!manifest.litert.vision_weight_path.empty() &&
+        !ResolvePackagePath(canonical_root, manifest.litert.vision_weight_path, &resources->vision_weight_path)) {
+      if (error_message != nullptr) {
+        *error_message = "vision weight path is invalid: " + manifest.litert.vision_weight_path;
+      }
+      return MSLLM_ERROR_MODEL_LOAD;
+    }
   }
 
   // ── Assets ───────────────────────────────────────────────────────────

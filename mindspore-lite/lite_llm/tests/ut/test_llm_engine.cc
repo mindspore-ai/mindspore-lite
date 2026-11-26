@@ -27,15 +27,21 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cmath>
+#include <limits>
+#include <type_traits>
 #include <chrono>
+#include <fstream>
 #include <filesystem>  // NOLINT(build/c++17)
 #include <memory>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "backend/common/backend_factory.h"
 #include "llm/llm.h"
+#include "llm/embed.h"
 #include "llm/llm_types.h"
 #include "tokenizer/tokenizer.h"
 
@@ -452,15 +458,17 @@ TEST(BuildModel, TwoHandlesConcurrentBuildUseOwnTokenizers) {
     ASSERT_NE(hb, nullptr);
 
     std::atomic<int> at_start{0};
-    auto build = [&](MSLLMModelHandle h, const std::string &dir) {
+    auto build = [&at_start](MSLLMModelHandle h, const std::string &dir) {
       ++at_start;
-      while (at_start.load() < 2) std::this_thread::yield();
+      while (at_start.load() < 2) {
+        std::this_thread::yield();
+      }
       return MSLLMBuildModel(h, dir.c_str());
     };
     MSLLMStatus status_a = kMSLLM_ERROR_INFERENCE;
     MSLLMStatus status_b = kMSLLM_ERROR_INFERENCE;
-    std::thread thread_a([&] { status_a = build(ha, fixture_a.dir); });
-    std::thread thread_b([&] { status_b = build(hb, fixture_b.dir); });
+    std::thread thread_a([&status_a, &build, ha, &fixture_a] { status_a = build(ha, fixture_a.dir); });
+    std::thread thread_b([&status_b, &build, hb, &fixture_b] { status_b = build(hb, fixture_b.dir); });
     thread_a.join();
     thread_b.join();
     ASSERT_EQ(status_a, kMSLLM_SUCCESS);
@@ -945,6 +953,398 @@ TEST(StreamGenerate, EmitsCompleteUtf8Char) {
   EXPECT_EQ(r.tokens[1], "");
   EXPECT_EQ(r.tokens[2], "你");
   EXPECT_EQ(r.reason, kMSLLM_FINISHED_BY_EOS);
+}
+
+// Embedding-task public API. Distinct handles cannot be implicitly converted.
+static_assert(!std::is_convertible<MSLLMEmbedderHandle, MSLLMModelHandle>::value);
+
+class EmbedApiTest : public ::testing::Test {
+ protected:
+  static constexpr int kEmbeddingDim = 64;
+  static constexpr size_t kContextLimit = 64;
+  static constexpr float kFirstComponent = 3.0f;
+  static constexpr float kSecondComponent = 4.0f;
+  static constexpr float kOutputSentinel = 123.0f;
+  static constexpr size_t kBatchSize = 2;
+  static constexpr size_t kBatchCapacity = kBatchSize * kEmbeddingDim;
+
+  void SetUp() override {
+    mslite_llm::SetBackendFactory([this] {
+      auto backend = std::make_unique<mslite_llm_test::FakeBackend>();
+      backend_ = backend.get();
+      return backend;
+    });
+    handle_ = MSLLMCreateEmbedder();
+    ASSERT_NE(handle_, nullptr);
+  }
+  void TearDown() override {
+    if (handle_) {
+      EXPECT_EQ(MSLLMDestroyEmbedder(&handle_), kMSLLM_SUCCESS);
+    }
+    mslite_llm::SetBackendFactory(nullptr);
+  }
+  void Build(bool vision = false) {
+    auto fixture = vision ? mslite_llm_test::WriteMinimalVisionEmbeddingModelDir()
+                          : mslite_llm_test::WriteMinimalEmbeddingModelDir();
+    ASSERT_EQ(MSLLMBuildEmbedder(handle_, fixture.dir.c_str()), kMSLLM_SUCCESS);
+    std::vector<float> values(kEmbeddingDim, 0.0f);
+    values[0] = kFirstComponent;
+    values[1] = kSecondComponent;
+    backend_->QueueEmbedding(values);
+  }
+  MSLLMEmbedderHandle handle_ = nullptr;
+  mslite_llm_test::FakeBackend *backend_ = nullptr;
+  MSLLMContent text_{MSLLM_CONTENT_TEXT, {"a"}};
+};
+
+TEST_F(EmbedApiTest, RejectsCrossTaskHandlesWithoutChangingInstances) {
+  auto model = MSLLMCreateModel();
+  ASSERT_NE(model, nullptr);
+  auto wrong_embedder = reinterpret_cast<MSLLMEmbedderHandle>(model);
+  auto wrong_model = reinterpret_cast<MSLLMModelHandle>(handle_);
+  MSLLMEmbedConfig embed_config{false, 1};
+  MSLLMGenerationConfig generation_config{};
+  float output = kOutputSentinel;
+  int dim = -1;
+  char text[2] = {};
+
+  EXPECT_EQ(MSLLMBuildEmbedder(wrong_embedder, "unused"), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(MSLLMSetEmbedConfig(wrong_embedder, embed_config), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(MSLLMGetEmbedConfig(wrong_embedder, &embed_config), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(MSLLMEmbed(wrong_embedder, nullptr, 1, &output, 1, &dim), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(output, kOutputSentinel);
+  EXPECT_EQ(dim, -1);
+  EXPECT_EQ(MSLLMDestroyEmbedder(&wrong_embedder), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(wrong_embedder, reinterpret_cast<MSLLMEmbedderHandle>(model));
+
+  EXPECT_EQ(MSLLMBuildModel(wrong_model, "unused"), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(MSLLMSetGenerationConfig(wrong_model, generation_config), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(MSLLMGetGenerationConfig(wrong_model, &generation_config), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(MSLLMGenerate(wrong_model, "a", text, sizeof(text)), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(MSLLMAbort(wrong_model), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(MSLLMDestroyModel(&wrong_model), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(wrong_model, reinterpret_cast<MSLLMModelHandle>(handle_));
+
+  EXPECT_EQ(MSLLMGetGenerationConfig(model, &generation_config), kMSLLM_SUCCESS);
+  EXPECT_EQ(MSLLMGetEmbedConfig(handle_, &embed_config), kMSLLM_SUCCESS);
+  EXPECT_TRUE(embed_config.normalize_embeddings);
+  EXPECT_EQ(embed_config.truncate_dim, 0);
+  EXPECT_EQ(MSLLMDestroyModel(&model), kMSLLM_SUCCESS);
+}
+
+TEST_F(EmbedApiTest, ConfigLifecycleAndBuildValidation) {
+  MSLLMEmbedConfig config{};
+  ASSERT_EQ(MSLLMGetEmbedConfig(handle_, &config), kMSLLM_SUCCESS);
+  EXPECT_TRUE(config.normalize_embeddings);
+  EXPECT_EQ(config.truncate_dim, 0);
+  EXPECT_EQ(MSLLMSetEmbedConfig(handle_, {true, -1}), kMSLLM_ERROR_INVALID_ARGS);
+  ASSERT_EQ(MSLLMSetEmbedConfig(handle_, {false, kEmbeddingDim + 1}), kMSLLM_SUCCESS);
+  auto fixture = mslite_llm_test::WriteMinimalEmbeddingModelDir();
+  EXPECT_EQ(MSLLMBuildEmbedder(handle_, fixture.dir.c_str()), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(backend_, nullptr);
+  ASSERT_EQ(MSLLMSetEmbedConfig(handle_, {false, 1}), kMSLLM_SUCCESS);
+  ASSERT_EQ(MSLLMBuildEmbedder(handle_, fixture.dir.c_str()), kMSLLM_SUCCESS);
+  EXPECT_EQ(MSLLMBuildEmbedder(handle_, fixture.dir.c_str()), kMSLLM_ERROR_NOT_SUPPORTED);
+  EXPECT_EQ(MSLLMSetEmbedConfig(handle_, {true, kEmbeddingDim + 1}), kMSLLM_ERROR_INVALID_ARGS);
+  ASSERT_EQ(MSLLMGetEmbedConfig(handle_, &config), kMSLLM_SUCCESS);
+  EXPECT_FALSE(config.normalize_embeddings);
+  EXPECT_EQ(config.truncate_dim, 1);
+  EXPECT_EQ(MSLLMGetEmbedConfig(handle_, nullptr), kMSLLM_ERROR_INVALID_ARGS);
+}
+
+TEST_F(EmbedApiTest, BuildRejectsWrongTaskBeforeBackendInit) {
+  auto generation = mslite_llm_test::WriteMinimalModelDir();
+  EXPECT_EQ(MSLLMBuildEmbedder(handle_, generation.dir.c_str()), kMSLLM_ERROR_MODEL_LOAD);
+  EXPECT_EQ(backend_, nullptr);
+  auto embedding = mslite_llm_test::WriteMinimalEmbeddingModelDir();
+  auto model = MSLLMCreateModel();
+  EXPECT_EQ(MSLLMBuildModel(model, embedding.dir.c_str()), kMSLLM_ERROR_NOT_SUPPORTED);
+  EXPECT_EQ(backend_, nullptr);
+  EXPECT_EQ(MSLLMDestroyModel(&model), kMSLLM_SUCCESS);
+  ASSERT_EQ(MSLLMBuildEmbedder(handle_, embedding.dir.c_str()), kMSLLM_SUCCESS);
+  ASSERT_EQ(MSLLMDestroyEmbedder(&handle_), kMSLLM_SUCCESS);
+  EXPECT_EQ(handle_, nullptr);
+  EXPECT_EQ(MSLLMDestroyEmbedder(&handle_), kMSLLM_ERROR_INVALID_ARGS);
+}
+
+TEST_F(EmbedApiTest, BuildPropagatesUnsupportedArchitectureFromBackend) {
+  mslite_llm::SetBackendFactory([] {
+    auto backend = std::make_unique<mslite_llm_test::FakeBackend>();
+    backend->ScriptInit(MSLLM_ERROR_NOT_SUPPORTED);
+    return backend;
+  });
+  auto fixture = mslite_llm_test::WriteMinimalEmbeddingModelDir();
+  EXPECT_EQ(MSLLMBuildEmbedder(handle_, fixture.dir.c_str()), kMSLLM_ERROR_NOT_SUPPORTED);
+}
+
+TEST_F(EmbedApiTest, QueryCapacityAndOverflowValidation) {
+  Build();
+  int dim = -1;
+  EXPECT_EQ(MSLLMEmbed(handle_, nullptr, 1, nullptr, 0, &dim), kMSLLM_SUCCESS);
+  EXPECT_EQ(dim, kEmbeddingDim);
+  float output = kOutputSentinel;
+  EXPECT_EQ(MSLLMEmbed(handle_, nullptr, 1, &output, 1, &dim), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(dim, kEmbeddingDim);
+  MSLLMEmbedInput input{&text_, 1, nullptr};
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, &output, 1, &dim), kMSLLM_ERROR_BUFFER_TOO_SMALL);
+  EXPECT_EQ(output, kOutputSentinel);
+  EXPECT_EQ(backend_->embed_calls(), 0);
+  EXPECT_EQ(MSLLMEmbed(handle_, nullptr, 1, nullptr, 1, &dim), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(MSLLMEmbed(handle_, nullptr, 1, nullptr, 0, nullptr), kMSLLM_ERROR_INVALID_ARGS);
+  dim = -1;
+  EXPECT_EQ(MSLLMEmbed(handle_, nullptr, 0, nullptr, 0, &dim), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(dim, -1);
+  EXPECT_EQ(MSLLMEmbed(handle_, nullptr, std::numeric_limits<size_t>::max(), nullptr, 0, &dim),
+            kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(dim, -1);
+}
+
+TEST_F(EmbedApiTest, UnsupportedImageAndContextOverflowRestoreReady) {
+  Build();
+  const char encoded[] = "placeholder";
+  MSLLMContent image{};
+  image.type = MSLLM_CONTENT_IMAGE;
+  image.value.image = {encoded, sizeof(encoded)};
+  MSLLMEmbedInput input{&image, 1, nullptr};
+  float output[kEmbeddingDim];
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_ERROR_NOT_SUPPORTED);
+  constexpr int kInvalidContentType = 99;
+  image.type = static_cast<MSLLMContentType>(kInvalidContentType);
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_ERROR_INVALID_ARGS);
+  const std::string long_text(kContextLimit + 1, 'a');
+  MSLLMContent text{MSLLM_CONTENT_TEXT, {long_text.c_str()}};
+  input.items = &text;
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_ERROR_CONTEXT_OVERFLOW);
+  input.items = &text_;
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_SUCCESS);
+}
+
+TEST_F(EmbedApiTest, TruncateNormalizeAndBatchLayout) {
+  Build();
+  MSLLMEmbedInput inputs[] = {{&text_, 1, nullptr}, {&text_, 1, nullptr}};
+  std::vector<float> output(kBatchCapacity + 1, kOutputSentinel);
+  int dim = 0;
+  ASSERT_EQ(MSLLMEmbed(handle_, inputs, kBatchSize, output.data(), output.size(), &dim), kMSLLM_SUCCESS);
+  EXPECT_EQ(dim, kEmbeddingDim);
+  EXPECT_NEAR(output[0], 0.6f, 1e-6f);
+  EXPECT_NEAR(output[kEmbeddingDim + 1], 0.8f, 1e-6f);
+  EXPECT_EQ(output.back(), kOutputSentinel);
+  ASSERT_EQ(MSLLMSetEmbedConfig(handle_, {false, 1}), kMSLLM_SUCCESS);
+  ASSERT_EQ(MSLLMEmbed(handle_, nullptr, 1, nullptr, 0, &dim), kMSLLM_SUCCESS);
+  EXPECT_EQ(dim, 1);
+  ASSERT_EQ(MSLLMEmbed(handle_, inputs, kBatchSize, output.data(), output.size(), &dim), kMSLLM_SUCCESS);
+  EXPECT_EQ(output[0], kFirstComponent);
+  EXPECT_EQ(output[1], kFirstComponent);
+  ASSERT_EQ(MSLLMSetEmbedConfig(handle_, {true, 1}), kMSLLM_SUCCESS);
+  ASSERT_EQ(MSLLMEmbed(handle_, inputs, 1, output.data(), output.size(), &dim), kMSLLM_SUCCESS);
+  EXPECT_EQ(output[0], 1);
+}
+
+TEST_F(EmbedApiTest, ValidatesWholeBatchBeforeExecution) {
+  Build();
+  MSLLMEmbedInput inputs[] = {{&text_, 1, nullptr}, {&text_, 1, " \t\n"}};
+  float output[kBatchCapacity];
+  std::fill(std::begin(output), std::end(output), kOutputSentinel);
+  int dim = 0;
+  EXPECT_EQ(MSLLMEmbed(handle_, inputs, kBatchSize, output, kBatchCapacity, &dim), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(dim, kEmbeddingDim);
+  EXPECT_EQ(backend_->embed_calls(), 0);
+  EXPECT_EQ(output[0], kOutputSentinel);
+  inputs[1].instruction = "custom task";
+  EXPECT_EQ(MSLLMEmbed(handle_, inputs, kBatchSize, output, kBatchCapacity, nullptr), kMSLLM_SUCCESS);
+  inputs[1] = {nullptr, 0, nullptr};
+  EXPECT_EQ(MSLLMEmbed(handle_, inputs, kBatchSize, output, kBatchCapacity, nullptr), kMSLLM_ERROR_INVALID_ARGS);
+}
+
+static std::vector<unsigned char> BlackBmp() {
+  constexpr size_t kFileSizeOffset = 2;
+  constexpr size_t kPixelDataOffsetField = 10;
+  constexpr size_t kDibSizeOffset = 14;
+  constexpr size_t kWidthOffset = 18;
+  constexpr size_t kHeightOffset = 22;
+  constexpr size_t kPlanesOffset = 26;
+  constexpr size_t kBitsPerPixelOffset = 28;
+  constexpr size_t kImageSizeOffset = 34;
+  constexpr unsigned char kBitmapFileHeaderSize = 14;
+  constexpr unsigned char kBitmapInfoHeaderSize = 40;
+  constexpr unsigned char kPixelDataOffset = kBitmapFileHeaderSize + kBitmapInfoHeaderSize;
+  constexpr unsigned char kBitsPerPixel = 24;
+  constexpr unsigned char kPaddedRowSize = 4;
+  constexpr unsigned char kFileSize = kPixelDataOffset + kPaddedRowSize;
+
+  // A single black pixel. The vector initializes the upper bytes of each field to zero.
+  std::vector<unsigned char> bytes(kFileSize, 0);
+  bytes[0] = 'B';
+  bytes[1] = 'M';
+  bytes[kFileSizeOffset] = kFileSize;
+  bytes[kPixelDataOffsetField] = kPixelDataOffset;
+  bytes[kDibSizeOffset] = kBitmapInfoHeaderSize;
+  bytes[kWidthOffset] = 1;
+  bytes[kHeightOffset] = 1;
+  bytes[kPlanesOffset] = 1;
+  bytes[kBitsPerPixelOffset] = kBitsPerPixel;
+  bytes[kImageSizeOffset] = kPaddedRowSize;
+  return bytes;
+}
+
+TEST_F(EmbedApiTest, DecodesBytesAndPreservesMixedContentOrder) {
+  Build(true);
+  auto bytes = BlackBmp();
+  MSLLMContent image{};
+  image.type = MSLLM_CONTENT_IMAGE;
+  image.value.image = {bytes.data(), bytes.size()};
+  MSLLMContent items[] = {text_, image, image, text_};
+  MSLLMEmbedInput input{items, sizeof(items) / sizeof(items[0]), nullptr};
+  float output[kEmbeddingDim];
+#ifndef MSLITE_LLM_TEST_IMAGE_DECODE
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_ERROR_NOT_SUPPORTED);
+  EXPECT_EQ(backend_->embed_calls(), 0);
+#else
+  ASSERT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_SUCCESS);
+  EXPECT_EQ(backend_->last_embed_ids(),
+            (std::vector<int32_t>{3, 4, 3, 4, 3, 4, 3, 4, 5, 5, 5, 5, 6, 4, 5, 5, 5, 5, 6, 3, 4}));
+  constexpr size_t kImageCount = 2;
+  constexpr size_t kFirstImageTokenStart = 8;
+  constexpr size_t kSecondImageTokenStart = 14;
+  constexpr size_t kPatchesPerImage = 16;
+  constexpr size_t kPatchElements = 1536;
+  ASSERT_EQ(backend_->last_image_spans().size(), kImageCount);
+  EXPECT_EQ(backend_->last_image_spans()[0].start, kFirstImageTokenStart);
+  EXPECT_EQ(backend_->last_image_spans()[1].start, kSecondImageTokenStart);
+  EXPECT_EQ(backend_->last_pixel_count(), kImageCount * kPatchesPerImage * kPatchElements);
+#endif
+}
+
+TEST_F(EmbedApiTest, AllocationFailureDuringEmbedRestoresReady) {
+  class FailingBackend : public mslite_llm_test::FakeBackend {
+   public:
+    MSLlmStatus Embed(const mslite_llm::BackendInput &, mslite_llm::BackendOutput *) override {
+      throw std::bad_alloc();
+    }
+  };
+  mslite_llm::SetBackendFactory([] { return std::make_unique<FailingBackend>(); });
+  auto fixture = mslite_llm_test::WriteMinimalEmbeddingModelDir();
+  ASSERT_EQ(MSLLMBuildEmbedder(handle_, fixture.dir.c_str()), kMSLLM_SUCCESS);
+  MSLLMEmbedInput input{&text_, 1, nullptr};
+  float output[kEmbeddingDim];
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_ERROR_OOM);
+  EXPECT_EQ(MSLLMSetEmbedConfig(handle_, {true, 0}), kMSLLM_SUCCESS);
+}
+
+TEST_F(EmbedApiTest, NormalizesLargeFiniteComponents) {
+  Build();
+  backend_->QueueEmbedding(std::vector<float>(kEmbeddingDim, std::numeric_limits<float>::max()));
+  MSLLMEmbedInput input{&text_, 1, nullptr};
+  float output[kEmbeddingDim];
+  ASSERT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_SUCCESS);
+  for (const auto value : output) {
+    EXPECT_FLOAT_EQ(value, 1.0f / std::sqrt(static_cast<float>(kEmbeddingDim)));
+  }
+}
+
+TEST_F(EmbedApiTest, InstructionUsesSystemMessageAndPackageDefault) {
+  auto fixture = mslite_llm_test::WriteMinimalEmbeddingModelDir();
+  ASSERT_EQ(MSLLMBuildEmbedder(handle_, fixture.dir.c_str()), kMSLLM_SUCCESS);
+  backend_->QueueEmbedding(std::vector<float>(kEmbeddingDim, 0));
+  MSLLMEmbedInput input{&text_, 1, nullptr};
+  float output[kEmbeddingDim];
+  ASSERT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_SUCCESS);
+  // Fixture IR emits ab + content + b for EACH message: system then user.
+  EXPECT_EQ(backend_->last_embed_ids(), (std::vector<int32_t>{3, 4, 3, 4, 3, 4, 3, 4}));
+  input.instruction = "b";
+  ASSERT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_SUCCESS);
+  EXPECT_EQ(backend_->last_embed_ids(), (std::vector<int32_t>{3, 4, 4, 4, 3, 4, 3, 4}));
+  input.instruction = "\xe3\x80\x80";  // Unicode ideographic space.
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_ERROR_INVALID_ARGS);
+}
+
+TEST_F(EmbedApiTest, FailureRestoresReadyAndDoesNotSilentlyChangeWidth) {
+  Build();
+  MSLLMEmbedInput input{&text_, 1, nullptr};
+  float output[kEmbeddingDim];
+  backend_->QueueEmbedding(std::vector<float>(kEmbeddingDim / 2, 0));
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_ERROR_INFERENCE);
+  EXPECT_EQ(MSLLMSetEmbedConfig(handle_, {true, 0}), kMSLLM_SUCCESS);
+  backend_->QueueEmbedding(std::vector<float>(kEmbeddingDim, 0));
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_SUCCESS);
+}
+
+TEST_F(EmbedApiTest, BusyRejectsMutationAndQueryButAllowsGet) {
+  Build();
+  backend_->BlockExecute();
+  float output[kEmbeddingDim];
+  MSLLMEmbedInput input{&text_, 1, nullptr};
+  MSLLMStatus result = kMSLLM_ERROR_INFERENCE;
+  std::thread thread(
+    [this, &result, &input, &output] { result = MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr); });
+  const bool entered = backend_->WaitForEmbed();
+  if (entered) {
+    int dim = 0;
+    MSLLMEmbedConfig config{};
+    EXPECT_EQ(MSLLMGetEmbedConfig(handle_, &config), kMSLLM_SUCCESS);
+    EXPECT_TRUE(config.normalize_embeddings);
+    EXPECT_EQ(MSLLMSetEmbedConfig(handle_, {false, 1}), kMSLLM_ERROR_BUSY);
+    EXPECT_EQ(MSLLMEmbed(handle_, nullptr, 1, nullptr, 0, &dim), kMSLLM_ERROR_BUSY);
+    EXPECT_EQ(MSLLMBuildEmbedder(handle_, "unused"), kMSLLM_ERROR_BUSY);
+  }
+  backend_->UnblockExecute();
+  thread.join();
+  EXPECT_TRUE(entered);
+  EXPECT_EQ(result, kMSLLM_SUCCESS);
+  EXPECT_EQ(MSLLMDestroyEmbedder(&handle_), kMSLLM_SUCCESS);
+  EXPECT_EQ(handle_, nullptr);
+}
+
+TEST_F(EmbedApiTest, InvalidAndCorruptImageInputs) {
+  Build(true);
+  MSLLMContent image{};
+  image.type = MSLLM_CONTENT_IMAGE;
+  MSLLMEmbedInput input{&image, 1, nullptr};
+  float output[kEmbeddingDim];
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_ERROR_INVALID_ARGS);
+  const char corrupt[] = "not an image";
+  image.value.image = {corrupt, sizeof(corrupt)};
+#ifdef MSLITE_LLM_TEST_IMAGE_DECODE
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_ERROR_INVALID_ARGS);
+#else
+  EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_ERROR_NOT_SUPPORTED);
+#endif
+  EXPECT_EQ(backend_->embed_calls(), 0);
+  MSLLMEmbedInput text{&text_, 1, nullptr};
+  EXPECT_EQ(MSLLMEmbed(handle_, &text, 1, output, kEmbeddingDim, nullptr), kMSLLM_SUCCESS);
+}
+
+TEST(CosineSimilarity, MatrixCapacityAndOverflow) {
+  float a[] = {3, 4, 0, 0}, b[] = {6, 8, 0, 0}, scores[5] = {123, 123, 123, 123, 123};
+  EXPECT_EQ(MSLLMCosineSimilarity(a, 2, b, 2, 2, scores, 3), kMSLLM_ERROR_BUFFER_TOO_SMALL);
+  EXPECT_EQ(scores[0], 123);
+  ASSERT_EQ(MSLLMCosineSimilarity(a, 2, b, 2, 2, scores, 5), kMSLLM_SUCCESS);
+  EXPECT_NEAR(scores[0], 1, 1e-6);
+  EXPECT_EQ(scores[1], 0);
+  EXPECT_EQ(scores[2], 0);
+  EXPECT_EQ(scores[3], 0);
+  EXPECT_EQ(scores[4], 123);
+  EXPECT_EQ(MSLLMCosineSimilarity(a, std::numeric_limits<size_t>::max(), b, 2, 2, scores, 5),
+            kMSLLM_ERROR_BUFFER_TOO_SMALL);
+  EXPECT_EQ(MSLLMCosineSimilarity(nullptr, 1, b, 1, 2, scores, 5), kMSLLM_ERROR_INVALID_ARGS);
+}
+
+TEST(Manifest, UnsupportedTaskRejectedAtBuild) {
+  mslite_llm::SetBackendFactory([] { return std::make_unique<mslite_llm_test::FakeBackend>(); });
+  std::string manifest = mslite_llm_test::MinimalManifestJson();
+  const std::string from = "\"version\": \"1.0.0\",";
+  const auto pos = manifest.find(from);
+  ASSERT_NE(pos, std::string::npos);
+  manifest.replace(pos, from.size(), from + "\n  \"task\": \"rerank\",");
+
+  auto fixture = mslite_llm_test::WriteModelDirWithManifest(manifest);
+  ASSERT_FALSE(fixture.dir.empty());
+
+  auto *h = MSLLMCreateModel();
+  ASSERT_NE(h, nullptr);
+  EXPECT_EQ(MSLLMBuildModel(h, fixture.dir.c_str()), kMSLLM_ERROR_MODEL_LOAD);
+  MSLLMDestroyModel(&h);
+  mslite_llm::SetBackendFactory(nullptr);
 }
 
 }  // namespace

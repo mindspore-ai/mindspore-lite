@@ -13,8 +13,6 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#include <sys/stat.h>
-
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -32,10 +30,11 @@
 #include <vector>
 
 #include "llm/llm.h"
-#include "manifest/model_manifest.h"
-#include "manifest/msl_package_reader.h"
-#include "include/securec.h"
+#include "examples/mslite_common.h"
+
 namespace {
+using mslite_llm::examples::PrintModelInfo;
+using mslite_llm::examples::StatusName;
 
 void DebugLog(const char *tag) { std::cout << "[m] " << tag << '\n' << std::flush; }
 
@@ -65,8 +64,6 @@ void PrintUsage(const char *program) {
 
 constexpr int kUsageExitCode = 2;  // conventional CLI usage-error exit (see PrintUsage)
 constexpr int kMinArgc = 3;        // program + MODEL_PACKAGE + PROMPT
-
-const char *StatusName(MSLLMStatus status);
 
 // Double the render buffer on MSLLM_ERROR_BUFFER_TOO_SMALL.
 constexpr size_t kBufferGrowthFactor = 2;
@@ -99,31 +96,6 @@ bool RenderUserPrompt(MSLLMModelHandle model, const char *user_prompt, std::stri
   return false;
 }
 
-const char *StatusName(MSLLMStatus status) {
-  switch (status) {
-    case kMSLLM_SUCCESS:
-      return "SUCCESS";
-    case kMSLLM_ERROR_INVALID_ARGS:
-      return "INVALID_ARGS";
-    case kMSLLM_ERROR_MODEL_LOAD:
-      return "MODEL_LOAD";
-    case kMSLLM_ERROR_INFERENCE:
-      return "INFERENCE";
-    case kMSLLM_ERROR_OOM:
-      return "OOM";
-    case kMSLLM_ERROR_IO:
-      return "IO";
-    case kMSLLM_ERROR_BUSY:
-      return "BUSY";
-    case kMSLLM_ERROR_CONTEXT_OVERFLOW:
-      return "CONTEXT_OVERFLOW";
-    case kMSLLM_ERROR_BUFFER_TOO_SMALL:
-      return "BUFFER_TOO_SMALL";
-    default:
-      return "UNKNOWN";
-  }
-}
-
 const char *ReasonName(MSLLMFinishReason reason) {
   switch (reason) {
     case kMSLLM_RUNNING:
@@ -141,80 +113,6 @@ const char *ReasonName(MSLLMFinishReason reason) {
     default:
       return "UNKNOWN";
   }
-}
-
-// IEC binary multiples for human-readable sizes (1024-based, not SI 1000).
-constexpr uint64_t kKiB = 1024ULL;
-constexpr uint64_t kMiB = kKiB * kKiB;
-constexpr uint64_t kGiB = kMiB * kKiB;
-
-std::string FormatSize(uint64_t bytes) {
-  char buf[64];
-  if (bytes >= kGiB) {
-    (void)snprintf_s(buf, sizeof(buf), sizeof(buf) - 1, "%.1f GiB",
-                     static_cast<double>(bytes) / static_cast<double>(kGiB));
-  } else if (bytes >= kMiB) {
-    (void)snprintf_s(buf, sizeof(buf), sizeof(buf) - 1, "%.1f MiB",
-                     static_cast<double>(bytes) / static_cast<double>(kMiB));
-  } else if (bytes >= kKiB) {
-    (void)snprintf_s(buf, sizeof(buf), sizeof(buf) - 1, "%.1f KiB",
-                     static_cast<double>(bytes) / static_cast<double>(kKiB));
-  } else {
-    (void)snprintf_s(buf, sizeof(buf), sizeof(buf) - 1, "%" PRIu64 " B", static_cast<uint64_t>(bytes));
-  }
-  return buf;
-}
-
-// ── Model package info (read from the .msl manifest; does not load the graph) ──
-bool PrintModelInfo(const char *path) {
-  struct stat st;
-  if (stat(path, &st) != 0) {
-    std::cerr << "[info] stat failed: " << path << '\n';
-    return false;
-  }
-  std::cout << "[info] model file: " << path << " (" << FormatSize(static_cast<uint64_t>(st.st_size)) << ")\n"
-            << std::flush;
-
-  mslite_llm::MslPackageReader reader;
-  std::string err;
-  if (!reader.Open(path, &err)) {
-    std::cerr << "[info] open .msl failed: " << err << '\n';
-    return false;
-  }
-  std::cout << "[info] msl entries (" << reader.entry_count() << "):\n";
-  for (const auto &e : reader.entries()) {
-    std::cout << "[info]   " << e.name << "  " << FormatSize(e.size) << (e.access == 0 ? "  mmap" : "  read") << '\n';
-  }
-
-  mslite_llm::ModelManifest m;
-  if (mslite_llm::BuildModelManifestFromKv(reader, &m, &err) != MSLLM_SUCCESS) {
-    std::cerr << "[info] parse manifest failed: " << err << '\n';
-    return false;
-  }
-  const auto &a = m.architecture;
-  std::cout << "[info] manifest: model=" << m.model_name << " layers=" << a.num_layers << " hidden=" << a.hidden_size
-            << " heads=" << a.num_heads << " kv=" << a.num_kv_heads << " head_dim=" << a.head_dim
-            << " vocab=" << a.vocab_size << " max_pos=" << a.max_position_embeddings << " rope=" << a.rope_theta
-            << " eps=" << a.norm_eps << " tie=" << a.tie_word_embeddings << '\n';
-  if (m.npu.present) {
-    std::cout << "[info] npu: max_length=" << m.npu.max_length << " chunk_size=" << m.npu.chunk_size
-              << " embedding_quant=" << (m.npu.embedding_quant ? "on" : "off")
-              << " scale_gp_size=" << m.npu.scale_gp_size << '\n';
-  }
-  if (m.generation.present) {
-    std::cout << "[info] generation policy: stop=[";
-    for (size_t i = 0; i < m.generation.stop_token_ids.size(); ++i) {
-      if (i != 0) std::cout << ",";
-      std::cout << m.generation.stop_token_ids[i];
-    }
-    std::cout << "] suppress=[";
-    for (size_t i = 0; i < m.generation.suppress_token_ids.size(); ++i) {
-      if (i != 0) std::cout << ",";
-      std::cout << m.generation.suppress_token_ids[i];
-    }
-    std::cout << "]\n" << std::flush;
-  }
-  return true;
 }
 
 void PrintSamplingConfig(const MSLLMGenerationConfig &cfg) {

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""One-click LLM -> single-file ``.msl`` exporter (qwen2_5 / qwen3).
+"""One-click LLM -> single-file ``.msl`` exporter (qwen2_5 / qwen3 / qwen3_vl_embedding).
 
 Orchestrates the internal pipeline modules (all internal API, no CLI):
 
@@ -20,6 +20,10 @@ Orchestrates the internal pipeline modules (all internal API, no CLI):
     models/qwen2_5/qwen2_5_gguf_loader.py  Qwen2.5 GGUF Q4_0/Q3_0 raw weight injection
     models/qwen3/qwen3_exporter.py         Qwen3 dense HF/GGUF -> ONNX skeleton
     models/qwen3/qwen3_gguf_loader.py      Qwen3 dense GGUF Q4_0 raw weight injection
+    models/qwen3_vl_embedding/qwen3_vl_embedding_exporter.py
+                                           Qwen3-VL-Embedding-2B HF -> dual ONNX (text + vision)
+    models/qwen3_vl_embedding/qwen3_vl_embedding_gguf_loader.py
+                                           Qwen3-VL GGUF pair (LLM + mmproj) weight injection
     utils/omc_compiler.py                  DDK omg -> .omc (unconditional)
     utils/export_tokenizer.py              tokenizer -> vocab.bin + policy (含 chat template IR)
     utils/export_quant.py                  quant configs + weight packing + graph quantization
@@ -73,7 +77,16 @@ from models.qwen3.qwen3_exporter import Qwen3Onnx, export_qwen3  # noqa: E402
 from models.qwen3.qwen3_gguf_loader import gguf_loader as qwen3_gguf_loader  # noqa: E402
 from models.minicpm.minicpm_exporter import export_minicpm  # noqa: E402
 from models.minicpm.minicpm_gguf_loader import gguf_loader as minicpm_gguf_loader  # noqa: E402
-from utils.omc_compiler import compile_omc, resolve_omg  # noqa: E402
+from models.qwen3_vl_embedding.qwen3_vl_embedding_exporter import (  # noqa: E402
+    export_qwen3_vl_embedding,
+)
+from models.qwen3_vl_embedding.qwen3_vl_embedding_gguf_loader import (  # noqa: E402
+    gguf_loader as qwen3_vl_pair_loader,
+)
+from models.qwen3_vl_embedding.export_helpers import (  # noqa: E402
+    run_embedding_pipeline,
+)
+from utils.omc_compiler import EXTERNAL_WEIGHT_FILE, compile_omc, resolve_omg  # noqa: E402
 from utils.msl_pack import SingleFileMslRequest, build_single_file_msl  # noqa: E402
 from utils.quantization import EXPORT_QUANT_TYPES, EmbeddingFormat, QuantType, get_quant_preset  # noqa: E402
 from utils.export_tokenizer import export_tokenizer  # noqa: E402
@@ -83,8 +96,16 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_TARGETS = ("kirin9020", "kirin9030")
 
-# Model metadata architecture -> MODEL_TYPES key.
-MODEL_TYPE_BY_ARCH = {"qwen2": "qwen2_5", "qwen3": "qwen3", "minicpm": "minicpm"}
+# Model metadata architecture -> MODEL_TYPES key.  Both the HF ``model_type``
+# ("qwen3_vl") and the llama.cpp GGUF arch ("qwen3vl") route to the embedding
+# model (dual graph: text decoder + vision tower).
+MODEL_TYPE_BY_ARCH = {
+    "qwen2": "qwen2_5",
+    "qwen3": "qwen3",
+    "minicpm": "minicpm",
+    "qwen3_vl": "qwen3_vl_embedding",
+    "qwen3vl": "qwen3_vl_embedding",
+}
 
 # Pinned ChatML template for the Qwen2.5 / Qwen3 template family.
 # Real HF/GGUF tokenizer metadata carries the full tool-call Jinja template,
@@ -107,9 +128,6 @@ QWEN_CHAT_TEMPLATE = (
 
 # NNRT omg dynamic-dims decode gear (prefill gear is ``args.chunk_size``).
 DECODE_GEAR = 1
-
-# Fixed filename produced by omg when external decoder weights are enabled.
-EXTERNAL_WEIGHT_FILE = "SubGraph_0.weight"
 
 # Per-model-type pipeline knobs.
 MODEL_TYPES = {
@@ -164,6 +182,30 @@ MODEL_TYPES = {
             "{%- endif %}\n"
         ),
     },
+    "qwen3_vl_embedding": {
+        "exporter": export_qwen3_vl_embedding,
+        "gguf_loader": qwen3_vl_pair_loader,
+        "layers": 28,
+        "onnx_name": "qwen3_vl_embed_text.onnx",
+        "quant_name": "qwen3_vl_embed_text_quant.onnx",
+        "gguf_name": "qwen3_vl_embed_text_gguf.onnx",
+        "vision_onnx_name": "qwen3_vl_embed_vision.onnx",
+        "vision_quant_name": "qwen3_vl_embed_vision_quant.onnx",
+        "vision_gguf_name": "qwen3_vl_embed_vision_gguf.onnx",
+        "model_name": "qwen3-vl-embedding-2b",
+        "task": "embedding",
+        # Dual ~1GB omcs embed their weights in SubGraph_0.weight blobs so
+        # each .omc file stays small (fed to NNRT via the buffer API).
+        "external_weights": True,
+        # Match the official embedding conversation; the final assistant newline
+        # is the last valid token, not an appended endoftext token.
+        "embedding_retrieval_template": (
+            "{%- for message in messages %}"
+            "{{- '<|im_start|>' + message['role'] + '\n' + message['content'] + '<|im_end|>\n' }}"
+            "{%- endfor %}"
+            "{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n' }}{%- endif %}"
+        ),
+    },
 }
 
 
@@ -195,7 +237,11 @@ def detect_model_type(model):
         with open(os.path.join(model, "config.json"), encoding="utf-8") as f:
             config = json.load(f)
         arch = config.get("model_type")
+        # Multimodal configs nest the text decoder's layer count (the validated
+        # skeleton dimension for the NNRT text graph).
         layers = config.get("num_hidden_layers")
+        if layers is None and isinstance(config.get("text_config"), dict):
+            layers = config["text_config"].get("num_hidden_layers")
         if arch is None or layers is None:
             raise ValueError("HF config.json missing model_type or num_hidden_layers")
 
@@ -280,6 +326,9 @@ def run_pipeline(args, work_dir):
     if resolve_names:
         mt = _apply_resolved_names(model_type, mt, resolve_names, args.model)
     use_external_weights = bool(mt.get("external_weights", False))
+
+    if mt.get("task") == "embedding":
+        return run_embedding_pipeline(args, work_dir, mt, model_kind)
 
     # ── Step 1: skeleton export (HF/GGUF -> ONNX + assets) ────────────────
     quant_type = QuantType(args.quant_type)
@@ -415,7 +464,8 @@ def build_parser():
     """Build the CLI argument parser for mslite-llm-export."""
     parser = argparse.ArgumentParser(
         prog="mslite-llm-export",
-        description="One-click LLM (Qwen2.5 / dense Qwen3, GGUF or HF) -> .msl",
+        description="One-click LLM (Qwen2.5 / dense Qwen3 / Qwen3-VL-Embedding-2B, "
+                    "GGUF or HF) -> single-file .msl",
     )
     parser.add_argument("--target", default="kirin9020",
                         help=f"Deployment chip (default: kirin9020), one of {list(SUPPORTED_TARGETS)}")
@@ -425,8 +475,15 @@ def build_parser():
                         type=_parse_quant_type, choices=EXPORT_QUANT_TYPES,
                         default=QuantType.Q4_0.value,
                         help="Decoder quantization (default: q4_0); q3_0 keeps Q4 embedding/head")
-    parser.add_argument("--max-length", type=int, default=1024, help="Max sequence length (default: 1024)")
+    parser.add_argument("--max-length", type=int, default=1024,
+                        help="Max sequence length (default: 1024)")
     parser.add_argument("--chunk-size", type=int, default=64, help="Prefill chunk size (default: 64)")
+    parser.add_argument("--vision-image-size", default="256x256",
+                        help="HxW, e.g. 256x256."
+                             "Must be 64-aligned and H*W <= 576*576, NPU limits.")
+    parser.add_argument("--mmproj", default=None,
+                        help="mmproj (vision-tower) GGUF for "
+                             "GGUF export; auto-detected as a sibling mmproj*.gguf when omitted")
     parser.add_argument("--keep-artifacts", action="store_true", help="Retain ONNX and OMC for verification")
     parser.add_argument("--verbose", action="store_true", help="Verbose logging")
     return parser

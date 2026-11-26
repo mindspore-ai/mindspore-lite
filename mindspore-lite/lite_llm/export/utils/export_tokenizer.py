@@ -346,7 +346,45 @@ def _write_header(file_obj, codec, vocab_size, tokenizer):
     file_obj.write(struct.pack("<I", CHAT_TEMPLATE_LEGACY))
 
 
-def _bpe_merges(tokenizer):
+def _load_merges(tokenizer, model_dir=None):
+    """Collect BPE merge rules: tokenizer attribute, merges_file, the model
+    directory's merges.txt, or the fast backend's BPE model (in that order).
+
+    Fast tokenizers loaded from tokenizer.json expose neither ``.merges`` nor
+    ``.merges_file``; without the fallbacks the package would ship 0 merges
+    and the runtime codec would degenerate to per-character chunks."""
+    merges = list(getattr(tokenizer, "merges", None) or [])
+    if merges:
+        return merges
+
+    candidates = []
+    merges_file = getattr(tokenizer, "merges_file", None)
+    if merges_file:
+        candidates.append(Path(merges_file))
+    if model_dir:
+        candidates.append(Path(model_dir) / "merges.txt")
+    vocab_file = getattr(tokenizer, "vocab_file", None)
+    if vocab_file:
+        candidates.append(Path(vocab_file).parent / "merges.txt")
+    for merges_path in candidates:
+        if merges_path and merges_path.exists():
+            file_merges = [
+                line.strip()
+                for line in merges_path.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.startswith("#version:")
+            ]
+            if file_merges:
+                return file_merges
+
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    model = getattr(backend, "model", None) if backend is not None else None
+    raw_merges = getattr(model, "merges", None)
+    if raw_merges:
+        return [m if isinstance(m, str) else " ".join(m) for m in raw_merges]
+    return []
+
+
+def _bpe_merges(tokenizer, model_dir=None):
     """Read ordered BPE rules from slow, GGUF, or fast tokenizer storage."""
     merges = list(getattr(tokenizer, "merges", None) or [])
     backend = getattr(tokenizer, "backend_tokenizer", None)
@@ -356,14 +394,7 @@ def _bpe_merges(tokenizer):
             raise ValueError("Expected a BPE backend tokenizer")
         merges = model.get("merges", [])
     if not merges:
-        merges_file = getattr(tokenizer, "merges_file", None)
-        if merges_file:
-            merges_path = Path(merges_file)
-            if not merges_path.exists():
-                merges_path = Path(tokenizer.vocab_file).parent / "merges.txt"
-            if merges_path.exists():
-                merges = [line.strip() for line in merges_path.read_text(encoding="utf-8").splitlines()
-                          if line.strip() and not line.startswith("#")]
+        merges = _load_merges(tokenizer, model_dir)
     return _normalize_bpe_merges(merges)
 
 
@@ -425,12 +456,12 @@ def _write_qwen_bpe_rules(stream, backend):
         stream.write(struct.pack("<I", token["id"]))
 
 
-def _export_bpe(tokenizer, vocab_path):
+def _export_bpe(tokenizer, vocab_path, model_dir=None):
     """Export vocab.json + merges.txt BPE tokenizer (Qwen2.5)."""
     vocab = tokenizer.get_vocab()
     sorted_vocab = sorted(vocab.items(), key=lambda x: x[1])
 
-    merges = _bpe_merges(tokenizer)
+    merges = _bpe_merges(tokenizer, model_dir)
     qwen_backend = _qwen_bpe_backend(tokenizer)
 
     with open(vocab_path, "wb") as f:
@@ -596,14 +627,14 @@ def export_tokenizer(model_dir, output_dir, chat_template=None):
         if hasattr(tokenizer, "vocab_file") and tokenizer.vocab_file is not None:
             vocab_file = Path(tokenizer.vocab_file)
             if vocab_file.suffix == ".json":
-                _export_bpe(tokenizer, vocab_path)
+                _export_bpe(tokenizer, vocab_path, model_dir)
             elif vocab_file.suffix == ".model":
                 _export_sentencepiece(tokenizer, vocab_path)
             else:
                 logger.warning("Unknown vocab file format %s; assuming BPE", vocab_file.suffix)
-                _export_bpe(tokenizer, vocab_path)
+                _export_bpe(tokenizer, vocab_path, model_dir)
         elif hasattr(tokenizer, "get_vocab"):
-            _export_bpe(tokenizer, vocab_path)
+            _export_bpe(tokenizer, vocab_path, model_dir)
         else:
             raise ValueError("Tokenizer has no recognizable vocab format")
 

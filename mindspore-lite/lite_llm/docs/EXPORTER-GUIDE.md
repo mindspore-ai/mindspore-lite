@@ -91,6 +91,13 @@ NnrtOpSet                      # 算子集策略：rope / kv_scatter / qk_matmul
 
 契约由 `utils/onnx_postprocess.py::validate_contract` 强制校验，任何后处理改动后必须过它。约束：`max_length` 必须是 `chunk_size` 的正整数倍（NPU chunked prefill 要求）。
 
+**embedding 任务变体**（`task="embedding"`，Qwen3-VL-Embedding）：无图内 lm_head，故**无 `embedding_weight` 输入**；`attention_mask` 之后跟 K 个稠密 `deepstack_embeds_{k}` `[1,chunk,hidden]` fp16（K=`len(vision_config.deepstack_visual_indexes)`，第 k 个加在第 k 层 decoder 输出后，非图像行 host 填零）；输出 `logits` 换成 `embedding[1,hidden]`（`lmhead_idx` 复用为 pool 行索引，last-token pooling，L2 归一化 host 侧）。vision tower 是**第二个静态图**（`pixel_values [h*w, C*tp*P*P]` → `image_embeds + deepstack_embeds [K,n,hidden]`，固定 `--vision-image-size` grid，位置常量在 wrapper 构建期烘焙），omg 各自编译，`.msl` 经 `litert.vision.path` 引用 vision omc、`model.task` 标记任务。omg 动态分档只保留 prefill 档（embedding 无 decode）。
+Qwen3-VL embedding 仅支持 `--quant-type q4_0`，文本图和视觉图中的线性层权重均使用 W4A16。
+`MSLLMEmbed` 接受纯文本、图片或有序的图文内容，图片输入为文件编码字节。
+命令行使用 `mslite-embed MODEL --input samples.json`，JSON 的 `image` 字段填写文件路径。
+视觉图生成的特征会注入文本图的图像 token 行，MRoPE 为这些 token 提供空间位置。
+模型包需包含 `arch.vision.*` 和 `arch.mrope_section`。
+接口详情见 [LLM-API.md](LLM-API.md)。
 导出 trace 的 `valid_seq_len` 从 0 开始，确保 `chunk_size == max_length` 时首个 chunk
 仍完整落在 cache 内。自定义算子 shape inference 保留 Qwen3 逐头 RMSNorm 的 BSND
 形状，并更新已有输出/中间张量注解而不追加重复 `value_info`；量化图重建保留这些
@@ -257,6 +264,7 @@ NNRT 在 `SetDevice` 后、`Compilation_Build` 前设置 `EXTREME=4`；缺少接
 | Qwen2.5-0.5B | `models/qwen2_5/` | `Qwen2OpSet` | `MsTransRopeScatterNDUpdate` + `MsAttention` 融合；图输出仅 `logits` |
 | MiniMind-3 (Qwen3 dense) | `models/qwen3/` | `Qwen3Attention` + `Qwen3OpSet` | per-head `q_norm/k_norm`；`MsTransRopeScatterNDUpdate` 融合布局转换、RoPE 和 KV cache 更新；GGUF head_dim 修复 |
 | MiniCPM-2B | `models/minicpm/` | 薄子类（~15 行）+ exporter rotary fallback | `scale_emb=12` 图入口 Mul；rotary 挂 per-attention；**加载层卡点**：transformers 无内置 minicpm，需 `trust_remote_code` 且社区 custom code 在 5.x 下 KV-cache 崩溃（导出链路本身已验证全通：数值 rel_err 2.2e-4、GGUF key 14/14，回归固化于 `tests/py/test_minicpm_wrapper.py`） |
+| Qwen3-VL-Embedding-2B | `models/qwen3_vl_embedding/` | 薄子类（经基类附加钩子 `inner_model`/`attach_lm_head=False`/`num_deepstack`）+ 独立 vision wrapper | **embedding 任务**（非生成）：双子图（text 契约变体 + 固定 grid vision 图）；输出 `embedding[1,hidden]`（last-token pooling，L2 归一化 host 侧）；MRoPE 逐 token 表沿用 `rope_cos/sin` 输入；GGUF 为 **LLM+mmproj 双文件**，transformers 不支持 `qwen3_vl` GGUF → 元数据驱动随机骨架 + 注入（`build_skeleton_from_gguf`）；deepstack 稠密输入 `deepstack_embeds_{k}`（第 k 层后 Add，`fuse_add_rmsnorm` 正常融合）；视觉图将线性层的 Gemm 拆为 MatMul 和偏置加法，使用 W4A16 量化 MatMul 权重，图的输入输出仍为 fp16；omg 只编 prefill 档；`.msl` 新增 `litert.vision.path`/`model.task` KV |
 
 ## 10. 常见坑速查
 
@@ -269,4 +277,8 @@ NNRT 在 `SetDevice` 后、`Compilation_Build` 前设置 `EXTREME=4`；缺少接
 | apply_quant KeyError `embedding_weight_transpose` | 先 shared_weight 再 quant | 两路径互斥 |
 | RoPE 取不到 `model.rotary_emb` | rotary 挂 per-attention | `layers[0].self_attn.rotary_emb` fallback，旧式签名返回 `[S,D]` |
 | 新家族对话模板错乱 | 复用了 ChatML | MODEL_TYPES 加 per-model `chat_template` |
+| Qwen3VL 骨架构建崩溃（`vision_config` 缺失） | transformers 4.57 的 `Qwen3VLConfig(text_config=...)` **只接受 dict**，传 config 实例被静默忽略 | 子配置一律传 dict |
+| Qwen3VL rotary 构造 KeyError/NoneType | `text_config.rope_scaling` 必须显式给（含 `mrope_section`，2B 为 [24,20,20]，`rope_type` 用注册表内的 `default`） | 骨架/测试构造时带上 |
+| GGUF 张量 shape 与 numpy 相反 | `ReaderTensor.shape` 是 ggml ne 倒序，`.data` 保持 numpy 序 | 一律以 `np.asarray(tensor.data).shape` 为准 |
+| 从 GGUF 读数组字段只得单值 | 数组字段每元素占一个 part，`parts[-1]` 只是末元素 | 用 `[field.parts[i] for i in field.data]` 取全量 |
 | golden 测试 FileNotFoundError | fixture gitignore | conftest/CMake 已自动生成，无需手工 |

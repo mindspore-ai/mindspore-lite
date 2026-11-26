@@ -33,7 +33,8 @@
 #include <system_error>
 #include <vector>
 
-#include "backend/nnrt/nnrt_executor.h"
+#include "backend/nnrt/models/single_graph_decoder.h"
+#include "backend/nnrt/nnrt_config.h"
 #include "backend/nnrt/nnrt_wrapper.h"
 #include "manifest/msl_format.h"
 #include "manifest/msl_package_reader.h"
@@ -111,7 +112,7 @@ class ExternalWeightExportTest : public ::testing::Test {
   }
 
   void TearDown() override {
-    executor_.reset();
+    text_model_.reset();
     config_.package_reader.reset();
     NNRTWrapper::SetApiForTesting(saved_api_);
     if (!root_.empty()) {
@@ -157,8 +158,8 @@ class ExternalWeightExportTest : public ::testing::Test {
   }
 
   void BuildAndCheckExport() {
-    executor_ = std::make_unique<NnrtExecutor>();
-    EXPECT_FALSE(executor_->Build(config_));
+    text_model_ = std::make_unique<SingleGraphDecoder>();
+    EXPECT_FALSE(text_model_->Build(config_));
     ASSERT_EQ(runtime.init_calls, 1);
     EXPECT_TRUE(runtime.contract_queried);
     EXPECT_EQ(runtime.bytes, payload_);
@@ -166,8 +167,8 @@ class ExternalWeightExportTest : public ::testing::Test {
   }
 
   void BuildAndCheckRejected() {
-    executor_ = std::make_unique<NnrtExecutor>();
-    EXPECT_FALSE(executor_->Build(config_));
+    text_model_ = std::make_unique<SingleGraphDecoder>();
+    EXPECT_FALSE(text_model_->Build(config_));
     EXPECT_EQ(runtime.init_calls, 0);
     EXPECT_FALSE(runtime.contract_queried);
   }
@@ -187,8 +188,8 @@ class ExternalWeightExportTest : public ::testing::Test {
     auto *original_buffer = std::cerr.rdbuf(errors.rdbuf());
     bool built = false;
     {
-      NnrtExecutor executor;
-      built = executor.Build(config_);
+      SingleGraphDecoder text_model;
+      built = text_model.Build(config_);
     }
     if (::setrlimit(RLIMIT_FSIZE, &original) != 0) {
       ::_exit(4);
@@ -201,7 +202,7 @@ class ExternalWeightExportTest : public ::testing::Test {
   std::string root_;
   NnrtConfig config_;
   NNRTFunctions saved_api_{};
-  std::unique_ptr<NnrtExecutor> executor_;
+  std::unique_ptr<SingleGraphDecoder> text_model_;
   std::vector<char> payload_;
   const uint8_t *data_{nullptr};
   size_t size_{0};
@@ -210,7 +211,7 @@ class ExternalWeightExportTest : public ::testing::Test {
 TEST_F(ExternalWeightExportTest, PreservesBytesAcrossChunkBoundaries) {
   for (size_t bytes : {1UL, 4194303UL, 4194304UL, 4194305UL, 8388625UL}) {
     SCOPED_TRACE(bytes);
-    executor_.reset();
+    text_model_.reset();
     runtime = {};
     ASSERT_NO_FATAL_FAILURE(Prepare(bytes));
     ASSERT_NO_FATAL_FAILURE(BuildAndCheckExport());
@@ -244,7 +245,7 @@ TEST_F(ExternalWeightExportTest, ExtractsAndRemovesTemporaryWeightFile) {
   ASSERT_NO_FATAL_FAILURE(BuildAndCheckExport());
   const auto directory = std::filesystem::path(runtime.directory).parent_path();
   ASSERT_TRUE(std::filesystem::exists(directory / "weights/SubGraph_0.weight"));
-  executor_.reset();
+  text_model_.reset();
   EXPECT_FALSE(std::filesystem::exists(directory));
 }
 
@@ -264,14 +265,14 @@ TEST_F(ExternalWeightExportTest, EmptyWeightIsRejected) {
 TEST_F(ExternalWeightExportTest, InitWeightsFailureStopsBuildAndCleansExport) {
   ASSERT_NO_FATAL_FAILURE(Prepare(4194305));
   runtime.init_result = -1;
-  executor_ = std::make_unique<NnrtExecutor>();
-  EXPECT_FALSE(executor_->Build(config_));
+  text_model_ = std::make_unique<SingleGraphDecoder>();
+  EXPECT_FALSE(text_model_->Build(config_));
   EXPECT_EQ(runtime.init_calls, 1);
   EXPECT_EQ(runtime.bytes, payload_);
   EXPECT_FALSE(runtime.contract_queried);
   const auto directory = std::filesystem::path(runtime.directory).parent_path();
   ASSERT_FALSE(directory.empty());
-  executor_.reset();
+  text_model_.reset();
   EXPECT_FALSE(std::filesystem::exists(directory));
 }
 

@@ -15,9 +15,14 @@
  */
 #include "backend/nnrt/nnrt_backend.h"
 
+#include <algorithm>
+#include <iterator>
+#include <vector>
+
 #include "backend/common/backend_factory.h"
 #include "backend/nnrt/nnrt_config.h"
-#include "backend/nnrt/nnrt_executor.h"
+#include "backend/nnrt/models/single_graph_decoder.h"
+#include "backend/nnrt/models/qwen3_vl_embedding_model.h"
 #include "manifest/model_manifest.h"
 
 namespace mslite {
@@ -25,6 +30,19 @@ namespace backend {
 namespace nnrt {
 
 // Helpers
+
+static void CopyVisionConfig(const mslite_llm::ModelManifest &man, NnrtConfig *nnrt) {
+  nnrt->task = man.task;
+  nnrt->num_deepstack = man.architecture.num_deepstack;
+  std::copy(std::begin(man.architecture.mrope_section), std::end(man.architecture.mrope_section), nnrt->mrope_section);
+  nnrt->has_vision = man.litert.has_vision && !man.litert.vision_path.empty();
+  nnrt->vision_image_size = man.vision.image_size;
+  nnrt->vision_image_width = man.vision.image_width;
+  nnrt->vision_patch_size = man.vision.patch_size;
+  nnrt->vision_temporal_patch_size = man.vision.temporal_patch_size;
+  nnrt->vision_spatial_merge_size = man.vision.spatial_merge_size;
+  nnrt->vision_in_channels = man.vision.in_channels;
+}
 
 bool NNRTBackend::BuildNnrtConfig(const BackendConfig &config, backend::nnrt::NnrtConfig *nnrt) {
   if (config.resources == nullptr || config.manifest == nullptr) {
@@ -41,10 +59,13 @@ bool NNRTBackend::BuildNnrtConfig(const BackendConfig &config, backend::nnrt::Nn
   nnrt->head_dim = man.architecture.head_dim;
   nnrt->vocab_size = man.architecture.vocab_size;
   nnrt->max_position_embeddings = man.architecture.max_position_embeddings;
+  CopyVisionConfig(man, nnrt);
 
   // ── Graph paths (from resources) ──────────────────────────────────────
   nnrt->prefill_path = res.prefill_path;
   nnrt->decode_path = res.decode_path;
+  nnrt->vision_path = res.vision_path;
+  nnrt->vision_weight_path = res.vision_weight_path;
 
   // ── Asset paths (from resources) ──────────────────────────────────────
   nnrt->embedding_path = res.embedding_path;
@@ -83,10 +104,8 @@ bool NNRTBackend::BuildNnrtConfig(const BackendConfig &config, backend::nnrt::Nn
 
 // Construction / Destruction
 
-NNRTBackend::~NNRTBackend() {
-  executor_.reset();
-  built_ = false;
-}
+NNRTBackend::NNRTBackend() = default;
+NNRTBackend::~NNRTBackend() = default;
 
 // Unified Backend Interface
 
@@ -95,17 +114,26 @@ MSLlmStatus NNRTBackend::Init(const BackendConfig &config) {
     return MSLLM_SUCCESS;
   }
 
-  executor_ = std::make_unique<backend::nnrt::NnrtExecutor>();
-
   backend::nnrt::NnrtConfig nnrt;
   if (!BuildNnrtConfig(config, &nnrt)) {
-    executor_.reset();
     return MSLLM_ERROR_INVALID_ARGS;
   }
 
-  if (!executor_->Build(nnrt)) {
-    executor_.reset();
-    return MSLLM_ERROR_MODEL_LOAD;
+  if (nnrt.task == "embedding") {
+    if (nnrt.architecture_name != "qwen3_vl") {
+      return MSLLM_ERROR_NOT_SUPPORTED;
+    }
+    vl_embedding_model_ = std::make_unique<backend::nnrt::Qwen3VlEmbeddingModel>();
+    if (!vl_embedding_model_->Build(nnrt)) {
+      vl_embedding_model_.reset();
+      return MSLLM_ERROR_MODEL_LOAD;
+    }
+  } else {
+    text_model_ = std::make_unique<backend::nnrt::SingleGraphDecoder>();
+    if (!text_model_->Build(nnrt)) {
+      text_model_.reset();
+      return MSLLM_ERROR_MODEL_LOAD;
+    }
   }
 
   built_ = true;
@@ -113,7 +141,7 @@ MSLlmStatus NNRTBackend::Init(const BackendConfig &config) {
 }
 
 MSLlmStatus NNRTBackend::Prefill(const BackendInput &input, BackendOutput *output) {
-  if (!built_ || !executor_) {
+  if (!built_ || !text_model_) {
     return MSLLM_ERROR_INVALID_ARGS;
   }
   if (output == nullptr) {
@@ -122,19 +150,18 @@ MSLlmStatus NNRTBackend::Prefill(const BackendInput &input, BackendOutput *outpu
 
   std::vector<int> ids(input.input_ids.begin(), input.input_ids.end());
 
-  const bool is_prefill = true;
-  if (!executor_->Forward(ids, is_prefill, output)) {
+  if (!text_model_->Prefill(ids, output)) {
     return MSLLM_ERROR_INFERENCE;
   }
 
   // Sampling (argmax or stochastic) happens in Pipeline::Sampler on the host;
-  // the executor never picks a token when logits are requested.
+  // the text model supplies logits.
   output->next_token_id = -1;
   return MSLLM_SUCCESS;
 }
 
 MSLlmStatus NNRTBackend::Decode(const BackendInput &input, BackendOutput *output) {
-  if (!built_ || !executor_) {
+  if (!built_ || !text_model_) {
     return MSLLM_ERROR_INVALID_ARGS;
   }
   if (output == nullptr) {
@@ -145,8 +172,7 @@ MSLlmStatus NNRTBackend::Decode(const BackendInput &input, BackendOutput *output
   }
 
   std::vector<int> ids = {static_cast<int>(input.input_ids.back())};
-  const bool is_prefill = false;
-  if (!executor_->Forward(ids, is_prefill, output)) {
+  if (!text_model_->Decode(ids, output)) {
     return MSLLM_ERROR_INFERENCE;
   }
 
@@ -156,10 +182,34 @@ MSLlmStatus NNRTBackend::Decode(const BackendInput &input, BackendOutput *output
 }
 
 MSLlmStatus NNRTBackend::Reset() {
-  if (!executor_) {
+  if (!text_model_ && !vl_embedding_model_) {
     return MSLLM_ERROR_INVALID_ARGS;
   }
-  if (!executor_->Reset()) {
+  if (text_model_ ? !text_model_->Reset() : !vl_embedding_model_->Reset()) {
+    return MSLLM_ERROR_INFERENCE;
+  }
+  return MSLLM_SUCCESS;
+}
+
+MSLlmStatus NNRTBackend::Embed(const BackendInput &input, BackendOutput *output) {
+  if (!built_ || !vl_embedding_model_) {
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+  if (output == nullptr) {
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+  std::vector<int> ids(input.input_ids.begin(), input.input_ids.end());
+  if (!input.image_spans.empty()) {
+    if (input.pixel_values.empty()) {
+      return MSLLM_ERROR_INVALID_ARGS;
+    }
+    if (!vl_embedding_model_->EmbedMultimodal(ids, input.image_spans, input.pixel_values.data(),
+                                              input.pixel_values.size(), &output->embedding)) {
+      return MSLLM_ERROR_INFERENCE;
+    }
+    return MSLLM_SUCCESS;
+  }
+  if (!vl_embedding_model_->Embed(ids, &output->embedding)) {
     return MSLLM_ERROR_INFERENCE;
   }
   return MSLLM_SUCCESS;

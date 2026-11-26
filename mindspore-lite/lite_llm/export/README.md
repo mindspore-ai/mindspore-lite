@@ -1,6 +1,7 @@
 # lite_llm 导出工具（export/）
 
-一键把 Qwen2.5-0.5B 的 HF bfloat16 / GGUF Q4_0 模型导出为单文件 `.msl`
+一键把 Qwen2.5-0.5B / dense Qwen3 / MiniCPM-2B / Qwen3-VL-Embedding-2B 的
+HF / GGUF 模型导出为单文件 `.msl`
 （v1 格式：KV 元数据 + 资源表，无外部 manifest.json）。打包由内置的
 `msl_pack.py`（Python）完成，不依赖外部 C++ 工具。设计见
 `../DESIGN.md` 与本文档。
@@ -63,6 +64,7 @@ omg 编译需要 Huawei DDK（AscendC）环境，且 DDK 里必须已注册 Ms\*
 | MiniMind-3（Qwen3 dense） | `qwen3` | HF 目录 / GGUF（内置实现） |
 | Qwen3-0.6B / Qwen3-4B | `qwen3` | HF 目录 / GGUF（内置实现） |
 | MiniCPM-2B | `minicpm` | HF 目录 / GGUF，均需 `trust_remote_code=True`（模型仓库自带 modeling） |
+| Qwen3-VL-Embedding-2B | `qwen3_vl` | HF 目录（生产口径）/ GGUF（LLM+mmproj 双文件，`--mmproj` 或同目录 `mmproj*.gguf` 自动发现；**无官方源**——官方仅发布 Instruct 变体 GGUF，embedding 只有第三方 llama.cpp 转换包，端到端未实测） |
 
 注意：transformers 已移除内置 `minicpm`（4.57 与 5.x 均无），MiniCPM 的 HF/GGUF
 加载都依赖模型仓库自带的 `modeling_minicpm.py`（仅 4.5x 系列验证过）；导出侧
@@ -86,6 +88,15 @@ python mslite_llm_export.py --target kirin9020 \
     --quant-type q4_0 \
     --output ./Qwen2.5-0.5B-Instruct-Q4-0.msl
 
+# Qwen3-VL-Embedding-2B 多模态（HF原始权重，导出为 Q4_0）
+python mslite_llm_export.py --target kirin9030 \
+    --model ./Qwen3-VL-Embedding-2B \
+    --output ./Qwen3-VL-Embedding-2B.msl \
+    --vision-image-size 448x448 \
+    --quant-type q4_0
+
+# 注意：Qwen 官方未发布 Embedding-2B 的 GGUF，故 GGUF 路径未实测。
+
 ```
 
 ```text
@@ -97,13 +108,17 @@ python mslite_llm_export.py --target kirin9020 \
   --quant-type TYPE 量化方式：q4_0 / q3_0 / s16s4（默认 q4_0，也可写作 --quant_type）
   --max-length N    最大序列长度（默认 1024）
   --chunk-size N    prefill chunk 大小（默认 64）
+  --vision-image-size HxW  按“高x宽”解析的固定尺寸，默认 256x256。高和宽均须为 64 的正整数倍，且 H×W ≤ 576×576；支持矩形，如 448x576。
+  --mmproj FILE     输入视觉权重 GGUF，仅用于 GGUF 双文件导出。省略时在文本 GGUF 同目录查找 mmproj*.gguf。
+  --keep-artifacts  保留中间产物（ONNX / .omc）供核查
   --verbose         详细日志
 
 ```
 
 前置：`pip install -r ../requirements.txt`、DDK 已 source（omg 可用）。
-打包由内置 `msl_pack.py` 完成（无外部工具依赖）。中间产物落在输出同目录的
-临时目录，打包成功后自动清理。
+打包由内置 `msl_pack.py` 完成（无外部工具依赖）。中间产物位于输出文件同目录下的
+`.msl_export_<随机后缀>/`。默认在导出结束时清理。使用 `--keep-artifacts` 可保留该目录，
+日志中的 `Retained export artifacts` 会给出完整路径。
 
 ---
 
@@ -144,7 +159,8 @@ omg 编译需要 DDK 里注册默认图使用的全部 Ms\* 算子。
 Torch eager/ONNX 适配器由 `mslite_llm_ops` wheel 安装提供，
 应与版本匹配的算子 `.run` 配套安装和使用。
 导出前须确认 DDK 已注册目标模型所需算子，且算子支持模型的量化布局与 shape。
-本仓 `custom_ops/ascendc_ops` 不包含默认整网所需的全部内核。
+本仓 `custom_ops/ascendc_ops` 不包含默认整网所需的全部内核，
+Ms\* 算子统一从 AscendC 算子仓（`mslite_internal`）构建安装。
 
 W4A16 默认量化链路需要 7 个算子：`MsQuant4N0Group32` /
 `MsRotaryPosEmb` / `MsScatterND` / `MsGroupMatmul` / `MsAddSoftmax` /

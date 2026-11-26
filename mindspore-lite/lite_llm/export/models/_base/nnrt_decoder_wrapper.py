@@ -48,7 +48,7 @@ transformers is only touched at load time (``AutoModelForCausalLM.from_pretraine
 etc., stable public API); the adapters hold plain references to the loaded
 submodules and never call a transformers ``forward`` for norm/attention.
 
-NNRT graph I/O contract (matches ``lite_llm/src/executor/nnrt/nnrt_executor.cc``):
+NNRT graph I/O contract (matches ``lite_llm/src/backend/nnrt/models/single_graph_decoder.cc``):
 
     inputs:  [valid_seq_len, lmhead_idx, rope_cos, rope_sin, inputs_embeds,
               attention_mask, embedding_weight] + past_key_i/past_val_i (per layer)
@@ -268,16 +268,25 @@ class NnrtDecoderCore(nn.Module):
     weight becomes the ``embedding_weight`` graph input in postprocess.
     """
 
-    def __init__(self, inner, config, ops, attn_module):
+    def __init__(self, inner, config, ops, attn_module, num_deepstack=0):
         super().__init__()
         self.layers = nn.ModuleList(
             [NnrtDecoderLayer(layer, config, ops, attn_module) for layer in inner.layers]
         )
         self.norm = NnrtRmsNorm(inner.norm, ops)
+        # DeepStack-capable architectures (Qwen3-VL) inject K vision features
+        # after each of the first K layers; 0 keeps the plain decoder loop.
+        self.num_deepstack = int(num_deepstack)
 
     def forward(self, inputs_embeds, attention_mask, rope_cos, rope_sin,
-                past_key_values, valid_seq_len):
-        """Run all decoder layers; returns (final hidden, interleaved KV list)."""
+                past_key_values, valid_seq_len, deepstack_embeds=None):
+        """Run all decoder layers; returns (final hidden, interleaved KV list).
+
+        ``deepstack_embeds`` (DeepStack architectures) is a list of K dense
+        ``[batch, chunk, hidden]`` tensors added after decoder layers
+        ``0..K-1``; the host zero-fills non-image rows, so the unconditional
+        Add matches the HF masked-add semantics.
+        """
         hidden_states = inputs_embeds
         presents = []
         for i, layer in enumerate(self.layers):
@@ -286,6 +295,8 @@ class NnrtDecoderCore(nn.Module):
                 past_key_values[i], valid_seq_len,
             )
             presents.extend(present)
+            if deepstack_embeds is not None and i < self.num_deepstack:
+                hidden_states = hidden_states + deepstack_embeds[i]
         hidden_states = self.norm(hidden_states)
         return hidden_states, presents
 
@@ -303,25 +314,37 @@ class NnrtDecoderWrapper(nn.Module):
 
     attn_module = NnrtAttention
 
-    def __init__(self, hf_model, config, op_set=None):
+    def __init__(self, hf_model, config, op_set=None, inner_model=None,
+                 attach_lm_head=True, num_deepstack=0):
         """Build the adapter hierarchy over the loaded HF model's submodules.
 
         ``op_set`` defaults to ``NnrtOpSet`` (the standard ``Ms*`` kernels);
         pass a subclass to realize the same architecture with a different
         fused-operator set.
+
+        ``inner_model`` overrides the decoder source (default
+        ``hf_model.model``) for layouts that nest the text model elsewhere
+        (Qwen3-VL: ``hf_model.model.language_model``).  ``attach_lm_head=False``
+        skips the lm_head (embedding-task graphs have none), and
+        ``num_deepstack`` enables the DeepStack inputs (see
+        ``NnrtDecoderCore``).
         """
         super().__init__()
         self.config = config
         # Plain-object policy (not nn.Module): no params/buffers leak into tracing.
         self.ops = op_set if op_set is not None else NnrtOpSet()
-        self.model = NnrtDecoderCore(hf_model.model, config, self.ops, self.attn_module)
-        self.lm_head = hf_model.lm_head
+        inner = inner_model if inner_model is not None else hf_model.model
+        self.model = NnrtDecoderCore(
+            inner, config, self.ops, self.attn_module, num_deepstack
+        )
+        self.lm_head = hf_model.lm_head if attach_lm_head else None
         self.num_layers = int(config.num_hidden_layers)
         self.hidden_size = int(config.hidden_size)
+        self.num_deepstack = int(num_deepstack)
 
     def forward(self, input_ids=None, valid_seq_len=None, lmhead_idx=None,
                 rope_cos=None, rope_sin=None, inputs_embeds=None,
-                attention_mask=None, past_key_values=None):
+                attention_mask=None, past_key_values=None, deepstack_embeds=None):
         """NNRT-contract forward: embedding lookup stays CPU-side (graph input).
 
         Returns ``(logits, out_key_0, out_val_0, …)`` for tracing. Qwen2.5
@@ -330,7 +353,7 @@ class NnrtDecoderWrapper(nn.Module):
         del input_ids  # NNRT: embedding lookup is CPU-side; inputs_embeds is required.
         hidden_states, presents = self.model(
             inputs_embeds, attention_mask, rope_cos, rope_sin,
-            past_key_values, valid_seq_len,
+            past_key_values, valid_seq_len, deepstack_embeds,
         )
         hidden_states = hidden_states[:, lmhead_idx]
         logits = self.lm_head(hidden_states).float()

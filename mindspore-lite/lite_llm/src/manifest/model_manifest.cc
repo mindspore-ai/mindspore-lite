@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -483,7 +484,23 @@ void ReadIntAlias(const JsonValue &object, const std::string &first, const std::
   }
 }
 
+bool ValidVisionGeometry(const VisionConfig &v) {
+  const int patch = v.patch_size;
+  const int merge = v.spatial_merge_size;
+  if (patch <= 0 || merge <= 0 || v.temporal_patch_size <= 0 || v.in_channels != 3 || v.image_size <= 0 ||
+      v.image_width < 0 || v.image_size % patch != 0 || v.Width() % patch != 0) {
+    return false;
+  }
+  const int rows = v.image_size / patch;
+  const int cols = v.Width() / patch;
+  const int limit = std::numeric_limits<int32_t>::max();
+  // The vision graph's input shape is [rows * cols, channels * temporal * patch * patch].
+  return rows % merge == 0 && cols % merge == 0 && rows <= limit / cols &&
+         patch <= limit / patch / v.in_channels / v.temporal_patch_size;
+}
+
 void ParseArchitectureFrom(const JsonValue &source, ModelArchitecture *arch) {
+  constexpr size_t kMropeAxisCount = 3;
   arch->name = GetString(source, "name");
   ReadIntAlias(source, "num_layers", "num_hidden_layers", &arch->num_layers);
   GetInt(source, "hidden_size", &arch->hidden_size);
@@ -493,9 +510,32 @@ void ParseArchitectureFrom(const JsonValue &source, ModelArchitecture *arch) {
   GetInt(source, "head_dim", &arch->head_dim);
   GetInt(source, "vocab_size", &arch->vocab_size);
   GetInt(source, "max_position_embeddings", &arch->max_position_embeddings);
+  GetInt(source, "num_deepstack", &arch->num_deepstack);
   GetFloat(source, "rope_theta", &arch->rope_theta);
   if (!GetFloat(source, "norm_eps", &arch->norm_eps)) {
     GetFloat(source, "rms_norm_eps", &arch->norm_eps);
+  }
+
+  // Interleaved MRoPE section split [t, h, w] (head half-dimension).
+  const JsonValue *mrope_section = Find(source, "mrope_section");
+  if (mrope_section != nullptr) {
+    arch->mrope_section[0] = 0;  // An explicitly supplied section must parse completely.
+  }
+  if (mrope_section != nullptr && mrope_section->IsArray() && mrope_section->array_value.size() == kMropeAxisCount) {
+    bool valid = true;
+    int32_t parsed[kMropeAxisCount] = {0, 0, 0};
+    for (size_t i = 0; i < kMropeAxisCount; ++i) {
+      const double number = mrope_section->array_value[i].number_value;
+      if (!mrope_section->array_value[i].IsNumber() || std::trunc(number) != number || number <= 0.0 ||
+          number > std::numeric_limits<int32_t>::max()) {
+        valid = false;
+        break;
+      }
+      parsed[i] = static_cast<int32_t>(number);
+    }
+    if (valid) {
+      std::copy_n(parsed, kMropeAxisCount, arch->mrope_section);
+    }
   }
 
   bool tie = false;
@@ -635,7 +675,9 @@ void ParseLiteRtCapabilities(const JsonValue &capabilities, LiteRtManifest *mani
 
 bool ValidateLiteRtGraphPaths(const LiteRtManifest &out, std::string *error) {
   if ((out.has_prefill && !IsPackageRelativePath(out.prefill_path)) ||
-      (out.has_decode && !IsPackageRelativePath(out.decode_path))) {
+      (out.has_decode && !IsPackageRelativePath(out.decode_path)) ||
+      (out.has_vision && !IsPackageRelativePath(out.vision_path)) ||
+      (!out.vision_weight_path.empty() && !IsPackageRelativePath(out.vision_weight_path))) {
     if (error != nullptr) {
       *error = "LiteRT graph paths must be relative to the model package";
     }
@@ -679,6 +721,12 @@ bool ParseLiteRtManifest(const JsonValue &root, ModelManifest *manifest, std::st
     out.has_decode = true;
     out.decode_path = top_decode;
   }
+  const std::string vision_path = GetString(*litert, "vision");
+  if (!vision_path.empty()) {
+    out.has_vision = true;
+    out.vision_path = vision_path;
+  }
+  out.vision_weight_path = GetString(*litert, "vision_weight");
 
   const JsonValue *capabilities = Find(*litert, "capabilities");
   if (capabilities != nullptr && capabilities->IsObject()) {
@@ -887,10 +935,16 @@ MSLlmStatus ParseNpuConfig(const JsonValue &root, NpuConfig &out, std::string *e
   return MSLLM_SUCCESS;
 }
 
-MSLlmStatus ParseManifestIdentity(const JsonValue &root, ModelManifest &parsed, std::string *error_message) {
-  parsed.model_name = GetString(root, "model_name");
-  parsed.version = GetString(root, "version");
-  parsed.format_version = GetString(root, "format_version");
+MSLlmStatus ValidateManifestIdentity(ModelManifest &parsed, std::string *error_message) {
+  if (parsed.task.empty()) {
+    parsed.task = "generation";
+  }
+  if (parsed.task != "generation" && parsed.task != "embedding") {
+    if (error_message != nullptr) {
+      *error_message = "unsupported manifest task: " + parsed.task;
+    }
+    return MSLLM_ERROR_NOT_SUPPORTED;
+  }
   if (!parsed.format_version.empty() && parsed.format_version != "1.0") {
     if (error_message != nullptr) {
       *error_message = "unsupported manifest format_version: " + parsed.format_version;
@@ -927,7 +981,11 @@ MSLlmStatus ParseManifest(const std::string &content, ModelManifest *manifest, s
   }
 
   ModelManifest parsed;
-  const auto identity_status = ParseManifestIdentity(root, parsed, error_message);
+  parsed.model_name = GetString(root, "model_name");
+  parsed.version = GetString(root, "version");
+  parsed.format_version = GetString(root, "format_version");
+  parsed.task = GetString(root, "task");
+  const auto identity_status = ValidateManifestIdentity(parsed, error_message);
   if (identity_status != MSLLM_SUCCESS) {
     return identity_status;
   }
@@ -939,8 +997,35 @@ MSLlmStatus ParseManifest(const std::string &content, ModelManifest *manifest, s
   const JsonValue *architecture = Find(root, "architecture");
   if (architecture != nullptr && architecture->IsObject()) {
     ParseArchitectureFrom(*architecture, &parsed.architecture);
+    // Nested vision block of multimodal packages (grid geometry + special
+    // token ids; defaults are the Qwen3-VL family values).
+    const JsonValue *vision = Find(*architecture, "vision");
+    if (vision != nullptr && vision->IsObject()) {
+      auto &out = parsed.vision;
+      out.present = true;
+      GetInt(*vision, "image_size", &out.image_size);
+      GetInt(*vision, "image_width", &out.image_width);
+      GetInt(*vision, "patch_size", &out.patch_size);
+      GetInt(*vision, "temporal_patch_size", &out.temporal_patch_size);
+      GetInt(*vision, "spatial_merge_size", &out.spatial_merge_size);
+      GetInt(*vision, "in_channels", &out.in_channels);
+      GetInt(*vision, "image_token_id", &out.image_token_id);
+      GetInt(*vision, "vision_start_token_id", &out.vision_start_token_id);
+      GetInt(*vision, "vision_end_token_id", &out.vision_end_token_id);
+      if (!ValidVisionGeometry(out)) {
+        if (error_message != nullptr) {
+          *error_message = "invalid vision geometry";
+        }
+        return MSLLM_ERROR_INVALID_ARGS;
+      }
+    }
   } else {
     ParseArchitectureFrom(root, &parsed.architecture);
+  }
+
+  {
+    const JsonValue &arch_source = (architecture != nullptr && architecture->IsObject()) ? *architecture : root;
+    parsed.embedding_instruction = GetString(arch_source, "embedding_instruction");
   }
 
   if (!ParseGenerationPolicy(root, &parsed, error_message) || !ParseLiteRtManifest(root, &parsed, error_message)) {
@@ -956,6 +1041,12 @@ MSLlmStatus ParseManifest(const std::string &content, ModelManifest *manifest, s
     return MSLLM_ERROR_INVALID_ARGS;
   }
 
+  if (parsed.architecture.mrope_section[0] == 0) {
+    if (error_message != nullptr) {
+      *error_message = "invalid mrope_section";
+    }
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
   *manifest = std::move(parsed);
   return MSLLM_SUCCESS;
 }
@@ -1036,6 +1127,43 @@ bool ResolvePackagePath(const std::string &package_root, const std::string &cand
 
 namespace {
 
+void ReadKvVision(const MslPackageReader &reader, ModelManifest &m) {
+  const std::pair<const char *, int32_t VisionConfig::*> fields[] = {
+    {msl_format::key::kArchVisionImageSize, &VisionConfig::image_size},
+    {msl_format::key::kArchVisionImageWidth, &VisionConfig::image_width},
+    {msl_format::key::kArchVisionPatchSize, &VisionConfig::patch_size},
+    {msl_format::key::kArchVisionTemporalPatchSize, &VisionConfig::temporal_patch_size},
+    {msl_format::key::kArchVisionSpatialMergeSize, &VisionConfig::spatial_merge_size},
+    {msl_format::key::kArchVisionInChannels, &VisionConfig::in_channels},
+    {msl_format::key::kArchVisionImageTokenId, &VisionConfig::image_token_id},
+    {msl_format::key::kArchVisionStartTokenId, &VisionConfig::vision_start_token_id},
+    {msl_format::key::kArchVisionEndTokenId, &VisionConfig::vision_end_token_id},
+  };
+  for (const auto &field : fields) {
+    uint32_t value = 0;
+    if (reader.GetKvUint32(field.first, &value)) {
+      m.vision.present = true;
+      m.vision.*field.second = static_cast<int32_t>(value);
+    }
+  }
+}
+
+void ReadKvMropeSection(const std::string &text, ModelArchitecture *architecture) {
+  std::istringstream stream(text);
+  int32_t temporal = 0;
+  int32_t height = 0;
+  int32_t width = 0;
+  char first_separator = 0;
+  char second_separator = 0;
+  if ((stream >> temporal >> first_separator >> height >> second_separator >> width) && first_separator == ',' &&
+      second_separator == ',' && temporal > 0 && height > 0 && width > 0 && (stream >> std::ws).eof()) {
+    const int32_t sections[] = {temporal, height, width};
+    std::copy_n(sections, sizeof(sections) / sizeof(sections[0]), architecture->mrope_section);
+  } else {
+    architecture->mrope_section[0] = 0;
+  }
+}
+
 void ReadKvArchitecture(const MslPackageReader &reader, ModelManifest &m) {
   reader.GetKvString(msl_format::key::kArchName, &m.architecture.name);
   uint32_t u32 = 0;
@@ -1050,6 +1178,16 @@ void ReadKvArchitecture(const MslPackageReader &reader, ModelManifest &m) {
     m.architecture.max_position_embeddings = u32;
   }
   if (reader.GetKvUint32(msl_format::key::kArchTieWordEmbeddings, &u32)) m.architecture.tie_word_embeddings = u32;
+  if (reader.GetKvUint32(msl_format::key::kArchNumDeepstack, &u32)) {
+    m.architecture.num_deepstack = u32;
+  }
+  // Interleaved MRoPE section "t,h,w" (head half-dimension split).
+  std::string mrope_section;
+  if (reader.GetKvString(msl_format::key::kArchMropeSection, &mrope_section) && !mrope_section.empty()) {
+    ReadKvMropeSection(mrope_section, &m.architecture);
+  }
+  reader.GetKvString(msl_format::key::kArchEmbeddingInstruction, &m.embedding_instruction);
+  ReadKvVision(reader, m);
   float f32 = 0.0f;
   if (reader.GetKvFloat32(msl_format::key::kArchRopeTheta, &f32)) m.architecture.rope_theta = f32;
   if (reader.GetKvFloat32(msl_format::key::kArchNormEps, &f32)) m.architecture.norm_eps = f32;
@@ -1094,6 +1232,14 @@ MSLlmStatus ReadKvLiteRt(const MslPackageReader &reader, ModelManifest &m, std::
     m.litert.has_decode = true;
     m.litert.decode_path = str;
   }
+  if (reader.GetKvString(msl_format::key::kLitertVisionPath, &str)) {
+    m.litert.present = true;
+    m.litert.has_vision = true;
+    m.litert.vision_path = str;
+  }
+  if (reader.GetKvString(msl_format::key::kLitertVisionWeightPath, &str)) {
+    m.litert.vision_weight_path = str;
+  }
   if (reader.GetKvBool(msl_format::key::kLitertDecodeDynamicPastLen, &flag)) m.litert.decode_dynamic_past_len = flag;
   if (reader.GetKvUint32(msl_format::key::kLitertDecodePastLen, &u32)) m.litert.decode_past_len = u32;
   if (reader.GetKvUint32(msl_format::key::kLitertDecodeMaxPastLen, &u32)) m.litert.decode_max_past_len = u32;
@@ -1132,11 +1278,16 @@ MSLlmStatus BuildModelManifestFromKv(const MslPackageReader &reader, ModelManife
     }
     return MSLLM_ERROR_INVALID_ARGS;
   }
-  ModelManifest &m = *manifest;
+  ModelManifest m;
 
   reader.GetKvString(msl_format::key::kModelName, &m.model_name);
   reader.GetKvString(msl_format::key::kModelVersion, &m.version);
   reader.GetKvString(msl_format::key::kModelFormatVersion, &m.format_version);
+  reader.GetKvString(msl_format::key::kModelTask, &m.task);
+  const auto identity_status = ValidateManifestIdentity(m, error_message);
+  if (identity_status != MSLLM_SUCCESS) {
+    return identity_status;
+  }
   std::string dtype_name;
   if (reader.GetKvString(msl_format::key::kModelDtype, &dtype_name) && !ParseDTypeName(dtype_name, &m.dtype)) {
     if (error_message != nullptr) {
@@ -1146,6 +1297,18 @@ MSLlmStatus BuildModelManifestFromKv(const MslPackageReader &reader, ModelManife
   }
 
   ReadKvArchitecture(reader, m);
+  if (m.architecture.mrope_section[0] == 0) {
+    if (error_message != nullptr) {
+      *error_message = "invalid arch.mrope_section";
+    }
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+  if (m.vision.present && !ValidVisionGeometry(m.vision)) {
+    if (error_message != nullptr) {
+      *error_message = "invalid vision geometry";
+    }
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
 
   if (!ReadKvNpuConfig(reader, m.npu, error_message)) {
     return MSLLM_ERROR_INVALID_ARGS;
@@ -1175,6 +1338,7 @@ MSLlmStatus BuildModelManifestFromKv(const MslPackageReader &reader, ModelManife
   if (reader.GetKvString(msl_format::key::kAssetRopeCos, &str)) m.assets.rope_cos = str;
   if (reader.GetKvString(msl_format::key::kAssetAttentionMask, &str)) m.assets.attention_mask = str;
 
+  *manifest = std::move(m);
   return MSLLM_SUCCESS;
 }
 

@@ -51,6 +51,7 @@ MSLLM_API MSLLMStatus MSLLMDestroyModel(MSLLMModelHandle *llm_model);
 /**
  * @brief Load and build the LLM model from an .msl package.
  *
+ * Accepts generation-task packages only; embedding packages return NOT_SUPPORTED.
  * Loads the model graph, tokenizer, sampler config, and chat template from
  * the given .msl package. Must be called exactly once, after Create and
  * before any Generate call: re-building in READY returns

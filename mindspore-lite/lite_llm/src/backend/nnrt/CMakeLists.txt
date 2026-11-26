@@ -19,6 +19,7 @@
 
 file(GLOB MSLITE_LLM_NNRT_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/*.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/models/*.cc
 )
 
 add_library(mslite_llm_nnrt_backend OBJECT ${MSLITE_LLM_NNRT_SOURCES})

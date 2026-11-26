@@ -1,0 +1,77 @@
+/**
+ * Copyright 2026 Huawei Technologies Co., Ltd
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+#ifndef MSLLM_PIPELINE_ENGINE_INTERNAL_H
+#define MSLLM_PIPELINE_ENGINE_INTERNAL_H
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include "llm/llm_types.h"
+#include "pipeline/model_instance.h"
+#include "tokenizer/tokenizer.h"
+#include "sampler/sampler.h"
+
+namespace mslite_llm {
+namespace pipeline {
+
+struct EngineState {
+  enum class Value { kCreated = 0, kReady, kGenerating };
+};
+
+enum class EngineTask { kGeneration, kEmbedding };
+
+struct InternalEngine {
+  explicit InternalEngine(EngineTask task = EngineTask::kGeneration) : task(task) {}
+
+  const EngineTask task;
+  // ── Lifecycle ───────────────────────────────────────────────────────
+  std::atomic<EngineState::Value> state{EngineState::Value::kCreated};
+
+  // ── Model ───────────────────────────────────────────────────────────
+  std::unique_ptr<mslite_llm::ModelInstance> model;
+  mslite_llm::ModelResources resources;
+  mslite_llm::ModelManifest manifest;
+
+  // ── Tokenizer / Sampler ─────────────────────────────────────────────
+  std::unique_ptr<mslite_llm::TokenizerBase> tokenizer;
+  std::unique_ptr<mslite_llm::Sampler> sampler;
+
+  // ── Generation config ───────────────────────────────────────────────
+  static_assert(sizeof(MSLLMGenerationConfig) == 64,
+                "MSLLMGenerationConfig size must remain 64 bytes for ABI stability");
+  MSLLMGenerationConfig gen_config = {};
+  std::mutex config_mutex;
+
+  // ── Concurrency ─────────────────────────────────────────────────────
+  std::mutex engine_mutex;
+  std::atomic<bool> abort_flag{false};
+
+  // ── Error ───────────────────────────────────────────────────────────
+  std::string last_error;
+  std::mutex error_mutex;
+};
+
+void SetError(InternalEngine *engine, const std::string &message);
+MSLLMStatus ToPublicStatus(MSLlmStatus status);
+
+MSLLMStatus BuildEngine(InternalEngine *engine, const char *path, EngineTask task,
+                        const int32_t *truncate_dim = nullptr);
+
+}  // namespace pipeline
+}  // namespace mslite_llm
+
+#endif  // MSLLM_PIPELINE_ENGINE_INTERNAL_H

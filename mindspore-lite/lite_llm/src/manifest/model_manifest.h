@@ -47,6 +47,11 @@ struct LiteRtManifest {
   int32_t decode_past_len = -1;
   int32_t decode_max_past_len = -1;
   std::vector<LiteRtDecodeVariant> decode_variants;
+  // Dual-graph multimodal packages: the vision tower graph and its external
+  // weight blob (present only when the package carries litert.vision.* keys).
+  bool has_vision = false;
+  std::string vision_path;
+  std::string vision_weight_path;
 };
 
 struct ModelArchitecture {
@@ -62,9 +67,43 @@ struct ModelArchitecture {
   float rope_theta = 10000.0f;
   float norm_eps = 1e-6f;
   int32_t tie_word_embeddings = 0;
+  // Deepstack inputs on the embedding-task text graph (0 for generation models).
+  int32_t num_deepstack = 0;
+  // Interleaved MRoPE section split [t, h, w] of the head half-dimension.
+  // Qwen3-VL family default; the rotary layout itself is always interleaved.
+  int32_t mrope_section[3] = {24, 20, 20};
   bool present = false;
 
   bool IsComplete() const;
+};
+
+/// Vision tower contract for multimodal embedding packages (all fields have
+/// Qwen3-VL family defaults; ``present`` is set once any arch.vision.* key is
+/// read from the package KV).
+struct VisionConfig {
+  bool present = false;
+  int32_t image_size = 448;  // input height in pixels (square H when width=0)
+  int32_t image_width = 0;   // input width in pixels (0 = square, = image_size)
+  int32_t patch_size = 16;
+  int32_t temporal_patch_size = 2;  // frames stacked per patch (tp)
+  int32_t spatial_merge_size = 2;   // 2×2 patch merge before the LLM
+  int32_t in_channels = 3;
+  int32_t image_token_id = 151655;         // <|image_pad|>
+  int32_t vision_start_token_id = 151652;  // <|vision_start|>
+  int32_t vision_end_token_id = 151653;    // <|vision_end|>
+
+  /// Effective input width (square fallback keeps legacy packages working).
+  int32_t Width() const { return image_width > 0 ? image_width : image_size; }
+  /// Merged-grid rows: image height / patch_size / spatial_merge_size.
+  int32_t GridH() const { return image_size / patch_size / spatial_merge_size; }
+  /// Merged-grid columns: image width / patch_size / spatial_merge_size.
+  int32_t GridW() const { return Width() / patch_size / spatial_merge_size; }
+  /// Merged-grid token count consumed by one image (grid_h × grid_w).
+  int32_t ImageTokenCount() const {
+    const int32_t gh = GridH();
+    const int32_t gw = GridW();
+    return (gh > 0 && gw > 0) ? gh * gw : 0;
+  }
 };
 
 struct GenerationPolicy {
@@ -109,11 +148,19 @@ struct ModelManifest {
   std::string version;
   std::string format_version;
   MSLlmDType dtype = MSLLM_DTYPE_FLOAT32;
+  // Task contract: "generation" (default when the key is absent) or "embedding".
+  std::string task = "generation";
+
+  // Default system instruction for embedding inputs.
+  std::string embedding_instruction;
   ModelArchitecture architecture;
+  VisionConfig vision;
   GenerationPolicy generation;
   LiteRtManifest litert;
   ModelManifestAssets assets;
   NpuConfig npu;
+
+  bool IsEmbeddingTask() const { return task == "embedding"; }
 };
 
 bool ParseDTypeName(const std::string &raw, MSLlmDType *out);
@@ -150,6 +197,10 @@ struct ModelResources {
   // Resolved filesystem directory in directory mode, or the declared
   // extraction directory name in a single-file package.
   std::string om_weight_dir;
+  // Dual-graph multimodal packages: vision tower .omc entry/path and external
+  // weight entry (empty when the package has no vision graph).
+  std::string vision_path;
+  std::string vision_weight_path;
 };
 
 /// Validate that \p candidate is a relative path strictly inside \p
