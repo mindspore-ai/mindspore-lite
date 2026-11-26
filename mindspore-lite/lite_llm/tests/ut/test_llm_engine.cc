@@ -258,6 +258,31 @@ TEST(ApplyChatTemplate, LastMessageAssistantAccepted) {
   EXPECT_STREQ(buf, "user:hiassistant:hello!\n");
 }
 
+TEST(ApplyChatTemplate, AddGenerationPromptControlsSuffix) {
+  auto tm = BuildTestModel();
+  ASSERT_NE(tm.handle, nullptr);
+
+  MSLLMChatMessage msgs[] = {{MSLLM_ROLE_USER, "hi"}};
+  char buf[256] = {};
+  EXPECT_EQ(MSLLMApplyChatTemplate(tm.handle, msgs, 1, buf, sizeof(buf)), kMSLLM_SUCCESS);
+  EXPECT_STREQ(buf, "user:hi\n");
+
+  MSLLMGenerationConfig cfg = {};
+  cfg.add_generation_prompt = true;
+  ASSERT_EQ(MSLLMSetGenerationConfig(tm.handle, cfg), kMSLLM_SUCCESS);
+  MSLLMGenerationConfig out = {};
+  ASSERT_EQ(MSLLMGetGenerationConfig(tm.handle, &out), kMSLLM_SUCCESS);
+  EXPECT_TRUE(out.add_generation_prompt);
+
+  EXPECT_EQ(MSLLMApplyChatTemplate(tm.handle, msgs, 1, buf, sizeof(buf)), kMSLLM_SUCCESS);
+  EXPECT_STREQ(buf, "user:hi\nassistant:");
+
+  cfg.add_generation_prompt = false;
+  ASSERT_EQ(MSLLMSetGenerationConfig(tm.handle, cfg), kMSLLM_SUCCESS);
+  EXPECT_EQ(MSLLMApplyChatTemplate(tm.handle, msgs, 1, buf, sizeof(buf)), kMSLLM_SUCCESS);
+  EXPECT_STREQ(buf, "user:hi\n");
+}
+
 // ─── Generation semantics (#3/#14) ────────────────────────────────────────
 
 struct StreamResult {

@@ -112,6 +112,13 @@ typedef struct {
   float top_p;
   /** Repetition penalty; 0 falls back to the default value 1.0. */
   float repetition_penalty;
+  /** Whether MSLLMApplyChatTemplate appends the model's generation prompt
+   *  (trailing assistant-start marker) when defined by the chat template.
+   *  Defaults to false. */
+  bool add_generation_prompt;
+  /** Reserved for future fields to preserve ABI size (64 bytes total).
+   *  Must be zero-initialized. */
+  uint8_t reserved[39];
 } MSLLMGenerationConfig;
 
 /**

@@ -190,7 +190,7 @@ MSLLMStatus MSLLMBuildModel(MSLLMModelHandle llm_model, const char *model_path);
 
 ##### LLM文本生成配置
 
-可选。未显式设置的字段使用运行时默认值：`MSLLMCreateModel` 初始化为 `max_new_tokens=256`（0 = 不设输出上限）、`do_sample=false`（greedy）、`temperature=1.0`、`top_k=1`、`top_p=1.0`、`repetition_penalty=1.0`。
+可选。未显式设置的字段使用运行时默认值：`MSLLMCreateModel` 初始化为 `max_new_tokens=256`（0 = 不设输出上限）、`do_sample=false`（greedy）、`temperature=1.0`、`top_k=1`、`top_p=1.0`、`repetition_penalty=1.0`、`add_generation_prompt=false`。
 
 ```C
 
@@ -204,6 +204,8 @@ typedef struct {
     int top_k;               // 合法区间 >= 0（0 = 禁用），越界 → INVALID_ARGS
     float top_p;             // 合法区间 [0, 1]（0 或 1 = 禁用），越界 → INVALID_ARGS
     float repetition_penalty;  // greedy/sampling 均生效；0 回退为默认值 1.0
+    bool add_generation_prompt;  // 控制 MSLLMApplyChatTemplate 是否追加尾部 assistant 起始符；默认 false
+    uint8_t reserved[39];        // 预留扩展字节（结构体总大小固定 64B），需零初始化
 } MSLLMGenerationConfig;
 
 ```text
@@ -261,8 +263,8 @@ MSLLMStatus MSLLMGetGenerationConfig(MSLLMModelHandle llm_model,
  * @param llm_model LLM model object handle.
  * @param messages Array of role/content messages (e.g. full multi-turn history).
  * @param num_messages Number of messages.
- *        渲染不追加生成提示（尾部 assistant 起始符）；如需该标记，
- *        后续以独立配置引入。
+ *        是否追加尾部生成提示（assistant 起始符）由
+ *        MSLLMGenerationConfig.add_generation_prompt 控制（默认 false）。
  * @param generated_prompt Caller-provided output buffer for the rendered text.
  * @param prompt_size Size of generated_prompt in bytes.
  * @return MSLLMStatus. kMSLLM_ERROR_BUFFER_TOO_SMALL if prompt_size is insufficient
@@ -854,7 +856,7 @@ Chat template 的应用位置是此边界的直接推论：由于 tokenizer 不�
 由此得出：
 
 - `MSLLMGenerate` 接收裸字符串 —— 对齐 HF 的 `generate()` 定位（已定决策），模板能力与生成能力分离。
-- **新增 `MSLLMApplyChatTemplate(model, messages, num_messages, buffer, buffer_size)`**：把消息数组渲染为完整 prompt 文本（不追加尾部 assistant 起始符）。它不属于「接口边界」禁止的 Tokenize —— 输入输出都是文本，不产生 token id、不暴露词表；开放的是模板渲染能力。角色序列不校验（#8/#9）；`content==NULL` → INVALID_ARGS（#10）。
+- **新增 `MSLLMApplyChatTemplate(model, messages, num_messages, buffer, buffer_size)`**：把消息数组渲染为完整 prompt 文本，是否追加尾部 assistant 起始符由 `MSLLMGenerationConfig.add_generation_prompt` 控制（默认 `false`）。它不属于「接口边界」禁止的 Tokenize —— 输入输出都是文本，不产生 token id、不暴露词表；开放的是模板渲染能力。角色序列不校验（#8/#9）；`content==NULL` → INVALID_ARGS（#10）。
 - 该接口需要 **session** 参数：模板配置从模型包加载，属会话资源（与"会话是资源容器"一致），不是纯函数。
 - 调用方三选一：自拼字符串直接 Generate（不用模板）；`ApplyChatTemplate` 渲染后 Generate（用库内模板）；自持自定义模板自拼（此时模板细节是调用方责任，需自行与模型配套）。
 - 与「会话与多轮对话」决策衔接：多轮历史由调用方维护，以完整 messages 数组传给 `ApplyChatTemplate`，渲染出完整 prompt 后再 Generate。
