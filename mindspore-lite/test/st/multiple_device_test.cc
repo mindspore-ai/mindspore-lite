@@ -296,7 +296,6 @@ TEST_F(MultipleDeviceTest, NewApi1) {
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = mindspore::schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   mindspore::schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
 
@@ -354,7 +353,6 @@ TEST_F(MultipleDeviceTest, NewApi5) {
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = mindspore::schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   mindspore::schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
 
@@ -399,7 +397,6 @@ TEST_F(MultipleDeviceTest, NewApi6) {
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = mindspore::schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   mindspore::schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
 
@@ -444,7 +441,6 @@ TEST_F(MultipleDeviceTest, NewApi7) {
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = mindspore::schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   mindspore::schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
 
@@ -468,7 +464,6 @@ TEST_F(MultipleDeviceTest, NewApi8) {
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = mindspore::schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   mindspore::schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
 

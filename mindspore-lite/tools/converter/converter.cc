@@ -272,7 +272,7 @@ int InitModelNoFusion(const std::string &value, const std::shared_ptr<ConverterP
 }
 
 std::shared_ptr<ConverterPara> CreateConvertParam(const std::map<std::string, string> &model_params) {
-  auto parm = std::make_shared<ConverterPara>();
+  auto param = std::make_shared<ConverterPara>();
   std::map<std::string, std::function<int(const std::string &, const std::shared_ptr<ConverterPara> &)>> parse_funcs = {
     {"fmk", InitModelFmk},
     {"modelFile", InitModelFile},
@@ -293,12 +293,12 @@ std::shared_ptr<ConverterPara> CreateConvertParam(const std::map<std::string, st
       MS_LOG(ERROR) << "INPUT ILLEGAL: `" << pair.first << "` is not supported in [model_param]";
       return nullptr;
     }
-    if (parse_funcs[pair.first](pair.second, parm) != RET_OK) {
+    if (parse_funcs[pair.first](pair.second, param) != RET_OK) {
       MS_LOG(ERROR) << pair.first << "'value is invalid";
       return nullptr;
     }
   }
-  return parm;
+  return param;
 }
 }  // namespace
 
@@ -378,7 +378,6 @@ int PreInference(const schema::MetaGraphT &meta_graph, bool train_model) {
   mindspore::Model model;
   flatbuffers::FlatBufferBuilder builder(kMaxNum1024);
   auto offset = schema::MetaGraph::Pack(builder, &meta_graph);
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   int size = builder.GetSize();
   auto content = builder.GetBufferPointer();

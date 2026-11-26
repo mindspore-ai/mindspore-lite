@@ -18,6 +18,7 @@
 #define MINDSPORE_LITE_SRC_COMMON_OPS_POPULATE_POPULATE_REGISTER_H_
 
 #include <map>
+#include <mutex>
 #include <vector>
 #include "schema/model_generated.h"
 #include "nnacl_c/op_base.h"
@@ -46,11 +47,13 @@ class PopulateRegistry {
   static PopulateRegistry *GetInstance();
 
   void InsertParameterMap(int type, ParameterGen creator, int version) {
+    std::lock_guard<std::mutex> lock(mutex_);
     parameters_[GenPrimVersionKey(type, version)] = creator;
   }
 
   ParameterGen GetParameterCreator(int type, int version) {
     ParameterGen param_creator = nullptr;
+    std::lock_guard<std::mutex> lock(mutex_);
     auto iter = parameters_.find(GenPrimVersionKey(type, version));
     if (iter == parameters_.end()) {
 #ifdef STRING_KERNEL_CLIP
@@ -68,6 +71,7 @@ class PopulateRegistry {
   }
 
  protected:
+  std::mutex mutex_;
   // key:type * 1000 + schema_version
   std::map<int, ParameterGen> parameters_;
 };

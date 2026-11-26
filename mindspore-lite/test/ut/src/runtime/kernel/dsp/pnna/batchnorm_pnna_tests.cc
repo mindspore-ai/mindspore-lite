@@ -48,7 +48,6 @@ class TestPNNA_Batchnorm : public CommonTest {
   void RunPNNAModel(std::shared_ptr<schema::MetaGraphT> &meta_graph, void *input_data, void *output_data) {
     flatbuffers::FlatBufferBuilder builder(1024);
     auto offset = schema::MetaGraph::Pack(builder, meta_graph.get());
-    builder.Finish(offset);
     schema::FinishMetaGraphBuffer(builder, offset);
     size_t size = builder.GetSize();
     const char *content = reinterpret_cast<char *>(builder.GetBufferPointer());

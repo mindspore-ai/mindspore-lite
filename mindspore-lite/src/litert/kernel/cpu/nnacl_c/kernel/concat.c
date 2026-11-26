@@ -272,7 +272,7 @@ KernelBase *CreateConcat(OpParameter *param, int data_type) {
   ConcatStruct *concat = (ConcatStruct *)MSLiteMalloc(sizeof(ConcatStruct));
   NNACL_CHECK_NULL_RETURN_NULL(concat);
   memset(concat, 0, sizeof(ConcatStruct));
-  concat->data_type_ = kNumberTypeFloat32;
+  concat->data_type_ = data_type;
   concat->inner_sizes_ = NULL;
   concat->inputs_ptr_ = NULL;
   concat->is_with_data_ = NULL;

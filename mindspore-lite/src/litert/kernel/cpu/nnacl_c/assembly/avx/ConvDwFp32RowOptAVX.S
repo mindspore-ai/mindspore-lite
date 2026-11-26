@@ -69,6 +69,9 @@ asm_function ConvDwAVXFp32Row
     movq %rdx, %r14 // weight_ptr
     movq %r8, %r15 // output_channel
 
+    cmpq $0, %rcx
+    jle End
+
     cmpq $1, %r11
     je OutputInitByBias
     jmp OutputInitBySelf

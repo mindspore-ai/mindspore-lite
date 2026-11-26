@@ -69,7 +69,6 @@ class TestPNNA_Arg : public CommonTest {
 
     flatbuffers::FlatBufferBuilder builder(1024);
     auto offset = schema::MetaGraph::Pack(builder, meta_graph.get());
-    builder.Finish(offset);
     schema::FinishMetaGraphBuffer(builder, offset);
     size_t size = builder.GetSize();
     const char *content = reinterpret_cast<char *>(builder.GetBufferPointer());

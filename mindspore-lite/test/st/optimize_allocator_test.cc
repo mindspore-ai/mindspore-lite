@@ -127,7 +127,6 @@ TEST_F(OptimizeAllocator, RuntimeAllocator1) {
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = mindspore::schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   mindspore::schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
   const char *content = reinterpret_cast<char *>(builder.GetBufferPointer());

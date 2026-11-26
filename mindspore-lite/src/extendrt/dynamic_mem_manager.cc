@@ -129,6 +129,7 @@ void *MemOperator::Malloc(size_t size) {
     auto index = iter->second;
     free_blocks_.erase(iter);
     blocks_[index].used_ = true;
+    blocks_[index].ref_count_ = 1;
     auto data = blocks_[index].data_;
     datas_.emplace(data, index);
     if (blocks_[index].size_ > rounded_size) {
@@ -159,6 +160,7 @@ void *MemOperator::Malloc(size_t size) {
   block->size_ = rounded_size;
   block->data_ = data;
   block->used_ = true;
+  block->ref_count_ = 1;
   datas_.emplace(data, block->index_);
   if (allocate_size > rounded_size) {
     Block *block_next = GetBlock();
@@ -179,6 +181,7 @@ void MemOperator::Free(void *ptr) {
   std::lock_guard<std::mutex> locker(mutex_);
   auto iter = datas_.find(ptr);
   if (iter == datas_.end()) {
+    MS_LOG(WARNING) << "Free pointer " << ptr << " is not managed by this memory pool, possible cross-source free.";
     return;
   }
 

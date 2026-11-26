@@ -95,11 +95,16 @@ int ConvolutionDepthwiseCPUKernel::InitConvDwCalcInfo() {
   for (int kw = 0; kw < conv_param_->kernel_w_; kw++) {
     out_w_start[kw] = MSMAX(
       0, (conv_param_->pad_l_ - conv_param_->dilation_w_ * kw + conv_param_->stride_w_ - 1) / conv_param_->stride_w_);
-    out_w_end[kw] = MSMIN(conv_param_->output_w_, (conv_param_->input_w_ + conv_param_->pad_l_ -
-                                                   conv_param_->dilation_w_ * kw + conv_param_->stride_w_ - 1) /
-                                                    conv_param_->stride_w_);
+    out_w_end[kw] =
+      MSMAX(0, MSMIN(conv_param_->output_w_, (conv_param_->input_w_ + conv_param_->pad_l_ -
+                                              conv_param_->dilation_w_ * kw + conv_param_->stride_w_ - 1) /
+                                               conv_param_->stride_w_));
     num_pixels[kw] = out_w_end[kw] - out_w_start[kw];
-    if (conv_dw_calc_param_->first_calc_kw_ == -1 && out_w_start[kw] == 0 && num_pixels[kw] == conv_param_->output_w_) {
+    if (num_pixels[kw] <= 0) {
+      num_pixels[kw] = 0;
+    }
+    if (conv_dw_calc_param_->first_calc_kw_ == -1 && conv_param_->output_w_ > 0 && out_w_start[kw] == 0 &&
+        num_pixels[kw] == conv_param_->output_w_) {
       conv_dw_calc_param_->first_calc_kw_ = kw;
     }
   }

@@ -68,7 +68,6 @@ TEST_F(TestPNNA_Transpose, shape_1_3_2_3_float32_1_3_3_2) {
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
   const char *content = reinterpret_cast<char *>(builder.GetBufferPointer());
@@ -146,7 +145,6 @@ TEST_F(TestPNNA_Transpose, shape_1_3_3_2_float32_1_3_2_3) {
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
   const char *content = reinterpret_cast<char *>(builder.GetBufferPointer());
@@ -250,7 +248,6 @@ TEST_F(TestPNNA_Transpose, shape_1_3_2_3_int8_1_3_3_2) {
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
   const char *content = reinterpret_cast<char *>(builder.GetBufferPointer());

@@ -1410,7 +1410,7 @@ Status ModelProcess::ExecuteModel(uint32_t model_id, aclmdlDataset *input, aclmd
   }
   if (ret != ACL_SUCCESS) {
     MS_LOG(ERROR) << "Execute Model Failed, ret = " << ret << ", detail:" << CALL_ASCEND_API(aclGetRecentErrMsg);
-    return kLiteError;
+    return Status(kLiteACLPredictError, " Execute Model Failed!");
   }
   return kSuccess;
 }

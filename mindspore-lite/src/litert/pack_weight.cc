@@ -280,6 +280,20 @@ void PackWeight::FreePackWeight(std::string id, bool free_all) {
       return;
     }
     FreePackedWeight(model_weight);
+    // The values of fp16_fp32_data_pair_ have a one-to-one correspondence with the fp16_fp32_data
+    // of each model. Erase the entries whose fp32 buffers belong to this model before freeing them,
+    // so that a later build reusing the same fp16 weight address will not hit a stale entry and get
+    // a dangling buffer from ReplaceFp16Data.
+    if (!model_weight->fp16_fp32_data.empty() && !fp16_fp32_data_pair_.empty()) {
+      for (auto it = fp16_fp32_data_pair_.begin(); it != fp16_fp32_data_pair_.end();) {
+        if (model_weight->fp16_fp32_data.find(it->second) != model_weight->fp16_fp32_data.end()) {
+          it = fp16_fp32_data_pair_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      MS_LOG(DEBUG) << "erased stale fp16_fp32 data pairs, remaining pair size: " << fp16_fp32_data_pair_.size();
+    }
     FreeFp16ToFp32Data(model_weight);
     FreeTensorData(model_weight);
     if (model_weight->copy_buf) {

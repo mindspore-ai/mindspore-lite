@@ -20,6 +20,9 @@
 
 void ConvDwFp32Row(float *output_ptr, const float *input_ptr, const float *weight_ptr, size_t num_pixels,
                    size_t output_channel, size_t input_step) {
+  if ((int)num_pixels <= 0) {
+    return;
+  }
   size_t out_c16 = DOWN_DIV(output_channel, C16NUM) * C16NUM;
   size_t out_c8 = DOWN_DIV(output_channel, C8NUM) * C8NUM;
   size_t out_c4 = DOWN_DIV(output_channel, C4NUM) * C4NUM;

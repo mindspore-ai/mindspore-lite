@@ -61,7 +61,7 @@ asm_function ConvDwFp32Row
     movq %rdx, %r14 // weight_ptr
     movq %r8, %r15 // output_channel
     cmpq $0, %rcx
-    je End
+    jle End
 
     LoopPixel:
         movq %r13, %rsi // input_tmp

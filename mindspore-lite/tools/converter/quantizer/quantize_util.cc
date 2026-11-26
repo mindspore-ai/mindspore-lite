@@ -383,7 +383,6 @@ Status BuildModelByFuncGraph(const std::shared_ptr<mindspore::Model> &model, con
 
   flatbuffers::FlatBufferBuilder builder(kMaxNum1024);
   auto offset = schema::MetaGraph::Pack(builder, meta_graph);
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   *size = builder.GetSize();
   auto *content = reinterpret_cast<const char *>(builder.GetBufferPointer());
@@ -526,9 +525,16 @@ int GetGatherPreferredDim(const CNodePtr &cnode) {
     return 0;
   }
 
-  auto axis_data = reinterpret_cast<const int *>(data_info.data_.data());
-  CHECK_NULL_RETURN(axis_data);
-  return axis_data[0];
+  if (data_info.data_.size() < sizeof(int)) {
+    MS_LOG(WARNING) << "Gather axis data is empty or too small.";
+    return 0;
+  }
+  int axis = 0;
+  if (memcpy_s(&axis, sizeof(int), data_info.data_.data(), sizeof(int)) != EOK) {
+    MS_LOG(WARNING) << "Copy gather axis data failed.";
+    return 0;
+  }
+  return axis;
 }
 
 int GetPreferredDim(const CNodePtr &cnode, int input_index, const std::vector<int> &dims) {
@@ -1300,8 +1306,8 @@ std::vector<schema::QuantParamT> CalQuantParamWithMinMax(const tensor::TensorPtr
     return {};
   }
   int size = min_value->ElementsNum();
-  auto min_data = reinterpret_cast<float *>(min_value->data_c());
-  auto max_data = reinterpret_cast<float *>(max_value->data_c());
+  auto min_data = static_cast<float *>(min_value->data_c());
+  auto max_data = static_cast<float *>(max_value->data_c());
   for (int i = 0; i < size; i++) {
     float real_min = *(min_data + i);
     float real_max = *(max_data + i);
