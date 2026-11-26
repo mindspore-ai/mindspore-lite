@@ -1734,6 +1734,7 @@ def export_prefix_suffix(model, output_dir, device="cpu", flags=None):
             input_names=["input_ids", "attention_mask", "position_ids"],
             output_names=["present_key_values"],
             opset_version=18,
+            dynamo=False,
             do_constant_folding=True,
             dynamic_axes=prefix_dynamic_axes,
         )
@@ -1775,6 +1776,7 @@ def export_prefix_suffix(model, output_dir, device="cpu", flags=None):
             input_names=["input_ids", "attention_mask", "position_ids", "past_key_values"],
             output_names=[suffix_out_name],
             opset_version=18,
+            dynamo=False,
             do_constant_folding=True,
             dynamic_axes=suffix_dynamic_axes,
         )
@@ -1859,7 +1861,7 @@ def _export_decode_onnx(decode, prefill, decode_path, device, dummy_gear,
             str(decode_path),
             input_names=["input_ids", "attention_mask", "position_ids", "past_key_values"],
             output_names=["token_id", "present_key_values"],
-            opset_version=18, do_constant_folding=True,
+            opset_version=18, dynamo=False, do_constant_folding=True,
             dynamic_axes=decode_dynamic_axes,
         )
     print("Zero-copy LLM decode exported successfully.")
@@ -1938,7 +1940,7 @@ def export_llm_prefill_decode(
             str(prefill_path),
             input_names=["input_ids", "attention_mask", "position_ids"],
             output_names=prefill_output_names,
-            opset_version=18, do_constant_folding=True,
+            opset_version=18, dynamo=False, do_constant_folding=True,
             dynamic_axes=prefill_dynamic_axes,
         )
     print("LLM prefill exported successfully.")

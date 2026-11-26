@@ -38,17 +38,17 @@ Qwen3-0.6B 是一个 28 层的 decoder-only Transformer：
 
 | 软件包            | 版本     |
 |----------------|--------|
-| Python         | 3.11   |
-| torch          | 2.8.0 |
-| transformers   | 5.4.0 |
+| Python         | 3.12   |
+| torch          | 2.14.0 |
+| transformers   | 5.6.2 |
+| accelerate     | 1.16.0 |
 | onnx           | 1.19.1 |
-| onnxruntime    | 1.24.2 |
-| numpy          | 1.26.4 |
-| CANN           | 8.5    |
-| mindspore-lite | 2.9.0  |
+| numpy          | 2.5.5 |
+| CANN           | 9.2.0  |
+| mindspore-lite | 2.12.0 |
 
 ```bash
-pip install transformers==5.4.0 torch==2.8.0 onnx==1.19.1 onnxruntime==1.24.2 numpy==1.26.4
+pip install transformers==5.6.2 torch==2.14.0 accelerate==1.16.0 onnx==1.19.1 numpy==2.5.5
 ```
 
 ### 权重准备
@@ -729,17 +729,17 @@ Benchmark 实测（loopCount=10, warmUpLoopCount=3），Suffix 模型已融合 S
 
 > 测试机器为：Atlas 300I Duo
 
-| 模型 | seq_len | total_len | Execute (ms) | D2H (ms) | AvgRunTime (ms) |
-|------|---------|-----------|--------------|----------|-----------------|
-| Prefix | 768 | 768 | 63.5 | 17.7 | 87.42 |
-| Suffix | 32 | 800 | 16.32 | 0.040 | 21.92 |
-| Suffix | 64 | 832 | 21.23 | 0.037 | 25.17 |
-| Suffix | 96 | 864 | 21.04 | 0.038 | 27.79 |
-| Suffix | 128 | 896 | 22.23 | 0.049 | 28.89 |
-| Suffix | 256 | 1024 | 32.14 | 0.035 | 39.76 |
-| Suffix | 384 | 1152 | 54.13 | 0.035 | 59.26 |
-| Suffix | 512 | 1280 | 62.51 | 0.057 | 69.43 |
-| Suffix | 640 | 1408 | 80.81 | 0.032 | 87.33 |
+| 模型 | seq_len | total_len | Execute (ms) | AvgRunTime (ms) |
+|------|---------|-----------|--------------|-----------------|
+| Prefix | 768 | 768 | 63.5 | 87.42 |
+| Suffix | 32 | 800 | 16.32 | 21.92 |
+| Suffix | 64 | 832 | 21.23 | 25.17 |
+| Suffix | 96 | 864 | 21.04 | 27.79 |
+| Suffix | 128 | 896 | 22.23 | 28.89 |
+| Suffix | 256 | 1024 | 32.14 | 39.76 |
+| Suffix | 384 | 1152 | 54.13 | 59.26 |
+| Suffix | 512 | 1280 | 62.51 | 69.43 |
+| Suffix | 640 | 1408 | 80.81 | 87.33 |
 
 > **首次请求**：Prefix(63.5ms) + Suffix(16.32ms) = 79.82ms（免拷贝，suffix=64 档位）
 > **后续请求**（prefix KV 复用）：Suffix(16.32ms) = **16.32ms**
