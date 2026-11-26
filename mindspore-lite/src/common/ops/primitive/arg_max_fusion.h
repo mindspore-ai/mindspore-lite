@@ -38,7 +38,10 @@ class OPS_API ArgMaxFusion : public BaseOperator {
   /// \param[in] out_max_value Define a boolean value to indicate whether to output maximum value.
   /// \param[in] top_k Define the number of maximum value along with axis.
   /// \param[in] axis Define where the argmax operation applies to.
-  void Init(const bool keep_dims, const bool out_max_value, const int64_t top_k, const int64_t axis = -1);
+  /// \param[in] select_last_index Define whether to select the last index if the max value appears in multiple
+  ///            indices. The default value is false, which selects the first index.
+  void Init(const bool keep_dims, const bool out_max_value, const int64_t top_k, const int64_t axis = -1,
+            const bool select_last_index = false);
 
   /// \brief Method to set keep_dims attribute.
   ///
@@ -85,6 +88,18 @@ class OPS_API ArgMaxFusion : public BaseOperator {
   ///
   /// \return output_type.
   TypeId get_output_type() const;
+
+  /// \brief Method to set select_last_index attribute.
+  ///
+  /// \param[in] select_last_index Define whether to select the last index if the max value appears in multiple
+  ///            indices.
+  void set_select_last_index(const bool select_last_index);
+
+  /// \brief Method to get select_last_index attribute.
+  ///
+  /// \return whether to select the last index if the max value appears in multiple indices. Nodes converted
+  ///         before this attribute existed carry no value and fall back to false, which keeps the first index.
+  bool get_select_last_index() const;
 };
 }  // namespace ops
 }  // namespace mindspore

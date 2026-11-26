@@ -720,7 +720,7 @@ typedef enum ActType {
   ActType_Celu = 27,
   ActType_Unknown = 40
 } ActType;
-typedef enum PadType { Pad_pad, Pad_same, Pad_valid } PadType;
+typedef enum PadType { Pad_pad, Pad_same, Pad_valid, Pad_same_lower } PadType;
 typedef enum EltwiseType { Eltwise_PROD, Eltwise_SUM, Eltwise_MAXIMUM, Eltwise_UNKNOWN } EltwiseType;
 typedef enum RoundingMode { Rounding_No, Rounding_Away_from_zero, Rounding_Up } RoundingMode;
 
@@ -767,8 +767,11 @@ typedef enum ReduceModeC {
   Reduce_ASum = 6,
   Reduce_All = 7,
   Reduce_L2 = 8,
+  Reduce_L1 = 9,
+  Reduce_Log_Sum = 10,
+  Reduce_Log_Sum_Exp = 11,
   Reduce_MIN = Reduce_Mean,
-  Reduce_MAX = Reduce_L2
+  Reduce_MAX = Reduce_Log_Sum_Exp
 } ReduceModeC;
 
 typedef enum CalFixedMultiplierMode {

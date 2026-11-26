@@ -43,10 +43,13 @@ class OPS_API MaxPoolFusion : public MaxPool {
   /// \param[in] global Define a boolean value to indicate whether to do global pooling. If true, kernel_size will be
   ///            useless.
   /// \param[in] activation_type Define the activation type.
+  /// \param[in] is_same_lower Define whether auto_pad is SAME_LOWER instead of SAME_UPPER. The default value is
+  ///            false, which keeps the current SAME_UPPER behavior.
   void Init(const std::vector<int64_t> &kernel_size = {1}, const std::vector<int64_t> &stride = {1},
             const PadMode &pad_mode = VALID, const Format &format = NCHW,
             const std::vector<int64_t> &pad = {0, 0, 0, 0}, const RoundMode &round_mode = RoundMode::FLOOR,
-            const bool global = false, const ActivationType activation_type = NO_ACTIVATION);
+            const bool global = false, const ActivationType activation_type = NO_ACTIVATION,
+            const bool is_same_lower = false);
 
   /// \brief Method to set global attribute.
   ///
@@ -59,6 +62,11 @@ class OPS_API MaxPoolFusion : public MaxPool {
   /// \param[in] activation_type Define the activation type.
   void set_activation_type(const ActivationType activation_type);
 
+  /// \brief Method to set is_same_lower attribute.
+  ///
+  /// \param[in] is_same_lower Define whether auto_pad is SAME_LOWER instead of SAME_UPPER.
+  void set_is_same_lower(const bool is_same_lower);
+
   /// \brief Method to get global attribute.
   ///
   /// \return a boolean value to indicate whether to do global pooling. If true, kernel_size will be useless.
@@ -68,6 +76,11 @@ class OPS_API MaxPoolFusion : public MaxPool {
   ///
   /// \return activation type.
   ActivationType get_activation_type() const;
+
+  /// \brief Method to get is_same_lower attribute.
+  ///
+  /// \return whether auto_pad is SAME_LOWER. Nodes without this attribute fall back to false (SAME_UPPER).
+  bool get_is_same_lower() const;
 };
 
 abstract::AbstractBasePtr MaxPoolFusionInfer(const abstract::AnalysisEnginePtr &, const PrimitivePtr &primitive,

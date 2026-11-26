@@ -36,8 +36,9 @@ class OPS_API L2NormalizeFusion : public L2Normalize {
   /// \param[in] axis Define a axis that the normalization is done along with.
   /// \param[in] epsilon Define a value added to the denominator for numerical stability.
   /// \param[in] activation_type Define the activation type.
+  /// \param[in] p Define the order of the normalization, only 1 or 2 are supported. The default value is 2.
   void Init(const std::vector<int64_t> &axis, const float epsilon = 1e-4,
-            const ActivationType &activation_type = NO_ACTIVATION);
+            const ActivationType &activation_type = NO_ACTIVATION, const int64_t p = 2);
 
   /// \brief Method to set activation type.
   ///
@@ -48,6 +49,16 @@ class OPS_API L2NormalizeFusion : public L2Normalize {
   ///
   /// \return activation type.
   ActivationType get_activation_type() const;
+
+  /// \brief Set p.
+  ///
+  /// \param[in] p Define the order of the normalization, only 1 or 2 are supported.
+  void set_p(const int64_t p);
+
+  /// \brief Get p.
+  ///
+  /// \return p. Nodes converted before this attribute existed carry no value and fall back to 2.
+  int64_t get_p() const;
 };
 }  // namespace ops
 }  // namespace mindspore

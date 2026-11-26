@@ -21,11 +21,24 @@
 
 namespace mindspore {
 namespace ops {
+namespace {
+// Not present in the shared op_name.h yet, so keep the key local to the pooling fusion classes.
+constexpr auto kIsSameLower = "is_same_lower";
+}  // namespace
+
 void AvgPoolFusion::Init(const std::vector<int64_t> &kernel_size, const std::vector<int64_t> &stride,
                          const PadMode &pad_mode, const Format &format, const std::vector<int64_t> &pad,
-                         const RoundMode &round_mode, const bool global, const ActivationType activation_type) {
+                         const RoundMode &round_mode, const bool global, const ActivationType activation_type,
+                         const bool is_same_lower) {
+  this->set_pad_mode(static_cast<int64_t>(pad_mode));
+  this->set_kernel_size(kernel_size);
+  this->set_strides(stride);
+  this->set_data_format(static_cast<int64_t>(format));
+  this->set_pad(pad);
+  this->set_round_mode(static_cast<int64_t>(round_mode));
   this->set_global(global);
   this->set_activation_type(activation_type);
+  this->set_is_same_lower(is_same_lower);
 }
 
 void AvgPoolFusion::set_kernel_size(const std::vector<int64_t> &kernel_size) {
@@ -56,11 +69,35 @@ void AvgPoolFusion::set_pad(const std::vector<int64_t> &pad) { (void)this->AddAt
 
 std::vector<int64_t> AvgPoolFusion::get_pad() const { return GetValue<std::vector<int64_t>>(GetAttr("pad")); }
 
+void AvgPoolFusion::set_count_include_pad(const bool count_include_pad) {
+  (void)this->AddAttr(kCountIncludePad, api::MakeValue(count_include_pad));
+}
+
+bool AvgPoolFusion::get_count_include_pad() const {
+  auto value_ptr = GetAttr(kCountIncludePad);
+  if (value_ptr == nullptr) {
+    return false;
+  }
+  return GetValue<bool>(value_ptr);
+}
+
 void AvgPoolFusion::set_round_mode(const int64_t &round_mode) {
   (void)this->AddAttr("round_mode", api::MakeValue(round_mode));
 }
 
 int64_t AvgPoolFusion::get_round_mode() const { return GetValue<int64_t>(GetAttr("round_mode")); }
+
+void AvgPoolFusion::set_is_same_lower(const bool is_same_lower) {
+  (void)this->AddAttr(kIsSameLower, api::MakeValue(is_same_lower));
+}
+
+bool AvgPoolFusion::get_is_same_lower() const {
+  auto value_ptr = GetAttr(kIsSameLower);
+  if (value_ptr == nullptr) {
+    return false;
+  }
+  return GetValue<bool>(value_ptr);
+}
 
 void AvgPoolFusion::set_global(const bool global) { (void)AddAttr(kGlobal, api::MakeValue(global)); }
 
