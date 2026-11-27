@@ -34,6 +34,13 @@ else()
     set(CMAKE_CXX_COMPILER ${TOOLCHAIN_PATH}/bin/riscv64-unknown-linux-gnu-g++)
 endif()
 
+find_path(GCC_PATH gcc)
+find_path(GXX_PATH g++)
+if(NOT ${GCC_PATH} STREQUAL "GCC_PATH-NOTFOUND" AND NOT ${GXX_PATH} STREQUAL "GXX_PATH-NOTFOUND")
+    set(FLATC_GCC_COMPILER ${GCC_PATH}/gcc)
+    set(FLATC_GXX_COMPILER ${GXX_PATH}/g++)
+endif()
+
 if(ENABLE_RISCV32_TOOLCHAIN STREQUAL ON)
     set(RISCV_ARCH_FLAGS "-march=rv32imfc -mabi=ilp32f")  # Hard float support[9](@ref)
     set(CMAKE_C_FLAGS_INIT "${RISCV_ARCH_FLAGS} -Os -fno-exceptions")

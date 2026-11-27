@@ -17,6 +17,7 @@
 #ifndef MINDSPORE_LITE_TOOLS_COMMON_OPTION_H_
 #define MINDSPORE_LITE_TOOLS_COMMON_OPTION_H_
 
+#include <new>
 #include <type_traits>
 #include <utility>
 #include "src/common/log_adapter.h"
@@ -42,11 +43,11 @@ class Option {
  public:
   Option() : state(NONE) {}
 
-  explicit Option(const T &t) : data(t), state(SOME) {}
+  explicit Option(const T &t) : state(SOME) { new (&data) T(t); }
 
-  explicit Option(T &&t) : data(std::move(t)), state(SOME) {}
+  explicit Option(T &&t) : state(SOME) { new (&data) T(std::move(t)); }
 
-  explicit Option(const InnerSome<T> &some) : data(some._t), state(SOME) {}
+  explicit Option(const InnerSome<T> &some) : state(SOME) { new (&data) T(some._t); }
 
   explicit Option(const None &none) : state(NONE) {}
 
@@ -56,7 +57,11 @@ class Option {
     }
   }
 
-  virtual ~Option() = default;
+  virtual ~Option() {
+    if (state == SOME) {
+      data.~T();
+    }
+  }
 
   bool IsNone() const { return state == NONE; }
 
@@ -110,7 +115,13 @@ class Option {
  private:
   enum State { NONE = 0, SOME = 1 };
 
-  T data;
+  // data is valid only when state == SOME: constructed via placement new and
+  // destroyed explicitly in ~Option. Storing T in a union avoids default-constructing
+  // a meaningless T for NONE options, and avoids -Wmaybe-uninitialized false positives
+  // on GCC 12 with _GLIBCXX_ASSERTIONS enabled (inlined ~basic_string on the NONE path).
+  union {
+    T data;
+  };
   State state;
 };
 }  // namespace lite

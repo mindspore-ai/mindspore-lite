@@ -67,6 +67,23 @@ function(__download_pkg pkg_name pkg_url pkg_sha256)
         list(GET ARGN 0 custom_func)
     endif()
 
+    # FetchContent normalizes package names to lowercase for its variables
+    string(TOLOWER "${pkg_name}" _pkg_name_lower)
+
+    if(DEFINED ENV{MSLITE_LOCAL_THIRDPARTY_SRC})
+        # offline dirs follow the lowercase package-name convention everywhere
+        set(_local_src_dir "$ENV{MSLITE_LOCAL_THIRDPARTY_SRC}/${_pkg_name_lower}")
+        if(NOT EXISTS "${_local_src_dir}")
+            message(FATAL_ERROR
+                "MSLITE_LOCAL_THIRDPARTY_SRC is set to '$ENV{MSLITE_LOCAL_THIRDPARTY_SRC}' "
+                "but local source for '${pkg_name}' not found at ${_local_src_dir}. "
+                "Offline mode aborts; unset the variable or provide the source directory.")
+        endif()
+        set(${pkg_name}_SOURCE_DIR "${_local_src_dir}" PARENT_SCOPE)
+        message(STATUS "Using local third-party source for ${pkg_name}: ${_local_src_dir}")
+        return()
+    endif()
+
     if(LOCAL_LIBS_SERVER)
         set(REGEX_IP_ADDRESS "^([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)$")
         get_filename_component(_URL_FILE_NAME ${pkg_url} NAME)
@@ -83,19 +100,40 @@ function(__download_pkg pkg_name pkg_url pkg_sha256)
             URL_HASH SHA256=${pkg_sha256}
     )
     FetchContent_GetProperties(${pkg_name})
-    message("download: ${${pkg_name}_SOURCE_DIR} , ${pkg_name} , ${pkg_url}")
-    if(NOT ${pkg_name}_POPULATED)
+    message("download: ${${_pkg_name_lower}_SOURCE_DIR} , ${pkg_name} , ${pkg_url}")
+    if(NOT ${_pkg_name_lower}_POPULATED)
         FetchContent_Populate(${pkg_name})
-        set(${pkg_name}_SOURCE_DIR ${${pkg_name}_SOURCE_DIR} PARENT_SCOPE)
 
         if(custom_func)
             cmake_language(CALL ${custom_func})
         endif()
     endif()
+    # FetchContent exposes only lowercase <pkg>_SOURCE_DIR variables; re-export the
+    # value under the caller's original spelling. Propagated unconditionally because
+    # a re-configure skips FetchContent_Populate and GetProperties only sets the
+    # variable in this scope.
+    set(${pkg_name}_SOURCE_DIR "${${_pkg_name_lower}_SOURCE_DIR}" PARENT_SCOPE)
 
 endfunction()
 
 function(__download_pkg_with_git pkg_name pkg_url pkg_git_commit pkg_sha256)
+
+    # FetchContent normalizes package names to lowercase for its variables
+    string(TOLOWER "${pkg_name}" _pkg_name_lower)
+
+    if(DEFINED ENV{MSLITE_LOCAL_THIRDPARTY_SRC})
+        # offline dirs follow the lowercase package-name convention everywhere
+        set(_local_src_dir "$ENV{MSLITE_LOCAL_THIRDPARTY_SRC}/${_pkg_name_lower}")
+        if(NOT EXISTS "${_local_src_dir}")
+            message(FATAL_ERROR
+                "MSLITE_LOCAL_THIRDPARTY_SRC is set to '$ENV{MSLITE_LOCAL_THIRDPARTY_SRC}' "
+                "but local source for '${pkg_name}' not found at ${_local_src_dir}. "
+                "Offline mode aborts; unset the variable or provide the source directory.")
+        endif()
+        set(${pkg_name}_SOURCE_DIR "${_local_src_dir}" PARENT_SCOPE)
+        message(STATUS "Using local third-party source for ${pkg_name}: ${_local_src_dir}")
+        return()
+    endif()
 
     if(LOCAL_LIBS_SERVER)
         set(pkg_url "http://${LOCAL_LIBS_SERVER}:8081/libs/${pkg_name}/${pkg_git_commit}")
@@ -111,11 +149,15 @@ function(__download_pkg_with_git pkg_name pkg_url pkg_git_commit pkg_sha256)
         GIT_TAG             ${pkg_git_commit})
     endif()
     FetchContent_GetProperties(${pkg_name})
-    message("download: ${${pkg_name}_SOURCE_DIR} , ${pkg_name} , ${pkg_url}")
-    if(NOT ${pkg_name}_POPULATED)
+    message("download: ${${_pkg_name_lower}_SOURCE_DIR} , ${pkg_name} , ${pkg_url}")
+    if(NOT ${_pkg_name_lower}_POPULATED)
         FetchContent_Populate(${pkg_name})
-        set(${pkg_name}_SOURCE_DIR ${${pkg_name}_SOURCE_DIR} PARENT_SCOPE)
     endif()
+    # FetchContent exposes only lowercase <pkg>_SOURCE_DIR variables; re-export the
+    # value under the caller's original spelling. Propagated unconditionally because
+    # a re-configure skips FetchContent_Populate and GetProperties only sets the
+    # variable in this scope.
+    set(${pkg_name}_SOURCE_DIR "${${_pkg_name_lower}_SOURCE_DIR}" PARENT_SCOPE)
 
 endfunction()
 
@@ -237,7 +279,7 @@ function(mindspore_add_pkg pkg_name)
 
     set(options)
     set(oneValueArgs URL SHA256 GIT_REPOSITORY GIT_TAG VER EXE DIR HEAD_ONLY CMAKE_PATH RELEASE
-            LIB_PATH CUSTOM_CMAKE CUSTOM_SUBMODULE_DOWNLOAD CUSTOM_SUBMODULE_INFO)
+            LIB_PATH CUSTOM_CMAKE CUSTOM_SUBMODULE_DOWNLOAD CUSTOM_SUBMODULE_INFO LOCAL_SRC_NAME)
     set(multiValueArgs
             CMAKE_OPTION LIBS PRE_CONFIGURE_COMMAND CONFIGURE_COMMAND BUILD_OPTION INSTALL_INCS
             INSTALL_LIBS PATCHES SUBMODULES SOURCEMODULES ONLY_MAKE ONLY_MAKE_INCS ONLY_MAKE_LIBS
@@ -265,11 +307,22 @@ function(mindspore_add_pkg pkg_name)
     # strip directory variables to ensure third party packages are installed in consistent locations
     string(REPLACE ${TOP_DIR} "" ARGN_STRIPPED ${ARGN})
     string(REPLACE ${_MS_LIB_CACHE} "" ARGN_STRIPPED ${ARGN_STRIPPED})
+    # Third-party subbuilds are separate cmake processes and inherit no add_compile_options(-fPIC)
+    # from the main build; inject PIC here via flags to cover cmake, only-make and configure-make paths.
+    if(NOT MSVC)
+        set(${pkg_name}_CXXFLAGS "-fPIC ${${pkg_name}_CXXFLAGS}")
+        set(${pkg_name}_CFLAGS "-fPIC ${${pkg_name}_CFLAGS}")
+    endif()
     # check options
     set(${pkg_name}_CONFIG_TXT
             "${CMAKE_CXX_COMPILER_VERSION}-${CMAKE_C_COMPILER_VERSION}
             ${ARGN_STRIPPED}-${${pkg_name}_USE_STATIC_LIBS}-${${pkg_name}_PATCHES_HASH}
             ${${pkg_name}_CXXFLAGS}-${${pkg_name}_CFLAGS}-${${pkg_name}_LDFLAGS}")
+    if(NOT MSVC)
+        # Tie the cache key to PIC injection: the central -D is not part of the ARGN hash, and
+        # invalidating only via the flags prefix could match stale non-PIC artifacts after flag changes.
+        string(APPEND ${pkg_name}_CONFIG_TXT " -DCMAKE_POSITION_INDEPENDENT_CODE=ON")
+    endif()
     if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
         set(${pkg_name}_CONFIG_TXT "${${pkg_name}_CONFIG_TXT}--${CMAKE_OSX_DEPLOYMENT_TARGET}")
     endif()
@@ -317,6 +370,28 @@ function(mindspore_add_pkg pkg_name)
         endif()
     endif()
 
+    if(DEFINED ENV{MSLITE_LOCAL_THIRDPARTY_SRC} AND NOT PKG_DIR)
+        # Checked only when the package actually needs to be (re)built: a cache hit
+        # (options.txt / libs / find_package above) never touches the network, so
+        # incremental builds don't have to keep the whole source tree around.
+        # A caller-supplied DIR (PKG_DIR) wins so explicit sources keep working.
+        # LOCAL_SRC_NAME lets a twin package reuse another package's offline source
+        # dir (glog_static -> glog) instead of requiring a duplicate source tree.
+        set(_local_src_name "${pkg_name}")
+        if(PKG_LOCAL_SRC_NAME)
+            set(_local_src_name "${PKG_LOCAL_SRC_NAME}")
+        endif()
+        set(_local_src_dir "$ENV{MSLITE_LOCAL_THIRDPARTY_SRC}/${_local_src_name}")
+        if(NOT EXISTS "${_local_src_dir}")
+            message(FATAL_ERROR
+                "MSLITE_LOCAL_THIRDPARTY_SRC is set to '$ENV{MSLITE_LOCAL_THIRDPARTY_SRC}' "
+                "but local source for '${_local_src_name}' not found at ${_local_src_dir}. "
+                "Offline mode aborts; unset the variable or provide the source directory.")
+        endif()
+        set(PKG_DIR "${_local_src_dir}")
+        message(STATUS "Using local third-party source for ${pkg_name}: ${_local_src_dir}")
+    endif()
+
     if(NOT PKG_DIR)
         if(PKG_GIT_REPOSITORY)
             __download_pkg_with_git(${pkg_name} ${PKG_GIT_REPOSITORY} ${PKG_GIT_TAG} ${PKG_SHA256})
@@ -334,7 +409,54 @@ function(mindspore_add_pkg pkg_name)
             file(COPY ${${pkg_name}_INSTALL_SUBMODULE} DESTINATION ${${pkg_name}_SOURCE_DIR}/3rdparty/${_SUBMODENAME})
         endforeach()
     else()
-        set(${pkg_name}_SOURCE_DIR ${PKG_DIR})
+        if(DEFINED ENV{MSLITE_LOCAL_THIRDPARTY_SRC} AND NOT PKG_HEAD_ONLY)
+            # Work on a copy under the build cache: the pre-downloaded local source
+            # stays pristine, and patches always apply to a fresh copy on re-run
+            # (avoids "Reversed (or previously applied) patch" failures). The copy
+            # lives beside BASE_DIR, mirroring the online flow where source dir
+            # (_deps/<pkg>-src) and install dir (.mslib/<pkg>_<ver>_<hash>) are
+            # distinct — in-source builds (openssl ./config --prefix=BASE_DIR)
+            # would break if SOURCE_DIR and BASE_DIR were the same directory.
+            set(_local_copy_dir "${${pkg_name}_BASE_DIR}-src")
+            # Refresh the cache copy when the pristine local source changed since the
+            # last copy; otherwise an updated vendor tree would be silently ignored and
+            # the patched stale copy reused forever (BASE_DIR's CONFIG_HASH only covers
+            # compiler/args/flags, not the source contents). Fingerprint = hash of each
+            # file's path + mtime; only runs for packages actually being (re)built.
+            set(_local_src_stamp "${_local_copy_dir}/.mslite_local_src_stamp")
+            file(GLOB_RECURSE _local_src_files LIST_DIRECTORIES false RELATIVE "${PKG_DIR}" "${PKG_DIR}/*")
+            list(SORT _local_src_files)
+            set(_local_src_sig "")
+            foreach(_local_src_file ${_local_src_files})
+                if("${_local_src_file}" MATCHES "^\\.git/" OR "${_local_src_file}" MATCHES "^_build/")
+                    continue()
+                endif()
+                file(TIMESTAMP "${PKG_DIR}/${_local_src_file}" _local_src_file_ts "%Y%m%d%H%M%S")
+                string(APPEND _local_src_sig "${_local_src_file}|${_local_src_file_ts}\n")
+            endforeach()
+            string(SHA256 _local_src_hash "${_local_src_sig}")
+            set(_local_src_stamp_old "")
+            if(EXISTS "${_local_src_stamp}")
+                file(READ "${_local_src_stamp}" _local_src_stamp_old)
+            endif()
+            if(NOT EXISTS "${_local_copy_dir}" OR NOT "${_local_src_stamp_old}" STREQUAL "${_local_src_hash}")
+                file(REMOVE_RECURSE "${_local_copy_dir}")
+                file(COPY "${PKG_DIR}/" DESTINATION "${_local_copy_dir}")
+                # drop any stale out-of-source build tree copied from the local source
+                # (a leftover CMakeCache would skip reconfigure and keep a wrong install prefix)
+                if(EXISTS "${_local_copy_dir}/_build")
+                    file(REMOVE_RECURSE "${_local_copy_dir}/_build")
+                endif()
+                # skip VCS metadata when the local source is a git checkout
+                if(EXISTS "${_local_copy_dir}/.git")
+                    file(REMOVE_RECURSE "${_local_copy_dir}/.git")
+                endif()
+                file(WRITE "${_local_src_stamp}" "${_local_src_hash}")
+            endif()
+            set(${pkg_name}_SOURCE_DIR ${_local_copy_dir})
+        else()
+            set(${pkg_name}_SOURCE_DIR ${PKG_DIR})
+        endif()
     endif()
     file(WRITE ${${pkg_name}_BASE_DIR}/options.txt ${${pkg_name}_CONFIG_TXT})
     message("${pkg_name}_SOURCE_DIR : ${${pkg_name}_SOURCE_DIR}")
@@ -360,11 +482,28 @@ function(mindspore_add_pkg pkg_name)
 
         # apply patch
         message("patching ${${pkg_name}_SOURCE_DIR} -p1 < ${_LF_PATCH_FILE}")
-        execute_process(COMMAND ${Patch_EXECUTABLE} -p1 INPUT_FILE ${_LF_PATCH_FILE}
+        execute_process(COMMAND ${Patch_EXECUTABLE} -p1 --dry-run INPUT_FILE ${_LF_PATCH_FILE}
                 WORKING_DIRECTORY ${${pkg_name}_SOURCE_DIR}
-                RESULT_VARIABLE Result)
-        if(NOT Result EQUAL "0")
-            message(FATAL_ERROR "Failed patch: ${_LF_PATCH_FILE}")
+                RESULT_VARIABLE Result
+                OUTPUT_QUIET ERROR_QUIET)
+        if(Result EQUAL "0")
+            execute_process(COMMAND ${Patch_EXECUTABLE} -p1 INPUT_FILE ${_LF_PATCH_FILE}
+                    WORKING_DIRECTORY ${${pkg_name}_SOURCE_DIR}
+                    RESULT_VARIABLE Result)
+            if(NOT Result EQUAL "0")
+                message(FATAL_ERROR "Failed patch: ${_LF_PATCH_FILE}")
+            endif()
+        else()
+            # already applied (e.g. user's local source came pre-patched): verify it
+            # applies cleanly in reverse, otherwise the patch genuinely mismatches
+            execute_process(COMMAND ${Patch_EXECUTABLE} -p1 -R --dry-run INPUT_FILE ${_LF_PATCH_FILE}
+                    WORKING_DIRECTORY ${${pkg_name}_SOURCE_DIR}
+                    RESULT_VARIABLE Result
+                    OUTPUT_QUIET ERROR_QUIET)
+            if(NOT Result EQUAL "0")
+                message(FATAL_ERROR "Failed patch: ${_LF_PATCH_FILE}")
+            endif()
+            message(STATUS "patch ${_PATCH_FILE_NAME} already applied in ${${pkg_name}_SOURCE_DIR}, skip")
         endif()
     endforeach()
     foreach(_SOURCE_DIR ${PKG_SOURCEMODULES})
@@ -418,9 +557,15 @@ function(mindspore_add_pkg pkg_name)
                     set(${pkg_name}_CMAKE_LDFLAGS "-DCMAKE_SHARED_LINKER_FLAGS=${${pkg_name}_LDFLAGS}")
                 endif()
             endif()
+            # Property-level PIC for cmake subbuilds: injected per target at generation time, not via
+            # flag forwarding the toolchain may reset; placed before package options so package -D wins.
+            set(_PKG_PIC_OPTION "")
+            if(NOT MSVC)
+                set(_PKG_PIC_OPTION -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
+            endif()
             if(APPLE)
                 __exec_cmd(COMMAND ${CMAKE_COMMAND} -DCMAKE_CXX_COMPILER_ARG1=${CMAKE_CXX_COMPILER_ARG1}
-                        -DCMAKE_C_COMPILER_ARG1=${CMAKE_C_COMPILER_ARG1} ${PKG_CMAKE_OPTION}
+                        -DCMAKE_C_COMPILER_ARG1=${CMAKE_C_COMPILER_ARG1} ${_PKG_PIC_OPTION} ${PKG_CMAKE_OPTION}
                         ${${pkg_name}_CMAKE_CFLAGS} ${${pkg_name}_CMAKE_CXXFLAGS} ${${pkg_name}_CMAKE_LDFLAGS}
                         -DCMAKE_INSTALL_PREFIX=${${pkg_name}_BASE_DIR} ${${pkg_name}_SOURCE_DIR}/${PKG_CMAKE_PATH}
                         WORKING_DIRECTORY ${${pkg_name}_SOURCE_DIR}/_build)
@@ -428,7 +573,8 @@ function(mindspore_add_pkg pkg_name)
                         WORKING_DIRECTORY ${${pkg_name}_SOURCE_DIR}/_build)
             else()
                 __exec_cmd(COMMAND ${CMAKE_COMMAND} -DCMAKE_CXX_COMPILER_ARG1=${CMAKE_CXX_COMPILER_ARG1}
-                        -DCMAKE_C_COMPILER_ARG1=${CMAKE_C_COMPILER_ARG1} ${PKG_CMAKE_OPTION} -G ${CMAKE_GENERATOR}
+                        -DCMAKE_C_COMPILER_ARG1=${CMAKE_C_COMPILER_ARG1} ${_PKG_PIC_OPTION} ${PKG_CMAKE_OPTION}
+                        -G ${CMAKE_GENERATOR}
                     ${${pkg_name}_CMAKE_CFLAGS} ${${pkg_name}_CMAKE_CXXFLAGS} ${${pkg_name}_CMAKE_LDFLAGS}
                     -DCMAKE_INSTALL_PREFIX=${${pkg_name}_BASE_DIR} ${${pkg_name}_SOURCE_DIR}/${PKG_CMAKE_PATH}
                     WORKING_DIRECTORY ${${pkg_name}_SOURCE_DIR}/_build)

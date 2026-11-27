@@ -15,6 +15,7 @@
  */
 
 #include "tools/benchmark_train/net_train_c_api.h"
+#include <memory>
 #include "include/securec.h"
 
 namespace mindspore {
@@ -119,10 +120,10 @@ int NetTrainCApi::ReadInputFile() {
                   << " ,file_name: " << file_name.c_str() << std::endl;
         MS_LOG(ERROR) << "Input binary file size error, required: N * " << tensor_data_size << ", in fact: " << size
                       << " ,file_name: " << file_name.c_str();
-        delete bin_buf;
+        delete[] bin_buf;
         return RET_ERROR;
       }
-      inputs_buf_.emplace_back(bin_buf);
+      inputs_buf_.emplace_back(bin_buf, std::default_delete<char[]>());
       inputs_size_.emplace_back(size);
       batch_num_ = size / tensor_data_size;
     }

@@ -80,8 +80,10 @@ get_cpack_dir() {
 }
 
 write_commit_file() {
-    COMMIT_STR=$(git log -1 | grep commit)
-    echo ${COMMIT_STR} > "${BASEPATH}/build/.commit_id"
+    if [[ -z $COMMIT_ID ]];then
+        COMMIT_ID=$(git log -1 | grep commit)
+    fi
+    echo "${COMMIT_ID}" > "${BASEPATH}/build/.commit_id"
 }
 
 build_lite_jni_and_jar() {
@@ -206,12 +208,8 @@ build_lite_jni_and_jar() {
     rm -rf gradle .gradle gradlew gradlew.bat
     local gradle_version=""
     gradle_version=`gradle --version | grep Gradle | awk '{print$2}'`
-    if [[ ${gradle_version} == '6.6.1' ]]; then
-      gradle_command=gradle
-    else
-      gradle wrapper --gradle-version 6.6.1 --distribution-type all
-      gradle_command=${LITE_JAVA_PATH}/java/gradlew
-    fi
+    echo "gradle_version: "${gradle_version}
+    gradle_command=gradle
 
     # build jar
     ${gradle_command} clean -p ${LITE_JAVA_PATH}/
@@ -815,12 +813,8 @@ build_aar() {
     rm -rf gradle .gradle gradlew gradlew.bat
     local gradle_version=""
     gradle_version=`gradle --version | grep Gradle | awk '{print$2}'`
-    if [[ ${gradle_version} == '6.6.1' ]]; then
-      gradle_command=gradle
-    else
-      gradle wrapper --gradle-version 6.6.1 --distribution-type all
-      gradle_command=${LITE_JAVA_PATH}/java/gradlew
-    fi
+    echo "gradle_version: "${gradle_version}
+    gradle_command=gradle
     # build new java api module
     ${gradle_command} clean -p ${LITE_JAVA_PATH}/
     ${gradle_command} build -p ${LITE_JAVA_PATH}/ -x test
@@ -897,12 +891,8 @@ build_lite_x86_64_aarch64_jar()
   # build jar
   local gradle_version=""
   gradle_version=`gradle --version | grep Gradle | awk '{print$2}'`
-  if [[ ${gradle_version} == '6.6.1' ]]; then
-    gradle_command=gradle
-  else
-    gradle wrapper --gradle-version 6.6.1 --distribution-type all
-    gradle_command=${LITE_JAVA_PATH}/java/gradlew
-  fi
+  echo "gradle_version: "${gradle_version}
+  gradle_command=gradle
 
   ${gradle_command} clean -p ${LITE_JAVA_PATH}/
   if [[ "${ENABLE_ASAN}" == "ON" || "${ENABLE_ASAN}" == "on" ]] ; then

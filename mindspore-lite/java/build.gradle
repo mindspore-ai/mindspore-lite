@@ -1,19 +1,11 @@
 // Top-level build file where you can add configuration options common to all sub-projects/modules.
-buildscript {
-    repositories {
-        google()
-        jcenter()
-        mavenCentral()
-    }
-    dependencies {
-        classpath "com.android.tools.build:gradle:4.0.0"
-    }
-}
-
+// Pure java jar build: no buildscript classpath is needed (the java plugin is bundled with
+// Gradle). Keep repositories to mavenCentral only, so the configure phase stays usable in CI
+// environments without external network access -- the Android gradle plugin classpath and
+// google()/jcenter() repositories below were copied from the aar project, never needed here,
+// and forced a dl.google.com download that times out offline.
 allprojects {
     repositories {
-        google()
-        jcenter()
         mavenCentral()
     }
 }

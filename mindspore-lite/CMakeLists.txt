@@ -992,8 +992,8 @@ if(MSLITE_GPU_BACKEND STREQUAL opencl AND NOT (MSLITE_ENABLE_CLOUD_FUSION_INFERE
     add_definitions(-DCL_HPP_TARGET_OPENCL_VERSION=120)
     add_definitions(-DCL_HPP_MINIMUM_OPENCL_VERSION=120)
     add_compile_definitions(SUPPORT_GPU)
-    include_directories(${CMAKE_BINARY_DIR}/_deps/opencl-headers-src/)
-    include_directories(${CMAKE_BINARY_DIR}/_deps/opencl-clhpp-src/include)
+    include_directories(${OpenCL-Headers_SOURCE_DIR}/)
+    include_directories(${OpenCL-CLHPP_SOURCE_DIR}/include)
 endif()
 
 file(GLOB FBS_FILES ${CMAKE_CURRENT_SOURCE_DIR}/schema/*.fbs)

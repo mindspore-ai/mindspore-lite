@@ -42,7 +42,9 @@ else()
     set(SHA256 "00e4a87e87b7e7612f519a41e491f16623b12423620006f59f5688bfd8d13b08")
 endif()
 
-set(glog_option -DBUILD_TESTING=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=ON -DWITH_GFLAGS=OFF
+# Shared build unchanged: lite artifacts link the .so via DT_NEEDED, and ld.so ordering
+# runs glog flag init before libmindspore_core_lite.so's DT_INIT log registration.
+set(glog_option -DBUILD_TESTING=OFF -DBUILD_SHARED_LIBS=ON -DWITH_GFLAGS=OFF
         -DCMAKE_BUILD_TYPE=Release)
 
 if(WIN32 AND NOT MSVC)
@@ -84,3 +86,33 @@ mindspore_add_pkg(glog
         CMAKE_OPTION ${glog_option})
 include_directories(${glog_INC})
 add_library(mindspore::glog ALIAS glog::${glog_lib})
+
+if(MSLITE_TARGET_SITEAI)
+    # SAIE produces two packages: dynamic artifacts keep the baseline shared glog, plus a
+    # static glog for the fallback .a (third_party/glog and converter/lib installs read
+    # glog_static_LIBPATH); its imported target does not clash with the main package.
+    set(glog_static_build_type ${CMAKE_BUILD_TYPE})
+    if(NOT glog_static_build_type)
+        # CMAKE_BUILD_TYPE may be empty when cmake runs without build.sh; fall back to Release.
+        set(glog_static_build_type Release)
+    endif()
+    if(glog_static_build_type STREQUAL "Debug")
+        # glog 0.7's CMAKE_DEBUG_POSTFIX 'd' renames the artifact, breaking fixed-name consumers;
+        # use RelWithDebInfo to keep -g without renaming.
+        set(glog_static_build_type RelWithDebInfo)
+    endif()
+    # Forward the main package's defines (ABI/FORTIFY) including the symbol-rename one: the
+    # fallback .a uses mindspore_private symbols like the main .so; integrators need the same define.
+    set(glog_static_CXXFLAGS "${glog_CXXFLAGS}")
+    set(glog_static_CFLAGS "${glog_CFLAGS}")
+    set(glog_static_USE_STATIC_LIBS ON)
+    mindspore_add_pkg(glog_static
+            VER 0.7.1
+            LIBS ${glog_lib}
+            URL ${REQ_URL}
+            SHA256 ${SHA256}
+            PATCHES ${glog_patch}
+            LOCAL_SRC_NAME glog
+            CMAKE_OPTION ${glog_option} -DBUILD_SHARED_LIBS=OFF
+                    -DCMAKE_BUILD_TYPE=${glog_static_build_type})
+endif()

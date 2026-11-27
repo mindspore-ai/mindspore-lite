@@ -20,6 +20,7 @@
 #undef __STDC_FORMAT_MACROS
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <utility>
 #ifdef ENABLE_NEON
 #include <arm_neon.h>
@@ -45,7 +46,7 @@ int NetTrain::GenerateInputData() {
       MS_LOG(ERROR) << "Malloc input data buffer failed, data_size:  " << tensor_byte_size;
       return RET_ERROR;
     }
-    inputs_buf_.emplace_back(data_ptr);
+    inputs_buf_.emplace_back(data_ptr, std::default_delete<char[]>());
     inputs_size_.emplace_back(tensor_byte_size);
     for (size_t i = 0; i < tensor_byte_size; i++) {
       data_ptr[i] =
@@ -99,10 +100,10 @@ int NetTrain::ReadInputFile() {
                   << " ,file_name: " << file_name.c_str() << std::endl;
         MS_LOG(ERROR) << "Input binary file size error, required: N * " << tensor_data_size << ", in fact: " << size
                       << " ,file_name: " << file_name.c_str();
-        delete bin_buf;
+        delete[] bin_buf;
         return RET_ERROR;
       }
-      inputs_buf_.emplace_back(bin_buf);
+      inputs_buf_.emplace_back(bin_buf, std::default_delete<char[]>());
       inputs_size_.emplace_back(size);
       batch_num_ = size / tensor_data_size;
     }

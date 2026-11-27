@@ -32,7 +32,7 @@ else()
     set(opencv_LDFLAGS "-Wl,-z,relro,-z,now,-z,noexecstack -s")
 endif()
 
-if(ENABLE_GITEE_EULER)
+if(ENABLE_GITEE_EULER AND NOT DEFINED ENV{MSLITE_LOCAL_THIRDPARTY_SRC})
     set(GIT_REPOSITORY "https://gitee.com/src-openeuler/opencv.git")
     set(GIT_TAG "openEuler-22.03-LTS")
     set(SHA256 "d8b00a5440c8e5d275aa5b141f89d69ee196d9dcd2d2032ddd8ef4b04010999a")

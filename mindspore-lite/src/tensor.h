@@ -110,7 +110,13 @@ class MS_API Tensor {
       MS_LOG(ERROR) << "Invalid tensor shape size: " << tensor_c_.shape_size_;
       return {};
     }
-    return std::vector<int>(tensor_c_.shape_, tensor_c_.shape_ + tensor_c_.shape_size_);
+    // Deliberately reserve + insert, not the range constructor: the fully inlined range
+    // construction from the member array trips a false -Wfree-nonheap-object on GCC 12 -O3
+    // when the returned temporary is destroyed. Do not "simplify" back to the range ctor.
+    std::vector<int> shape_vec;
+    shape_vec.reserve(tensor_c_.shape_size_);
+    shape_vec.insert(shape_vec.end(), tensor_c_.shape_, tensor_c_.shape_ + tensor_c_.shape_size_);
+    return shape_vec;
   }
 
   void set_shape(const std::vector<int> &shape) {
@@ -127,7 +133,11 @@ class MS_API Tensor {
   }
 
   std::vector<int64_t> shape64() const {
-    return std::vector<int64_t>(tensor_c_.shape_, tensor_c_.shape_ + tensor_c_.shape_size_);
+    // Same rationale as shape(): avoid the range constructor (GCC 12 false positive).
+    std::vector<int64_t> shape_vec;
+    shape_vec.reserve(tensor_c_.shape_size_);
+    shape_vec.insert(shape_vec.end(), tensor_c_.shape_, tensor_c_.shape_ + tensor_c_.shape_size_);
+    return shape_vec;
   }
 
   void set_shape64(const std::vector<int64_t> &shape) {
