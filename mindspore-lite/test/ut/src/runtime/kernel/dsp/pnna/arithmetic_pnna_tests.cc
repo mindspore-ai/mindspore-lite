@@ -58,7 +58,6 @@ void RunBinaryArithmeticFloat32Test(std::unique_ptr<schema::CNodeT> node, const 
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
   const char *content = reinterpret_cast<char *>(builder.GetBufferPointer());
@@ -150,7 +149,6 @@ void RunBinaryArithmeticInt8Test(std::unique_ptr<schema::CNodeT> node, const Ten
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
   const char *content = reinterpret_cast<char *>(builder.GetBufferPointer());

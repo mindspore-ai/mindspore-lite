@@ -18,6 +18,7 @@
 #define MINDSPORE_LITE_SRC_COMMON_OPS_POPULATE_POPULATE_REGISTER_H_
 
 #include <map>
+#include <mutex>
 #include <vector>
 #include <string>
 
@@ -47,6 +48,7 @@ class BaseOperatorPopulateRegistry {
   static BaseOperatorPopulateRegistry *GetInstance();
 
   void InsertParameterMap(int type, BaseOperator2Parameter creator, int version = lite::SCHEMA_CUR) {
+    std::lock_guard<std::mutex> lock(mutex_);
     parameters_[lite::GenPrimVersionKey(type, version)] = creator;
     std::string str = schema::EnumNamePrimitiveType(static_cast<schema::PrimitiveType>(type));
     str_to_type_map_[str] = type;
@@ -54,6 +56,7 @@ class BaseOperatorPopulateRegistry {
 
   BaseOperator2Parameter GetParameterCreator(int type, int version = lite::SCHEMA_CUR) {
     BaseOperator2Parameter param_creator = nullptr;
+    std::lock_guard<std::mutex> lock(mutex_);
     auto iter = parameters_.find(lite::GenPrimVersionKey(type, version));
     if (iter == parameters_.end()) {
 #ifdef STRING_KERNEL_CLIP
@@ -71,6 +74,7 @@ class BaseOperatorPopulateRegistry {
   }
 
   int TypeStrToType(const std::string &type_str) {
+    std::lock_guard<std::mutex> lock(mutex_);
     auto iter = str_to_type_map_.find(type_str);
     if (iter == str_to_type_map_.end()) {
       MS_LOG(ERROR) << "Unknown type string to type " << type_str;
@@ -80,6 +84,7 @@ class BaseOperatorPopulateRegistry {
   }
 
  protected:
+  std::mutex mutex_;
   // key:type * 1000 + schema_version
   std::map<int, BaseOperator2Parameter> parameters_;
   std::map<std::string, int> str_to_type_map_;

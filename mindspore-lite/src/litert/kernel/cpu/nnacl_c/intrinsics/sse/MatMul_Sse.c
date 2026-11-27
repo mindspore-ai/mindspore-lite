@@ -15,6 +15,8 @@
  */
 
 #ifdef ENABLE_SSE
+#include <pmmintrin.h>
+#include <xmmintrin.h>
 #include "nnacl_c/intrinsics/ms_simd_instructions.h"
 #include "nnacl_c/fp32/matmul_fp32.h"
 #include "nnacl_c/op_base.h"
@@ -105,6 +107,12 @@ void MatrixMultiplyWinograd(const float *matix_a, const float *matrix_b, float *
 
 void MatmulFloatSse64Opt(const float *a, const float *b, float *c, const float *bias, int act_type, int depth, int row,
                          int col, int stride, int write_mode) {
+#ifdef ENABLE_SET_FLUSH
+  // enable DAZ and FTZ flags
+  const unsigned int flush_csr = _mm_getcsr();
+  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+#endif
   int C8Steps = row * C8NUM, WinoSteps1 = stride * col, WinoSteps2 = stride * C8NUM;
   for (int r = row; r > 0; r -= C4NUM) {
     const float *srcb_d = b, *bias_d = bias;
@@ -203,6 +211,9 @@ void MatmulFloatSse64Opt(const float *a, const float *b, float *c, const float *
     if (write_mode == OutType_Nhwc) c = dst - col;
     if (r <= C4NUM) break;
   }
+#ifdef ENABLE_SET_FLUSH
+  _mm_setcsr(flush_csr);
+#endif
 }
 
 void DeconvMatmulFloatSse(const float *a, const float *b, float *c, int depth, int row, int col) {

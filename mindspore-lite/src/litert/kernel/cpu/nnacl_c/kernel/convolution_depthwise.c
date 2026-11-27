@@ -123,12 +123,17 @@ int ConvDwInitConvDwCalcInfo(ConvolutionDepthwiseStruct *conv_dw) {
     out_w_start[kw] =
       NNACL_MAX(0, (compute->pad_l_ - compute->dilation_w_ * kw + compute->stride_w_ - 1) / compute->stride_w_);
 
-    out_w_end[kw] = NNACL_MIN(
-      (compute->in_w_ + compute->pad_l_ - compute->dilation_w_ * kw + compute->stride_w_ - 1) / compute->stride_w_,
-      compute->out_w_);
+    out_w_end[kw] =
+      NNACL_MAX(0, NNACL_MIN((compute->in_w_ + compute->pad_l_ - compute->dilation_w_ * kw + compute->stride_w_ - 1) /
+                               compute->stride_w_,
+                             compute->out_w_));
 
     num_pixels[kw] = out_w_end[kw] - out_w_start[kw];
-    if (conv_dw->dw_param_.first_calc_kw_ == -1 && out_w_start[kw] == 0 && num_pixels[kw] == compute->out_w_) {
+    if (num_pixels[kw] <= 0) {
+      num_pixels[kw] = 0;
+    }
+    if (conv_dw->dw_param_.first_calc_kw_ == -1 && compute->out_w_ > 0 && out_w_start[kw] == 0 &&
+        num_pixels[kw] == compute->out_w_) {
       conv_dw->dw_param_.first_calc_kw_ = kw;
     }
   }

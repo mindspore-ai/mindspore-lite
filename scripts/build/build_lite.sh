@@ -518,7 +518,7 @@ build_lite() {
        LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -DMSLITE_ENABLE_TOOLS=off -DMSLITE_ENABLE_CONVERTER=off"
        LITE_CMAKE_ARGS="${LITE_CMAKE_ARGS} -G Xcode .."
     else
-      if [[ "${machine}" == "aarch64" ]]; then
+      if [[ "${machine}" == "aarch64" && "X${CMAKE_TOOLCHAIN_FILE}" == "X" ]]; then
         echo "Use the '-I arm64' command when compiling MindSpore Lite on an aarch64 architecture system."
         exit 1
       fi

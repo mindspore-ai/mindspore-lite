@@ -24,9 +24,10 @@ function Run_x86() {
     # $1:framework;
     echo 'cd  '${x86_path}'/mindspore-lite-'${version}'-linux-*' >> "${run_x86_log_file}"
     cd ${x86_path}/mindspore-lite-${version}-linux-*/ || exit 1
-    export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:./runtime/lib:./tools/converter/lib/
-    export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:./runtime/third_party/glog
-    export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:./runtime/third_party/dnnl
+    # Prepend package lib paths to override node-injected LD_LIBRARY_PATH entries (e.g. pip
+    # mindspore_lite site-packages), which may carry incompatible runtime/converter libs.
+    pkg_lib_path=./runtime/lib:./tools/converter/lib:./runtime/third_party/glog:./runtime/third_party/dnnl
+    export LD_LIBRARY_PATH=${pkg_lib_path}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
     cp tools/benchmark/benchmark ./ || exit 1
     # Run converted models:
     # $1:cfgFileList; $2:modelPath; $3:dataPath; $4:logFile; $5:resultFile; $6:platform; $7:processor; $8:phoneId;

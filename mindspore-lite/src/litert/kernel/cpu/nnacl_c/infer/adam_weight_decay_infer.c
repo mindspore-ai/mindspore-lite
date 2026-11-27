@@ -20,7 +20,12 @@
 
 int AdamWeightDecayInferShape(const TensorC *const *inputs, size_t inputs_size, TensorC **outputs, size_t outputs_size,
                               OpParameter *parameter) {
-  const size_t expected_inputs_size = 10;
+  // MindSpore 2.1+ exports the op with 9 tensors (learning rate carried in
+  // the kernel side, slot 3 kept as a no-dim placeholder), older exports use
+  // 10. Outputs stay unconstrained the way the sibling optimizer infers do
+  // (adam/sgd/apply_momentum): in-place update graphs call with 0 outputs.
+  const size_t new_inputs_size = 9;
+  const size_t old_inputs_size = 10;
   const int var_idx = 0;
   const int m_idx = 1;
   const int v_idx = 2;
@@ -30,18 +35,25 @@ int AdamWeightDecayInferShape(const TensorC *const *inputs, size_t inputs_size, 
   const int epsilon = 6;
   const int decay_idx = 7;
   const int grad_idx = 8;
-  int check_ret =
-    CheckAugmentNullInputSize(inputs, inputs_size, outputs, outputs_size, parameter, expected_inputs_size);
-  if (check_ret != NNACL_OK) {
+  int check_ret = CheckAugmentNull(inputs, inputs_size, outputs, outputs_size, parameter);
+  if (check_ret == NNACL_NULL_PTR) {
     return check_ret;
+  }
+  if (inputs_size != new_inputs_size && inputs_size != old_inputs_size) {
+    return NNACL_INPUT_TENSOR_ERROR;
   }
 
   if (NNACLGetElementNum(inputs[var_idx]) != NNACLGetElementNum(inputs[m_idx]) ||
       NNACLGetElementNum(inputs[var_idx]) != NNACLGetElementNum(inputs[v_idx]) ||
       NNACLGetElementNum(inputs[var_idx]) != NNACLGetElementNum(inputs[grad_idx]) ||
-      NNACLGetElementNum(inputs[lr_idx]) != 1 || NNACLGetElementNum(inputs[beta1_idx]) != 1 ||
-      NNACLGetElementNum(inputs[beta2_idx]) != 1 || NNACLGetElementNum(inputs[epsilon]) != 1 ||
-      NNACLGetElementNum(inputs[decay_idx]) != 1) {
+      NNACLGetElementNum(inputs[beta1_idx]) != 1 || NNACLGetElementNum(inputs[beta2_idx]) != 1 ||
+      NNACLGetElementNum(inputs[epsilon]) != 1 || NNACLGetElementNum(inputs[decay_idx]) != 1) {
+    return NNACL_ERR;
+  }
+  // Only the old 10-input export carries a real learning-rate tensor in slot
+  // 3; the 9-input export keeps the slot only as a no-dim placeholder, so its
+  // element count must not be validated here.
+  if (inputs_size == old_inputs_size && NNACLGetElementNum(inputs[lr_idx]) != 1) {
     return NNACL_ERR;
   }
   if (outputs_size != 0) {

@@ -189,7 +189,6 @@ TEST_F(MixDataTypeTest, mix1) {
 
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   size = builder.GetSize();
   auto flat_model = reinterpret_cast<char *>(builder.GetBufferPointer());

@@ -57,6 +57,7 @@ ModelInfer::ModelInfer(const std::shared_ptr<AclModelOptions> &options)
     : init_flag_(false),
       device_type_("AscendCL"),
       context_(nullptr),
+      stream_(nullptr),
       options_(options),
       model_process_(options),
       acl_env_(nullptr) {}
@@ -133,12 +134,13 @@ Status ModelInfer::Init() {
     bool is_device = (run_mode == ACL_DEVICE);
     model_process_.SetIsDevice(is_device);
     MS_LOG(INFO) << "Get run mode success is device input/output " << is_device;
-    if (!options_->enable_default_context) {
+    if (profiling_.IsProfilingOpen()) {
       ret = CALL_ASCEND_API(aclrtCreateStream, &stream_);
       if (ret != ACL_SUCCESS) {
         MS_LOG(ERROR) << "Acl create stream failed";
         return Status(kLiteAclInitFailed, "Acl create stream failed!");
       }
+      MS_LOG(INFO) << "Create stream for profiling success on device id " << device_id;
     }
     MS_LOG(INFO) << "Init model success, device id " << device_id << ", enable default context "
                  << options_->enable_default_context;

@@ -130,7 +130,6 @@ std::shared_ptr<lite::Model> ParseLiteModel(const FuncGraphPtr &func_graph,
 
   flatbuffers::FlatBufferBuilder builder(kMaxNum1024);
   auto offset = schema::MetaGraph::Pack(builder, meta_graph);
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
   auto content = reinterpret_cast<const char *>(builder.GetBufferPointer());

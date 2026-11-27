@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 #include "nnacl_c/fp32/matmul_avx512_fp32.h"
+#include <pmmintrin.h>
+#include <xmmintrin.h>
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/intrinsics/ms_simd_instructions.h"
 
@@ -73,6 +75,12 @@ void GemmRowxColKernelFp32(float *dst, const float *src, const float *weight, co
 
 void MatMulAvx512Fp32(const float *a, const float *b, float *c, const float *bias, const int act_type, const int depth,
                       const int cur_col, const int col_align, const int row) {
+#ifdef ENABLE_SET_FLUSH
+  // enable DAZ and FTZ flags
+  const unsigned int flush_csr = _mm_getcsr();
+  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+#endif
   int k_block = C1500NUM;
   int act_flag = 0;
   if (act_type == ActType_Relu6) {
@@ -159,10 +167,18 @@ void MatMulAvx512Fp32(const float *a, const float *b, float *c, const float *bia
       }
     }
   }
+#ifdef ENABLE_SET_FLUSH
+  _mm_setcsr(flush_csr);
+#endif
 }
 
 void MatVecMulAvx512Fp32(const float *a, const float *b, float *c, const float *bias, const int act_type,
                          const int depth, const int cur_col, const int col_align) {
+#ifdef ENABLE_SET_FLUSH
+  const unsigned int flush_csr = _mm_getcsr();
+  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+#endif
   // one time process 64 out_channel
   int k_block = C1500NUM;
   int act_flag = 0;
@@ -198,6 +214,9 @@ void MatVecMulAvx512Fp32(const float *a, const float *b, float *c, const float *
       }
     }
   }
+#ifdef ENABLE_SET_FLUSH
+  _mm_setcsr(flush_csr);
+#endif
 }
 
 // act_type must be 0, 1, 2. 0: no_act, 1: relu, 3: relu6.

@@ -186,10 +186,11 @@ int GroupConvConcatOutputRun(void *cdata, int task_id, float l, float r) {
   NNACL_CHECK_NULL_RETURN_ERR(cdata);
   GroupConvolutionStruct *group_conv = (GroupConvolutionStruct *)cdata;
 
-  int plane_step = UP_DIV(group_conv->conv_base_.compute_.out_hw_, group_conv->conv_base_.base_.thread_nr_);
+  int out_plane = group_conv->conv_base_.compute_.out_hw_ * group_conv->conv_base_.compute_.out_n_;
+  int plane_step = UP_DIV(out_plane, group_conv->conv_base_.base_.thread_nr_);
   NNACL_CHECK_INT_MUL_NOT_OVERFLOW(plane_step, task_id, NNACL_ERR);
   int begin_plane = plane_step * task_id;
-  int end_plane = NNACL_MIN(group_conv->conv_base_.compute_.out_hw_, plane_step * (task_id + 1));
+  int end_plane = NNACL_MIN(out_plane, plane_step * (task_id + 1));
   NNACL_CHECK_INT_MUL_NOT_OVERFLOW(begin_plane, group_conv->sub_out_c_, NNACL_ERR);
   float *src_ptr = group_conv->sub_out_src_ + begin_plane * group_conv->sub_out_c_;
   float *dst_ptr = group_conv->sub_out_dst_ + begin_plane * group_conv->ori_out_c_;
@@ -218,10 +219,11 @@ int GroupConvSeparateInputRun(void *cdata, int task_id, float l, float r) {
   NNACL_CHECK_NULL_RETURN_ERR(cdata);
   GroupConvolutionStruct *group_conv = (GroupConvolutionStruct *)cdata;
 
-  int plane_step = UP_DIV(group_conv->conv_base_.compute_.in_hw_, group_conv->conv_base_.base_.thread_nr_);
+  int in_plane = group_conv->conv_base_.compute_.in_hw_ * group_conv->conv_base_.compute_.in_n_;
+  int plane_step = UP_DIV(in_plane, group_conv->conv_base_.base_.thread_nr_);
   NNACL_CHECK_INT_MUL_NOT_OVERFLOW(plane_step, task_id, NNACL_ERR);
   int begin_plane = plane_step * task_id;
-  int end_plane = NNACL_MIN(group_conv->conv_base_.compute_.in_hw_, plane_step * (task_id + 1));
+  int end_plane = NNACL_MIN(in_plane, plane_step * (task_id + 1));
   NNACL_CHECK_INT_MUL_NOT_OVERFLOW(begin_plane, group_conv->ori_in_c_, NNACL_ERR);
   NNACL_CHECK_INT_MUL_NOT_OVERFLOW(begin_plane, group_conv->sub_in_c_, NNACL_ERR);
   float *src_ptr = group_conv->sub_in_src_ + begin_plane * group_conv->ori_in_c_;
@@ -271,7 +273,8 @@ int GroupConvolutionResize(KernelBase *self) {
   if (ret != NNACL_OK) {
     return ret;
   }
-  self->thread_nr_ = NNACL_MIN(NNACL_MAX(1, self->thread_nr_), NNACL_MAX(1, group_conv->conv_base_.compute_.in_hw_));
+  int in_plane_total = group_conv->conv_base_.compute_.in_hw_ * group_conv->conv_base_.compute_.in_n_;
+  self->thread_nr_ = NNACL_MIN(NNACL_MAX(1, self->thread_nr_), NNACL_MAX(1, in_plane_total));
 
   GroupConvUpdateShape(group_conv);
 
@@ -350,7 +353,10 @@ int GroupConvolutionPrepare(KernelBase *self) {
   NNACL_CHECK_NULL_RETURN_ERR(group_conv);
   NNACL_CHECK_FALSE(group_conv->group_ == 0, NNACL_GROUP_CONVOLUTION_GROUP_INVALID);
 
-  GroupConvCreatorSetShapeOfTensors(group_conv);
+  int ret = GroupConvCreatorSetShapeOfTensors(group_conv);
+  if (ret != NNACL_OK) {
+    return ret;
+  }
 
   group_conv->group_convs_ = (KernelBase **)MSLiteMalloc(group_conv->group_ * sizeof(KernelBase *));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(group_conv->group_convs_);
@@ -374,6 +380,9 @@ void GroupConvReleaseSubConv(KernelBase *current_conv) {
 
   if (current_conv->in_ != NULL) {
     for (int j = 0; j < current_conv->in_size_; j++) {
+      if (current_conv->in_[j] == NULL) {
+        continue;
+      }
       if (NNACLIsConst(current_conv->in_[j])) {
         // const tensor data/structs come from CreateConstTensor via MSLiteMalloc
         // (the global dispatch); release through the same route so takeover

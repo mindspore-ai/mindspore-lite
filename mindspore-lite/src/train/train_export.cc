@@ -654,7 +654,6 @@ int TrainExport::SaveToBuffer() {
   constexpr size_t kFbBuilderInitSize = 1024;
   flatbuffers::FlatBufferBuilder builder(kFbBuilderInitSize);
   auto offset = schema::MetaGraph::Pack(builder, meta_graph_);
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
   auto content = builder.GetBufferPointer();

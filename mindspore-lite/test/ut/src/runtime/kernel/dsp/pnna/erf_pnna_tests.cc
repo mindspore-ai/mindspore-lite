@@ -55,7 +55,6 @@ TEST_F(TestPNNA_Erf, shape_3_2_fp32) {
   meta_graph->allTensors.emplace_back(std::move(output));
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
   const char *content = reinterpret_cast<char *>(builder.GetBufferPointer());
@@ -130,7 +129,6 @@ TEST_F(TestPNNA_Erf, DISABLED_shape_3_2_int8) {
   meta_graph->allTensors.emplace_back(std::move(output));
   flatbuffers::FlatBufferBuilder builder(1024);
   auto offset = schema::MetaGraph::Pack(builder, meta_graph.get());
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   size_t size = builder.GetSize();
   const char *content = reinterpret_cast<char *>(builder.GetBufferPointer());

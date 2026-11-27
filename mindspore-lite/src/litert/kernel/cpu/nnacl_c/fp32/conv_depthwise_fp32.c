@@ -24,6 +24,9 @@
 #if !defined(ENABLE_ARM) && !defined(ENABLE_SSE)
 void ConvDwFp32Row(float *output_ptr, const float *input_ptr, const float *weight_ptr, int num_pixels,
                    int output_channel, int input_step) {
+  if (num_pixels <= 0) {
+    return;
+  }
   for (int i = 0; i < num_pixels; i++) {
     for (int c = 0; c < output_channel; c++) {
       *output_ptr++ += weight_ptr[c] * input_ptr[c];
@@ -77,7 +80,9 @@ int ConvDw(float *output_data, const float *input_data, const float *weight_data
           const float *src_kw = src_kh + iw_origin * conv_param->input_channel_;
           int num_pixels = out_w_end - out_w_start;
 
-          ConvDwFp32Row(dst_w, src_kw, dw_weight_kh, num_pixels, conv_param->output_channel_, in_sw_step);
+          if (num_pixels > 0) {
+            ConvDwFp32Row(dst_w, src_kw, dw_weight_kh, num_pixels, conv_param->output_channel_, in_sw_step);
+          }
           dw_weight_kh += conv_param->output_channel_;
         }
       }

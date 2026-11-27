@@ -738,7 +738,6 @@ int TransferMetaGraph(const schema::MetaGraphT &graph, void **model_buf, size_t 
   }
   flatbuffers::FlatBufferBuilder builder(MAX_GRAPH_SIZE);
   auto offset = schema::MetaGraph::Pack(builder, &graph);
-  builder.Finish(offset);
   schema::FinishMetaGraphBuffer(builder, offset);
   *size = builder.GetSize();
   auto content = builder.GetBufferPointer();

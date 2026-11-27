@@ -14,10 +14,17 @@
  * limitations under the License.
  */
 #include "nnacl_c/fp32/matmul_avx_fp32.h"
+#include <pmmintrin.h>
+#include <xmmintrin.h>
 #include "nnacl_c/intrinsics/ms_simd_avx_instructions.h"
 
 void MatVecMulAvxFp32(const float *a, const float *b, float *c, const float *bias, int act_type, int depth, int cur_col,
                       int col_align) {
+#ifdef ENABLE_SET_FLUSH
+  const unsigned int flush_csr = _mm_getcsr();
+  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+#endif
   // one time process 32 out_channel
   if (cur_col % C8NUM != 0) {
     cur_col = UP_ROUND(cur_col, C8NUM);
@@ -40,10 +47,18 @@ void MatVecMulAvxFp32(const float *a, const float *b, float *c, const float *bia
       bias_data += col_block;
     }
   }
+#ifdef ENABLE_SET_FLUSH
+  _mm_setcsr(flush_csr);
+#endif
 }
 
 void MatMulAvxFp32(const float *a, const float *b, float *c, const float *bias, const int act_type, const int depth,
                    const int cur_col, const int col_align, const int row) {
+#ifdef ENABLE_SET_FLUSH
+  const unsigned int flush_csr = _mm_getcsr();
+  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+#endif
   // one time process 32 out_channel
   int col_block = C32NUM;
   int act_flag = 0;
@@ -74,6 +89,9 @@ void MatMulAvxFp32(const float *a, const float *b, float *c, const float *bias, 
       bias_data += col_block;
     }
   }
+#ifdef ENABLE_SET_FLUSH
+  _mm_setcsr(flush_csr);
+#endif
 }
 
 void MatMul3x32Kernel(float *dst, const float *src, const float *weight, const float *bias, const size_t act_flag,
