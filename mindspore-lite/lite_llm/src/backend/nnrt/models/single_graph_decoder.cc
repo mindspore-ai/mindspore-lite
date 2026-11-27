@@ -517,14 +517,8 @@ bool SingleGraphDecoder::CreateGenerationInputs() {
   auto create_embedding_input = [this](size_t index, const std::vector<int32_t> &shape, int32_t dtype, size_t bytes) {
     return CreateInputTensor(index, shape.data(), shape.size(), dtype, bytes);
   };
-  using EmbeddingInputData = const uint8_t *;
-  auto upload_embedding_input = [this](NN_Tensor *tensor, const void *data, size_t size) -> EmbeddingInputData {
-    if (!WriteTensor(tensor, data, size)) {
-      return nullptr;
-    }
-    return static_cast<const uint8_t *>(NNRTWrapper::GetApi().Tensor_GetDataBuffer(tensor));
-  };
-  if (!embedding_.CreateInputs(create_embedding_input, upload_embedding_input, &prefill_inputs_)) {
+  auto get_embedding_buffer = [this](NN_Tensor *tensor, size_t bytes) { return graph_.GetTensorBuffer(tensor, bytes); };
+  if (!embedding_.CreateInputs(create_embedding_input, get_embedding_buffer, &prefill_inputs_)) {
     return false;
   }
   // Decode group (seq = 1 gear). input_embeds fp16.

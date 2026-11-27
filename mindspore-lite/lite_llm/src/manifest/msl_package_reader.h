@@ -72,6 +72,10 @@ class MslPackageReader {
   /// access.
   bool Reclaim(const std::string &name) const;
 
+  /// Discard only complete pages within a consumed byte range of an entry.
+  /// Boundary pages shared with bytes outside the range remain resident.
+  bool Reclaim(const std::string &name, size_t offset, size_t size) const;
+
   size_t entry_count() const { return entries_.size(); }
 
   /// Read-only access to the entry table (msl package content listing).

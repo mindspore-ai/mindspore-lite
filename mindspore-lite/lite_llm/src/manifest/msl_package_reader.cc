@@ -356,6 +356,25 @@ bool MslPackageReader::Reclaim(const std::string &name) const {
   return ::madvise(mapped_ + entry->offset, entry->size, MADV_DONTNEED) == 0;
 }
 
+bool MslPackageReader::Reclaim(const std::string &name, size_t offset, size_t size) const {
+  const MslEntry *entry = Lookup(name);
+  if (mapped_ == nullptr || entry == nullptr || offset > entry->size || size > entry->size - offset) {
+    return false;
+  }
+  const int64_t page_size = static_cast<int64_t>(::sysconf(_SC_PAGESIZE));
+  if (page_size <= 0) {
+    return false;
+  }
+  const uint64_t begin = entry->offset + offset;
+  const uint64_t end = begin + size;
+  const uint64_t first_page = begin / page_size + (begin % page_size != 0);
+  const uint64_t last_page = end / page_size;
+  if (first_page >= last_page) {
+    return true;
+  }
+  return ::madvise(mapped_ + first_page * page_size, (last_page - first_page) * page_size, MADV_DONTNEED) == 0;
+}
+
 // ─── KV typed getters ─────────────────────────────────────────────────────
 
 const MslKvValue *FindKv(const MslPackageReader *reader, const std::string &key) {

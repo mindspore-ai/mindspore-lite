@@ -75,6 +75,7 @@ class NnrtGraph {
   NN_Tensor *CreateOutputTensor(size_t index, const int32_t *fallback_shape = nullptr, size_t fallback_rank = 0,
                                 int32_t fallback_dtype = kOhNnFloat16, bool force_shape = false,
                                 int32_t *actual_dtype = nullptr, size_t *elements = nullptr);
+  uint8_t *GetTensorBuffer(NN_Tensor *tensor, size_t bytes) const;
   bool WriteTensor(NN_Tensor *tensor, const void *data, size_t bytes) const;
   bool Run(std::vector<NN_Tensor *> &inputs, std::vector<NN_Tensor *> &outputs) const;
 

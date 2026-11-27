@@ -41,6 +41,7 @@ constexpr int kWeightMask = kWeightValueCount - 1;
 constexpr int kQwen3SharedHeadLayers = 36;
 constexpr float kQwen3SharedHeadScale = 128.0f;
 constexpr float kDefaultActivationScale = 1024.0f;
+constexpr size_t kUploadChunkBytes = 4 * 1024 * 1024;
 
 // S16S4 uses [N/128, K/64, 128, 32] packed weights and
 // [N/128, K/128, 128, 2] FP16 effective-scale records.
@@ -155,7 +156,7 @@ std::vector<int32_t> NnrtEmbedding::InputShape(size_t input) const {
   return {static_cast<int32_t>(weight_bytes_ / element_bytes)};
 }
 
-bool NnrtEmbedding::CreateInputs(const CreateTensor &create, const UploadTensor &upload,
+bool NnrtEmbedding::CreateInputs(const CreateTensor &create, const GetTensorBuffer &get_buffer,
                                  std::vector<NN_Tensor *> *inputs) {
   constexpr size_t kFirstEmbeddingInput = 6;
   if (inputs == nullptr || inputs->size() < kFirstEmbeddingInput + input_count_ || weights_ == nullptr) {
@@ -163,6 +164,7 @@ bool NnrtEmbedding::CreateInputs(const CreateTensor &create, const UploadTensor 
   }
   const int32_t dtype = !quantized_ ? kOhNnFloat16 : (mslite_llm::IsS16S4Embedding(format_) ? kOhNnInt8 : kOhNnUint8);
   const uint8_t *buffers[2] = {weights_, scales_};
+  const size_t offsets[2] = {0, weight_bytes_};
   const size_t sizes[2] = {weight_bytes_, scale_bytes_};
   for (size_t i = 0; i < input_count_; ++i) {
     auto *tensor = create(kFirstEmbeddingInput + i, InputShape(i), dtype, sizes[i]);
@@ -170,14 +172,33 @@ bool NnrtEmbedding::CreateInputs(const CreateTensor &create, const UploadTensor 
     if (tensor == nullptr) {
       return false;
     }
-    buffers[i] = upload(tensor, buffers[i], sizes[i]);
-    if (buffers[i] == nullptr) {
+    auto *destination = get_buffer(tensor, sizes[i]);
+    if (destination == nullptr || !CopyUploadData(buffers[i], offsets[i], sizes[i], destination)) {
       return false;
     }
+    buffers[i] = destination;
   }
   weights_ = buffers[0];
   scales_ = buffers[1];
   ReleaseUploadSource();
+  return true;
+}
+
+bool NnrtEmbedding::CopyUploadData(const uint8_t *source, size_t asset_offset, size_t size,
+                                   uint8_t *destination) const {
+  bool reclaim = single_file_ && package_reader_ != nullptr;
+  for (size_t offset = 0; offset < size;) {
+    const size_t bytes = std::min(kUploadChunkBytes, size - offset);
+    if (memcpy_s(destination + offset, size - offset, source + offset, bytes) != EOK) {
+      MS_LOG(ERROR) << "Failed to upload embedding chunk";
+      return false;
+    }
+    if (reclaim && !package_reader_->Reclaim(path_, asset_offset + offset, bytes)) {
+      MS_LOG(WARNING) << "Failed to reclaim embedding upload chunk; continuing without range reclaim";
+      reclaim = false;
+    }
+    offset += bytes;
+  }
   return true;
 }
 

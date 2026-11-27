@@ -71,13 +71,12 @@ TEST(NnrtEmbedding, UploadsSharedInputsAndUsesTheirBuffersForLookup) {
       buffers[index - 6].resize(bytes);
       return reinterpret_cast<NN_Tensor *>(&buffers[index - 6]);
     };
-    auto upload = [](NN_Tensor *tensor, const void *data, size_t size) {
+    auto get_buffer = [](NN_Tensor *tensor, size_t size) -> uint8_t * {
       auto *buffer = reinterpret_cast<std::vector<uint8_t> *>(tensor);
-      const auto *bytes = static_cast<const uint8_t *>(data);
-      std::copy(bytes, bytes + size, buffer->begin());
-      return buffer->data();
+      EXPECT_EQ(buffer->size(), size);
+      return buffer->size() == size ? buffer->data() : nullptr;
     };
-    ASSERT_TRUE(embedding.CreateInputs(create, upload, &inputs));
+    ASSERT_TRUE(embedding.CreateInputs(create, get_buffer, &inputs));
     std::vector<uint16_t> output(128, 0xffff);
     ASSERT_TRUE(embedding.Row(0, output.data()));
     EXPECT_EQ(output, std::vector<uint16_t>(128, 0));
@@ -109,6 +108,34 @@ TEST(NnrtEmbedding, RejectsInvalidDimensionsAndTruncatedAssets) {
     bytes->resize(8192);
     return true;
   }));
+}
+
+TEST(NnrtEmbedding, CopiesUploadAcrossChunkBoundaries) {
+  auto config = EmbeddingConfig(false, false);
+  config.vocab_size = 4097;
+  config.hidden_size = 1024;
+  NnrtEmbedding embedding;
+  ASSERT_TRUE(embedding.Configure(config));
+  std::vector<uint8_t> source(static_cast<size_t>(config.vocab_size) * config.hidden_size * sizeof(uint16_t));
+  for (size_t i = 0; i < source.size(); ++i) {
+    source[i] = static_cast<uint8_t>(i * 7 + 3);
+  }
+  ASSERT_TRUE(embedding.Load([&source](const std::string &, std::vector<uint8_t> *bytes) {
+    *bytes = source;
+    return true;
+  }));
+  std::vector<uint8_t> buffer;
+  auto create = [&buffer](size_t, const std::vector<int32_t> &, int32_t, size_t bytes) {
+    buffer.resize(bytes);
+    return reinterpret_cast<NN_Tensor *>(&buffer);
+  };
+  auto get_buffer = [&buffer](NN_Tensor *, size_t size) -> uint8_t * {
+    EXPECT_EQ(buffer.size(), size);
+    return buffer.size() == size ? buffer.data() : nullptr;
+  };
+  std::vector<NN_Tensor *> inputs(7);
+  ASSERT_TRUE(embedding.CreateInputs(create, get_buffer, &inputs));
+  EXPECT_EQ(buffer, source);
 }
 
 TEST(NnrtEmbedding, RejectsUnsupportedLayoutsAndStorageOverflow) {
@@ -152,10 +179,11 @@ TEST(NnrtEmbedding, KeepsCreatedInputsVisibleWhenUploadFails) {
   auto create = [&handles](size_t index, const std::vector<int32_t> &, int32_t, size_t) {
     return reinterpret_cast<NN_Tensor *>(&handles[index - 6]);
   };
-  auto upload = [&handles](const NN_Tensor *tensor, const void *data, size_t) -> const uint8_t * {
-    return tensor == reinterpret_cast<NN_Tensor *>(&handles[1]) ? nullptr : static_cast<const uint8_t *>(data);
+  std::vector<uint8_t> buffer(8192);
+  auto get_buffer = [&handles, &buffer](const NN_Tensor *tensor, size_t) -> uint8_t * {
+    return tensor == reinterpret_cast<NN_Tensor *>(&handles[1]) ? nullptr : buffer.data();
   };
-  EXPECT_FALSE(embedding.CreateInputs(create, upload, &inputs));
+  EXPECT_FALSE(embedding.CreateInputs(create, get_buffer, &inputs));
   EXPECT_EQ(inputs[6], reinterpret_cast<NN_Tensor *>(&handles[0]));
   EXPECT_EQ(inputs[7], reinterpret_cast<NN_Tensor *>(&handles[1]));
 }

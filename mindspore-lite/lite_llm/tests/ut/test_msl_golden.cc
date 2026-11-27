@@ -247,7 +247,7 @@ TEST_F(MslGoldenTest, ResourceTable) {
     pos += kU32Size + std::strlen(kv.key);
     pos += kKvTypeAndValueLenSize + kv.value.size();
   }
-  const auto &expected = ExpectedResources();
+  const std::vector<ExpectedResource> &expected = ExpectedResources();
   for (size_t i = 0; i < expected.size(); ++i) {
     size_t base = pos + kEntrySize * i;
     ASSERT_LE(base + kEntrySize, data_.size());
@@ -335,6 +335,25 @@ TEST_F(MslGoldenTest, RuntimeReader) {
   ASSERT_EQ(out.size(), 1u);
   EXPECT_EQ(out[0], PayloadByte(0));
   EXPECT_EQ(reader.Lookup("missing.bin"), nullptr);
+}
+
+TEST_F(MslGoldenTest, ReclaimsConsumedRangesWithoutChangingPayload) {
+  mslite_llm::MslPackageReader reader;
+  EXPECT_FALSE(reader.Reclaim("npu_offline/x.omc", 0, kAlignment));
+  ASSERT_TRUE(reader.Open(MSL_GOLDEN_FILE));
+  EXPECT_FALSE(reader.Reclaim("missing.bin", 0, 0));
+  EXPECT_FALSE(reader.Reclaim("npu_offline/x.omc", kOmcResourceSize + 1, 0));
+  EXPECT_FALSE(reader.Reclaim("npu_offline/x.omc", kOmcResourceSize, 1));
+  EXPECT_TRUE(reader.Reclaim("npu_offline/x.omc", kOmcResourceSize, 0));
+  EXPECT_TRUE(reader.Reclaim("npu_offline/x.omc", 1, kAlignment - 1));
+  EXPECT_TRUE(reader.Reclaim("npu_offline/x.omc", 1, kAlignment * 3));
+  EXPECT_TRUE(reader.Reclaim("a.bin", 0, 1));
+  const uint8_t *data = nullptr;
+  size_t size = 0;
+  ASSERT_TRUE(reader.Mmap("npu_offline/x.omc", &data, &size));
+  for (size_t i = 0; i < size; ++i) {
+    ASSERT_EQ(data[i], PayloadByte(i)) << "payload byte " << i;
+  }
 }
 
 }  // namespace

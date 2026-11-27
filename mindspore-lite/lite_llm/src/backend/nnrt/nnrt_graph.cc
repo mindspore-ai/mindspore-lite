@@ -485,6 +485,19 @@ void NnrtGraph::OwnTensor(NN_Tensor *tensor) {
   }
 }
 
+uint8_t *NnrtGraph::GetTensorBuffer(NN_Tensor *tensor, size_t bytes) const {
+  const auto capacity = tensor_capacities_.find(tensor);
+  if (tensor == nullptr || bytes == 0 || (capacity != tensor_capacities_.end() && bytes > capacity->second)) {
+    MS_LOG(ERROR) << "Invalid tensor upload capacity";
+    return nullptr;
+  }
+  auto *buffer = static_cast<uint8_t *>(NNRTWrapper::GetApi().Tensor_GetDataBuffer(tensor));
+  if (buffer == nullptr) {
+    MS_LOG(ERROR) << "Tensor has no CPU-accessible buffer";
+  }
+  return buffer;
+}
+
 bool NnrtGraph::WriteTensor(NN_Tensor *tensor, const void *data, size_t bytes) const {
   if (tensor == nullptr || data == nullptr || bytes == 0) {
     MS_LOG(ERROR) << "WriteTensor: invalid argument (null tensor/data or zero size)";

@@ -56,7 +56,7 @@ class NnrtEmbedding {
  public:
   using ReadAsset = std::function<bool(const std::string &, std::vector<uint8_t> *)>;
   using CreateTensor = std::function<NN_Tensor *(size_t, const std::vector<int32_t> &, int32_t, size_t)>;
-  using UploadTensor = std::function<const uint8_t *(NN_Tensor *, const void *, size_t)>;
+  using GetTensorBuffer = std::function<uint8_t *(NN_Tensor *, size_t)>;
 
   NnrtEmbedding() = default;
   NnrtEmbedding(const NnrtEmbedding &) = delete;
@@ -65,12 +65,13 @@ class NnrtEmbedding {
   bool Load(const ReadAsset &read_asset);
   // Writes each created tensor into inputs immediately, including on failure,
   // so the caller can release partially created inputs through its normal cleanup.
-  bool CreateInputs(const CreateTensor &create, const UploadTensor &upload, std::vector<NN_Tensor *> *inputs);
+  bool CreateInputs(const CreateTensor &create, const GetTensorBuffer &get_buffer, std::vector<NN_Tensor *> *inputs);
   bool Row(int token, uint16_t *output) const;
   size_t InputCount() const { return input_count_; }
 
  private:
   bool InitStorage();
+  bool CopyUploadData(const uint8_t *source, size_t asset_offset, size_t size, uint8_t *destination) const;
   void ReleaseUploadSource();
   std::vector<int32_t> InputShape(size_t input) const;
 
