@@ -17,7 +17,7 @@ Ascend A2 280T 实测。
 | 组件 | 验证版本 | 说明 |
 |------|----------|------|
 | 硬件 | Ascend A2 280T | 1P 单卡放 19 GiB 权重；TP-2 / CP-2 用双卡 |
-| CANN | **9.0.0** | 8.5.2 缺少 decode 路径用到的 `aclnnRecurrentGatedDeltaRule` 参数，第一个 decode step 报 `gk parameter is not supported` |
+| CANN | **9.2.0** | 9.2 起内置同名 `ChunkGatedDeltaRule`，自定义算子须使用改名后的 `InnerChunkGatedDeltaRule`；8.5.2 缺少 decode 路径用到的 `aclnnRecurrentGatedDeltaRule` 参数，第一个 decode step 报 `gk parameter is not supported` |
 | Python | 3.12 | |
 | PyTorch | 2.10.0 | |
 | torch_npu | 2.10.0.post6 | |
@@ -50,7 +50,7 @@ modelscope download --model Qwen/Qwen3.5-9B --local_dir /data/models/Qwen3.5-9B
 「prefill + 32 步 decode」。它和性能用例共用同一个脚本：
 
 ```bash
-source /path/to/ascend-toolkit/set_env.sh   # CANN 9.0.0 环境，路径以实际安装为准
+source /path/to/ascend-toolkit/set_env.sh   # CANN 9.2.0 环境，路径以实际安装为准
 cd mindspore-lite/lite_boost/test/models/qwen3_5_9b
 
 # 1P
@@ -141,7 +141,7 @@ python accuracy_runner.py --mode reference \
 ```
 
 ```bash
-source /path/to/ascend-toolkit/set_env.sh   # CANN 9.0.0 环境，路径以实际安装为准
+source /path/to/ascend-toolkit/set_env.sh   # CANN 9.2.0 环境，路径以实际安装为准
 cd mindspore-lite/lite_boost/test
 
 export QWEN35_9B_MODEL_DIR=/data/models/Qwen3.5-9B
@@ -293,7 +293,7 @@ rank 上复制计算。
 ## 7. 常见问题
 
 **第一个 decode step 报 `aclnnRecurrentGatedDeltaRule ... gk parameter is not supported`**
-CANN 版本低于 9.0.0，或没有 `source` 9.0.0 的 `set_env.sh`。prefill 不经过该算子，
+没有 `source` 9.2.0 的 `set_env.sh`（或 CANN 版本低于 9.0.0）。prefill 不经过该算子，
 所以只跑精度（prefill-only）时不会暴露这个问题。
 
 **性能用例全部 skip**

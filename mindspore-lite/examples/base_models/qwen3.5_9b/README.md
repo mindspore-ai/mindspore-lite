@@ -100,7 +100,7 @@ TP 切分规则：
 | CANN | 9.0.1 |
 | MindSpore Lite | 2.11.0（源码构建） |
 | Ascend 硬件 | Atlas 300I Duo（单卡双芯） |
-| 自定义算子 vendor | `mslite_custom_ops`（InnerBatchMatMul / ChunkGatedDeltaRule / RecurrentGatedDeltaRule） |
+| 自定义算子 vendor | `mslite_custom_ops`（InnerBatchMatMul / InnerChunkGatedDeltaRule / RecurrentGatedDeltaRule） |
 
 ```bash
 # 1) CANN

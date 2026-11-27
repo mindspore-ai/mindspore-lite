@@ -4,12 +4,12 @@
 
 `FusedQkL2NormChunkGatedDeltaRule`（FusedCGDR）是 Gated Delta Rule（门控 Delta 规则）chunk 级前向算子，面向 MindSpore Lite 昇腾 Atlas 800I A2 云侧推理场景。
 
-它在 [ChunkGatedDeltaRule](../chunk_gated_delta_rule/README.md) 的 chunk 递推之上，把调用方原本在 Python 侧做的两步逐元素处理搬进 kernel：
+它在 [InnerChunkGatedDeltaRule](../inner_chunk_gated_delta_rule/README.md) 的 chunk 递推之上，把调用方原本在 Python 侧做的两步逐元素处理搬进 kernel：
 
 1. **q/k 逐行 L2 归一化**（`QkL2Norm`）：原实现是 `F.normalize(q, p=2, dim=-1)` / `F.normalize(k, ...)`，在 24 层 linear-attention 各调用两次，host 上拆成 `LpNorm + Div + ClampMin + BroadcastTo + Slice` 一整串小算子；现在 q/k 以**原始值**传入，kernel 在 Stage1 把每个 token 的行向量归一化后再参与后续 Cube 计算。
 2. **输出 padding 行清零**（`out_zero_pad_rows`）：多 batch / 定长分桶场景下 `T` 会被补齐到块大小，`[actual_seq_len, T)` 的输出行是无效数据，原实现在 Python 侧用 `masked_fill` 逐层清零；现在可选由 kernel 在收尾阶段直接写 0。
 
-之所以做成**独立新算子**而不是给 `ChunkGatedDeltaRule` 加开关：融合改变了算子的输入语义（q/k 由“已归一化”变为“原始值”），也改变了输出写后行为（多写一段 padding 区），两者混在一个 op 里会让原有调用方在升级后静默变语义。独立算子让两条路径（纯 CGDR / 融合 CGDR）各自可验证、可回退。
+之所以做成**独立新算子**而不是给 `InnerChunkGatedDeltaRule` 加开关：融合改变了算子的输入语义（q/k 由“已归一化”变为“原始值”），也改变了输出写后行为（多写一段 padding 区），两者混在一个 op 里会让原有调用方在升级后静默变语义。独立算子让两条路径（纯 CGDR / 融合 CGDR）各自可验证、可回退。
 
 kernel 主体移植自 [CANN ops-transformer](https://gitcode.com/cann/ops-transformer/tree/master/attention/fused_qk_l2norm_chunk_gated_delta_rule)，接口（TND layout、输入输出名/顺序/dtype）与开源 ops-transformer 一致，融合部分是本次在本仓库新增。
 
@@ -52,9 +52,9 @@ out[actual_seq_len:T] = 0
 ### 1.2 实现要点
 
 - **arch22 三阶段流水（Cube + Vector，MIX_AIC_1_2）**：kernel 为 `KERNEL_TYPE_MIX_AIC_1_2` 构建（1 AIC : 2 AIV），三阶段在 `op_kernel/arch22/` 下分别由 `fused_qk_l2norm_chunk_gated_delta_rule_stage1.h` / `stage2.h` / `stage3.h` 实现，通过 `CrossCoreSetFlag/WaitFlag` 在 Cube 与 Vector 间同步：
-  - **Stage 1（q/k 归一化 + chunk 内预处理 + 递归三角求逆）**：AIV 负责 Q/K 连续化（从 TND layout Gather 成连续块）、`QKNormalizeRows` 行归一化、`g_cumsum/exp(g_cum)`、衰减掩码 `decay=exp(g_cum[i]-g_cum[j])` 构造、`v_beta=V*beta`、`q_prime=Qn*scale*exp_g`、`k_cumdecay=-Kn*beta*exp_g`、`kg=Kn*exp(g_last-g_cum)`，以及 64×64 的 `(I-A)⁻¹` 递归三角求逆（对角 32×32 块用 `Gather+Broadcast+MulAddDst` 外积更新，跨块稠密积由 AIC 完成）；AIC 负责 `Kn@Kn^T`、`Qn@Kn^T`、`attn@k_cumdecay`、`attn@v_beta` 四个 Cube 矩阵乘。产物：`qkt`、`kCumDecay`、`vInner`、`qPrime`、`kg`、`gCumExp`。
-  - **Stage 2（chunk 间状态递归 + `out` 的 Q@state 项）**：按 chunk 顺序串行推进，AIV 把上一 chunk 的 state 用 `exp(g_last)` 缩放后写回，AIC 在 Cube 上完成 `v_inner += k_cumdecay @ state^T`（`v_new` 的减项）、`out += q_prime @ state^T`（`out` 的第一项 `(Qn*exp_g)@state`）、`state_new = v_inner^T @ kg`（状态更新）；跨核 flag 保证“AIC 读旧 state → AIV 写缩放 state → AIC 写新 state”的有序性。
-  - **Stage 3（`out` 的 `attn_i@v_new` 项 + 因果 mask）**：AIV 用下三角含对角 mask（`stageThreeMask`）对 `qkt` 做 `scale * decay * mask` 得到 `masked_qkt`，AIC 在 Cube 上完成 `masked_qkt @ vInner` 并累加到 `out`，补上 `out` 公式的第二项 `attn_i@v_new`。
+    - **Stage 1（q/k 归一化 + chunk 内预处理 + 递归三角求逆）**：AIV 负责 Q/K 连续化（从 TND layout Gather 成连续块）、`QKNormalizeRows` 行归一化、`g_cumsum/exp(g_cum)`、衰减掩码 `decay=exp(g_cum[i]-g_cum[j])` 构造、`v_beta=V*beta`、`q_prime=Qn*scale*exp_g`、`k_cumdecay=-Kn*beta*exp_g`、`kg=Kn*exp(g_last-g_cum)`，以及 64×64 的 `(I-A)⁻¹` 递归三角求逆（对角 32×32 块用 `Gather+Broadcast+MulAddDst` 外积更新，跨块稠密积由 AIC 完成）；AIC 负责 `Kn@Kn^T`、`Qn@Kn^T`、`attn@k_cumdecay`、`attn@v_beta` 四个 Cube 矩阵乘。产物：`qkt`、`kCumDecay`、`vInner`、`qPrime`、`kg`、`gCumExp`。
+    - **Stage 2（chunk 间状态递归 + `out` 的 Q@state 项）**：按 chunk 顺序串行推进，AIV 把上一 chunk 的 state 用 `exp(g_last)` 缩放后写回，AIC 在 Cube 上完成 `v_inner += k_cumdecay @ state^T`（`v_new` 的减项）、`out += q_prime @ state^T`（`out` 的第一项 `(Qn*exp_g)@state`）、`state_new = v_inner^T @ kg`（状态更新）；跨核 flag 保证“AIC 读旧 state → AIV 写缩放 state → AIC 写新 state”的有序性。
+    - **Stage 3（`out` 的 `attn_i@v_new` 项 + 因果 mask）**：AIV 用下三角含对角 mask（`stageThreeMask`）对 `qkt` 做 `scale * decay * mask` 得到 `masked_qkt`，AIC 在 Cube 上完成 `masked_qkt @ vInner` 并累加到 `out`，补上 `out` 公式的第二项 `attn_i@v_new`。
 - **行 L2 归一化在 Stage1 的 Gather 之后就地完成（融合项 1，`QKNormalizeRows`）**：kernel 每读入一个子 chunk 的 q 或 k（`QKPreProcess`），先把有效行 cast 到 FP32、求平方、按行归约出 `Σx²`、开方、低精度往返一次、`max(·, 1e-6)` 夹紧，再把分母广播到 `[rows, Dk]` 在 FP32 下做除法、单次低精度舍入写回原 buffer；后续所有使用 q/k 的步骤天然读到归一化后的值，`kg`（未提供 `g` 时由 Stage1 直接落盘的那条路径）同样写出归一化值。归约用 64 lane 的 `WholeReduceSum`（raw vcadd）分半累加，`dkAligned/64` 个半段循环相加，因此 Dk=64/128/256 都适用；相邻 8 行一组批量处理（`NORM_GROUP_ROWS`），把指令开销摊到组上，无标量往返。
 - **padding 行清零在收尾阶段完成（融合项 2，`ZeroOutPadRows`）**：`Process()` 在三个 Stage 全部结束后，若 tiling 里 `outZeroPadRows=1`，由 AIV 把 `out` 的第 `[actual_seq_len, T)` 行按 1024 元素一块 `DataCopyPad` 写 0。Stage1/2/3 只写 `[0, actual_seq_len)`，所以这段区域否则是未初始化数据（Device 内存不保证为 0），必须显式清零才能替代 Python 侧的 `masked_fill`。
 - **arch22 原生 BF16/FP16 Cube**：Atlas 800I A2 的 Cube 单元原生支持 BF16 与 FP16 输入的 `MMAD`（`MatmulImpl`，ND 格式），所有递推中的稠密矩阵乘（`Kn@Kn^T`、`Qn@Kn^T`、`attn@k_cumdecay`、`attn@v_beta`、`q_prime@state`、`k_cumdecay@state`、`v_inner^T@kg`、`masked_qkt@vInner`）均直接在 Cube 上以输入 dtype 完成，无需 Atlas 300I Duo 版本的 FP16 高低半拆分补偿。
@@ -62,11 +62,11 @@ out[actual_seq_len:T] = 0
 - **`tilingKey` 分桶**：BF16 与 FP16 **共用 tilingKey=0**（`TILING_KEY_FusedCGDR_BF16_STATE`），因为二者使用同一份 tiling 结构、仅 `isFp16` 标志不同；为 FP16 单独引入 tilingKey（如 2）不会在 CANN autogen 的 `tiling_struct_expr_map` 中注册，会在 convert 阶段抛 `KeyError`。FP32 state 走 tilingKey=1（`TILING_KEY_FusedCGDR_FP32_STATE`），但在 Atlas 800I A2 上被 tiling 拒绝（不支持 FP32 state），故该分支不可达。
 - **自适应 Cube tile base**：matmul tiling 在 `Dk` 与 `Dv` 均 ≤ 64 时用 64 base（小模型优化，避免 128 base 对 64³ 级 matmul 浪费 L0 带宽），否则用 128 base；base 与 dtype 无关（BF16/FP16 同 tiling）。
 - **与 Atlas 300I Duo 版本的核心差异**：
-  - Atlas 800I A2 原生支持 BF16 与 FP16 Cube，稠密矩阵乘直接走 `MatmulImpl`，**无需** Atlas 300I Duo 的 FP16 高/低半拆分 + FP32 L0C 累加补偿。
-  - Atlas 800I A2 通过 `DataTypeList` 原生支持 BF16 输入输出；Atlas 300I Duo 仅 FP16。
-  - Atlas 800I A2 采用 arch22 三阶段流水（Stage1 预处理+求逆、Stage2 状态递归+`Q@state`、Stage3 `attn_i@v_new`）+ `MIX_AIC_1_2` Cube/Vector 协同；Atlas 300I Duo 为基于 AIV 的补偿 Cube 方案。
-  - Atlas 800I A2 上 FP32 state **不支持**（tiling 显式拒绝，仅 ascend950 有），state 跨 chunk 以输入 dtype（BF16/FP16）携带于 `final_state` 输出张量；Atlas 300I Duo 则在 workspace 中以 FP32 保存跨 chunk state、仅末 chunk cast 回 FP16。
-  - Atlas 800I A2 的 tilingKey 仅按 dtype 类别（0=低精度 state / 1=FP32 state）分桶；Atlas 300I Duo 按 `Dk` 落入 64/80/96/128 Cube 桶位分 4 份 kernel。
+    - Atlas 800I A2 原生支持 BF16 与 FP16 Cube，稠密矩阵乘直接走 `MatmulImpl`，**无需** Atlas 300I Duo 的 FP16 高/低半拆分 + FP32 L0C 累加补偿。
+    - Atlas 800I A2 通过 `DataTypeList` 原生支持 BF16 输入输出；Atlas 300I Duo 仅 FP16。
+    - Atlas 800I A2 采用 arch22 三阶段流水（Stage1 预处理+求逆、Stage2 状态递归+`Q@state`、Stage3 `attn_i@v_new`）+ `MIX_AIC_1_2` Cube/Vector 协同；Atlas 300I Duo 为基于 AIV 的补偿 Cube 方案。
+    - Atlas 800I A2 上 FP32 state **不支持**（tiling 显式拒绝，仅 ascend950 有），state 跨 chunk 以输入 dtype（BF16/FP16）携带于 `final_state` 输出张量；Atlas 300I Duo 则在 workspace 中以 FP32 保存跨 chunk state、仅末 chunk cast 回 FP16。
+    - Atlas 800I A2 的 tilingKey 仅按 dtype 类别（0=低精度 state / 1=FP32 state）分桶；Atlas 300I Duo 按 `Dk` 落入 64/80/96/128 Cube 桶位分 4 份 kernel。
 
 ## 2 参数说明
 
@@ -167,7 +167,7 @@ host 侧 `FusedQkL2NormChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构
 
 ### 3.4 与“`F.normalize` + 纯 CGDR”路径的等价性
 
-- 本算子与 [ChunkGatedDeltaRule](../chunk_gated_delta_rule/README.md) 共用 chunk 递推主体，差异只有 Stage1 的原地行归一化和收尾的 padding 清零；因此相同输入下必须与 `F.normalize(q/k, p=2, dim=-1)` + 纯 CGDR 的输出一致。这也是把它做成独立算子、而不是给原算子加开关的原因：原路径保持可逐比特回归。
+- 本算子与 [InnerChunkGatedDeltaRule](../inner_chunk_gated_delta_rule/README.md) 共用 chunk 递推主体，差异只有 Stage1 的原地行归一化和收尾的 padding 清零；因此相同输入下必须与 `F.normalize(q/k, p=2, dim=-1)` + 纯 CGDR 的输出一致。这也是把它做成独立算子、而不是给原算子加开关的原因：原路径保持可逐比特回归。
 - 归一化发生在 `scale` 之前：`q_prime = Qn * scale * exp_g`、Stage3 的 `qkt *= scale` 都作用在归一化后的 Q/K 上，与 host 侧 `F.normalize` 后再乘 `scale` 的顺序一致。
 - 验证用例 [test/ops/test_fused_qk_l2norm_chunk_gated_delta_rule.py](../../../../../../lite_boost/test/ops/test_fused_qk_l2norm_chunk_gated_delta_rule.py) 覆盖 GQA 16×32、MHA 16×16、小 GQA 4×8 三组形状：对 `out` 与 `final_state` 均按 `rtol=2e-3, atol=0` 与 “`F.normalize` + 纯 CGDR” 比对（bf16 下 host `F.normalize` 与 kernel 内归一化只差一次舍入）；`out_zero_pad_rows=True` 时断言 `out[valid:]` 全 0 且有效行非全 0；可选输入 `g` 缺省时与 `hasGamma=0` 路径同样比对。
 

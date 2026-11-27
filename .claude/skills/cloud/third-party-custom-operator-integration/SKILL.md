@@ -32,7 +32,7 @@ MindSpore Lite 自研一批 Ascend C 自定义算子打包为 `mslite_custom_ops
 | 算子 | 说明 |
 |------|------|
 | `InnerPromptFlashAttention` | PFA 前向融合算子（仅 FP16），相比 CANN 内置 `PromptFlashAttention` 额外支持 `S1 != S2` 时的 `attenMask` 与 GQA/MQA 组合场景。公共前缀 suffix 模型（`q_len != k_len`）在 300I Duo 上必须用它，详见 [common_prefix_adapt.md](../performance-optimization/references/common_prefix_adapt.md) |
-| `ChunkGatedDeltaRule` / `RecurrentGatedDeltaRule` | 线性注意力相关算子 |
+| `InnerChunkGatedDeltaRule` / `RecurrentGatedDeltaRule` | 线性注意力相关算子 |
 | `QuantMatmulW4A8` | W4A8 量化矩阵乘（Atlas 800I A2） |
 
 源码位于 MindSpore Lite 仓 `tools/custom_kernels/ascend_ops/`（[AtomGit](https://atomgit.com/mindspore/mindspore-lite/tree/master/mindspore-lite/tools/custom_kernels/ascend_ops)），按 SoC 分目录：`src/ascend_300iduo/`（Atlas 300I Duo）、`src/ascend_a2/`（Atlas 800I A2）。

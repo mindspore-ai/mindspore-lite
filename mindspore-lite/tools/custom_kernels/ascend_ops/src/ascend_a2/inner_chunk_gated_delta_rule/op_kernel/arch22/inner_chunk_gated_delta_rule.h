@@ -16,22 +16,22 @@
  */
 
 /*!
- * \file chunk_gated_delta_rule.h
+ * \file inner_chunk_gated_delta_rule.h
  * \brief
  */
-#ifndef CHUNK_GATED_DELTA_RULE_H
-#define CHUNK_GATED_DELTA_RULE_H
+#ifndef INNER_CHUNK_GATED_DELTA_RULE_H
+#define INNER_CHUNK_GATED_DELTA_RULE_H
 
 #include "kernel_operator.h"
 #include "lib/matmul_intf.h"
 #include "kernel_tiling/kernel_tiling.h"
-#include "../chunk_gated_delta_rule_tiling_data.h"
-#include "chunk_gated_delta_rule_stage1.h"
-#include "chunk_gated_delta_rule_stage2.h"
-#include "chunk_gated_delta_rule_stage3.h"
-#include "chunk_gated_delta_rule_utils.h"
+#include "../inner_chunk_gated_delta_rule_tiling_data.h"
+#include "inner_chunk_gated_delta_rule_stage1.h"
+#include "inner_chunk_gated_delta_rule_stage2.h"
+#include "inner_chunk_gated_delta_rule_stage3.h"
+#include "inner_chunk_gated_delta_rule_utils.h"
 
-namespace ChunkGatedDeltaRule {
+namespace InnerChunkGatedDeltaRule {
 
 using namespace AscendC;
 
@@ -93,7 +93,7 @@ __aicore__ inline void CopyCast(const GlobalTensor<srcType> &src, const GlobalTe
 template <typename lowType, typename highType>
 class CGDR {
  public:
-  __aicore__ inline CGDR(TPipe *pipe, const ChunkGatedDeltaRuleTilingData *tilingData) : stageOneOp_(stage1MT_) {
+  __aicore__ inline CGDR(TPipe *pipe, const InnerChunkGatedDeltaRuleTilingData *tilingData) : stageOneOp_(stage1MT_) {
     pipe_ = pipe;
     tiling_ = tilingData;
   }
@@ -273,7 +273,7 @@ class CGDR {
 
  private:
   TPipe *pipe_;
-  const ChunkGatedDeltaRuleTilingData *tiling_;
+  const InnerChunkGatedDeltaRuleTilingData *tiling_;
   GlobalTensor<lowType> query_;
   GlobalTensor<lowType> key_;
   GlobalTensor<lowType> value_;
@@ -310,5 +310,5 @@ class CGDR {
   bool gFlag_ = false;
 };
 
-}  // namespace ChunkGatedDeltaRule
-#endif  // CHUNK_GATED_DELTA_RULE_H
+}  // namespace InnerChunkGatedDeltaRule
+#endif  // INNER_CHUNK_GATED_DELTA_RULE_H

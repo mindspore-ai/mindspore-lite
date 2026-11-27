@@ -14,10 +14,10 @@
 # limitations under the License.
 # ============================================================================
 """
-ChunkGatedDeltaRule operator Python binding (prefill / chunk-level).
+Chunked Gated Delta Rule operator Python binding (prefill / chunk-level).
 
 Wraps ``torch.ops.lite_boost.chunk_gated_delta_rule`` (-> the ascend_a2
-AscendC op ``aclnnChunkGatedDeltaRule``). Converts the user-friendly BNSD layout to
+AscendC op ``aclnnInnerChunkGatedDeltaRule``). Converts the user-friendly BNSD layout to
 the TND layout the CANN op expects, casts q/k/v/beta/state to the low dtype (bf16 OR
 fp16 — the A2 op accepts both via DataTypeList; the input dtype is followed, defaulting
 to bf16 for fp32/other) while keeping the optional gate ``g`` as float32, and feeds
@@ -54,7 +54,7 @@ def chunk_gated_delta_rule(
     Chunked (prefill) Gated Delta Rule operator on NPU (ascend_a2 op).
 
     Wraps ``torch.ops.lite_boost.chunk_gated_delta_rule``, which maps to
-    the CANN AscendC operator ``aclnnChunkGatedDeltaRule`` on A2.  The
+    the CANN AscendC operator ``aclnnInnerChunkGatedDeltaRule`` on A2.  The
     user-facing BNSD layout is converted to the TND layout expected by
     the CANN op; ``query``/``key``/``value``/``beta``/``initial_state``
     are cast to the low dtype (bfloat16 or float16, following the input

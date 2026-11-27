@@ -115,15 +115,15 @@ python -I "$KEV_ROOT/scripts/merge_lora.py" \
 - `$KEV_ROOT/outputs/merged_fp32/`：合并后的 `Qwen3_5ForCausalLM`（safetensors + config + tokenizer），供导出与 tokenizer 使用；
 - `$KEV_ROOT/outputs/ref/head.npz`：指针头的 `q_weight / q_bias / k_weight / k_bias` 与 `temperature`。
 
-### 环境变量与 ChunkGatedDeltaRule Custom 算子
+### 环境变量与 InnerChunkGatedDeltaRule Custom 算子
 
-24 层线性注意力导出为 `ChunkGatedDeltaRule` Custom 节点。它是 MindSpore Lite 仓库自研的 Ascend 扩展算子，源码位于 `mindspore-lite/tools/custom_kernels/ascend_ops`，转换与推理进程通过 `ASCEND_CUSTOM_OPP_PATH` 发现它，MindIR 推理时按算子名加载。其余 Custom 节点（`GemmaRmsNorm` / `RmsNorm` / `Swish` / `PromptFlashAttention` / `L2Normalize`）映射的都是 CANN 自带算子，不需要额外安装。
+24 层线性注意力导出为 `InnerChunkGatedDeltaRule` Custom 节点。它是 MindSpore Lite 仓库自研的 Ascend 扩展算子，源码位于 `mindspore-lite/tools/custom_kernels/ascend_ops`，转换与推理进程通过 `ASCEND_CUSTOM_OPP_PATH` 发现它，MindIR 推理时按算子名加载。其余 Custom 节点（`GemmaRmsNorm` / `RmsNorm` / `Swish` / `PromptFlashAttention` / `L2Normalize`）映射的都是 CANN 自带算子，不需要额外安装。
 
 ```bash
 source /path/to/CANN/set_env.sh
 export MSLITE_HOME_PATH=/path/to/mindspore-lite-2.12.0-linux-aarch64
 
-# 随发布包提供的 Custom 算子 vendor（已含 ChunkGatedDeltaRule）
+# 随发布包提供的 Custom 算子 vendor（已含 InnerChunkGatedDeltaRule）
 bash "$MSLITE_HOME_PATH/tools/custom_kernels/install.sh"
 source "$ASCEND_OPP_PATH/vendors/mslite_custom_ops/bin/set_env.bash"
 
@@ -139,7 +139,7 @@ bash mindspore-lite/tools/custom_kernels/ascend_ops/build_all_ops.sh "$PWD/outpu
 export ASCEND_CUSTOM_OPP_PATH="$(find output/custom_ops -mindepth 2 -maxdepth 2 -type d -name mslite_custom_ops -print -quit)"
 ```
 
-`converter_lite` 日志里针对本模型每个 Custom 算子的 `FindAdapter] Can't find OpAdapter for <op>`（`ChunkGatedDeltaRule`、`GemmaRmsNorm`、`RmsNorm`、`Swish`、`PromptFlashAttention`、`L2Normalize`）都是正常输出：Custom 算子不经过 GE 的 OpAdapter，而是按算子名透传，CANN 侧按名字解析。只有后续出现 `CONVERT RESULT FAILED` 才是真问题。
+`converter_lite` 日志里针对本模型每个 Custom 算子的 `FindAdapter] Can't find OpAdapter for <op>`（`InnerChunkGatedDeltaRule`、`GemmaRmsNorm`、`RmsNorm`、`Swish`、`PromptFlashAttention`、`L2Normalize`）都是正常输出：Custom 算子不经过 GE 的 OpAdapter，而是按算子名透传，CANN 侧按名字解析。只有后续出现 `CONVERT RESULT FAILED` 才是真问题。
 
 ---
 
@@ -164,7 +164,7 @@ python -I export_kev_4b_onnx.py \
 | `--dummy-branch-len` | branch 图 trace 用长度 | `16` |
 | `--dummy-past-len` | branch 图 trace 用的 cache 长度 | 与 `--dummy-state-len` 相同 |
 
-部署图没有逐项融合开关：`ChunkGatedDeltaRule`、`GemmaRmsNorm` / `RmsNorm`、`Swish`、`PromptFlashAttention`、`L2Normalize` 全部启用，导出时按 Custom 节点数断言完整性；端到端精度直接对齐 Kev 的 torch fp32 实现（第 5 节），融合若改变结果就是 bug，而不是一个可选配置。
+部署图没有逐项融合开关：`InnerChunkGatedDeltaRule`、`GemmaRmsNorm` / `RmsNorm`、`Swish`、`PromptFlashAttention`、`L2Normalize` 全部启用，导出时按 Custom 节点数断言完整性；端到端精度直接对齐 Kev 的 torch fp32 实现（第 5 节），融合若改变结果就是 bug，而不是一个可选配置。
 
 `--merged` 必须是 `merge_lora.py` 写出的**本地目录**。脚本会先检查该目录下有没有 `config.json`，找不到就直接报错退出；否则 `transformers` 会把不存在的路径当成 Hub 仓库名，去访问 `huggingface.co`（典型报错 `HEAD https://huggingface.co/<路径>/resolve/main/config.json`、`[Errno 101] Network is unreachable`）。相对路径按**当前工作目录**解析，建议照上文用 `"$KEV_ROOT/..."` 的绝对路径。导出本身不需要联网。
 
@@ -183,8 +183,8 @@ $KEV_ROOT/outputs/onnx/
 导出日志会打印每张图的 Custom 节点数，并断言图里没有残留的 eager norm 算子：
 
 ```log
-    kev_state.onnx: {'GemmaRmsNorm': 78, 'L2Normalize': 48, 'ChunkGatedDeltaRule': 24, 'RmsNorm': 24, 'Swish': 31, 'PromptFlashAttention': 7}, eager norm ops left: {}
-    kev_branch.onnx: {'GemmaRmsNorm': 81, 'L2Normalize': 48, 'ChunkGatedDeltaRule': 24, 'RmsNorm': 24, 'Swish': 32, 'PromptFlashAttention': 8}, eager norm ops left: {}
+    kev_state.onnx: {'GemmaRmsNorm': 78, 'L2Normalize': 48, 'InnerChunkGatedDeltaRule': 24, 'RmsNorm': 24, 'Swish': 31, 'PromptFlashAttention': 7}, eager norm ops left: {}
+    kev_branch.onnx: {'GemmaRmsNorm': 81, 'L2Normalize': 48, 'InnerChunkGatedDeltaRule': 24, 'RmsNorm': 24, 'Swish': 32, 'PromptFlashAttention': 8}, eager norm ops left: {}
 ```
 
 ### State 图 I/O
@@ -214,7 +214,7 @@ $KEV_ROOT/outputs/onnx/
 
 两个图都不输出 logits/lm_head，指针头权重不进图。
 
-导出时还有三条与动态 shape 有关的约定：线性注意力必须走 `ChunkGatedDeltaRule`（参考实现会在 trace 期展开 chunk，把 dummy 长度固化进图）；mask 由 Host 构造后作为输入，不在图内用 `torch.arange` 生成；全注意力用 `PromptFlashAttention`，并显式写满 `pre_tokens` / `next_tokens`（见第 6 节）。
+导出时还有三条与动态 shape 有关的约定：线性注意力必须走 `InnerChunkGatedDeltaRule`（参考实现会在 trace 期展开 chunk，把 dummy 长度固化进图）；mask 由 Host 构造后作为输入，不在图内用 `torch.arange` 生成；全注意力用 `PromptFlashAttention`，并显式写满 `pre_tokens` / `next_tokens`（见第 6 节）。
 
 ---
 
@@ -522,41 +522,41 @@ Kev-4B 是非生成式打分模型，端到端产物是每个选项的 softmax �
 ## 6. 常见问题
 
 1. 现象：MindIR 图能跑通，三份 cache 的余弦都在 0.99999，但 branch 的 hidden 与 fp32 参考差得很远，选项概率随之偏移
-   - 原因：末尾 RMSNorm 是 fp32 区间（Cast → Pow → ReduceMean → rsqrt → Mul），GE 默认 `allow_fp32_to_fp16` 把它降到 fp16。该层输入是最后一层的 hidden，本 checkpoint 上 `|h|` 最大到 282，`h² = 79524` 超过 fp16 上限 65504，对应 token 的方差变成 `inf`。**默认配置不会出现**：RMSNorm 已导出为 `GemmaRmsNorm` / `RmsNorm`，方差与 rsqrt 在 kernel 内按 fp32 计算。只有自己改回 eager norm 导出（早期版本的写法）时才需要处理。
-   - 解决方案：优先保持默认的 RMSNorm 融合。若确实要用 eager norm 的参考图，给 branch 图加 `ge.exec.precision_mode=must_keep_origin_dtype`：它只保留"导出时就是 fp32"的算子，MatMulV2 与 `ChunkGatedDeltaRule` 仍是 fp16，所以不是 `force_fp32` 的整图降速；实测代价约 +6.5%（34.91 → 37.18 ms）。state 图不需要。
-   - 定位方法：把这段 RMSNorm 单独导成小图在 device 上跑，与 torch 的 fp32 数学、fp16 数学两个参考比较，看 device 输出贴近哪一种，即可判定是精度模式而不是算子实现。
+    - 原因：末尾 RMSNorm 是 fp32 区间（Cast → Pow → ReduceMean → rsqrt → Mul），GE 默认 `allow_fp32_to_fp16` 把它降到 fp16。该层输入是最后一层的 hidden，本 checkpoint 上 `|h|` 最大到 282，`h² = 79524` 超过 fp16 上限 65504，对应 token 的方差变成 `inf`。**默认配置不会出现**：RMSNorm 已导出为 `GemmaRmsNorm` / `RmsNorm`，方差与 rsqrt 在 kernel 内按 fp32 计算。只有自己改回 eager norm 导出（早期版本的写法）时才需要处理。
+    - 解决方案：优先保持默认的 RMSNorm 融合。若确实要用 eager norm 的参考图，给 branch 图加 `ge.exec.precision_mode=must_keep_origin_dtype`：它只保留"导出时就是 fp32"的算子，MatMulV2 与 `InnerChunkGatedDeltaRule` 仍是 fp16，所以不是 `force_fp32` 的整图降速；实测代价约 +6.5%（34.91 → 37.18 ms）。state 图不需要。
+    - 定位方法：把这段 RMSNorm 单独导成小图在 device 上跑，与 torch 的 fp32 数学、fp16 数学两个参考比较，看 device 输出贴近哪一种，即可判定是精度模式而不是算子实现。
 
 2. 现象：`RuntimeError: build_from_file failed, model_path does not exist!`
-   - 原因：`mindspore_lite.model.build_from_file` 对路径做 `os.path.exists` 检查。
-   - 解决方案：传 `.../kev_state_graph.mindir` 文件，而不是目录或前缀。
+    - 原因：`mindspore_lite.model.build_from_file` 对路径做 `os.path.exists` 检查。
+    - 解决方案：传 `.../kev_state_graph.mindir` 文件，而不是目录或前缀。
 
 3. 现象：转换日志出现 `ge.proto.ModelDef exceeded maximum protobuf size of 2GB`
-   - 原因：`ascend_oriented` 要把 8 GB 量级权重过一遍 GE 序列化。
-   - 解决方案：无视即可，权重会外置到 `*_variables/`；以最终 `CONVERT RESULT SUCCESS:0` 为准。
+    - 原因：`ascend_oriented` 要把 8 GB 量级权重过一遍 GE 序列化。
+    - 解决方案：无视即可，权重会外置到 `*_variables/`；以最终 `CONVERT RESULT SUCCESS:0` 为准。
 
 4. 现象：不知道该不该用 `--optimize=none`
-   - 原因：`--optimize=none` 只是格式转换，不做 Ascend 定向编译。
-   - 解决方案：本模型走 `--optimize=ascend_oriented`（转换期完成图编译，由 ACL 执行），转换完成后运行时不再构图；不要用 `--optimize=none`。
+    - 原因：`--optimize=none` 只是格式转换，不做 Ascend 定向编译。
+    - 解决方案：本模型走 `--optimize=ascend_oriented`（转换期完成图编译，由 ACL 执行），转换完成后运行时不再构图；不要用 `--optimize=none`。
 
 5. 现象：看到别人转换前 `export KEEP_ORIGIN_DTYPE=1`，不确定自己要不要设
-   - 原因：converter 默认会把 int64/fp64 的 Parameter、Cast、Shape 输出改写成 int32/fp32；`KEEP_ORIGIN_DTYPE=1` 是转换器读取的**环境变量**（没有对应的 config 选项），置 1 后跳过这些改写。
-   - 解决方案：本模型不需要设。实测开与关都能 `CONVERT RESULT SUCCESS:0`，两张 MindIR 的 `input_ids`/`position_ids` 都是 int32，三份 cache 的余弦差在 1e-5 量级（转换本身的舍入噪声）。它和 `must_keep_origin_dtype` 是两回事：后者是 GE 的编译精度选项，只决定 fp32 算子不被降成 fp16，与整数类型无关。
+    - 原因：converter 默认会把 int64/fp64 的 Parameter、Cast、Shape 输出改写成 int32/fp32；`KEEP_ORIGIN_DTYPE=1` 是转换器读取的**环境变量**（没有对应的 config 选项），置 1 后跳过这些改写。
+    - 解决方案：本模型不需要设。实测开与关都能 `CONVERT RESULT SUCCESS:0`，两张 MindIR 的 `input_ids`/`position_ids` 都是 int32，三份 cache 的余弦差在 1e-5 量级（转换本身的舍入噪声）。它和 `must_keep_origin_dtype` 是两回事：后者是 GE 的编译精度选项，只决定 fp32 算子不被降成 fp16，与整数类型无关。
 
-6. 现象：想在 ONNX Runtime 里跑导出的 ONNX，报找不到 `ChunkGatedDeltaRule`
-   - 原因：部署图含 `Custom` 节点，ORT 没有该算子实现。
-   - 解决方案：部署图只交给 MindSpore Lite 执行，不要用 ONNX Runtime 跑它。
+6. 现象：想在 ONNX Runtime 里跑导出的 ONNX，报找不到 `InnerChunkGatedDeltaRule`
+    - 原因：部署图含 `Custom` 节点，ORT 没有该算子实现。
+    - 解决方案：部署图只交给 MindSpore Lite 执行，不要用 ONNX Runtime 跑它。
 
-7. 现象：转换时出现 `FindAdapter] Can't find OpAdapter for ChunkGatedDeltaRule`
-   - 原因：这是 Custom 算子的正常日志（它不经过 GE 的 OpAdapter）；只有配合后续 Traceback 或 `CONVERT RESULT FAILED` 才是 vendor 缺失。`GemmaRmsNorm` / `RmsNorm` / `Swish` / `PromptFlashAttention` / `L2Normalize` 也会打印同样的日志，但它们是 CANN 内置算子，不需要 vendor。
-   - 解决方案：确认 `ASCEND_CUSTOM_OPP_PATH` 指向 `mslite_custom_ops` 中包含 `chunk_gated_delta_rule` 内核实现的目录（位于 `op_impl/ai_core/tbe/kernel/` 下），只要最终 `CONVERT RESULT SUCCESS:0` 且推理时 msprof 里能看到 `ChunkGatedDeltaRule` 任务即可。
+7. 现象：转换时出现 `FindAdapter] Can't find OpAdapter for InnerChunkGatedDeltaRule`
+    - 原因：这是 Custom 算子的正常日志（它不经过 GE 的 OpAdapter）；只有配合后续 Traceback 或 `CONVERT RESULT FAILED` 才是 vendor 缺失。`GemmaRmsNorm` / `RmsNorm` / `Swish` / `PromptFlashAttention` / `L2Normalize` 也会打印同样的日志，但它们是 CANN 内置算子，不需要 vendor。
+    - 解决方案：确认 `ASCEND_CUSTOM_OPP_PATH` 指向 `mslite_custom_ops` 中包含 `inner_chunk_gated_delta_rule` 内核实现的目录（位于 `op_impl/ai_core/tbe/kernel/` 下），只要最终 `CONVERT RESULT SUCCESS:0` 且推理时 msprof 里能看到 `InnerChunkGatedDeltaRule` 任务即可。
 
 8. 现象：`aclmdlLoadFromMem failed`
-   - 原因：目标 device 被其他进程占用（共享机器上常见）。
-   - 解决方案：换 `--device-id`，或先 `npu-smi info` 确认空闲卡。
+    - 原因：目标 device 被其他进程占用（共享机器上常见）。
+    - 解决方案：换 `--device-id`，或先 `npu-smi info` 确认空闲卡。
 
 9. 现象：安装 Kev 包时报 `torch<2.9` 版本冲突
-   - 原因：上游声明的是训练侧约束。
-   - 解决方案：`pip install --no-deps -e .` 安装；本教程只做 CPU 导出与推理，torch 2.10.0 实测可用。
+    - 原因：上游声明的是训练侧约束。
+    - 解决方案：`pip install --no-deps -e .` 安装；本教程只做 CPU 导出与推理，torch 2.10.0 实测可用。
 
 10. 现象：照着 ONNX 图自己构造 mask 时出现 `-inf` 或 NaN
     - 原因：用 `finfo.min` 构造加性 mask，两个 `finfo.min` 相加在 fp16 下溢出。

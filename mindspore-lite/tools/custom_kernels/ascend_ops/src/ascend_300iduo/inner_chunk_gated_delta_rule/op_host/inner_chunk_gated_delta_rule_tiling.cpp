@@ -16,12 +16,12 @@
 
 #include "register/op_def_registry.h"
 #include "tiling/platform/platform_ascendc.h"
-#include "chunk_gated_delta_rule_tiling.h"  // NOLINT(build/include_subdir)
+#include "inner_chunk_gated_delta_rule_tiling.h"  // NOLINT(build/include_subdir)
 
 using namespace ge;    // NOLINT(build/namespaces)
 using namespace gert;  // NOLINT(build/namespaces)
 
-// ChunkGatedDeltaRuleTilingData is global (see chunk_gated_delta_rule_tiling.h),
+// InnerChunkGatedDeltaRuleTilingData is global (see inner_chunk_gated_delta_rule_tiling.h),
 // so no using-declaration is needed here.
 
 namespace {
@@ -246,7 +246,7 @@ uint32_t SelectCubeDk(uint32_t dk) {
 }
 
 // Write the resolved scalar parameters into the device-visible tiling struct.
-void FillTilingData(ChunkGatedDeltaRuleTilingData *td, const ShapeDims &dims, uint32_t aivNum, int64_t ubSize,
+void FillTilingData(InnerChunkGatedDeltaRuleTilingData *td, const ShapeDims &dims, uint32_t aivNum, int64_t ubSize,
                     uint32_t chunkSize, uint32_t numChunks, uint32_t padSize, float scaleValue, uint32_t vStepVal,
                     uint32_t restBytes, bool hasGamma) {
   td->vectorCoreNum = aivNum;
@@ -275,14 +275,14 @@ void LogTiling(const ShapeDims &dims, uint32_t chunkSize, uint32_t numChunks, fl
     return;
   }
   fprintf(stderr,
-          "ChunkGatedDeltaRule tiling: T=%u, chunkSize=%u, numChunks=%u, hqk=%u, dk=%u, hv=%u, dv=%u, "
+          "InnerChunkGatedDeltaRule tiling: T=%u, chunkSize=%u, numChunks=%u, hqk=%u, dk=%u, hv=%u, dv=%u, "
           "scaleValue=%f, ubSize=%ld, vStep=%u, blockDim=%u, outQueue=%u, tbuf=%u, restBytes=%u\n",
           dims.t, chunkSize, numChunks, dims.hqk, dims.dk, dims.hv, dims.dv, scaleValue, ubSize, vStepVal, blockDim,
           outQueueMax, tbufTotal, restBytes);
   fflush(stderr);
 }
 
-static uint32_t ChunkGatedDeltaRuleTilingFunc(TilingContext *context) {
+static uint32_t InnerChunkGatedDeltaRuleTilingFunc(TilingContext *context) {
   uint32_t aivNum = 0;
   int64_t ubSize = 0;
   if (!GetPlatformInfo(context, aivNum, ubSize)) {
@@ -326,7 +326,7 @@ static uint32_t ChunkGatedDeltaRuleTilingFunc(TilingContext *context) {
   uint32_t vStepVal = vStepBudget.vStep;
   uint32_t restBytes = vStepBudget.restBytes;
 
-  auto td = context->GetTilingData<ChunkGatedDeltaRuleTilingData>();
+  auto td = context->GetTilingData<InnerChunkGatedDeltaRuleTilingData>();
   if (td == nullptr) {
     return GRAPH_FAILED;
   }
@@ -372,4 +372,5 @@ static uint32_t ChunkGatedDeltaRuleTilingFunc(TilingContext *context) {
 }
 }  // namespace
 
-IMPL_OP_OPTILING(ChunkGatedDeltaRule).Tiling(ChunkGatedDeltaRuleTilingFunc, sizeof(ChunkGatedDeltaRuleTilingData));
+IMPL_OP_OPTILING(InnerChunkGatedDeltaRule)
+  .Tiling(InnerChunkGatedDeltaRuleTilingFunc, sizeof(InnerChunkGatedDeltaRuleTilingData));

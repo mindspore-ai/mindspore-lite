@@ -96,4 +96,4 @@ host 侧 `FusedGeluTanhNZTilingData`（[fused_gelu_tanh_nz_tiling.h](op_host/fus
 
 - **CANN 算子开发指南**（Ascend C 算子开发，Vector 原语、UB 流水/事件通道）
 - **CANN 内置 GeluV2（approximate="tanh"）与 gelu_quant_base.h::ComputeGeluTanh**：同款 exp 重排式与常数的官方先例。
-- **本仓库同族算子**：fused_rms_norm_nz（NZ 单格式注册先例）、chunk_gated_delta_rule（strided DataCopy 32B 口径先例）。
+- **本仓库同族算子**：fused_rms_norm_nz（NZ 单格式注册先例）、inner_chunk_gated_delta_rule（strided DataCopy 32B 口径先例）。

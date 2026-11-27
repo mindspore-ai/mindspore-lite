@@ -14,7 +14,7 @@
 # limitations under the License.
 # ============================================================================
 # Installs the AscendC custom-op vendor shipped in this mindspore-lite tar
-# package (ChunkGatedDeltaRule and friends) into CANN's default search path (or
+# package (InnerChunkGatedDeltaRule and friends) into CANN's default search path (or
 # into any other directory given with --install-path) and writes a
 # bin/set_env.bash that exposes it for converter and inference.
 #

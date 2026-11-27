@@ -50,7 +50,7 @@ except ImportError:
 
 
 # The 310P custom operators are the only supported export path:
-#   - ChunkGatedDeltaRule  (prefill linear attention)
+#   - InnerChunkGatedDeltaRule  (prefill linear attention)
 #   - RecurrentGatedDeltaRule (decode linear attention)
 #   - InnerBatchMatMul     (selected prefill projections; 1.3~1.8x faster than
 #     BatchMatMulV3, prefill 512 ~8% end-to-end; decode keeps the built-in
@@ -167,8 +167,8 @@ def _chunk_gated_delta_rule(query, key, value, g, beta, chunk_size=64, initial_s
     return core_attn_out, last_recurrent_state
 
 
-class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
-    """Export the 310P seven-input ChunkGatedDeltaRule Custom operator."""
+class InnerChunkGatedDeltaRuleFunction(torch.autograd.Function):
+    """Export the 310P seven-input InnerChunkGatedDeltaRule Custom operator."""
 
     @staticmethod
     def forward(ctx, query, key, value, beta, state, actual_seq_lengths, g_decay):
@@ -217,7 +217,7 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
 
     @staticmethod
     def symbolic(graph, query, key, value, beta, state, actual_seq_lengths, g_decay):
-        """Export ChunkGatedDeltaRule as an ONNX Custom node."""
+        """Export InnerChunkGatedDeltaRule as an ONNX Custom node."""
         scale_value = 1.0 / (128.0 ** 0.5)
         out, final_state = graph.op(
             "Custom",
@@ -228,7 +228,7 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
             state,
             actual_seq_lengths,
             g_decay,
-            type_s="ChunkGatedDeltaRule",
+            type_s="InnerChunkGatedDeltaRule",
             input_names_s=[
                 "query", "key", "value", "beta", "initial_state",
                 "actual_seq_lengths", "g",
@@ -276,7 +276,7 @@ def _chunk_gated_delta_rule_custom(query, key, value, g, beta, initial_state=Non
         state_custom = initial_state.transpose(-2, -1).contiguous().half()
     query_shape = torch.onnx.operators.shape_as_tensor(query)
     actual_seq_lengths = query_shape[1:2].to(torch.int32).expand(batch_size)
-    core_attn_out, state_out = ChunkGatedDeltaRuleFunction.apply(
+    core_attn_out, state_out = InnerChunkGatedDeltaRuleFunction.apply(
         query_flat,
         key_flat,
         value_flat,

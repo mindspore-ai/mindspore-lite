@@ -14,20 +14,20 @@
  * limitations under the License.
  */
 
-#ifndef CHUNK_GATED_DELTA_RULE_TILING_H
-#define CHUNK_GATED_DELTA_RULE_TILING_H
+#ifndef INNER_CHUNK_GATED_DELTA_RULE_TILING_H
+#define INNER_CHUNK_GATED_DELTA_RULE_TILING_H
 
 #include <cstdint>
 
-// ChunkGatedDeltaRuleTilingData MUST stay global (mirror of the kernel-side
-// chunk_gated_delta_rule_tiling_data.h): the two structs must be byte-identical
+// InnerChunkGatedDeltaRuleTilingData MUST stay global (mirror of the kernel-side
+// inner_chunk_gated_delta_rule_tiling_data.h): the two structs must be byte-identical
 // and the CANN tiling macros require a global struct. The byte stream the host
 // writes here is read by the device via GET_TILING_DATA.
 // kTilingDataAlign mirrors the device-side constant; both #pragma pack and
 // alignas must use the same value.
 constexpr int kTilingDataAlign = 8;
 #pragma pack(push, 8)
-struct alignas(kTilingDataAlign) ChunkGatedDeltaRuleTilingData {
+struct alignas(kTilingDataAlign) InnerChunkGatedDeltaRuleTilingData {
   uint32_t vectorCoreNum;
   uint32_t ubCalSize;
   uint32_t ubRestBytes;
@@ -47,4 +47,4 @@ struct alignas(kTilingDataAlign) ChunkGatedDeltaRuleTilingData {
 };
 #pragma pack(pop)
 
-#endif  // CHUNK_GATED_DELTA_RULE_TILING_H
+#endif  // INNER_CHUNK_GATED_DELTA_RULE_TILING_H

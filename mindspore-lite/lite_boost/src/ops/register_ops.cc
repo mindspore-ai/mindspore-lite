@@ -64,7 +64,7 @@ TORCH_LIBRARY(lite_boost, m) {
     ) -> (Tensor, Tensor)
   )str");
 
-  // ChunkGatedDeltaRule (prefill / chunk-level) — ascend_a2 (ascend910b) op spec.
+  // InnerChunkGatedDeltaRule (prefill / chunk-level) — ascend_a2 (ascend910b) op spec.
   // TND layout; bf16 q/k/v/beta/state, float32 g (optional), int32 actual_seq_lengths.
   m.def(R"str(
     chunk_gated_delta_rule(
@@ -79,7 +79,7 @@ TORCH_LIBRARY(lite_boost, m) {
     ) -> (Tensor, Tensor)
   )str");
 
-  // FusedQkL2NormChunkGatedDeltaRule — ChunkGatedDeltaRule with the host-side q/k row L2
+  // FusedQkL2NormChunkGatedDeltaRule — InnerChunkGatedDeltaRule with the host-side q/k row L2
   // normalization fused in (query/key are RAW) and optional in-kernel pad-row zeroing.
   // Same TND layout / dtypes as chunk_gated_delta_rule; ascend_a2 (ascend910b) op spec.
   m.def(R"str(

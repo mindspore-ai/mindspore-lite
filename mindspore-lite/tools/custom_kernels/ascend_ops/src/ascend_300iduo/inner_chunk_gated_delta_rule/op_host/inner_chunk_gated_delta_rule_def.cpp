@@ -17,9 +17,9 @@
 #include "register/op_def_registry.h"
 
 namespace ops {
-class ChunkGatedDeltaRule : public OpDef {
+class InnerChunkGatedDeltaRule : public OpDef {
  public:
-  explicit ChunkGatedDeltaRule(const char *name) : OpDef(name) {
+  explicit InnerChunkGatedDeltaRule(const char *name) : OpDef(name) {
     this->Input("query")
       .ParamType(REQUIRED)
       .DataType({ge::DT_FLOAT16})
@@ -79,5 +79,5 @@ class ChunkGatedDeltaRule : public OpDef {
   }
 };
 
-OP_ADD(ChunkGatedDeltaRule);
+OP_ADD(InnerChunkGatedDeltaRule);
 }  // namespace ops

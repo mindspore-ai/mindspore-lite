@@ -57,35 +57,6 @@ DTYPE="fp16"
 
 echo "=== TP_SIZE=$TP_SIZE  dtype=$DTYPE ==="
 
-# ---- Step 0: Remove CGDR (breaks hccl_graph_optimizer, TP>=2 only) ----
-if [ "$TP_SIZE" -ge 2 ]; then
-  echo "=== [0] Removing CGDR ==="
-  python3 -c "
-import json, glob, os, shutil
-V = os.environ['ASCEND_OPP_PATH'] + '/vendors'
-for vendor in os.listdir(V):
-    base = f'{V}/{vendor}'
-    if not os.path.isdir(base): continue
-    for jf in glob.glob(f'{base}/**/*ops-info*.json', recursive=True) + glob.glob(f'{base}/**/npu_supported_ops.json', recursive=True):
-        try: d = json.load(open(jf))
-        except: continue
-        changed = False
-        def strip(o):
-            global changed
-            if isinstance(o, dict):
-                for k in list(o):
-                    if 'ChunkGatedDeltaRule' in k: del o[k]; changed = True
-                    else: strip(o[k])
-            elif isinstance(o, list):
-                for it in o: strip(it)
-        strip(d)
-        if changed: json.dump(d, open(jf, 'w'), indent=2)
-for f in glob.glob(f'{V}/**/*chunk_gated_delta_rule*', recursive=True):
-    if not f.endswith('.cgdrbak'): shutil.rmtree(f, ignore_errors=True)
-print('CGDR removed')
-"
-fi
-
 # ---- Step 1: Export ONNX (unified script for all TP sizes) ----
 if [ "$TP_SIZE" -eq 1 ]; then
   OUT_DIR="./qwen2_5_7b_onnx"

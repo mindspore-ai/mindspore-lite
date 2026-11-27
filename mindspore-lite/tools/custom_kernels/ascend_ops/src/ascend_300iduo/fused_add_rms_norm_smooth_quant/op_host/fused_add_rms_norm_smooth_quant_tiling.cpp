@@ -113,14 +113,14 @@ bool GetPlatformInfo(TilingContext *context, uint32_t &aivNum) {
 }
 
 bool HasSmoothScale(TilingContext *context) {
-  // Same optional-input detection as ChunkGatedDeltaRule's gamma input.
+  // Same optional-input detection as InnerChunkGatedDeltaRule's gamma input.
   return context->GetOptionalInputDesc(kSmoothInput) != nullptr &&
          context->GetOptionalInputTensor(kSmoothInput) != nullptr &&
          context->GetOptionalInputShape(kSmoothInput) != nullptr;
 }
 
 // Read the optional epsilon attr (idx 0, the only attr), falling back to the
-// OpDef default (same pattern as ChunkGatedDeltaRule's scale_value).
+// OpDef default (same pattern as InnerChunkGatedDeltaRule's scale_value).
 void ParseEpsilon(TilingContext *context, float &epsilon) {
   epsilon = kDefaultEpsilon;
   auto attrs = context->GetAttrs();

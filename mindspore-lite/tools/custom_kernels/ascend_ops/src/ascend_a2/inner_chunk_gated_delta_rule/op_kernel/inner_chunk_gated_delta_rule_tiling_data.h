@@ -16,21 +16,21 @@
  */
 
 /*!
- * \file chunk_gated_delta_rule_tiling_data.h
- * \brief Host/device tiling-data contract for ChunkGatedDeltaRule (ascend910b / arch22).
+ * \file inner_chunk_gated_delta_rule_tiling_data.h
+ * \brief Host/device tiling-data contract for InnerChunkGatedDeltaRule (ascend910b / arch22).
  *
  * Ported from ops-transformer attention/chunk_gated_delta_rule/op_kernel. The one structural
- * change required by this repo's CANN "customize" build: the ChunkGatedDeltaRuleTilingData
+ * change required by this repo's CANN "customize" build: the InnerChunkGatedDeltaRuleTilingData
  * struct is wrapped in namespace tiling_detail with a using-declaration that re-exports it
  * to global scope. REGISTER_TILING_DEFAULT / GET_TILING_DATA expanded inside the device-kernel
  * entry require a globally-visible tiling-data type here (a namespace-qualified struct makes
  * the CANN autogen emit <ns>::-qualified tiling symbols that fail to resolve); the upstream
  * ops-transformer module framework does not have this constraint.
- * ChunkGroup stays in the ChunkGatedDeltaRule namespace (only the kernel classes reference it).
+ * ChunkGroup stays in the InnerChunkGatedDeltaRule namespace (only the kernel classes reference it).
  */
 
-#ifndef CHUNK_GATED_DELTA_RULE_TILING_DATA_H
-#define CHUNK_GATED_DELTA_RULE_TILING_DATA_H
+#ifndef INNER_CHUNK_GATED_DELTA_RULE_TILING_DATA_H
+#define INNER_CHUNK_GATED_DELTA_RULE_TILING_DATA_H
 
 #include "kernel_tiling/kernel_tiling.h"
 
@@ -42,7 +42,7 @@
 namespace tiling_detail {
 constexpr uint64_t kTilingDataAlign = 8;
 #pragma pack(push, 8)
-struct alignas(kTilingDataAlign) ChunkGatedDeltaRuleTilingData {
+struct alignas(kTilingDataAlign) InnerChunkGatedDeltaRuleTilingData {
   int64_t aiCoreNum;
   int64_t t;
   int64_t nk;
@@ -66,9 +66,9 @@ struct alignas(kTilingDataAlign) ChunkGatedDeltaRuleTilingData {
 };
 #pragma pack(pop)
 }  // namespace tiling_detail
-using tiling_detail::ChunkGatedDeltaRuleTilingData;
+using tiling_detail::InnerChunkGatedDeltaRuleTilingData;
 
-namespace ChunkGatedDeltaRule {
+namespace InnerChunkGatedDeltaRule {
 
 struct ChunkGroup {
   int64_t startPos = 0;   // start position of this ChunkGroup on T
@@ -78,6 +78,6 @@ struct ChunkGroup {
   int64_t coreEnd = 0;    // reserved
 };
 
-}  // namespace ChunkGatedDeltaRule
+}  // namespace InnerChunkGatedDeltaRule
 
-#endif  // CHUNK_GATED_DELTA_RULE_TILING_DATA_H
+#endif  // INNER_CHUNK_GATED_DELTA_RULE_TILING_DATA_H

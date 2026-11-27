@@ -35,7 +35,7 @@ constexpr uint32_t kDimH = 1;
 constexpr uint32_t kOutShapeIndex = 0;
 constexpr uint32_t kFinalStateOutIndex = 1;
 
-static uint32_t ChunkGatedDeltaRuleInferShape(InferShapeContext *context) {
+static uint32_t InnerChunkGatedDeltaRuleInferShape(InferShapeContext *context) {
   auto queryShape = context->GetInputShape(kQueryInput);
   if (queryShape == nullptr) {
     return ge::GRAPH_FAILED;
@@ -72,13 +72,13 @@ static uint32_t ChunkGatedDeltaRuleInferShape(InferShapeContext *context) {
   return ge::GRAPH_SUCCESS;
 }
 
-uint32_t ChunkGatedDeltaRuleInferDataType(InferDataTypeContext *context) {
+uint32_t InnerChunkGatedDeltaRuleInferDataType(InferDataTypeContext *context) {
   context->SetOutputDataType(kOutShapeIndex, context->GetInputDataType(kQueryInput));
   context->SetOutputDataType(kFinalStateOutIndex, context->GetInputDataType(kInitialStateInput));
   return ge::GRAPH_SUCCESS;
 }
 }  // namespace
 
-IMPL_OP_INFERSHAPE(ChunkGatedDeltaRule)
-  .InferShape(ChunkGatedDeltaRuleInferShape)
-  .InferDataType(ChunkGatedDeltaRuleInferDataType);
+IMPL_OP_INFERSHAPE(InnerChunkGatedDeltaRule)
+  .InferShape(InnerChunkGatedDeltaRuleInferShape)
+  .InferDataType(InnerChunkGatedDeltaRuleInferDataType);

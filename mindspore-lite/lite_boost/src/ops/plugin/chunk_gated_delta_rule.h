@@ -16,9 +16,9 @@
 
 /**
  * @file chunk_gated_delta_rule.h
- * @brief ChunkGatedDeltaRule operator — CANN aclnn-backed chunked (prefill) Gated Delta Rule.
+ * @brief InnerChunkGatedDeltaRule operator — CANN aclnn-backed chunked (prefill) Gated Delta Rule.
  *
- * Wraps the AscendC `aclnnChunkGatedDeltaRule` shipped under ascend_a2 (ascend910b). The op
+ * Wraps the AscendC `aclnnInnerChunkGatedDeltaRule` shipped under ascend_a2 (ascend910b). The op
  * implements the chunked Gated Delta Rule (the prefill counterpart of the token-by-token
  * recurrent op). Interface mirrors the ascend_a2 op prototype verbatim (TND layout):
  *
@@ -35,6 +35,11 @@
  *
  * The Python binding handles BNSD<->TND conversion and the (Dk,Dv)<->(Dv,Dk) state transpose.
  * Targets ascend910b only — the op-def is single-SoC and tiling rejects fp16 / FP32-state.
+ *
+ * The op name carries the `Inner` prefix (like the other prebuilt custom ops) so it does not
+ * collide with CANN's built-in `ChunkGatedDeltaRule`: since CANN 9.2 the built-in of that name
+ * wins op resolution when the OPP registry initializes before ASCEND_CUSTOM_OPP_PATH is set,
+ * and the vendor tiling then drives the built-in kernel into NaN.
  */
 
 #ifndef LITE_BOOST_OPS_PLUGIN_CHUNK_GATED_DELTA_RULE_H_
@@ -47,7 +52,7 @@
 namespace lite_boost {
 
 /**
- * @brief NPU implementation of ChunkGatedDeltaRule (ascend910b / ascend_a2 op spec).
+ * @brief NPU implementation of InnerChunkGatedDeltaRule (ascend910b / ascend_a2 op spec).
  *
  * Tensors are passed in TND layout (the Python binding converts from BNSD). `g` is optional:
  * pass c10::nullopt (or an empty at::Tensor) to take the no-decay-gate path.

@@ -64,7 +64,7 @@ Vision 为独立模型，不参与 TP 切分；无图像输入时不导出、不
 | CANN | 9.0.1 |
 | MindSpore Lite | 2.11.0（源码构建） |
 | Ascend 硬件 | Atlas 300I Duo（单卡双芯） |
-| 自定义算子 vendor | `mslite_custom_ops`（需已安装，含 InnerBatchMatMul / ChunkGatedDeltaRule / RecurrentGatedDeltaRule） |
+| 自定义算子 vendor | `mslite_custom_ops`（需已安装，含 InnerBatchMatMul / InnerChunkGatedDeltaRule / RecurrentGatedDeltaRule） |
 
 ```bash
 source /path/to/CANN/set_env.sh

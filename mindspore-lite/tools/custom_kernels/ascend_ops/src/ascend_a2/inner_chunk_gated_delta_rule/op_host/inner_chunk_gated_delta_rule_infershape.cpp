@@ -16,8 +16,8 @@
  */
 
 /*!
- * \file chunk_gated_delta_rule_infershape.cpp
- * \brief InferShape/InferDataType for ChunkGatedDeltaRule — logic ported verbatim from
+ * \file inner_chunk_gated_delta_rule_infershape.cpp
+ * \brief InferShape/InferDataType for InnerChunkGatedDeltaRule — logic ported verbatim from
  *        ops-transformer. Error handling adapted to this repo's header-light style (the
  *        upstream OP_LOGE / OP_CHECK_IF macros live in err/ops_err.h which is not shipped in
  *        this CANN install, so plain null-checks + GRAPH_FAILED returns are used instead).
@@ -54,7 +54,7 @@ const size_t DIM_1 = 1;
 const size_t DIM_2 = 2;
 const size_t DIM_3 = 3;
 
-static ge::graphStatus InferShapeChunkGatedDeltaRule(gert::InferShapeContext *context) {
+static ge::graphStatus InferShapeInnerChunkGatedDeltaRule(gert::InferShapeContext *context) {
   if (context == nullptr) {
     return ge::GRAPH_FAILED;
   }
@@ -98,7 +98,7 @@ static ge::graphStatus InferShapeChunkGatedDeltaRule(gert::InferShapeContext *co
   return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus InferDataTypeChunkGatedDeltaRule(gert::InferDataTypeContext *context) {
+static ge::graphStatus InferDataTypeInnerChunkGatedDeltaRule(gert::InferDataTypeContext *context) {
   if (context == nullptr) {
     return ge::GRAPH_FAILED;
   }
@@ -110,7 +110,7 @@ static ge::graphStatus InferDataTypeChunkGatedDeltaRule(gert::InferDataTypeConte
   return ge::GRAPH_SUCCESS;
 }
 
-IMPL_OP_INFERSHAPE(ChunkGatedDeltaRule)
-  .InferShape(InferShapeChunkGatedDeltaRule)
-  .InferDataType(InferDataTypeChunkGatedDeltaRule);
+IMPL_OP_INFERSHAPE(InnerChunkGatedDeltaRule)
+  .InferShape(InferShapeInnerChunkGatedDeltaRule)
+  .InferDataType(InferDataTypeInnerChunkGatedDeltaRule);
 }  // namespace ops
