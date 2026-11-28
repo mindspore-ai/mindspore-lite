@@ -6,9 +6,10 @@ LiteBoost 的 CANN 融合算子（short-conv+SiLU、GDN q/k 归一化、`npu_rms
 `npu_swiglu` / `npu_prompt_flash_attention`），对 128/256/512/1024/2048 五档
 prefill 与 decode 做 NPUGraph 捕获与回放，支持 1P 与 TP / CP 多卡推理。
 
-本文档按「部署环境 → 下载权重 → 跑推理脚本 → 跑测试用例」的顺序编写，命令默认在
+本文档按「部署环境 → 下载权重 → 跑推理脚本 → 精度验证」的顺序编写，命令默认在
 仓库的 `mindspore-lite/lite_boost` 目录下执行。性能与精度数据来自
-Ascend A2 280T 实测。
+Ascend A2 280T 实测；测试用例的完整说明在
+[test/models/qwen3_5_9b/README.md](../../../test/models/qwen3_5_9b/README.md)。
 
 ---
 
@@ -17,7 +18,7 @@ Ascend A2 280T 实测。
 | 组件 | 验证版本 | 说明 |
 |------|----------|------|
 | 硬件 | Ascend A2 280T | 1P 单卡放 19 GiB 权重；TP-2 / CP-2 用双卡 |
-| CANN | **9.2.0** | 9.2 起内置同名 `ChunkGatedDeltaRule`，自定义算子须使用改名后的 `InnerChunkGatedDeltaRule`；8.5.2 缺少 decode 路径用到的 `aclnnRecurrentGatedDeltaRule` 参数，第一个 decode step 报 `gk parameter is not supported` |
+| CANN | **9.2.0** | 8.5.2 缺少 decode 路径用到的 `aclnnRecurrentGatedDeltaRule` 参数，第一个 decode step 报 `gk parameter is not supported` |
 | Python | 3.12 | |
 | PyTorch | 2.10.0 | |
 | torch_npu | 2.10.0.post6 | |
@@ -47,7 +48,8 @@ modelscope download --model Qwen/Qwen3.5-9B --local_dir /data/models/Qwen3.5-9B
 
 `test/models/qwen3_5_9b/perf_runner.py` 加载权重、施加选定的优化预设，启动时为
 五档 prefill 各捕获一张图、再捕获一张 1-token decode 图，然后每档跑
-「prefill + 32 步 decode」。它和性能用例共用同一个脚本：
+「prefill + 32 步 decode」，默认还会按分辨率跑一遍图片请求。它和性能用例共用
+同一个脚本：
 
 ```bash
 source /path/to/ascend-toolkit/set_env.sh   # CANN 9.2.0 环境，路径以实际安装为准
@@ -59,20 +61,29 @@ python perf_runner.py --model-dir /data/models/Qwen3.5-9B
 # TP-2（--parallel-mode=tp，默认）/ CP-2（--parallel-mode=cp）
 torchrun --nproc_per_node=2 perf_runner.py \
     --model-dir /data/models/Qwen3.5-9B --parallel-mode tp
+
+# 只看图片 sweep（每个分辨率一张合成图，内容不影响时延；默认 text+image 都跑）
+python perf_runner.py --model-dir /data/models/Qwen3.5-9B --kind image
 ```
 
 正常输出（1P，rank 0）：
 
 ```text
-Device: npu:0, world_size=1, parallel_mode=tp, opts=mid, lengths=[128, 256, 512, 1024, 2048]
-STARTUP: prefill_init=2.46s decode_init=0.31s wall=3.74s
+Device: npu:0, world_size=1, parallel_mode=tp, opts=mid,
+        lengths=[128, 256, 512, 1024, 2048], image_sizes=[256, 512, 1024]
+STARTUP: prefill_init=2.91s decode_init=0.30s wall=3.24s
 ...
  prefill  bucket  prefill(ms)   TTFT(ms)  decode(ms/tok)  decode(tok/s)
-     128     128        48.25      52.48           32.36          30.79
-     256     256        62.06      65.74           32.22          31.04
-     512     512        87.20      90.60           32.23          31.03
-    1024    1024       141.89     145.30           32.23          31.03
-    2048    2048       238.86     242.48           32.25          31.01
+     128     128        49.38      53.55           32.15          31.10
+     256     256        64.20      67.51           32.02          31.23
+     512     512        87.57      90.88           32.03          31.22
+    1024    1024       140.97     144.31           32.03          31.22
+    2048    2048       234.41     238.11           32.03          31.22
+
+ image  vision  tokens  bucket   prep(ms)  prefill(ms)   TTFT(ms)  decode(ms/tok)
+   256      64      87     128      53.84        45.88     102.61           32.12
+   512     256     279     512      54.01        81.76     138.74           32.02
+  1024    1024    1047    2048     469.11       219.93     692.06           32.01
 ```
 
 口径说明：
@@ -82,111 +93,54 @@ STARTUP: prefill_init=2.46s decode_init=0.31s wall=3.74s
 - `TTFT(ms)`：`prefill_total`，额外包含输入预处理与 `lm_head`；
 - `decode(ms/tok)`：稳态 decode 每 token 时间，首 token 来自 prefill 不计入；
   每步包含输入拷贝、图 replay、stream 同步与 argmax。
-- 启动捕获只发生一次（五档 prefill 图合计约 2.5 s，decode 图约 0.3 s，
-  其中 decode 图捕获前有 3 步 warmup），不计入性能数字。
-- `--json-out` 写出 `{lengths, buckets, world_size, parallel_mode, opts, startup,
-  results[]}`，用例读的就是这份 JSON。
+- 启动捕获只发生一次（五档 prefill 的 warmup + 捕获合计约 2.9 s，decode 图
+  约 0.3 s，其中 decode 图捕获前有 3 步 warmup），不计入性能数字。
+- `--json-out` 写出 `{kind, lengths, image_sizes, buckets, world_size,
+  parallel_mode, opts, startup, results[], image_results[]}`，用例读的就是
+  这份 JSON；没跑的那一半是空列表。
 
 常用参数：
 
 | 参数 | 说明 |
 |------|------|
 | `--model-dir` | HF bf16 权重目录（必填） |
-| `--lengths` / `--buckets` | 逗号分隔的 prefill 档位，默认 `128,256,512,1024,2048` |
-| `--opts` | 优化预设：`none` / `new` / `mid`（默认） |
+| `--lengths` | 逗号分隔的 prefill 档位，默认 `128,256,512,1024,2048` |
+| `--kind` | `both`（默认）/ `text` / `image`：文本 sweep、图片分辨率 sweep，或两者 |
+| `--image-sizes` | 图片 sweep 的方形分辨率，默认 `256,512,1024` |
+| `--max-new-tokens` | 每档 decode 的 token 数（含 prefill 给出的首个），默认 32 |
+| `--opts` | 优化预设：`none` / `new` / `mid`（默认）/ `1p`（1P 叠加） |
 | `--parallel-mode` | 多卡方案：`tp`（默认）/ `cp` |
-| `--max-new-tokens` | 每档 decode 步数，默认 32 |
-| `--num-warmup` | 图捕获前的 eager warmup 步数，默认 2 |
-| `--device-id` | 1P 模式的 NPU 编号 |
-| `--json-out` | 结果写 JSON |
+| `--device-id` | 1P 卡号，`ASCEND_RT_VISIBLE_DEVICES` 内的序号（默认 0） |
+| `--json-out` | 结果写 JSON（供性能用例读取） |
 
-## 3. 运行测试
+选卡两种方式等价：`ASCEND_RT_VISIBLE_DEVICES=6 python perf_runner.py`，或
+`ASCEND_RT_VISIBLE_DEVICES=4,5,6 python perf_runner.py --device-id 2`。
 
-精度与性能用例在同一个文件
-`lite_boost/test/models/qwen3_5_9b/test_qwen3_5_9b.py`，用 `--mode` 选择跑哪一半
-（两种 mode 互斥，避免同一个 checkpoint 加载两次）：
+## 3. 精度验证
 
-| mode | 内容 | 是否需要权重 |
-|------|------|--------------|
-| `accuracy` | pooled prefill 的 logits 与免 LiteBoost 基线逐位置对比 | 需要 |
-| `perf` | 128/256/512/1024/2048 五档 prefill + decode 时延 | 需要 |
-| `all` | 默认值，两者都跑 | 需要 |
-
-精度基线沿用 boogu-image 的 `reference.npz` 做法：`accuracy_reference.npz` 是
-**免 LiteBoost** 的原始模型在 host 上用 float32 / eager 对固定 64-token prompt
-的输出（约 4 MB）。它由 `accuracy_runner.py --mode reference` 用未加速的
-torch 模型（float32 / eager）在 host 上离线生成，首次跑精度用例前生成一次，
-文件缺失时精度用例 skip。用例只跑融合路径，不会在测试时再加载一遍未加速
-模型。文件里存：
-
-- `input_ids`：两边共用同一串 token，不受 tokenizer 版本影响；
-- 4 个位置（15/31/47/63）的完整 logits：算 cosine；
-- 全部 64 个位置的 top-1：算逐位置一致率。
-
-判据分两层：4 个采样位置的 cosine 均值 ≥ 0.99、top-1 必须 4/4 一致（这些位置决定
-下一个 token）；全 prompt 一致率只作粗筛（≥ 0.90），因为 bf16 下 top-1/top-2
-接近的位置会翻转。
-
-多卡精度在初始化通信域前设 `HCCL_DETERMINISTIC=true`（`accuracy_runner.py`
-自动设置），保证同一方案重复运行可复现；性能路径不设，避免把 deterministic
-算法的额外开销算进时延。
-
-生成参考数据（CPU，float32，约数分钟；首次或换 checkpoint 后执行）：
+精度用例把加速路径的 pooled prefill 输出与**免 LiteBoost** 的离线参考数据
+逐位置比对；参考数据由 `accuracy_runner.py --mode reference` 生成一次（文本
+与图片两套键，约 25 MB，缺失时用例失败）。运行方式、参考数据内容和完整判据见
+[test/models/qwen3_5_9b/README.md](../../../test/models/qwen3_5_9b/README.md)。
 
 ```bash
-cd mindspore-lite/lite_boost/test/models/qwen3_5_9b
-python accuracy_runner.py --mode reference \
-    --model-dir /data/models/Qwen3.5-9B \
-    --out accuracy_reference.npz
+cd mindspore-lite/lite_boost
+python -m pytest test/models/qwen3_5_9b --mode accuracy -m ascend_a2 -s \
+    --model-dir /data/models/Qwen3.5-9B
 ```
 
-```bash
-source /path/to/ascend-toolkit/set_env.sh   # CANN 9.2.0 环境，路径以实际安装为准
-cd mindspore-lite/lite_boost/test
-
-export QWEN35_9B_MODEL_DIR=/data/models/Qwen3.5-9B
-export QWEN35_9B_TP=1                 # 双卡填 2
-export QWEN35_9B_MODE=tp              # 双卡可改 cp
-export ASCEND_RT_VISIBLE_DEVICES=0    # 双卡填 0,1
-
-# 1) 端到端 logits vs 免 LiteBoost 基线（约 35 s）
-python -m pytest models/qwen3_5_9b --mode accuracy -m ascend_a2 -s
-
-# 2) 五档性能（约 45 s）
-python -m pytest models/qwen3_5_9b --mode perf -m ascend_a2 -s
-
-# 3) 精度 + 性能全量（约 70 s）
-python -m pytest models/qwen3_5_9b -m ascend_a2 -s
-```
-
-缺少权重或卡数不足时用例 **skip** 而不是 fail（`QWEN35_9B_MODEL_DIR` 未设置、
-`ASCEND_RT_VISIBLE_DEVICES` 少于 `QWEN35_9B_TP` 都算）。
-
-期望结果：
-
-- `test_end_to_end_logits_match_reference`：1P cosine 0.999924（四个位置
-  0.999959 / 0.999973 / 0.999981 / 0.999785）、采样位置 top-1 4/4、全 prompt
-  62/64；TP-2 cosine 0.999957、4/4、62/64；CP-2 cosine 0.999926、4/4、63/64。
-- `test_prefill_decode_latency[128..2048]`：prefill < 1000 ms、
-  decode < 200 ms/tok、decode 满 32 token。
-- `test_prefill_scales_with_length`：128 < 512 < 2048 的 prefill 单调递增。
-- `test_decode_latency_is_stable`：各档 decode 每 token 时延 max/min ≤ 1.5。
-- `test_graph_capture_completes`：五档都有 capture 记录且全部 > 0，decode 图也已
-  捕获；benchmark 上报的 `parallel_mode` 必须与 `QWEN35_9B_MODE` 一致。
-
-时延上限可按机器放宽：
-
-```bash
-export QWEN35_9B_PREFILL_CAP_MS=1500
-export QWEN35_9B_DECODE_CAP_MS=300
-```
+1P 实测文本 cosine 0.999924、采样位置 decisive top-1 3/3、全 prompt 62/64，
+图片 cosine 0.999551、4/4、670/727；TP-2 / CP-2 同量级。`--opts 1p`（1P 叠加
+`fuse_ffn`）实测文本 0.999967、图片 0.999556，decode 均 32/32。权重、卡数与
+`--reference` 等测试输入都走命令行参数；CI 只用 `LITEBOOST_MODEL_ROOT`
+指定数据根，详见测试 README。
 
 ## 4. 优化内容
 
 ```text
 boost_qwen3_5_9b()
 ├── 多卡：TP（头/MLP 切分 + 行并行 all-reduce）或 CP（Ulysses 序列并行）（model.py）
-├── 算子融合：short-conv+SiLU / GDN q-k 归一化 / RMSNorm / gated RMSNorm /
+├── 算子融合：short-conv+SiLU / RMSNorm / gated RMSNorm /
 │             gate_up+SWIGLU / in_proj_b+a / full-attn QKV 投影（model.py）
 └── 图捕获：5 档 prefill 图 + 1-token decode 图（graph_decode.py）
 ```
@@ -218,29 +172,49 @@ rank 上复制计算。
 
 - 只并行 full-attention 的 prefill；decode 序列长度为 1、小于 world size，自动退回
   每 rank 的静态 full-attention，因此 CP 的 decode 时延与 1P 持平。
-- CP 不减少权重显存，收益只在长序列 attention：实测 2048 档仅与 1P 打平。
+- CP 不减少权重显存，理论收益只在长序列 attention；实测各档都慢于 1P
+  （2048 档 250.63 vs 234.63 ms），当前 9B 规模下不值得部署。
 
 ### 4.3 算子融合
 
-| 原始计算 | 融合后 | 覆盖范围 |
-|----------|--------|----------|
-| GDN short-conv（`conv1d + bias + silu`）与 conv_state 切片 | `FusedCausalConvSilu`（C++ 自定义算子，AIV） | 24 个 linear-attention 层，仅 1P |
-| chunk GDN 里 q/k 的 L2 归一化 | `FusedQkL2NormChunkGatedDeltaRule`（归一化融合进 chunk 递推） | 24 层，1P / 多卡均可用 |
-| `RMSNorm`（统计 + 缩放） | `torch_npu.npu_rms_norm` | 每层 input / q_norm / k_norm + final norm |
-| gated RMSNorm（norm + silu(gate)） | `npu_rms_norm` + FP32 SiLU + mul | 24 个 GDN 层 |
-| `gate_proj` + `up_proj` 两个 GEMM + `silu(gate)·up` | 权重拼接成单 GEMM + `npu_swiglu` | 32 个 decoder 层 |
-| GDN `in_proj_b` + `in_proj_a` | 两个小 GEMM 合成一次 | 24 层 |
-| `A_log` 的 `exp` 预计算 | 构造时预计算并缓存 | 24 层 |
-| full-attn 的 `q_proj`+gate / `k_proj` / `v_proj` | 权重拼接成一次 QKV GEMM + gate GEMM | 8 个 full-attention 层，仅 1P |
-| prefill / decode attention | `npu_prompt_flash_attention`（静态 mask） | 8 个 full-attention 层 |
+| 开关 | 原始计算 | 融合后 | 覆盖范围 |
+|------|----------|--------|----------|
+| `opt_fused_conv_silu` | GDN short-conv（`conv1d + bias + silu`）与 conv_state 切片 | `FusedCausalConvSilu`（C++ 自定义算子，AIV） | 24 个 linear-attention 层，仅 1P |
+| `fuse_rms_norm` | `RMSNorm`（统计 + 缩放） | `torch_npu.npu_rms_norm` | 每层 input / q_norm / k_norm + final norm |
+| `fuse_rms_norm_gated` | gated RMSNorm（norm + silu(gate)） | `npu_rms_norm` + FP32 SiLU + mul | 24 个 GDN 层 |
+| `fuse_ffn` | `gate_proj` + `up_proj` 两个 GEMM + `silu(gate)·up` | 权重拼接成单 GEMM + `npu_swiglu` | 32 个 decoder 层 |
+| `fuse_inproj_ba` | GDN `in_proj_b` + `in_proj_a` | 两个小 GEMM 合成一次 | 24 层 |
+| `opt_a_log_precompute` | `A_log` 的 `exp` 预计算 | 构造时预计算并缓存 | 24 层 |
+| `opt_full_attn_proj_fuse` | full-attn 的 `q_proj`+gate / `k_proj` / `v_proj` | 权重拼接成一次 QKV GEMM + gate GEMM | 8 个 full-attention 层，仅 1P |
+| （无，默认路径） | prefill / decode attention | `npu_prompt_flash_attention`（静态 mask） | 8 个 full-attention 层 |
 
-`--opts mid`（默认）= 上表全部可用项；`new` 只开四个新增融合
-（`opt_fused_conv_silu` / `opt_full_attn_proj_fuse` /
-`opt_chunk_qk_l2norm_sink` / `opt_chunk_out_zero_pad`）；`none` 全关。
+`--opts` 与性能用例 `perf_runner.py` 的预设完全一致：
+
+- `mid`（默认，1P / TP / CP 共用）= `new` + `fuse_rms_norm` /
+  `fuse_rms_norm_gated` / `fuse_inproj_ba` / `opt_a_log_precompute`；
+- `1p` = `mid` + `fuse_ffn`，只用于 1P；多卡保持 `mid`；
+- `new` = `opt_fused_conv_silu` / `opt_full_attn_proj_fuse`；
+- `none` = 可选融合全关（图捕获与分桶 prefill 仍在，不是未加速基线）。
+
+`fuse_ffn` 在 1P 实测 prefill 1024/2048 档 141.5→131.3 / 234.9→230.2 ms，
+decode 32.05→31.80 ms/tok；TP/CP 的基线不带它。
+
+GDN 的 q/k L2 归一化默认在 Python 侧完成，再调用
+`aclnnInnerChunkGatedDeltaRule`。`opt_chunk_qk_l2norm_sink` 打开的是把归一化
+融进 chunk 递推的 `FusedQkL2NormChunkGatedDeltaRule`，舍入路径不同、会改变
+端到端精度（`opt_chunk_out_zero_pad` 只在该分支内生效），因此它不属于任何
+预设，只能显式传 `True` 做实验。
+
+`none` / `new` 用于消融定位：`mid` 出现精度或性能回退时，用它们判断是哪组
+融合引入的；CI 和本文性能数字统一使用 `mid`。
+
+`fuse_vision_attn` **不在任何预设里**，需要时显式传 `True`。
 
 标「仅 1P」的融合在 `world_size > 1` 时会打印 warning 并自动跳过，多卡走参考路径。
 适配层还提供未进预设的实验开关（`opt_w8a16_down_proj` / `opt_w8a16_gate_up` /
-`opt_inproj_4way` 等），默认关闭。
+`opt_inproj_4way` / `opt_recurrent_op_f2` 等），默认关闭。其中
+`opt_inproj_4way` 在 1P 上 decode 约 −0.12 ms/tok，但 2048 prefill 回退
+约 46 ms；`opt_recurrent_op_f2` 在 decode 进图后测不到收益，二者都不进预设。
 
 ### 4.4 图模式与服务化路径
 
@@ -255,59 +229,68 @@ rank 上复制计算。
 - cache 容量为 `max(buckets) + max_new_tokens + 16`；超出时 `pooled_decode` 报错，
   需在启动时把 `max_new_tokens` 配大。
 
-## 5. 性能数据（Ascend A2 280T，bf16，`--opts mid`）
+## 5. 性能数据（Ascend A2 280T，CANN 9.2.0，bf16，`--opts mid`）
 
-单次采样，`128,256,512,1024,2048` 五档，prefill 单位 ms、decode 单位 ms/tok：
+下表为 CANN 9.2.0 上 1P / TP-2 各 3 次、CP-2 各 8 次采样、逐格取中位数，
+`128,256,512,1024,2048` 五档，prefill 单位 ms、decode 单位 ms/tok。
+benchmark 在 warmup 后做一次卡间 barrier，保证各 rank 同时开始计时：
 
 | length | 1P prefill | TP-2 prefill | CP-2 prefill | 1P decode | TP-2 decode | CP-2 decode |
 |--------|-----------:|-------------:|-------------:|----------:|------------:|------------:|
-| 128    | 48.25  | 70.00  | 59.18  | 32.36 | 34.50 | 32.45 |
-| 256    | 62.06  | 66.53  | 72.15  | 32.22 | 34.36 | 32.24 |
-| 512    | 87.20  | 86.48  | 98.18  | 32.23 | 34.34 | 32.24 |
-| 1024   | 141.89 | 125.11 | 154.58 | 32.23 | 34.35 | 32.23 |
-| 2048   | 238.86 | 196.29 | 251.89 | 32.25 | 34.38 | 32.23 |
+| 128    | 49.38  | 59.58  | 61.14  | 32.15 | 34.03 | 32.21 |
+| 256    | 62.92  | 69.18  | 73.48  | 32.03 | 33.88 | 32.09 |
+| 512    | 87.60  | 88.50  | 98.89  | 32.05 | 33.88 | 32.10 |
+| 1024   | 141.22 | 125.82 | 154.88 | 32.05 | 33.88 | 32.11 |
+| 2048   | 234.63 | 198.26 | 250.63 | 32.05 | 33.87 | 32.10 |
 
 结论：
 
-- decode 时延与 prefill 档位无关（32.22–32.36 ms/tok），符合「decode 图与起始
-  长度无关」的设计。
-- 9B 单卡算力足够：TP-2 从 1024 档起才反超 1P（2048 档 196 vs 239 ms），短档
-  被 all-reduce 吃掉；TP-2 每 token 多约 2 ms（每层两次行并行通信）。
-- CP-2 的 attention 分片要到 2048 档才勉强抵平通信，decode 与 1P 持平，整体不
-  值得部署。
-- 128 档两道多卡采样波动较大（CP-2 在 59–82 ms 之间），跨进程噪声可达
-  20–30 ms，正式对比应重复多次取中位数并固定进程/卡。
+- decode 时延与 prefill 档位无关（1P 32.03–32.15、CP-2 32.09–32.21、
+  TP-2 33.87–34.03 ms/tok），符合「decode 图与起始长度无关」的设计。
+- 9B 单卡算力足够：TP-2 在 512 档与 1P 打平（88.50 vs 87.60 ms），1024 档起
+  反超（125.82 vs 141.22 ms，2048 档 198.26 vs 234.63 ms），短档被 all-reduce
+  吃掉；TP-2 每 token 多约 1.8 ms（每层两次行并行通信）。
+- CP-2 在各档都慢于 1P（2048 档 250.63 vs 234.63 ms），decode 与 1P 持平，
+  整体不值得部署。
+- 128 档跨进程波动最大（CP-2 8 次采样 60.2–64.2 ms），但不再出现首请求离群：
+  benchmark 在 warmup 后同步各 rank 才开始计时，首个请求不会替对端尚未完成的
+  图捕获买单。正式对比仍应固定进程/卡并重复多次。
 
-## 6. 环境变量
+### 图片请求
 
-| 变量 | 默认值 | 说明 |
-|------|--------|------|
-| `QWEN35_9B_MODEL_DIR` | — | 测试用权重目录，未设置时用例 skip |
-| `QWEN35_9B_TP` | `1` | 测试用并行度（1 / 2） |
-| `QWEN35_9B_MODE` | `tp` | 多卡方案：`tp` / `cp` |
-| `QWEN35_9B_PREFILL_CAP_MS` | `1000` | 性能用例 prefill 上限 |
-| `QWEN35_9B_DECODE_CAP_MS` | `200` | 性能用例 decode 上限 |
-| `ASCEND_RT_VISIBLE_DEVICES` | `0..TP-1` | 用例启动 torchrun 时使用的卡 |
-| `HCCL_DETERMINISTIC` | 精度路径自动置 `true` | 固定集合通信归约顺序，多卡精度可复现 |
+图片请求在 prefill 图回放之前多一段 `prep`：文本 embedding、vision 塔前向、
+image embeds 拼接、3D position_ids 与 padding 到 bucket，全部 eager 执行。
+`prep` 不计入 `prefill`（reset + copy + 图回放，纯 LLM 部分），但计入 TTFT：
+`TTFT = prep + prefill + lm_head`。文本请求的 `prep` 只有 embedding 和
+position/padding（几 ms），图片请求则以 vision 塔为主。vision 塔不分片，每个
+rank 完整跑一遍，所以三套配置的 `prep` 基本相同。下表为合成图（内容与时延
+无关）、`--opts mid`、单次测量：
 
-## 7. 常见问题
+| 分辨率 | vision tokens | 总 tokens | bucket | prep 1P/TP-2/CP-2 (ms) | TTFT 1P | TTFT TP-2 | TTFT CP-2 |
+|--------|--------------:|----------:|-------:|-----------------------:|--------:|----------:|----------:|
+| 256×256   | 64   | 87   | 128  | 51.2 / 54.0 / 52.2 | 99.9  | 111.4 | 111.1 |
+| 512×512   | 256  | 279  | 512  | 52.2 / 54.2 / 53.4 | 136.6 | 140.0 | 149.0 |
+| 1024×1024 | 1024 | 1047 | 2048 | 466.0 / 467.0 / 470.5 | 688.5 | 658.3 | 708.8 |
+
+- 图回放部分（`prefill`，不含 `prep`）依次为 1P 45.8/81.5/219.4、TP-2
+  54.4/82.8/188.1、CP-2 56.0/92.7/235.2 ms，趋势与文本表同 bucket 一致：
+  图片路径只是多了一段 `prep`。
+- `prep` 在三套配置下差 3 ms 以内，与「vision 塔未分片」一致；1024² 时它占
+  TTFT 的三分之二，分辨率越大 TP/CP 越不划算。
+- 同 bucket 文本 TTFT 为 53.6/90.9/238.1 ms，与上表相减即 vision 代价：
+  64 token 约 46 ms，1024 token 约 450 ms，随 token 数增长明显快于线性。
+- decode 不受图片影响：1P 32.0–32.2、TP-2 33.8–34.0、CP-2 32.0 ms/tok。
+
+## 6. 常见问题
 
 **第一个 decode step 报 `aclnnRecurrentGatedDeltaRule ... gk parameter is not supported`**
-没有 `source` 9.2.0 的 `set_env.sh`（或 CANN 版本低于 9.0.0）。prefill 不经过该算子，
+没有 `source` 9.2.0 的 `set_env.sh`（或 CANN 版本过低，8.5.2 即缺少该参数）。prefill 不经过该算子，
 所以只跑精度（prefill-only）时不会暴露这个问题。
-
-**性能用例全部 skip**
-`QWEN35_9B_MODEL_DIR` 没设或目录不存在，或者 `ASCEND_RT_VISIBLE_DEVICES` 的卡数
-小于 `QWEN35_9B_TP`。
-
-**`QWEN35_9B_MODE=cp` 但性能数字和 TP 一样**
-检查 benchmark 上报的 `parallel_mode`；`test_graph_capture_completes` 会断言它
-与配置一致，若不一致说明 runner 没有收到 `--parallel-mode`。
 
 **多卡时 fused short-conv / QKV 投影没有生效**
 这两项融合仅支持 1P，`world_size > 1` 时适配层打印 warning 并回退参考路径，属于
 预期行为。
 
-**一个进程里混用不同 test 路径**
+**一个进程里混用不同推理路径**
 decode 图捕获后不能再走 `graph_generate` / multi-round 等使用不同 `max_cache_len`
 的路径，否则全局 decode mask 指针失效；服务路径只允许 pooled prefill/decode。
