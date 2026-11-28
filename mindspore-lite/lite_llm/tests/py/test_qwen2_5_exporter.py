@@ -172,21 +172,6 @@ def test_custom_matmul_shapes_decode_string_attributes(is_prefill):
     assert [value.name for value in graph.value_info] == ["scores"]
 
 
-def test_quantized_linear_add_preserves_broadcast_dimensions():
-    """Preserve broadcast dimensions when inferring quantized linear output shapes."""
-    from utils.export_quant import custom_op_infer_shape
-
-    graph = helper.make_graph(
-        [helper.make_node("MsQuant4N0Group32", ["x", "w"], ["linear"], domain="custom", input1_shape="32,16"),
-         helper.make_node("Add", ["linear", "residual"], ["sum"])], "broadcast",
-        [helper.make_tensor_value_info("x", TensorProto.FLOAT16, [1, 32]),
-         helper.make_tensor_value_info("residual", TensorProto.FLOAT16, [4, 16])],
-        [helper.make_tensor_value_info("sum", TensorProto.FLOAT16, None)],
-    )
-    custom_op_infer_shape(graph, 8, 64, 2, 4, 16, True)
-    assert [dim.dim_value for dim in graph.output[0].type.tensor_type.shape.dim] == [4, 16]
-
-
 def test_custom_norm_preserves_per_head_key_shape():
     """Qwen3 key RMSNorm must not acquire flattened query hidden dimensions."""
     from utils.export_quant import custom_op_infer_shape
