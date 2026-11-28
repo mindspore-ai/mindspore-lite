@@ -21,7 +21,6 @@ helpers, and GQA (grouped-query attention) weight sharding: column-wise /
 row-wise ``nn.Linear`` sharding, overlapping KV-head partitioning, and
 per-rank K/V expansion for GQA models.
 """
-import os
 import torch
 import torch.distributed as dist
 
@@ -55,29 +54,6 @@ def mm_all_reduce(x, weight, bias=None, *, hcom=None, reduce_op="sum"):
     """Fused matmul + all-reduce via ``npu_mm_all_reduce_base``; falls back to plain linear."""
     import torch_npu
 
-    # The env overrides below reduce straight through ``dist.all_reduce``, which
-    # cannot be captured into an NPU graph. Refuse them while capturing instead
-    # of failing later inside the capture with an opaque HCCL error.
-    if torch_npu.npu.is_current_stream_capturing() and (
-        os.environ.get("LB_TP_FP32_REDUCE") == "1"
-        or os.environ.get("LB_TP_BF16_SEPARATE") == "1"
-    ):
-        raise RuntimeError(
-            "mm_all_reduce: LB_TP_FP32_REDUCE / LB_TP_BF16_SEPARATE fall back to "
-            "dist.all_reduce, which is not graph-capturable. Unset them when "
-            "capturing a decode graph.")
-
-    if os.environ.get("LB_TP_FP32_REDUCE")=="1":
-        out_dtype = x.dtype
-        partial = torch.nn.functional.linear(x.float(), weight.float(), bias.float() if bias is not None else None)
-        all_reduce(partial)
-        return partial.to(out_dtype)
-
-    if os.environ.get("LB_TP_BF16_SEPARATE")=="1":
-        partial = torch.nn.functional.linear(x, weight, bias)
-        all_reduce(partial)
-        return partial
-
     if hcom is None:
         hcom = get_hcom_name()
     if hcom is None:
@@ -103,15 +79,9 @@ def concat_all_reduce_split(
     rank = get_rank()
     ws = get_world_size()
 
-    if os.environ.get("LB_TP_FP32_REDUCE") == "1":
-        out_dtype = x1.dtype
-        partial1 = torch.nn.functional.linear(x1.float(), weight1.float(), bias1.float() if bias1 is not None else None)
-        partial2 = torch.nn.functional.linear(x2.float(), weight2.float(), bias2.float() if bias2 is not None else None)
-        combined = torch.cat([partial1, partial2], dim=cat_dim).to(out_dtype)
-    else:
-        partial1 = torch.nn.functional.linear(x1, weight1, bias1)
-        partial2 = torch.nn.functional.linear(x2, weight2, bias2)
-        combined = torch.cat([partial1, partial2], dim=cat_dim)
+    partial1 = torch.nn.functional.linear(x1, weight1, bias1)
+    partial2 = torch.nn.functional.linear(x2, weight2, bias2)
+    combined = torch.cat([partial1, partial2], dim=cat_dim)
     all_reduce(combined)
 
     len1 = partial1.shape[cat_dim]
