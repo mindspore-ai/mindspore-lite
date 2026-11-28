@@ -363,8 +363,8 @@ def test_type41_tokenizer_export_in_fresh_process(tmp_path, hf_policy_tokenizer)
 
 
 @pytest.mark.parametrize("instruction", ["Represent the user's input.", "Retrieve similar images."])
-def test_embedding_template_matches_official_conversation(instruction):
-    """Exported IR retains roles and ends at the assistant newline, not EOS."""
+def test_embedding_template_matches_technical_report(instruction):
+    """Exported IR retains roles and uses the report's final pooling token."""
     import ast
     tree = ast.parse((Path(__file__).parents[2] / "export/mslite_llm_export.py").read_text())
     entry = None
@@ -384,8 +384,8 @@ def test_embedding_template_matches_official_conversation(instruction):
     assert template is not None
     body = "<|vision_start|><|image_pad|><|vision_end|>a"
     messages = [{"role": 0, "content": instruction}, {"role": 1, "content": body}]
-    expected = ("<|im_start|>system\n" + instruction + "<|im_end|>\n"
-                + "<|im_start|>user\n" + body + "<|im_end|>\n<|im_start|>assistant\n")
+    conversation = ("<|im_start|>system\n" + instruction + "<|im_end|>\n"
+                    + "<|im_start|>user\n" + body + "<|im_end|>\n")
     ir = compile_chat_template_ir(template)
-    assert render_ir(ir, messages, True) == expected
-    assert render_ir(ir, messages, False) == expected.removesuffix("<|im_start|>assistant\n")
+    assert render_ir(ir, messages, True) == conversation + "<|im_start|>assistant\n<|endoftext|>"
+    assert render_ir(ir, messages, False) == conversation
