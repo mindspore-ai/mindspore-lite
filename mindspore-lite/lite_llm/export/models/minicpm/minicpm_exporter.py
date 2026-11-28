@@ -358,7 +358,8 @@ def export_minicpm(
     embedding_asset = apply_shared_weight(model)
     _save_onnx(model, onnx_path)
 
-    validate_contract(onnx_path, exporter.num_layers, embedding_quant=embedding_quant_config.is_quant)
+    validate_contract(onnx_path, exporter.num_layers,
+                      embedding_quant_method=embedding_quant_config.quant_method)
 
     config = exporter.build_config(max_length, chunk_size, embedding_quant_config, decoder_quant_config)
 

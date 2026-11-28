@@ -86,6 +86,7 @@ bool NNRTBackend::BuildNnrtConfig(const BackendConfig &config, backend::nnrt::Nn
   nnrt->architecture_name = man.architecture.name;
   nnrt->embedding_quant = man.npu.embedding_quant;
   nnrt->q4_0_weight_layout = man.npu.q4_0_weight_layout;
+  nnrt->skip_lmhead = man.npu.skip_lmhead;
   if (man.npu.scale_gp_size > 0) {
     nnrt->scale_gp_size = man.npu.scale_gp_size;
   }

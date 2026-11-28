@@ -138,6 +138,8 @@ struct NpuConfig {
   int32_t scale_gp_size = 32;      // embedding quant group size
   std::string q4_0_weight_layout;  // quantized models require kQ4_0WeightLayout
   EmbeddingFormat embedding_format = EmbeddingFormat::kFP16;
+  bool skip_lmhead = false;  // graph carries the skip_lmhead scalar (input 7 for W4A16, 8 for S16S4);
+                             // requires quantized embedding_format, see ValidateSkipLmheadSupport
   // Optional directory containing SubGraph_0.weight produced by omg
   // --save_weights_as_external_data. Empty means weights are embedded.
   std::string om_weight_dir;

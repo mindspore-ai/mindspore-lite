@@ -102,6 +102,7 @@ Header 字段：
 | `npu.chunk_size` | uint32 | prefill 档位 seq 长度（decode 恒为 1） |
 | `npu.embedding_quant` | bool | 是否 W4A8/W4A16 int4 打包 embedding |
 | `npu.scale_gp_size` | uint32 | 量化分组大小（默认 32） |
+| `npu.skip_lmhead` | bool | 仅尾 chunk 计算 lm_head；要求 `npu.embedding_format` 为 S16S4/W4A16（默认 false） |
 | `npu.q4_0_weight_layout` | string | W4A16 必需为 `q4_0_nzf_compact_phase4`；旧 padded `q4_0_nzf_phase4`、`q4_0_nzf`、planar 或缺失标记的量化包须重新导出 |
 
 `asset.*`（值 = 资源表中的资源名）：

@@ -85,6 +85,7 @@ NnrtOpSet                      # 算子集策略：rope / kv_scatter / qk_matmul
 | 输入 5 | `attention_mask` | `[1,1,chunk,max_len]` fp16 | 面向**全量 KV cache** 的 causal mask |
 | 输入 6 | `embedding_weight` | fp16 / uint8 / int8 | 共享 embedding 权重；类型取决于量化格式 |
 | 输入 7 | `embedding_scale` | int8 | 仅 S16S4 格式 |
+| 输入 7/8 | `skip_lmhead` | `[1]` int32 | `npu.skip_lmhead=true`（仅 S16S4/W4A16 量化格式）时存在，位于 embedding 输入之后（W4A16 在 7、S16S4 在 8）；非尾 chunk=1 跳过 lm_head，尾 chunk 与 decode=0 |
 | KV 输入 | `past_key_{i}` / `past_val_{i}` | `[1, num_kv_heads, max_len, head_dim]` fp16 | 逐层交错；逻辑形状为 BNSD，Qwen2.5/Qwen3 的物理存储为 packed NZ |
 | 输出 0 | `logits` | `[1, vocab]` | |
 | 输出 1+ | `out_key_{i}` / `out_val_{i}` | 同 past | MiniCPM 的函数式 cache 输出；Qwen2.5/Qwen3 原地更新 `past_*`，仅输出 `logits` |

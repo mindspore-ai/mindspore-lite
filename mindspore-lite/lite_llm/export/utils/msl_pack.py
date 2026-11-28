@@ -445,6 +445,7 @@ NPU_U32_KEYS = {
 }
 NPU_BOOL_KEYS = {
     "embedding_quant": "npu.embedding_quant",
+    "skip_lmhead": "npu.skip_lmhead",
 }
 NPU_STRING_KEYS = {
     "q4_0_weight_layout": "npu.q4_0_weight_layout",
@@ -687,6 +688,8 @@ def build_manifest(package_name, architecture, npu_config, generation_policy, om
         manifest["generation"] = dict(generation_policy)
     if npu_config.get("q4_0_weight_layout"):
         manifest["npu"]["q4_0_weight_layout"] = npu_config["q4_0_weight_layout"]
+    if npu_config.get("skip_lmhead"):
+        manifest["npu"]["skip_lmhead"] = True
     if npu_config.get("om_weight_dir"):
         manifest["npu"]["om_weight_dir"] = npu_config["om_weight_dir"]
     return manifest

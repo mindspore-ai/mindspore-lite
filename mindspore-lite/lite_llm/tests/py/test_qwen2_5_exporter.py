@@ -30,6 +30,7 @@ import pytest
 
 # utils is registered by tests/py/conftest.py before collection.
 from utils.export_quant import QuantizationConfig
+from utils.quantization import QuantType
 
 # onnx is an optional dependency: importorskip must run first so the
 # config-only tests still collect when onnx is absent; the import below
@@ -137,11 +138,17 @@ def test_quantized_lmhead_and_embedding_share_compact_graph_contract(tmp_path):
         embedding_weight_elems(48, 32, "W4A16")
     ]
     node = model.graph.node[0]
+    # The Q4 shell takes exactly its three REQUIRED edges; no filler edges.
     assert (node.domain, node.op_type, list(node.input)) == (
-        "custom", "MsQuant4N0Group32", ["hidden", "embedding_weight"]
+        "custom", "MsLMHeadQ4N0",
+        ["hidden", "embedding_weight", "skip_lmhead"],
     )
     assert helper.get_attribute_value(node.attribute[0]) == b"32,48"
-    assert not model.graph.initializer
+    assert len(model.graph.initializer) == 0
+    skip = model.graph.input[7]
+    assert skip.name == "skip_lmhead"
+    assert skip.type.tensor_type.elem_type == TensorProto.INT32
+    assert [d.dim_value for d in skip.type.tensor_type.shape.dim] == [1]
 
 
 @pytest.mark.parametrize("is_prefill", [True, False])
@@ -286,8 +293,13 @@ def _make_contract_model(num_layers=2, embedding_quant=False):
         output_names.append(f"out_val_{i}")
 
     emb_dtype = TensorProto.UINT8 if embedding_quant else TensorProto.FLOAT16
-    inputs = [helper.make_tensor_value_info(name, emb_dtype if name == "embedding_weight" else TensorProto.FLOAT16, [1])
-              for name in input_names]
+    if embedding_quant:
+        # Quantized graphs carry the lm_head skip switch right after the weight input.
+        input_names.insert(input_names.index("embedding_weight") + 1, "skip_lmhead")
+    inputs = [helper.make_tensor_value_info(
+        name, TensorProto.INT32 if name == "skip_lmhead"
+        else emb_dtype if name == "embedding_weight" else TensorProto.FLOAT16, [1])
+        for name in input_names]
     outputs = [helper.make_tensor_value_info(name, TensorProto.FLOAT16, [1]) for name in output_names]
     graph = helper.make_graph([], "g", inputs, outputs)
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
@@ -345,7 +357,7 @@ def test_validate_contract_ok():
     path = str(Path(__file__).parent / "tmp_contract.onnx")
     onnx.save(model, path)
     try:
-        assert validate_contract(path, num_layers=2, embedding_quant=False) is True
+        assert validate_contract(path, num_layers=2) is True
     finally:
         os.remove(path)
 
@@ -358,9 +370,9 @@ def test_validate_contract_quant_dtype():
     path = str(Path(__file__).parent / "tmp_contract_quant.onnx")
     onnx.save(model, path)
     try:
-        assert validate_contract(path, num_layers=1, embedding_quant=True) is True
+        assert validate_contract(path, num_layers=1, embedding_quant_method=QuantType.Q4_0) is True
         with pytest.raises(ValueError):
-            validate_contract(path, num_layers=1, embedding_quant=False)  # dtype mismatch
+            validate_contract(path, num_layers=1)  # dtype mismatch
     finally:
         os.remove(path)
 
@@ -376,7 +388,7 @@ def test_validate_contract_rejects_bad_order():
     onnx.save(model, path)
     try:
         with pytest.raises(ValueError):
-            validate_contract(path, num_layers=1, embedding_quant=False)
+            validate_contract(path, num_layers=1)
     finally:
         os.remove(path)
 

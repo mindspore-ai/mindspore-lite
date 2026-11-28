@@ -85,6 +85,7 @@ struct NnrtConfig {
   int32_t scale_gp_size = 32;      // W4A16 quant group size
   std::string q4_0_weight_layout;  // quantized models require compact phase4 NZF
   EmbeddingFormat embedding_format = EmbeddingFormat::kFP16;
+  bool skip_lmhead = false;  // graph carries the skip_lmhead scalar (input 8)
   int32_t eos_id = -1;
 
   // ── Single-file .msl container ───────────────────────────────────────

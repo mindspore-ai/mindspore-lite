@@ -56,6 +56,11 @@ class QuantType(str, Enum):
         return get_quant_preset(self).embedding_format
 
 
+def quant_support_skip_lmhead(quant_method: Optional[QuantType]) -> bool:
+    """Embedding quant formats whose tied lm_head has a skip shell operator."""
+    return quant_method in (QuantType.S16S4, QuantType.Q4_0)
+
+
 class EmbeddingFormat(str, Enum):
     """Runtime layout and activation-scale names, distinct from quantization algorithms."""
 

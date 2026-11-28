@@ -231,4 +231,5 @@ and applies only to the matrix multiplication. The exporter and
 runtime select shared-head activation scale 128 for `arch.name=qwen3` with 36
 layers, and 1024 otherwise. The two small
 head constants remain compiled. Qwen3 has eight fixed inputs before KV
-caches (80 total for Qwen3-4B). W4A16 keeps seven fixed inputs. Shared embedding inputs are required.
+caches (nine with `npu.skip_lmhead=true`, 81 total for Qwen3-4B). W4A16 keeps seven fixed
+inputs (eight with `npu.skip_lmhead=true`). Shared embedding inputs are required.

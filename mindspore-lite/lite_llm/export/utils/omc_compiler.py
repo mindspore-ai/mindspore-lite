@@ -28,7 +28,7 @@ import subprocess
 from typing import Optional
 
 from utils.omc_kernel_bins import sanitize_omc_kernel_pads
-from utils.quantization import QuantType, get_quant_preset
+from utils.quantization import QuantType, get_quant_preset, quant_support_skip_lmhead
 
 from utils import load_custom_op
 
@@ -125,6 +125,10 @@ def _generation_input_shapes(config, max_seq_len, embedding_quant):
     else:
         vocab_size = config["vocab_size"]
         parts += [f"embedding_weight:{embedding_weight_elems(vocab_size, hidden_size, embedding_quant)}"]
+    if quant_support_skip_lmhead(embedding_quant):
+        # S16S4/Q4_0 graphs swap the tied lm_head to their shell op, whose
+        # runtime skip switch is a plain INT32 scalar (like valid_seq_len).
+        parts += ["skip_lmhead:1"]
     for i in range(num_layers):
         parts += [f"past_key_{i}:1,{num_kv_heads},{max_seq_len},{head_dim}"]
         parts += [f"past_val_{i}:1,{num_kv_heads},{max_seq_len},{head_dim}"]

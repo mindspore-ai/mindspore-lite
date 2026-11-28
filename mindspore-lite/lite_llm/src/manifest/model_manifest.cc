@@ -844,6 +844,17 @@ bool ValidateQ4Layout(const NpuConfig &config, std::string *error_message) {
   return false;
 }
 
+bool ValidateSkipLmheadSupport(const NpuConfig &config, std::string *error_message) {
+  if (!config.skip_lmhead || config.embedding_format == EmbeddingFormat::kS16S4 ||
+      config.embedding_format == EmbeddingFormat::kW4A16) {
+    return true;
+  }
+  if (error_message != nullptr) {
+    *error_message = "npu.skip_lmhead requires embedding_format S16S4 or W4A16 (FP16 has no skip shell operator)";
+  }
+  return false;
+}
+
 MSLlmStatus ParseManifestPrecision(const JsonValue &root, ModelManifest &parsed, std::string *error_message) {
   bool precision_declared = false;
   auto apply_precision = [&error_message, &parsed, &precision_declared](const std::string &value,
@@ -909,11 +920,15 @@ MSLlmStatus ParseNpuConfig(const JsonValue &root, NpuConfig &out, std::string *e
   GetInt(*npu, "chunk_size", &out.chunk_size);
   GetBool(*npu, "embedding_quant", &out.embedding_quant);
   GetInt(*npu, "scale_gp_size", &out.scale_gp_size);
+  GetBool(*npu, "skip_lmhead", &out.skip_lmhead);
   if (!ParseEmbeddingFormat(GetString(*npu, "embedding_format", "FP16"), out, error_message)) {
     return MSLLM_ERROR_INVALID_ARGS;
   }
   out.q4_0_weight_layout = GetString(*npu, "q4_0_weight_layout");
   if (!ValidateQ4Layout(out, error_message)) {
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+  if (!ValidateSkipLmheadSupport(out, error_message)) {
     return MSLLM_ERROR_INVALID_ARGS;
   }
   out.om_weight_dir = GetString(*npu, "om_weight_dir");
@@ -1202,6 +1217,7 @@ bool ReadKvNpuConfig(const MslPackageReader &reader, NpuConfig &out, std::string
   if (reader.GetKvUint32(msl_format::key::kNpuChunkSize, &u32)) parsed.chunk_size = u32;
   if (reader.GetKvUint32(msl_format::key::kNpuScaleGpSize, &u32)) parsed.scale_gp_size = u32;
   if (reader.GetKvBool(msl_format::key::kNpuEmbeddingQuant, &flag)) parsed.embedding_quant = flag;
+  if (reader.GetKvBool(msl_format::key::kNpuSkipLmhead, &flag)) parsed.skip_lmhead = flag;
   std::string embedding_format;
   if (reader.GetKvString("npu.embedding_format", &embedding_format) &&
       !ParseEmbeddingFormat(embedding_format, parsed, error_message)) {
@@ -1209,6 +1225,9 @@ bool ReadKvNpuConfig(const MslPackageReader &reader, NpuConfig &out, std::string
   }
   reader.GetKvString(msl_format::key::kNpuQ4_0WeightLayout, &parsed.q4_0_weight_layout);
   if (!ValidateQ4Layout(parsed, error_message)) {
+    return false;
+  }
+  if (!ValidateSkipLmheadSupport(parsed, error_message)) {
     return false;
   }
   reader.GetKvString(msl_format::key::kNpuOmWeightDir, &parsed.om_weight_dir);

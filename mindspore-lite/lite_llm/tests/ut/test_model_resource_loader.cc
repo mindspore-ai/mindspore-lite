@@ -440,6 +440,104 @@ TEST(ManifestEmbeddingFormat, Fp16RequiresUnquantizedStorage) {
   }
 }
 
+// npu.skip_lmhead=true requires a quantized embedding format: only S16S4 and
+// W4A16 ship a skip shell operator for the tied lm_head MatMul.
+TEST(ManifestSkipLmhead, RejectsFp16AndAcceptsQuantizedFormats) {
+  struct SkipLmheadCase {
+    const char *name;
+    const char *embedding_format;
+    bool valid;
+  };
+  const SkipLmheadCase kCases[] = {
+    {"s16s4_accepted", "S16S4", true},
+    {"w4a16_accepted", "W4A16", true},
+    {"fp16_rejected", "FP16", false},
+  };
+  for (const auto &item : kCases) {
+    SCOPED_TRACE(item.name);
+    const bool quantized = std::string(item.embedding_format) != "FP16";
+    const auto root = MakePackage(std::string("_skip_") + item.name);
+    std::string npu = std::string(",\"skip_lmhead\":true,\"embedding_format\":\"") + item.embedding_format +
+                      "\",\"embedding_quant\":" + (quantized ? "true" : "false");
+    if (std::string(item.embedding_format) == "S16S4") {
+      npu += ",\"scale_gp_size\":128";
+    } else if (quantized) {
+      npu += ",\"scale_gp_size\":32,\"q4_0_weight_layout\":\"q4_0_nzf_compact_phase4\"";
+    }
+    WriteManifest(root, "", npu);
+    ModelManifest manifest;
+    std::string error;
+    const auto status = LoadModelManifest((root / "manifest.json").string(), &manifest, &error);
+    EXPECT_EQ(status, item.valid ? MSLLM_SUCCESS : MSLLM_ERROR_INVALID_ARGS) << error;
+    if (!item.valid) {
+      EXPECT_NE(error.find("npu.skip_lmhead"), std::string::npos);
+    } else {
+      EXPECT_TRUE(manifest.npu.skip_lmhead);
+    }
+    std::filesystem::remove_all(root);
+  }
+}
+
+TEST(ManifestSkipLmhead, ValidatesKvFormatGate) {
+  struct SkipLmheadCase {
+    const char *name;
+    const char *embedding_format;
+    const char *layout;
+    uint32_t group_size;
+    bool valid;
+  };
+  const SkipLmheadCase kCases[] = {
+    {"s16s4_accepted", "S16S4", "", 128, true},
+    {"w4a16_accepted", "W4A16", "q4_0_nzf_compact_phase4", 32, true},
+    {"fp16_rejected", "FP16", "", 32, false},
+  };
+  for (const auto &item : kCases) {
+    SCOPED_TRACE(item.name);
+    const bool quantized = std::string(item.embedding_format) != "FP16";
+    const auto path = std::filesystem::temp_directory_path() / ("test_msl_skip_" + MakeStamp() + ".msl");
+    const uint32_t kString = msl_format::kTypeString;
+    const uint32_t kUint32 = msl_format::kTypeUint32;
+    std::vector<std::pair<std::string, std::pair<uint32_t, std::vector<uint8_t>>>> kv = {
+      {"model.name", {kString, StrVal("test")}},
+      {"arch.name", {kString, StrVal("qwen3")}},
+      {"litert.prefill.path", {kString, StrVal("npu_offline/x.omc")}},
+      {"asset.tokenizer", {kString, StrVal("vocab/vocab.bin")}},
+      {"asset.embedding", {kString, StrVal("assets/embedding.bin")}},
+      {"asset.rope_cos", {kString, StrVal("assets/rope_cos.bin")}},
+      {"asset.rope_sin", {kString, StrVal("assets/rope_sin.bin")}},
+      {"asset.attention_mask", {kString, StrVal("assets/attention_mask.bin")}},
+      {"npu.max_length", {kUint32, U32Val(1024)}},
+      {"npu.chunk_size", {kUint32, U32Val(128)}},
+      {"npu.embedding_quant", {msl_format::kTypeBool, BoolVal(quantized)}},
+      {"npu.skip_lmhead", {msl_format::kTypeBool, BoolVal(true)}},
+      {"npu.scale_gp_size", {kUint32, U32Val(item.group_size)}},
+      {"npu.embedding_format", {kString, StrVal(item.embedding_format)}},
+    };
+    if (item.layout[0] != '\0') {
+      kv.emplace_back("npu.q4_0_weight_layout", std::make_pair(kString, StrVal(item.layout)));
+    }
+    WriteSingleFileMslV1(path, kv,
+                         {{"npu_offline/x.omc", "omc"},
+                          {"vocab/vocab.bin", "v"},
+                          {"assets/embedding.bin", "e"},
+                          {"assets/rope_cos.bin", "c"},
+                          {"assets/rope_sin.bin", "s"},
+                          {"assets/attention_mask.bin", "m"}});
+    MslPackageReader reader;
+    std::string error;
+    ASSERT_TRUE(reader.Open(path.string(), &error)) << error;
+    ModelManifest manifest;
+    const auto status = BuildModelManifestFromKv(reader, &manifest, &error);
+    EXPECT_EQ(status, item.valid ? MSLLM_SUCCESS : MSLLM_ERROR_INVALID_ARGS) << error;
+    if (!item.valid) {
+      EXPECT_NE(error.find("npu.skip_lmhead"), std::string::npos);
+    } else {
+      EXPECT_TRUE(manifest.npu.skip_lmhead);
+    }
+    std::filesystem::remove(path);
+  }
+}
+
 TEST(ManifestArchitecture, ReadsNameIndependentlyOfPackageName) {
   const auto path = std::filesystem::temp_directory_path() / ("test_msl_arch_" + MakeStamp() + ".msl");
   const uint32_t kString = msl_format::kTypeString;
