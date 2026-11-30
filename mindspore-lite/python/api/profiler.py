@@ -177,7 +177,7 @@ def _prepare_output(output):
 
 
 def _default_device_ids():
-    """Resolve the logical Ascend device ids visible to the current process."""
+    """Resolve the logical Ascend device IDs visible to the current process."""
     visible = os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "")
     device_ids = [int(item) for item in visible.split(",") if item.strip().isdigit()]
     return device_ids if device_ids else [0]
@@ -188,12 +188,20 @@ class Profiler:
     The `Profiler` class collects the profiling data of Ascend inference.
 
     Everything executed between :func:`start` and :func:`stop`, or inside a ``with`` block, is collected, no
-    matter how many models or rounds it covers. The raw data is written to the `output` directory in the CANN
-    profiling format, so ``msprof`` and Ascend Insight can parse it directly.
+    matter how many models or rounds it covers. A ``with`` block calls :func:`start` on entry and :func:`stop`
+    on exit. The raw data is written to the `output` directory in the CANN profiling format, so ``msprof``
+    and MindStudio Insight can parse it directly.
 
-    The object is independent of :class:`mindspore_lite.Context`. It does not need
-    ``[ascend_context] profiling_config_file``, and must not be mixed with it, because both end up in the same
-    process-wide CANN profiling session.
+    The object is independent of :class:`mindspore_lite.Context` and of the inference backend: the ACL offline
+    path and the GE online path share the same process-wide CANN profiling session. It does not need
+    ``[ascend_context] profiling_config_file``, and must not be mixed with it, because both end up in that same
+    session.
+
+    Only one live `Profiler` can collect in a process: a second :func:`start` raises instead of opening a
+    second overlapping session.
+
+    The object only supports Ascend. When CANN is missing or not configured, the constructor raises, while
+    ``import mindspore_lite`` and the other backends keep working.
 
     Args:
         output (str): Directory of the raw profiling data. It is created when missing.
@@ -201,10 +209,17 @@ class Profiler:
             Optional: ``"ArithmeticUtilization"``, ``"PipeUtilization"``, ``"Memory"``, ``"MemoryL0"``,
             ``"ResourceConflictRatio"``, ``"MemoryUB"``, ``"None"``. Default: ``"PipeUtilization"``.
         profiler_level (int, optional): Shorthand of the collection switches. ``0`` collects ACL API and task
-            time, ``1`` adds AICore metrics, ``2`` adds runtime API, ``3`` further adds L2 cache, AICPU and
-            msprofTx. Use :func:`set_mask` for exact control. Default: ``1``.
-        hccl (bool, optional): Whether to collect the HCCL communication trace. Default: ``False``.
-        l2 (bool, optional): Whether to collect L2 cache data. Default: ``False``.
+            time (mask ``0x003``), ``1`` adds AICore metrics (``0x007``), ``2`` adds runtime API (``0x107``),
+            ``3`` further adds L2 cache, AICPU and msprofTx (``0x19F``). ``hccl`` and ``l2`` are applied on top
+            of that mask: ``True`` sets the bit, while ``False`` does not clear a bit that ``profiler_level``
+            already set, so ``profiler_level=3`` keeps collecting L2 even with ``l2=False``. Call
+            :func:`set_mask` to clear such a bit or to control the switches exactly. Default: ``1``.
+        hccl (bool, optional): Whether to collect the HCCL communication trace. ``True`` sets the bit on the
+            current mask and ``False`` leaves the mask untouched; the HCCL bit is not part of any
+            ``profiler_level``, so ``hccl=True`` always takes effect. Default: ``False``.
+        l2 (bool, optional): Whether to collect L2 cache data. ``True`` sets the bit and ``False`` does not
+            clear it; ``profiler_level=3`` already contains the L2 bit, so the value changes nothing there.
+            Default: ``False``.
 
     Raises:
         TypeError: `output` is not a str, `aic_metrics` is not a str, `profiler_level` is not an int, or
@@ -219,7 +234,7 @@ class Profiler:
         >>> encoder.predict(encoder_inputs)
         >>> decoder.predict(decoder_inputs)
         >>> profiler.stop()
-        >>> # or, with the same meaning. Device ids must be set before the window opens, because
+        >>> # or, with the same meaning. Device IDs must be set before the window opens, because
         >>> # the default is device 0 when ASCEND_RT_VISIBLE_DEVICES is unset:
         >>> profiler = mslite.Profiler(output="./prof_data")
         >>> profiler.set_device_ids([0])
@@ -258,30 +273,53 @@ class Profiler:
 
     @property
     def output(self):
-        """Return the directory of the raw profiling data."""
+        """
+        Return the directory of the raw profiling data.
+
+        Returns:
+            str, the absolute path of the directory.
+        """
         return self._output
 
     @property
     def mask(self):
-        """Return the current collection switch mask."""
+        """
+        Return the collection switch mask currently in effect.
+
+        It starts as the mask of ``profiler_level`` with ``hccl`` and ``l2`` applied, and every
+        :func:`set_mask` call overrides it bit by bit. Read it before :func:`start` to confirm which switches
+        will be collected.
+
+        Returns:
+            int, the collection switch mask currently in effect.
+        """
         return self._mask
 
     @property
     def device_ids(self):
-        """Return the Ascend device ids to be collected."""
+        """
+        Return the Ascend device IDs to be collected.
+
+        When :func:`set_device_ids` has not been called, it returns the IDs in ``ASCEND_RT_VISIBLE_DEVICES``,
+        or ``[0]`` when that variable is unset.
+
+        Returns:
+            list[int], the device IDs to be collected.
+        """
         if self._device_ids:
             return list(self._device_ids)
         return _default_device_ids()
 
     def set_device_ids(self, device_ids):
         """
-        Set the Ascend device ids to be collected.
+        Set the Ascend device IDs to be collected.
 
         Call it before :func:`start`. A capture window fixes its device list when it is created, so all devices
-        must be given at once.
+        must be given at once. Calling it while a window is open does not raise, but only the next
+        :func:`start`, which opens a new window, uses the new list; the open window keeps its original list.
 
         Args:
-            device_ids (Union[int, list[int], tuple[int]]): Logical device ids of the current process, for
+            device_ids (Union[int, list[int], tuple[int]]): Logical device IDs of the current process, for
                 example ``[0, 1]``. A single int means a one-element list, and a repeated id is collected once.
                 Default: every id in ``ASCEND_RT_VISIBLE_DEVICES``, or ``[0]`` when it is unset.
 
@@ -317,10 +355,21 @@ class Profiler:
         """
         Enable or disable individual collection switches.
 
-        Supported names: ``acl_api``, ``task_time``, ``aicore_metrics``, ``aicpu``, ``l2``, ``hccl``,
-        ``training_trace``, ``msproftx``, ``runtime_api``, ``task_time_l0``. They map one to one to the
-        ``ACL_PROF_*`` bits of the CANN ``aclprofCreateConfig``. The call is atomic: when one switch is
-        rejected, none of them is applied.
+        Supported names: ``acl_api`` (collecting ACL API calls), ``task_time`` (collecting task execution
+        time), ``aicore_metrics`` (collecting AI Core metrics, which are determined by the construction
+        parameter `aic_metrics`), ``aicpu`` (collecting AI CPU operator data), ``l2`` (collecting L2 cache
+        data), ``hccl`` (collecting HCCL communication data), ``training_trace`` (collecting training
+        iteration trace data), ``msproftx`` (collecting msprofTx data, which requires manual dotting in the
+        service code), ``runtime_api`` (collecting Runtime API calls), and ``task_time_l0`` (collecting
+        L0-level task time; if this function is enabled, the operator-level field is ``N/A``). They map one to
+        one to the ``ACL_PROF_*`` bits of the CANN ``aclprofCreateConfig``, and they control the same mask
+        that ``profiler_level``, ``hccl`` and ``l2`` set at construction time.
+
+        The switches are applied bit by bit on the current mask: ``True`` sets the bit and ``False`` clears it,
+        while the switches that are not passed keep the value they already have, so the call can be repeated.
+        A capture window fixes the mask when it is opened, so calling this method while a window is open does
+        not raise, but only the next window uses the new mask. The call is atomic: when one switch is rejected,
+        none of them is applied.
 
         Args:
             options (dict): Switch name to bool.
@@ -352,8 +401,10 @@ class Profiler:
         new round of collection.
 
         Raises:
-            RuntimeError: Another profiling session already exists in this process, or the CANN profiling API
-                fails.
+            RuntimeError: Another profiling session already exists in this process, for example another live
+                `Profiler`, a Context that enables ``[ascend_context] profiling_config_file``, or an outer
+                ``msprof`` run.
+            RuntimeError: The CANN profiling API fails.
 
         Examples:
             >>> profiler.start()
@@ -376,10 +427,11 @@ class Profiler:
 
     def stop(self):
         """
-        Close the capture window and flush the data to :attr:`output`.
+        Close the capture window and flush the data to ``output``.
 
         It is safe to call it when no window is open. The raw data is complete when it returns, so ``msprof``
-        can export it immediately.
+        can export it immediately. When the finalize step fails, the process-wide session marker is released
+        anyway, so a later :func:`start` is not rejected.
 
         Raises:
             RuntimeError: The CANN profiling API fails.
@@ -410,6 +462,10 @@ class Profiler:
 
         It behaves like :func:`stop`, except that all nested windows are closed at once. The object can be
         restarted afterwards, but a new :class:`Profiler` is recommended for a new round of collection.
+
+        Raises:
+            RuntimeError: The CANN profiling API fails. The process-wide session marker is released anyway, so a
+                later :func:`start` is not rejected.
 
         Examples:
             >>> profiler.close()
