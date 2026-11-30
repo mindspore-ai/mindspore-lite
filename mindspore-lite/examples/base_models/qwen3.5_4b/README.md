@@ -42,13 +42,15 @@ Vision 为独立模型，不参与 TP 切分；无图像输入时不导出、不
 
 | 文件 | 作用 |
 |------|------|
-| `export_qwen3_5_4b_onnx.py` | 1p 导出（Vision / Prefill / Decode，支持 `--no-vision`） |
-| `export_qwen3_5_4b_tp_onnx.py` | TP=2 导出（Prefill + Decode，双 rank） |
+| `export_qwen3_5_4b_onnx.py` | 1p 导出（Vision / Prefill / Decode，支持 `--no-vision`；`--soc 300IDUO/Atlas800IA2`） |
+| `export_qwen3_5_4b_tp_onnx.py` | TP=2 导出（Prefill + Decode，双 rank；仅 300I Duo / `--soc 300IDUO`） |
 | `infer_qwen3_5_4b_mslite.py` | 1p 推理（支持 `--no-image`） |
-| `infer_qwen3_5_4b_tp_mslite.py` | TP=2 推理（双进程 HCCL） |
+| `infer_qwen3_5_4b_tp_mslite.py` | TP=2 推理（双进程 HCCL；仅 300I Duo / `--soc 300IDUO`） |
 | `configs/config_vision.ini` | Vision 转换配置（patch 64/256/1024 三档，对应 128/256/512px） |
 | `configs/config_prefill.ini` | Prefill 转换配置（seq 256~4096 五档，有图/无图共用） |
 | `configs/config_decode.ini` | Decode 转换配置（固定 KV 容量 4608，单图） |
+| `configs/config_prefill_Atlas800IA2.ini` | Atlas 800I A2 Prefill 转换配置（seq 256/512/1024/2048 四档，不强制 fp32） |
+| `configs/config_decode_Atlas800IA2.ini` | Atlas 800I A2 Decode 转换配置（fp16 循环态，固定容量图） |
 
 ## 1. 环境准备
 
@@ -61,10 +63,14 @@ Vision 为独立模型，不参与 TP 切分；无图像输入时不导出、不
 | transformers | ≥5.6（脚本兼容 5.14 的 `block_type`） |
 | onnx / onnxruntime | 1.19+ / 1.24+ |
 | Pillow / numpy | 12.x / 1.26 |
-| CANN | 9.0.1 |
-| MindSpore Lite | 2.11.0（源码构建） |
-| Ascend 硬件 | Atlas 300I Duo（单卡双芯） |
+| CANN | 9.0.1（Atlas 800I A2 实测 9.1.0/9.1.1） |
+| MindSpore Lite | 2.11.0（源码构建；Atlas 800I A2 实测 2.12.0） |
+| Ascend 硬件 | Atlas 300I Duo（单卡双芯）；Atlas 800I A2（单卡） |
 | 自定义算子 vendor | `mslite_custom_ops`（需已安装，含 InnerBatchMatMul / InnerChunkGatedDeltaRule / RecurrentGatedDeltaRule） |
+
+> Atlas 800I A2 上 Decode 的 `RecurrentGatedDeltaRule` 由 CANN 内建算子提供
+> （`--soc Atlas800IA2` 默认打开），因此只需要 vendor 提供 Prefill 的
+> `InnerChunkGatedDeltaRule`。
 
 ```bash
 source /path/to/CANN/set_env.sh
@@ -105,6 +111,33 @@ python export_qwen3_5_4b_onnx.py \
 | `--max-seq-len` | 4608 | 固定 Decode KV 容量，同时是 Prefill KV 的补齐长度 |
 | `--dtype` | `fp16` | 导出精度 |
 | `--no-vision` | off | 无图部署，不导出 Vision |
+| `--soc` | `300IDUO` | 目标芯片档位（`300IDUO`/`Atlas800IA2`），决定内建算子与状态契约（见下方「Atlas 800I A2 档位」） |
+| `--lm-head-chunks` | `--soc Atlas800IA2` 时 4，其余 1 | `lm_head` 词表投影按列拆成 N 个 GEMM |
+
+#### Atlas 800I A2 档位（`--soc Atlas800IA2`）
+
+默认（`--soc 300IDUO`）与 300I Duo 的导出行为一致。`--soc Atlas800IA2` 把图上可用的
+CANN 内建算子打开，并切换 Prefill→Decode 的状态契约：
+
+```bash
+python export_qwen3_5_4b_onnx.py \
+  --model-id ./Qwen3.5-4B --output-dir ./qwen3_5_4b_onnx \
+  --soc Atlas800IA2 --max-seq-len 2048
+```
+
+| 开关 | Atlas 800I A2 默认 | 说明 |
+|---|---|---|
+| `--enable-pfa` | 开 | 全注意力改用 `PromptFlashAttention`（`sparse_mode=0`，`pre_tokens`/`next_tokens` 取 `INT_MAX`），Mask 为图中布尔 `attention_mask`（True 表示不可见），避免加性 `finfo.min` 掩码在 fp16 下溢出 |
+| `--enable-prefill-last-logits` | 开 | Prefill 的 `logits` 由 `[1, S, 248320]` 变为 `[1, 1, 248320]`，只对最后一个位置做词表投影 |
+| `--enable-ifa-gqa` | 开 | Decode 的 `IncreFlashAttention` 直接用 16 个 KV head，不再展开成 32 个 MHA head |
+| `--enable-state-kernel-layout` | 开 | 循环态在 Prefill 输出/Decode 输入处保持 RGDR kernel 原生 `[NV, DV, DK]` 布局 |
+| `--enable-rgdr-builtin` | 开 | Decode 线性注意力改用 CANN 内建的 `RecurrentGatedDeltaRule`（BF16），不再依赖 vendor |
+| `--lm-head-chunks` | 4 | Decode 的 `[1,1,2560]×[2560,248320]` GEMM 在 Atlas 800I A2 上图内权重停在 ND、等效带宽约 76 GB/s（占单步 46%），按列切 4 份后约 700 GB/s |
+
+- 以上开关都可以用 `--no-enable-xxx` 单独关闭做 A/B。
+- Atlas 800I A2 不使用 Ascend 300IDUO 的 `InnerBatchMatMul` vendor 算子，Prefill 投影保持内置 matmul。
+- 状态契约：Atlas 800I A2 的循环态在图边界为 fp16、kernel 布局；Ascend 300IDUO 保持 fp32、模型布局。
+  因此 Atlas 800I A2 的 Prefill 与 Decode 必须用同一档 `--soc` 导出。
 
 ### 2.2 TP=2
 
@@ -115,6 +148,11 @@ python export_qwen3_5_4b_tp_onnx.py \
 
 - TP Prefill 与 1p 一致使用 `inputs_embeds`（Host 合并图像），有图/无图共用同一张图。
 - TP Decode 保留 KV 容量分档（256~4608），运行时按档 resize。
+
+> TP=2 目前只有 Ascend 300IDUO 实现，`--soc` 默认 `300IDUO` 并保持原有行为。
+> 显式传 `--soc Atlas800IA2` 会直接报错退出：TP 图的状态契约（FP32 循环态、IFA 走 MHA
+> 展开、vendor `RecurrentGatedDeltaRule`）与 Atlas 800I A2 的内建算子契约不同。Atlas 800I A2
+> 请改用 1p 路径（`--soc Atlas800IA2`）。
 
 导出参数：
 
@@ -162,7 +200,26 @@ $Convert --fmk=ONNX --modelFile=qwen3_5_4b_onnx/decode/qwen3_5_llm_decode.onnx \
 - Prefill/Decode 权重约 9GB，日志中的 `ModelDef exceeded ... 2GB` 是 converter 自动改用
   **外部权重**的正常回退，产物为 `<name>_graph.mindir` + `<name>_variables/`。
 - Decode 转换加 `--device=Ascend`；建议使用本仓库 `build/tools/converter` 构建的
-  converter（FP16 状态 IO，对应 5.1 的 69.9 ms/step）。
+  converter（FP16 状态 IO，对应 5.3 的 69.9 ms/step）。
+
+**Atlas 800I A2（`--soc Atlas800IA2`）**：Vision 与 300I Duo 相同，Prefill/Decode 使用对应的
+Atlas 800I A2 配置——Prefill 不强制 fp32，Decode 是 fp16 循环态的固定容量图：
+
+```bash
+$Convert --fmk=ONNX --modelFile=qwen3_5_4b_onnx/prefill/qwen3_5_llm_prefill.onnx \
+  --outputFile=qwen3_5_4b_mindir/qwen3_5_llm_prefill \
+  --optimize=ascend_oriented --configFile=configs/config_prefill_Atlas800IA2.ini --saveType=MINDIR
+
+$Convert --fmk=ONNX --modelFile=qwen3_5_4b_onnx/decode/qwen3_5_llm_decode.onnx \
+  --outputFile=qwen3_5_4b_mindir/qwen3_5_llm_decode \
+  --optimize=ascend_oriented --configFile=configs/config_decode_Atlas800IA2.ini --saveType=MINDIR
+```
+
+- `config_prefill_Atlas800IA2.ini` 的分档是 **256/512/1024/2048** 四档（与推理脚本的补档
+  档位一致），`ge.dynamicDims` 为枚举语义，未列出的长度在 `Model.resize` 时直接
+  失败，需要重新转换。
+- 序列长度超过 `--max-seq-len` 时导出直接报错（Prefill 的 `present_kv_cache`
+  装不下）。
 
 ### 3.2 TP=2
 
@@ -244,6 +301,7 @@ python infer_qwen3_5_4b_mslite.py \
 | `--prompt` / `--max-new-tokens` | `Describe this image.` / 128 | 文本与生成上限 |
 | `--no-image` | off | 纯文本推理 |
 | `--device-id` | 0 | Ascend 设备号 |
+| `--host-state-roundtrip` | off | 把 Prefill→Decode 的状态经 Host 中转（默认状态常驻 NPU，见 5.8） |
 
 ### 4.2 TP=2
 
@@ -272,33 +330,59 @@ GE 配置/缓存），删除该目录可强制重新编译。
 
 ## 5. 性能数据
 
-测试环境：Atlas 300I Duo，CANN 9.0.1，MindSpore Lite 2.11.0。
-口径：热态（模型构建完成后），设备侧输出缓冲，不含 logits/states 回拷；每档 1~2 次
-warmup 后取 min，不含首次 GE/自定义算子编译时间。
+两种硬件的性能按「Vision / Prefill / Decode」分三张表并列，同一张表里 300I Duo 与 A2 各占
+一组列；只在某一硬件上成立的端到端、精度等细节放在 5.4～5.8。
 
-### 5.1 Vision（1p 与 TP 共用）
+测试环境与硬件规格：
 
-| 图像 | patch | image tokens | min (ms) | mean (ms) |
+| 硬件 | 规格 | CANN | MindSpore Lite |
+|---|---|---|---|
+| Atlas 300I Duo | 单卡双芯（1p 只用 1 芯，TP=2 用双芯） | 9.0.1 | 2.11.0 |
+| Atlas 800I A2 | 单卡单 die（device 1） | 9.1.0 | 2.12.0 |
+
+5.1～5.3 的口径：热态（模型构建完成后），设备侧输出缓冲，不含 logits/states 回拷；每档
+1~2 次 warmup 后取 min，不含首次 GE/自定义算子编译时间。推理脚本端到端的口径在 5.4～5.6
+各自标注。
+
+### 5.1 Vision
+
+| 图像 | patch | image tokens | 300I Duo 1p（单卡单芯）min / mean (ms) | A2 1p（单卡单 die）min / mean (ms) |
 |---|---:|---:|---:|---:|
-| 128px | 64 | 16 | 11.10 | 11.20 |
-| 256px | 256 | 64 | 27.02 | 27.35 |
-| 512px | 1024 | 256 | 168.52 | 168.65 |
+| 128px | 64 | 16 | 11.10 / 11.20 | 9.24 / 9.27 |
+| 256px | 256 | 64 | 27.02 / 27.35 | 16.35 / 16.37 |
+| 512px | 1024 | 256 | 168.52 / 168.65 | 57.88 / 57.98 |
 
-### 5.2 1p Prefill（`inputs_embeds`，五档）
+> Vision 只在一芯上执行：1p 用单卡单芯；TP=2 时两个 rank 共用同一份图、只在 rank0 的
+> 1 芯上跑一次，image embeds 再由 Host 分发。因此 TP=2 的 Vision 时延与 1p 列相同，不单独列出。
 
-| seq | min (ms) | mean (ms) |
-|---:|---:|---:|
-| 256 | 162.66 | 162.89 |
-| 512 | 279.47 | 279.91 |
-| 1024 | 583.95 | 584.27 |
-| 2048 | 1302.73 | 1304.28 |
-| 4096 | 3042.48 | 3053.86 |
+### 5.2 Prefill（`inputs_embeds`，设备态输出）
 
-### 5.3 1p Decode（固定 KV 4608）
+| seq | 300I Duo 1p（单卡单芯）min / mean (ms) | 300I Duo TP=2（单卡双芯）min (ms) | A2 1p（单卡单 die）min / mean (ms) |
+|---:|---:|---:|---:|
+| 256 | 162.66 / 162.89 | 77.48 | 38.68 / 38.78 |
+| 512 | 279.47 / 279.91 | 137.69 | 55.33 / 55.40 |
+| 1024 | 583.95 / 584.27 | 284.17 | 85.75 / 85.87 |
+| 2048 | 1302.73 / 1304.28 | 658.72 | 150.36 / 151.72 |
+| 4096 | 3042.48 / 3053.86 | 1636.45 | — |
 
-| 项目 | 数值 |
-|---|---:|
-| 单步时延 | 69.9 ms/step |
+> TP=2 列只记录了 min：`infer_qwen3_5_4b_tp_mslite.py` 的 `predict` 同样直接写设备缓冲，
+> 两 rank 各跑一次 warmup 后再计时，与 1p 列同口径。TP=2 的 Decode 见 5.3，端到端见 5.5。
+> A2 的 Prefill 图以 `--max-seq-len 2048` 导出，档位只有 256/512/1024/2048，没有 4096。
+> A2 推理脚本的端到端口径（含 Host 侧 embedding 合并与 logits 回拷）见 5.6，数值高于本表。
+
+### 5.3 Decode
+
+| 硬件 / 部署 | KV 容量 | ms/step |
+|---|---|---:|
+| 300I Duo 1p（单卡单芯） | 4608 固定图 | 69.9 |
+| 300I Duo TP=2（单卡双芯） | 256~4608 动态分档（512 档实测） | 57.6 |
+| A2 1p（单卡单 die） | 2048 固定图 | 19.8～19.9 |
+
+> Decode 单步时延与 KV 档位、已用长度基本无关：A2 在 256/512/1024/2048 四个档位下实测
+> 19.90/19.89/19.87/19.80 ms，差异 <1%（单步受权重带宽支配），因此每硬件给一个数即可。
+> TP=2 的 Decode 是单一动态图、按 KV 档位 resize，本次只实测 512 档（57.6 ms/step），
+> 其余档位未单独计时；存量 2p 动态 Decode（静态 Prefill 喂状态）实测 56.5 ms/step。
+> 两种硬件的 KV 容量不同（4608 vs 2048），绝对值不宜直接当作硬件差距解读。
 
 ### 5.4 1p 端到端（8 token）
 
@@ -309,28 +393,55 @@ warmup 后取 min，不含首次 GE/自定义算子编译时间。
 
 > 端到端 prefill 含 Host embedding 合并与输出回拷；kernel 口径见 5.2。
 
-### 5.5 TP=2
+### 5.5 TP=2 端到端
 
-**Prefill（动态 seq 五档）**
-
-| seq | 256 | 512 | 1024 | 2048 | 4096 |
-|---|---:|---:|---:|---:|---:|
-| min (ms) | 77.48 | 137.69 | 284.17 | 658.72 | 1636.45 |
-
-**Decode（动态 KV 分档）**
-
-| KV 档位 | 512 | 其他档 |
-|---|---:|---:|
-| ms/step | 57.6 | 未单独实测 |
-
-> 存量数据：2p 动态 Decode（静态 Prefill 喂状态）实测 **56.5 ms/step**。TP Decode 为
-> 单一动态图，按 KV 档位 resize；本次只对 512 档做了端到端实测，其余档位未单独计时。
-
-**端到端（512px 图像，prompt real_len=272，Prefill 512 档，Decode 512 档）**
+Prefill 单档与 Decode 单步数据合并到 5.2 / 5.3，这里只列端到端（512px 图像，
+prompt real_len=272，Prefill 512 档，Decode 512 档）：
 
 | vision (rank0) | prefill | decode | 输出 |
 |---:|---:|---:|---|
 | 172.4 ms | 137.7 ms | 57.6 ms/token | 与 1p 完全一致 |
+
+### 5.6 Atlas 800I A2 端到端（推理脚本口径）
+
+fp16 图，Prefill 走 PFA + vendor InnerChunkGatedDeltaRule，Decode 走 IFA + CANN 内建 RGDR。
+口径：推理脚本端到端（含 Host embedding 合并、Prefill→Decode 一次状态上传），Decode 为
+设备态，不回拷 states；每档跑 1 次、8 个新 token。与 5.2 的差别在于多了按 token 从 9 GB
+权重文件取 embedding 行做合并、以及 last logits 回拷，档位越大这部分开销越明显
+（2048 档 206.9 ms vs kernel 口径 150.4 ms）。
+
+| Prefill 档位 | real tokens | Prefill (ms) | Decode (ms/step) |
+|---:|---:|---:|---:|
+| 256 | 15 | 50.0 | 19.90 |
+| 512 | 260 | 69.1 | 19.89 |
+| 1024 | 515 | 112.3 | 19.87 |
+| 2048 | 1510 | 206.9 | 19.80 |
+
+> 档位只改变 Prefill 的算力开销；Decode 是固定容量单步图，单步时延与档位无关
+> （权重带宽 bound）。
+
+### 5.7 端到端与精度（Atlas 800I A2）
+
+对照：同一 processor 模板、同一 prompt，torch（CPU fp32）greedy 解码 8 个 token。
+
+| 场景 | 档位 / real tokens | 输出（torch fp32 参照） | 一致性 |
+|---|---|---|---|
+| 短 prompt | 256 / 15 | `嗯，用户让我介绍一下自己。首先` | token 序列完全一致 |
+| 长 prompt | 512 / 260 | `Thinking Process:\n\n1.  **` | token 序列完全一致 |
+
+> 推理脚本会把短 prompt 右补到档位；补档行（id 220、mask 0）在导出图里已经被屏蔽
+> （`beta` 置零 + conv 历史按 mask 取值），因此 Prefill 交给 Decode 的 recurrent state
+> 与「刚好填满档位」的输入一致，不同档位下 greedy 结果相同。
+
+### 5.8 设备态 vs 主机态（Atlas 800I A2，档位 512）
+
+| 状态位置 | Prefill (ms) | Decode (ms/step) | 总时长 8 token (ms) |
+|---|---:|---:|---:|
+| 设备态（默认） | 72.7 | 19.89 | 222.5 |
+| 主机态回拷（`--host-state-roundtrip`） | 119.0 | 40.14 | 411.3 |
+
+> 设备态把 KV cache 与循环态常驻 device：Prefill 少一次 states 回拷，Decode 每步少一次
+> 上传，单步时延约为回拷方案的一半。
 
 ## 6. 限制与注意事项
 
@@ -343,6 +454,8 @@ warmup 后取 min，不含首次 GE/自定义算子编译时间。
 | TP Prefill | **动态 seq** | 同样走 `inputs_embeds`，有图/无图共用一张图；seq 5 档由运行时 `ge.dynamicDims` 编译 |
 | Decode（1p） | **固定容量** | step=1；KV 固定 4608，prompt + 生成长度需 ≤ 4608 |
 | Decode（TP） | **动态 KV 分档** | step=1；KV 容量 256~4608 五档（双芯下小档更快） |
+| Prefill（Atlas 800I A2） | **动态 seq** | `configs/config_prefill_Atlas800IA2.ini`，seq 256/512/1024/2048 四档，与推理脚本补档一致 |
+| Decode（Atlas 800I A2） | **固定容量** | step=1；KV 容量由 `--max-seq-len` 固化，循环态为 fp16 + RGDR kernel 布局 |
 
 > **分档现状**：Vision 与 Prefill 为**档位化动态 shape**（`ge.dynamicDims`，非任意动态）；
 > 1p Decode 为**固定 4608 单图**（权重带宽 bound，容量几乎不影响单步时延）；
@@ -363,8 +476,10 @@ warmup 后取 min，不含首次 GE/自定义算子编译时间。
   分支，因此可以编译五档动态 seq。
 - 文本长度可以在不超过最大档的范围内变化；**推理脚本会自动补齐**到不小于实际总长的最小档
   （256/512/1024/2048/4096）。填充行 `attention_mask=0`、position 0，首 token 取
-  `logits[real_len-1]`。填充 id 固定为 220（GDN 不消费 attention_mask，填充行会进入
-  conv/recurrent state，不同档位的 state 略有差异，但 logits/argmax/token 一致）。
+  `logits[real_len-1]`，填充 id 固定为 220。
+- 补档行对 GatedDeltaNet 也是透明的：导出时把 `beta` 按 mask 置零、conv 历史从最后一个
+  真实 token 往前取，填充行既不写入 recurrent state 也不进 conv 滑窗。Decode 从 Prefill
+  继承的 state 因此与「刚好填满档位」的输入一致，不同档位 greedy 结果相同。
 - 超出最大档的长度会直接报错，需要换更大的导出规格。
 - TP 的 Prefill 为动态 seq 图，推理脚本按 256/512/1024/2048/4096 选档并补齐。
 

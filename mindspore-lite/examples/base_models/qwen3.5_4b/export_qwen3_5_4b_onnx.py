@@ -14,7 +14,9 @@
 # limitations under the License.
 # ============================================================================
 # torch.nn.functional members are callable; pylint mis-reports them.
-# pylint: disable=not-callable
+# The torch.autograd.Function shims below must match the base-class contract
+# that pylint cannot see through torch's C-level definitions.
+# pylint: disable=not-callable,abstract-method,arguments-differ
 """
 Export Qwen3.5-4B model to ONNX format.
 
@@ -49,13 +51,16 @@ except ImportError:
     sys.exit(1)
 
 
-# The 310P custom operators are the only supported export path:
+# Both SoC profiles share the prefill linear-attention operator, which comes
+# from the mslite_custom_ops vendor:
 #   - InnerChunkGatedDeltaRule  (prefill linear attention)
-#   - RecurrentGatedDeltaRule (decode linear attention)
-#   - InnerBatchMatMul     (selected prefill projections; 1.3~1.8x faster than
-#     BatchMatMulV3, prefill 512 ~8% end-to-end; decode keeps the built-in
-#     matmul because the op requires M/K/N to be 16-aligned)
-# The matching vendor must be installed before conversion.
+# The Decode linear-attention operator depends on --soc:
+#   - Ascend 300IDUO: vendor RecurrentGatedDeltaRule (FP16)
+#   - Atlas 800I A2: CANN built-in RecurrentGatedDeltaRule (BF16)
+# Ascend 300IDUO additionally uses the vendor InnerBatchMatMul (selected prefill
+# projections; 1.3~1.8x faster than BatchMatMulV3, prefill 512 ~8% end-to-end;
+# decode keeps the built-in matmul because the op requires M/K/N to be
+# 16-aligned).  The matching vendor must be installed before conversion.
 #
 # Graph shapes are fixed by design:
 #   - Vision tower: dynamic patch axis, one model for 128/256/512 px.
@@ -68,6 +73,37 @@ EXPORT_DEVICE = "cpu"
 TRACE_SEQ_LEN = 512
 VISION_TRACE_IMAGE_SIZE = 512
 
+# Target SoC profile.  Both profiles export the same three graphs; they differ
+# in which CANN implementation runs behind each attention stage and in the
+# recurrent-cache contract the Prefill -> Decode handover follows.
+#   - Ascend 300IDUO: full attention is plain matmul, the recurrent cache
+#     is FP32 in the model's [NV, DK, DV] layout, and the IFA cache is expanded
+#     from GQA to MHA because the Ascend 300IDUO tiler rejects GQA at head_dim=256.
+#   - Atlas 800I A2: full attention uses the CANN PromptFlashAttention
+#     built-in, Decode uses the CANN built-in RecurrentGatedDeltaRule (BF16),
+#     IFA reads the compact GQA cache, and the recurrent cache stays in the
+#     kernel's own [NV, DV, DK] FP16 layout so Decode never transposes it.
+SOC_VERSION = "300IDUO"
+# InnerBatchMatMul is an Ascend 300IDUO vendor kernel; Atlas 800I A2 keeps the built-in matmul.
+USE_INNER_BMM = True
+USE_PFA = False
+# The Decode graph reads the last Prefill logit only, so an Atlas 800I A2 Prefill has no
+# reason to project every position through the 248K-wide vocabulary.
+PREFILL_LAST_LOGITS = False
+USE_IFA_GQA = False
+STATE_KERNEL_LAYOUT = False
+# Column-chunk count for the lm_head projection, see _project_vocab().
+LM_HEAD_CHUNKS = 1
+# Emit RecurrentGatedDeltaRule for the CANN built-in (BF16) instead of the
+# vendor kernel (FP16), see _recurrent_gated_delta_rule_custom().
+RGDR_BUILTIN = False
+
+PFA_OP = "PromptFlashAttention"
+# "No window limit" for PromptFlashAttention's pre_tokens/next_tokens.  The
+# operator defaults truncate cross-attention past 64 key columns; with both
+# windows open only the explicit mask decides visibility.
+INT_MAX = 2147483647
+
 
 def _l2norm(x, dim=-1, eps=1e-6):
     """
@@ -75,6 +111,28 @@ def _l2norm(x, dim=-1, eps=1e-6):
     """
     inv_norm = torch.rsqrt((x * x).sum(dim=dim, keepdim=True) + eps)
     return x * inv_norm
+
+
+def _project_vocab(lm_head, hidden_states, chunks):
+    """Project hidden states to logits, optionally in vocabulary chunks.
+
+    The single ``[1, 1, hidden] x [hidden, vocab]`` GEMM is the Decode hot spot
+    on Atlas 800I A2: the graph keeps its weight in plain ND and reaches only about
+    76 GB/s, while the same product split into narrower GEMMs runs at the
+    ~600 GB/s the layer matmuls already achieve.  Splitting is purely an
+    export-time shape change - the concatenated logits are unchanged.
+    """
+    if chunks <= 1:
+        return lm_head(hidden_states)
+    weight, bias = lm_head.weight, lm_head.bias
+    vocab = weight.shape[0]
+    step = -(-vocab // chunks)
+    parts = []
+    for start in range(0, vocab, step):
+        stop = min(start + step, vocab)
+        part_bias = None if bias is None else bias[start:stop]
+        parts.append(F.linear(hidden_states, weight[start:stop], part_bias))
+    return torch.cat(parts, dim=-1)
 
 
 def _make_additive_causal_mask(attention_mask, q_len, k_len, past_len, dtype):
@@ -90,6 +148,20 @@ def _make_additive_causal_mask(attention_mask, q_len, k_len, past_len, dtype):
     padding = (1.0 - attention_mask.to(dtype)) * mask_value
     padding = padding[:, None, None, :]
     return causal + padding
+
+
+def _make_bool_causal_mask(attention_mask, q_len, k_len, past_len):
+    """Bool mask for PromptFlashAttention: True means masked.
+
+    PromptFlashAttention takes the visibility mask directly, so the additive
+    -10000 form (and its fp16 overflow risk when causal and padding both
+    apply) is avoided entirely.
+    """
+    ar_q = torch.arange(q_len, device=attention_mask.device)
+    ar_k = torch.arange(k_len, device=attention_mask.device)
+    allowed = ar_k[None, :] <= (past_len + ar_q[:, None])
+    allowed = allowed[None, None, :, :] & attention_mask.to(torch.bool)[:, None, None, :]
+    return ~allowed
 
 
 def _chunk_gated_delta_rule(query, key, value, g, beta, chunk_size=64, initial_state=None,
@@ -168,7 +240,12 @@ def _chunk_gated_delta_rule(query, key, value, g, beta, chunk_size=64, initial_s
 
 
 class InnerChunkGatedDeltaRuleFunction(torch.autograd.Function):
-    """Export the 310P seven-input InnerChunkGatedDeltaRule Custom operator."""
+    """Export the seven-input InnerChunkGatedDeltaRule Custom operator.
+
+    Both SoC profiles use this operator: the vendor ships one implementation
+    per chip under the same name (``ascend_a2`` and ``ascend_300iduo``), so
+    nothing here depends on --soc.
+    """
 
     @staticmethod
     def forward(ctx, query, key, value, beta, state, actual_seq_lengths, g_decay):
@@ -249,7 +326,11 @@ class InnerChunkGatedDeltaRuleFunction(torch.autograd.Function):
 def _chunk_gated_delta_rule_custom(query, key, value, g, beta, initial_state=None,
                                    output_final_state=False,
                                    use_qk_l2norm_in_kernel=False):
-    """Qwen3.5 adapter for the 310P seven-input CGDR Custom operator."""
+    """Qwen3.5 adapter for the seven-input InnerChunkGatedDeltaRule Custom operator.
+
+    Prefill linear attention on both SoC profiles uses this operator; only the
+    cache layout and dtype it hands back depend on --soc.
+    """
     initial_dtype = query.dtype
     if use_qk_l2norm_in_kernel:
         query = _l2norm(query, dim=-1, eps=1e-6)
@@ -342,12 +423,14 @@ def _recurrent_gated_delta_rule(query, key, value, g, beta, initial_state,
 
 
 class RecurrentGatedDeltaRuleFunction(torch.autograd.Function):
-    """Export the 310P RecurrentGatedDeltaRule Ascend C Custom operator.
+    """Export RecurrentGatedDeltaRule as an Ascend Custom node.
 
-    The custom operator stores its recurrent matrix as [B, NV, DV, DK], while
-    the HuggingFace Qwen3.5 implementation stores it as [B, NV, DK, DV].  The
-    caller performs the two layout conversions and keeps the model-facing state
-    FP32.  The currently available kernel accepts an FP16 state input.
+    Two implementations share this OpDef: the mslite_custom_ops vendor kernel
+    (FP16, used by Ascend 300IDUO) and the Atlas 800I A2 CANN built-in (BF16).
+    Both store the recurrent matrix as [B, NV, DV, DK], while the HuggingFace
+    Qwen3.5 implementation stores it as [B, NV, DK, DV]; the caller performs the
+    layout conversions and returns the cache in the precision its profile
+    declares: FP32 for Ascend 300IDUO, FP16 for Atlas 800I A2.
     """
 
     @staticmethod
@@ -390,6 +473,11 @@ class RecurrentGatedDeltaRuleFunction(torch.autograd.Function):
                  ssm_state_indices, g_decay, num_accepted_tokens):
         """Export RecurrentGatedDeltaRule as an ONNX Custom node."""
         scale_value = 1.0 / (128.0 ** 0.5)
+        # The CANN built-in is a BF16 kernel; the vendor one is FP16. MindSpore
+        # TypeId 42 is Float16 and 45 is BFloat16, ONNX TensorProto 10 is
+        # FLOAT16 and 16 is BFLOAT16.
+        out_type = 45 if RGDR_BUILTIN else 42
+        onnx_dtype = 16 if RGDR_BUILTIN else 10
         out, state_out = graph.op(
             "Custom",
             query, key, value, beta, state, actual_seq_lengths,
@@ -401,7 +489,7 @@ class RecurrentGatedDeltaRuleFunction(torch.autograd.Function):
                 "num_accepted_tokens",
             ],
             # Keep the exported GE IR signature aligned with the registered
-            # 310P OpDef.  These optional inputs are still supplied below;
+            # Ascend 300IDUO OpDef.  These optional inputs are still supplied below;
             # only gk is absent from this model adapter.
             optional_input_names_s=["g", "gk", "num_accepted_tokens"],
             input_index_i=[0, 1, 2, 3, 4, 5, 6, 7, 9],
@@ -409,33 +497,34 @@ class RecurrentGatedDeltaRuleFunction(torch.autograd.Function):
             output_names_s=["out", "state"],
             output_num_i=2,
             scale_value_f=scale_value,
-            # MindSpore TypeId 42 is Float16.  Lite's Ascend Custom mapper
-            # falls back to the first input dtype when a graph contains more
-            # than one Custom type, so keep the public kernel boundary FP16.
-            # The recurrent math remains FP32 inside the kernel and the model
-            # casts the returned cache back to FP32 below.
-            output_types_i=[42, 42],
+            # Lite's Ascend Custom mapper falls back to the first input dtype
+            # when a graph contains more than one Custom type, so keep the
+            # public kernel boundary uniform. The recurrent math stays FP32
+            # inside the kernel and the model casts the cache back below.
+            output_types_i=[out_type, out_type],
             outputs_shape_s="3,-1,32,128,4,-1,32,128,128,",
-            # ONNX TensorProto.FLOAT16.  Keep this attribute and the value
-            # metadata aligned with the registered GE output contract.
-            dtype_i=10,
+            # Keep this attribute and the value metadata aligned with the
+            # registered GE output contract.
+            dtype_i=onnx_dtype,
             outputs=2,
         )
-        # The registered kernel is RGDR<half, half>.  Its internal recurrent
-        # arithmetic is FP32, but both graph outputs intentionally use FP16 to
-        # match Lite's Custom-output allocation behavior.
-        out.setType(value.type().with_dtype(torch.float16))
-        state_out.setType(state.type().with_dtype(torch.float16))
+        # Both kernels do their recurrent arithmetic in FP32 but expose the
+        # kernel dtype at the graph boundary: FP16 for the vendor kernel, BF16
+        # for the CANN built-in.
+        out.setType(value.type().with_dtype(
+            torch.bfloat16 if RGDR_BUILTIN else torch.float16))
+        state_out.setType(state.type().with_dtype(
+            torch.bfloat16 if RGDR_BUILTIN else torch.float16))
         return out, state_out
 
 
 def _recurrent_gated_delta_rule_custom(query, key, value, g, beta, initial_state,
                                        output_final_state=False,
                                        use_qk_l2norm_in_kernel=False):
-    """Qwen3.5 adapter for the 310P RGDR Custom operator."""
+    """Qwen3.5 adapter for the RGDR Custom operator."""
     initial_dtype = query.dtype
     if use_qk_l2norm_in_kernel:
-        # The current 310P kernel does not implement Q/K L2 normalization.
+        # Neither kernel implements Q/K L2 normalization.
         query = _l2norm(query, dim=-1, eps=1e-6)
         key = _l2norm(key, dim=-1, eps=1e-6)
 
@@ -444,16 +533,24 @@ def _recurrent_gated_delta_rule_custom(query, key, value, g, beta, initial_state
     value_dim = value.shape[3]
     token_count = batch_size * sequence_length
 
-    # The registered 310P schema accepts FP16 for Q/K/V/beta/state even when
-    # the surrounding model is exported with --dtype fp32.
-    query_flat = query.reshape(token_count, num_key_heads, key_dim).to(torch.float16).contiguous()
-    key_flat = key.reshape(token_count, num_key_heads, key_dim).to(torch.float16).contiguous()
-    value_flat = value.reshape(token_count, num_value_heads, value_dim).to(torch.float16).contiguous()
-    beta_flat = beta.reshape(token_count, num_value_heads).to(torch.float16).contiguous()
+    # The registered schemas accept one floating type for Q/K/V/beta/state even
+    # when the surrounding model is exported with --dtype fp32 (FP16 for the
+    # vendor kernel, BF16 for the CANN built-in).
+    op_dtype = torch.bfloat16 if RGDR_BUILTIN else torch.float16
+    query_flat = query.reshape(token_count, num_key_heads, key_dim).to(op_dtype).contiguous()
+    key_flat = key.reshape(token_count, num_key_heads, key_dim).to(op_dtype).contiguous()
+    value_flat = value.reshape(token_count, num_value_heads, value_dim).to(op_dtype).contiguous()
+    beta_flat = beta.reshape(token_count, num_value_heads).to(op_dtype).contiguous()
     g_flat = g.reshape(token_count, num_value_heads).float().contiguous()
 
-    # Custom kernel layout is [B, NV, DV, DK] and its state input is FP16.
-    state_custom = initial_state.transpose(-2, -1).contiguous().to(torch.float16)
+    # Custom kernel layout is [B, NV, DV, DK] and its state input is FP16. The
+    # Ascend 300IDUO graph keeps its cache in FP32 and casts at the kernel boundary; the
+    # Atlas 800I A2 profile keeps the cache in the kernel dtype/layout instead. The
+    # built-in wants BF16, so only that path casts any further.
+    state_custom = initial_state
+    if not STATE_KERNEL_LAYOUT:
+        state_custom = initial_state.transpose(-2, -1).contiguous()
+    state_custom = state_custom.to(op_dtype)
     actual_seq_lengths = torch.full(
         (batch_size,), sequence_length, dtype=torch.int32, device=query.device
     )
@@ -478,16 +575,22 @@ def _recurrent_gated_delta_rule_custom(query, key, value, g, beta, initial_state
     # dynamic-shape pass cannot infer the rank of a Custom output, which makes
     # the following Transpose fail shape inference.
     state_out = state_out.reshape(-1, num_value_heads, value_dim, key_dim)
-    # The model-facing recurrent cache remains FP32 even though the Custom
-    # boundary writes FP16; make the conversion explicit in the outer graph.
-    state_out = state_out.transpose(-2, -1).contiguous().float()
+    # The Atlas 800I A2 profile keeps the model-facing cache in the FP16 the Decode
+    # graph takes, so the round trip through the graph boundary stays loss-free;
+    # Ascend 300IDUO keeps the original FP32 cache.
+    if not STATE_KERNEL_LAYOUT:
+        state_out = state_out.transpose(-2, -1).contiguous()
+    if RGDR_BUILTIN or SOC_VERSION == "Atlas800IA2":
+        state_out = state_out.to(torch.float16)
+    else:
+        state_out = state_out.float()
     if not output_final_state:
         state_out = None
     return core_attn_out, state_out
 
 
 class InnerBatchMatMulFunction(torch.autograd.Function):
-    """Export y = x1 @ x2 as the 310P InnerBatchMatMul Custom operator."""
+    """Export y = x1 @ x2 as the Ascend 300IDUO InnerBatchMatMul Custom operator."""
 
     @staticmethod
     def forward(ctx, x1, x2):
@@ -657,7 +760,52 @@ def _conv1d_as_conv2d(conv1d, x):
     padded = x.unsqueeze(2)              # [B, C, 1, S]
     out = F.conv2d(padded, weight, conv1d.bias, padding=(0, kernel - 1),
                    groups=int(conv1d.groups))
-    return out.squeeze(2)
+    # Drop the singleton height axis by indexing instead of squeeze(2): the
+    # legacy tracer cannot prove the conv output keeps it at 1 while the
+    # sequence axis is dynamic, so squeeze() exports as Equal + If, which the
+    # converter rejects (UNSUPPORTED OP: If).
+    return out[:, :, 0]
+
+
+def _decode_state_format(state):
+    """Match the recurrent cache contract of the Decode graph.
+
+    Decode hands the RGDR kernel the cache in its own FP16 [NV, DV, DK] layout,
+    so Prefill emits the same thing: the dtype cast is loss-free (the kernel
+    already writes FP16) and the layout transpose is paid once per request
+    instead of once per Decode step per layer.
+    """
+    if state is None:
+        return None
+    if SOC_VERSION != "Atlas800IA2":
+        # Ascend 300IDUO hands Decode an FP32 cache; leave its contract untouched.
+        return state
+    state = state.to(torch.float16)
+    if STATE_KERNEL_LAYOUT:
+        state = state.transpose(-2, -1).contiguous()
+    return state
+
+
+def _conv_state_last_real(mixed_qkv, attention_mask, kernel_size):
+    """Take the Decode conv history from the last real tokens.
+
+    ``mixed_qkv`` is the pre-convolution projection.  The runtime right-pads
+    short prompts to a compiled gear, so its last ``kernel_size - 1`` columns
+    are filler rows; Decode needs the projections that actually precede the
+    last real token.  ``index_select`` flattens the batch axis, so this relies
+    on the batch=1 graphs both exports build.
+    """
+    width = kernel_size - 1
+    if attention_mask is None:
+        return mixed_qkv[:, :, -width:]
+    if mixed_qkv.shape[0] != 1:
+        raise ValueError("padding-aware conv history assumes batch=1")
+    seq_len = mixed_qkv.shape[2]
+    valid = attention_mask.reshape(1, -1).sum(dim=1).to(torch.int64)
+    offsets = torch.arange(width, device=mixed_qkv.device, dtype=torch.int64)
+    index = (valid[:, None] - width + offsets[None, :]).clamp(0, seq_len - 1)
+    gathered = torch.index_select(mixed_qkv, 2, index.reshape(-1))
+    return gathered.reshape(mixed_qkv.shape[0], mixed_qkv.shape[1], width)
 
 
 def _linear_attn_prefill(layer, hidden_states, attention_mask):
@@ -671,7 +819,9 @@ def _linear_attn_prefill(layer, hidden_states, attention_mask):
 
     mixed_qkv = _bmm_linear(layer.in_proj_qkv, hidden_states_input)
     mixed_qkv = mixed_qkv.transpose(1, 2)
-    conv_state = mixed_qkv[:, :, -(layer.conv_kernel_size - 1):]
+    conv_state = _conv_state_last_real(
+        mixed_qkv, attention_mask, layer.conv_kernel_size
+    )
 
     z = _bmm_linear(layer.in_proj_z, hidden_states)
     z = z.reshape(batch_size, seq_len, -1, layer.head_v_dim)
@@ -702,6 +852,12 @@ def _linear_attn_prefill(layer, hidden_states, attention_mask):
     value = value.reshape(batch_size, seq_len, -1, layer.head_v_dim)
 
     beta = b.sigmoid()
+    if attention_mask is not None:
+        # The recurrence is causal and the filler rows sit after every real
+        # token, so padding can only reach Decode by writing the recurrent
+        # state.  A zero beta makes each of those updates a no-op and keeps the
+        # state identical to the run that exactly fills the gear.
+        beta = beta * attention_mask[:, :, None].to(beta.dtype)
     g = -layer.A_log.float().exp() * F.softplus(a.float() + layer.dt_bias)
 
     core_attn_out, last_recurrent_state = _chunk_gated_delta_rule_custom(
@@ -716,7 +872,7 @@ def _linear_attn_prefill(layer, hidden_states, attention_mask):
     core_attn_out = core_attn_out.reshape(batch_size, seq_len, -1)
 
     output = _bmm_linear(layer.out_proj, core_attn_out)
-    return output, conv_state, last_recurrent_state
+    return output, conv_state, _decode_state_format(last_recurrent_state)
 
 
 def _linear_attn_decode(layer, hidden_states, conv_state_in, recurrent_state_in):
@@ -925,7 +1081,7 @@ def _kv_cache_update(past, update, cache_pos):
 
 
 def _expand_kv_heads_for_ifa(cache, num_heads, num_kv_heads, head_dim):
-    """Expand compact GQA cache heads to the MHA layout accepted by 310P IFA."""
+    """Expand compact GQA cache heads to the MHA layout accepted by Ascend 300IDUO IFA."""
     if num_heads == num_kv_heads:
         return cache
     if num_heads % num_kv_heads != 0:
@@ -963,10 +1119,11 @@ def _full_attn_decode_fixed(layer, hidden_states, position_embeddings,
     key_cache = _kv_cache_update(past_key, key_states, cache_pos)
     value_cache = _kv_cache_update(past_value, value_states, cache_pos)
     scaling = getattr(layer, "scaling", 1.0 / (head_dim ** 0.5))
-    if num_kv_heads < num_heads:
-        # The current 310P IFA tiler rejects GQA with head_dim=256.
+    if num_kv_heads < num_heads and not USE_IFA_GQA:
+        # The current Ascend 300IDUO IFA tiler rejects GQA with head_dim=256.
         # Keep the persistent cache in compact GQA form and materialize an
-        # equivalent MHA view only for the fused attention call.
+        # equivalent MHA view only for the fused attention call.  The Atlas 800I A2
+        # tiler takes num_key_value_heads natively, so it skips the copy.
         key_for_attn = _expand_kv_heads_for_ifa(
             key_cache, num_heads, num_kv_heads, head_dim
         )
@@ -991,49 +1148,51 @@ def _full_attn_decode_fixed(layer, hidden_states, position_embeddings,
 
 
 class PromptFlashAttentionFunction(torch.autograd.Function):
-    """Export full attention as CANN PromptFlashAttention fused op."""
+    """Export full attention as CANN ``PromptFlashAttention``.
+
+    The mask is the operator's bool visibility mask (True = masked), and the
+    query/key windows are opened explicitly: with the operator defaults a
+    cross-attention call agrees with the reference only up to 64 key columns.
+    Both windows open leaves the exported mask as the only visibility rule.
+    """
 
     @staticmethod
     def forward(ctx, query, key, value, atten_mask, num_heads, num_kv_heads, scale_value):
-        """
-        PromptFlashAttention forward function.
-        """
+        """Eager reference used while tracing."""
         del ctx
-        if num_kv_heads < num_heads:
+        if 0 < num_kv_heads < num_heads:
             repeat = num_heads // num_kv_heads
             key = key.repeat_interleave(repeat, dim=1)
             value = value.repeat_interleave(repeat, dim=1)
         attn_weights = torch.matmul(query, key.transpose(2, 3)) * scale_value
         if atten_mask is not None:
-            attn_weights = attn_weights + atten_mask
+            attn_weights = attn_weights.masked_fill(
+                atten_mask.to(torch.bool), torch.finfo(attn_weights.dtype).min
+            )
         attn_weights = F.softmax(attn_weights, dim=-1, dtype=torch.float32).to(query.dtype)
         return torch.matmul(attn_weights, value)
 
     @staticmethod
     def symbolic(g, query, key, value, atten_mask, num_heads, num_kv_heads, scale_value):
-        """
-        PromptFlashAttention symbolic function.
-        """
+        """Emit one Custom node; sparse_mode=0 takes the mask as passed."""
+        inputs = [query, key, value]
+        input_names = ["query", "key", "value"]
         if atten_mask is not None:
-            return g.op(
-                "PromptFlashAttention",
-                query, key, value, atten_mask,
-                num_heads_i=int(num_heads),
-                num_key_value_heads_i=int(num_kv_heads),
-                scale_value_f=float(scale_value),
-                input_layout_s="BNSD",
-                next_tokens_i=65536,
-                inner_precise_i=1,
-            )
+            inputs.append(atten_mask)
+            input_names.append("atten_mask")
         return g.op(
-            "PromptFlashAttention",
-            query, key, value,
+            "Custom", *inputs,
+            type_s=PFA_OP,
+            input_names_s=input_names,
+            output_names_s=["attention_out"],
+            output_num_i=1,
             num_heads_i=int(num_heads),
             num_key_value_heads_i=int(num_kv_heads),
             scale_value_f=float(scale_value),
             input_layout_s="BNSD",
-            next_tokens_i=65536,
-            inner_precise_i=1,
+            sparse_mode_i=0,
+            pre_tokens_i=INT_MAX,
+            next_tokens_i=INT_MAX,
         )
 
 
@@ -1075,7 +1234,8 @@ class Qwen35LlmPrefill(torch.nn.Module):
     """
     Qwen3.5 LLM prefill model for the attention layer.
     """
-    def __init__(self, text_model, lm_head, max_seq_len=None):
+    def __init__(self, text_model, lm_head, max_seq_len=None,
+                 last_logits_only=False, lm_head_chunks=1):
         """
         Initialize the Qwen3.5 LLM prefill model.
 
@@ -1084,15 +1244,23 @@ class Qwen35LlmPrefill(torch.nn.Module):
         identical to the text-only decoder, which lets GE compile the dynamic
         sequence gears for image prompts as well, and makes the image and
         no-image deployments share one Prefill graph and conversion config.
+
+        ``last_logits_only`` runs lm_head on the final position only: prefill is
+        followed by decode, so earlier logits are never consumed, and dropping
+        them removes both the projection and the ``[1, S, vocab]`` write.
         """
         super().__init__()
         self.text_model = text_model
         self.lm_head = lm_head
         self.config = text_model.config
         self.max_seq_len = None if max_seq_len is None else int(max_seq_len)
-        # Keep transposed fp16 weight constants on the decoder linears so the
-        # InnerBatchMatMul node can consume them without graph Transpose ops.
-        _attach_inner_bmm_weights(text_model)
+        if USE_INNER_BMM:
+            # Keep transposed fp16 weight constants on the decoder linears so
+            # the InnerBatchMatMul node can consume them without graph
+            # Transpose ops.  Atlas 800I A2 has no such kernel and keeps the built-in.
+            _attach_inner_bmm_weights(text_model)
+        self.last_logits_only = bool(last_logits_only)
+        self.lm_head_chunks = int(lm_head_chunks)
 
     def forward(self, inputs_embeds, attention_mask, position_ids):
         """
@@ -1108,9 +1276,12 @@ class Qwen35LlmPrefill(torch.nn.Module):
 
         position_embeddings = self.text_model.rotary_emb(inputs_embeds, mm_position_ids)
         k_len = q_len
-        attn_mask = _make_additive_causal_mask(
-            attention_mask, q_len, k_len, 0, inputs_embeds.dtype
-        )
+        if USE_PFA:
+            attn_mask = _make_bool_causal_mask(attention_mask, q_len, k_len, 0)
+        else:
+            attn_mask = _make_additive_causal_mask(
+                attention_mask, q_len, k_len, 0, inputs_embeds.dtype
+            )
         linear_attn_mask = attention_mask
 
         hidden_states = inputs_embeds
@@ -1130,10 +1301,17 @@ class Qwen35LlmPrefill(torch.nn.Module):
                 hidden_states = residual + attn_out
                 present_conv.append(conv_s)
                 present_recurrent.append(rec_s)
+            elif USE_PFA:
+                attn_out, pk, pv = _full_attn_prefill_forward(
+                    layer.self_attn, hidden_states, position_embeddings, attn_mask,
+                )
+                hidden_states = residual + attn_out
+                present_kv.append(pk)
+                present_kv.append(pv)
             else:
                 attn_out, pk, pv = _full_attn_forward(
                     layer.self_attn, hidden_states, position_embeddings, attn_mask,
-                    use_bmm=True,
+                    use_bmm=USE_INNER_BMM,
                 )
                 hidden_states = residual + attn_out
                 present_kv.append(pk)
@@ -1144,7 +1322,16 @@ class Qwen35LlmPrefill(torch.nn.Module):
             hidden_states = residual + _mlp_forward(layer.mlp, hidden_states)
 
         hidden_states = self.text_model.norm(hidden_states)
-        logits = self.lm_head(hidden_states)
+        if self.last_logits_only:
+            # The runtime right-pads short prompts to a compiled gear, so the
+            # last row is usually a filler row.  Project the last row whose
+            # attention_mask is set instead, otherwise the first generated
+            # token would come from a padding row's hidden state.
+            last_index = attention_mask.reshape(attention_mask.shape[0], -1).sum(
+                dim=1).to(torch.int64) - 1
+            hidden_states = torch.index_select(
+                hidden_states, 1, last_index.clamp_min(0))
+        logits = _project_vocab(self.lm_head, hidden_states, self.lm_head_chunks)
 
         present_conv_stack = torch.stack(present_conv, dim=0) if present_conv else torch.zeros(0)
         present_recurrent_stack = torch.stack(present_recurrent, dim=0) if present_recurrent else torch.zeros(0)
@@ -1165,7 +1352,7 @@ class Qwen35LlmDecode(torch.nn.Module):
     """
     Qwen3.5 LLM decode model for the attention layer.
     """
-    def __init__(self, text_model, lm_head):
+    def __init__(self, text_model, lm_head, lm_head_chunks=1):
         """
         Initialize the Qwen3.5 LLM decode model.
         """
@@ -1173,6 +1360,7 @@ class Qwen35LlmDecode(torch.nn.Module):
         self.text_model = text_model
         self.lm_head = lm_head
         self.config = text_model.config
+        self.lm_head_chunks = int(lm_head_chunks)
 
     def forward(self, input_ids, attention_mask, position_ids,
                 past_conv_states, past_recurrent_states, past_kv_cache):
@@ -1239,7 +1427,7 @@ class Qwen35LlmDecode(torch.nn.Module):
             hidden_states = residual + layer.mlp(hidden_states)
 
         hidden_states = self.text_model.norm(hidden_states)
-        logits = self.lm_head(hidden_states)
+        logits = _project_vocab(self.lm_head, hidden_states, self.lm_head_chunks)
 
         present_conv_stack = torch.stack(present_conv, dim=0) if present_conv else torch.zeros(0)
         present_recurrent_stack = torch.stack(present_recurrent, dim=0) if present_recurrent else torch.zeros(0)
@@ -1448,8 +1636,9 @@ def _export_llm_prefill(prefill, output_dir, device, dummy_seq,
         "inputs_embeds": {1: "seq_len"},
         "attention_mask": {1: "seq_len"},
         "position_ids": {2: "seq_len"},
-        "logits": {1: "seq_len"},
     }
+    if not prefill.last_logits_only:
+        dynamic_axes["logits"] = {1: "seq_len"}
     if prefill.max_seq_len is None:
         dynamic_axes["present_kv_cache"] = {3: "seq_len"}
     from torch.onnx import utils as onnx_utils
@@ -1462,7 +1651,8 @@ def _export_llm_prefill(prefill, output_dir, device, dummy_seq,
             input_names=input_names, output_names=output_names,
             opset_version=14, do_constant_folding=True, dynamic_axes=dynamic_axes,
         )
-    _add_inner_bmm_value_info(prefill_path)
+    if USE_INNER_BMM:
+        _add_inner_bmm_value_info(prefill_path)
     print("LLM prefill exported successfully.")
 
 
@@ -1507,9 +1697,14 @@ def _export_llm_decode(decode, meta, output_dir, device, dummy_seq, max_seq_len=
         num_linear, 1, conv_dim, conv_kernel_size - 1,
         dtype=torch.float16, device=device,
     )
+    k_dim, v_dim = (v_head_dim, k_head_dim) if STATE_KERNEL_LAYOUT else \
+        (k_head_dim, v_head_dim)
+    # The Atlas 800I A2 profile keeps the recurrent cache in FP16 at the graph boundary;
+    # Ascend 300IDUO keeps its original FP32 cache and casts inside the kernel path.
+    recurrent_dtype = torch.float16 if SOC_VERSION == "Atlas800IA2" else torch.float32
     dummy_past_recurrent = torch.zeros(
-        num_linear, 1, num_v_heads, k_head_dim, v_head_dim,
-        dtype=torch.float32, device=device,
+        num_linear, 1, num_v_heads, k_dim, v_dim,
+        dtype=recurrent_dtype, device=device,
     )
     dummy_past_kv = torch.zeros(
         2 * num_full, 1, num_kv_heads, kv_cache_len, head_dim,
@@ -1555,8 +1750,12 @@ def export_llm_prefill_decode(model, output_dir, device="cpu", dummy_seq=8,
 
     prefill = Qwen35LlmPrefill(
         text_model, lm_head, max_seq_len=max_seq_len,
+        last_logits_only=PREFILL_LAST_LOGITS,
+        lm_head_chunks=LM_HEAD_CHUNKS,
     ).to(device).eval()
-    decode = Qwen35LlmDecode(text_model, lm_head).to(device).eval()
+    decode = Qwen35LlmDecode(
+        text_model, lm_head, lm_head_chunks=LM_HEAD_CHUNKS,
+    ).to(device).eval()
 
     # Independent component exports can assign the same graph-local external
     # data filename to different tensors.  Keep every graph self-contained so
@@ -1596,7 +1795,36 @@ def _parse_args():
         "--no-vision", action="store_true",
         help="No-image deployment: skip the vision tower and export only prefill+decode",
     )
+    parser.add_argument(
+        "--soc", type=str, default="300IDUO", choices=["300IDUO", "Atlas800IA2"],
+        help="Target SoC profile; the Atlas800IA2 profile enables the CANN built-ins "
+             "Ascend 300IDUO lacks",
+    )
+    parser.add_argument(
+        "--lm-head-chunks", type=int, default=None,
+        help="Split the lm_head vocabulary projection into N GEMMs. The single "
+             "[1,1,hidden]x[hidden,vocab] GEMM runs at ~1/8 of the layer "
+             "matmuls' bandwidth on Atlas 800I A2, so it defaults to 4; other SoCs "
+             "keep the original single GEMM",
+    )
+    for _flag, _help in (
+        ("pfa", "PromptFlashAttention for full attention"),
+        ("prefill-last-logits", "lm_head on the last prefill position only"),
+        ("ifa-gqa", "native GQA in IncreFlashAttention (Decode)"),
+        ("state-kernel-layout", "carry the recurrent cache in RGDR kernel layout"),
+        ("rgdr-builtin", "CANN built-in RecurrentGatedDeltaRule (BF16, Atlas 800I A2)"),
+    ):
+        parser.add_argument(
+            f"--enable-{_flag}", dest=f"enable_{_flag.replace('-', '_')}",
+            action=argparse.BooleanOptionalAction, default=None,
+            help=f"Force {_help} on or off (default: see --soc profile)",
+        )
     return parser.parse_args()
+
+
+def _resolve_flag(value, soc_default):
+    """An explicit CLI switch wins; otherwise follow the target SoC profile."""
+    return soc_default if value is None else bool(value)
 
 
 def _export_components(model, args, output_dir, torch_dtype):
@@ -1614,6 +1842,36 @@ def main():
     """Export Qwen3.5-4B model to ONNX format."""
     args = _parse_args()
 
+    global SOC_VERSION, USE_INNER_BMM, USE_PFA, PREFILL_LAST_LOGITS
+    global USE_IFA_GQA, STATE_KERNEL_LAYOUT, LM_HEAD_CHUNKS, RGDR_BUILTIN
+    SOC_VERSION = args.soc
+    soc_default = SOC_VERSION == "Atlas800IA2"
+    # InnerBatchMatMulCube is an Ascend 300IDUO vendor kernel; Atlas 800I A2 keeps the built-in.
+    USE_INNER_BMM = not soc_default
+    USE_PFA = _resolve_flag(args.enable_pfa, soc_default)
+    # Decode reads the last Prefill logit only, so projecting every position
+    # through the 248K-wide vocabulary is pure waste.
+    PREFILL_LAST_LOGITS = _resolve_flag(args.enable_prefill_last_logits, soc_default)
+    # The decode lm_head is one [1,1,2560]x[2560,248320] GEMM. On Atlas 800I A2 the graph
+    # keeps its weight in ND and it streams at ~76 GB/s (46% of a decode step);
+    # the same product as four ~62k-wide GEMMs measures ~700 GB/s, so Atlas 800I A2
+    # splits it by default.
+    LM_HEAD_CHUNKS = max(1, args.lm_head_chunks if args.lm_head_chunks is not None
+                         else (4 if soc_default else 1))
+    # The Ascend 300IDUO IFA tiler rejects GQA at head_dim=256, so it needs the expanded
+    # cache; Atlas 800I A2 reads the compact one and saves the per-layer 16.8 MB copy.
+    USE_IFA_GQA = _resolve_flag(args.enable_ifa_gqa, soc_default)
+    # Decode pays the layout transpose once per step per layer, so the whole
+    # graph pair keeps the kernel layout on Atlas 800I A2; other SoCs keep the model one.
+    STATE_KERNEL_LAYOUT = _resolve_flag(args.enable_state_kernel_layout, soc_default)
+    # Atlas 800I A2 ships RecurrentGatedDeltaRule as a CANN built-in, so the Decode graph
+    # no longer depends on the vendor for the linear-attention op.
+    RGDR_BUILTIN = _resolve_flag(args.enable_rgdr_builtin, soc_default)
+    print(f"[export] soc={SOC_VERSION} pfa={USE_PFA} "
+          f"last_logits={PREFILL_LAST_LOGITS} ifa_gqa={USE_IFA_GQA} "
+          f"state_layout={'kernel' if STATE_KERNEL_LAYOUT else 'model'} "
+          f"lm_head_chunks={LM_HEAD_CHUNKS} inner_bmm={USE_INNER_BMM} "
+          f"rgdr_builtin={RGDR_BUILTIN}")
     print(f"vision=dynamic-patch prefill=inputs_embeds "
           f"decode_kv_capacity={args.max_seq_len}")
 

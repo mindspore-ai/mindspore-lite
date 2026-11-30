@@ -14,7 +14,9 @@
 # limitations under the License.
 # ============================================================================
 # torch.nn.functional members are callable; pylint mis-reports them.
-# pylint: disable=not-callable
+# The torch.autograd.Function shims below must match the base-class contract
+# that pylint cannot see through torch's C-level definitions.
+# pylint: disable=not-callable,abstract-method,arguments-differ
 """Qwen3.5-4B TP=2 prefill ONNX export (new, self-contained).
 
 Shards the decoder with tensor parallelism:
@@ -29,6 +31,9 @@ Shards the decoder with tensor parallelism:
 Both graphs are exported with dynamic axes and converted with
 `--optimize=none`; the runtime compiles them with provider=ge + HCCL (one
 process per rank) and resizes to the configured sequence / KV gears.
+
+The exported graphs carry the Ascend 300IDUO state contract, so `--soc`
+accepts 300IDUO only; Atlas 800I A2 uses the 1p example instead.
 """
 
 import argparse
@@ -122,7 +127,7 @@ def allreduce_sum(x):
 
 
 class InnerBatchMatMulTP(torch.autograd.Function):
-    """Export y = x1 @ x2 as the 310P InnerBatchMatMul Custom operator."""
+    """Export y = x1 @ x2 as the Ascend 300IDUO InnerBatchMatMul Custom operator."""
 
     @staticmethod
     def forward(ctx, x1, x2):
@@ -960,12 +965,27 @@ def export_decode_rank(model, rank, out_dir, const_fold=True):
     gc.collect()
 
 
+def _check_soc(soc):
+    """Reject SoCs whose state contract this TP exporter does not implement."""
+    # The TP graphs hard-code the Ascend 300IDUO contract: FP32 recurrent state, IFA fed
+    # with GQA expanded to MHA, vendor RecurrentGatedDeltaRule. Atlas 800I A2 uses the
+    # CANN built-ins (built-in RGDR, GQA IFA) that this exporter does not emit,
+    # so fail fast instead of producing a graph the Atlas 800I A2 runtime rejects.
+    if soc != "300IDUO":
+        sys.exit("Error: TP=2 export is implemented for Atlas 300I Duo "
+                 "(--soc 300IDUO) only; for Atlas 800I A2 use the 1p path: "
+                 "export_qwen3_5_4b_onnx.py --soc Atlas800IA2.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Export Qwen3.5-4B TP2 models")
     parser.add_argument("--model-id", type=str, default="./Qwen3.5-4B")
     parser.add_argument("--output-dir", type=str, default="./qwen3_5_4b_tp2_onnx")
     parser.add_argument("--no-vision", action="store_true")
+    parser.add_argument("--soc", type=str, default="300IDUO", choices=["300IDUO", "Atlas800IA2"],
+                        help="Target SoC; TP=2 is implemented for 300IDUO only")
     args = parser.parse_args()
+    _check_soc(args.soc)
 
     print(f"Loading model {args.model_id} (fp16, cpu) ...", flush=True)
     model = Qwen3_5ForConditionalGeneration.from_pretrained(
