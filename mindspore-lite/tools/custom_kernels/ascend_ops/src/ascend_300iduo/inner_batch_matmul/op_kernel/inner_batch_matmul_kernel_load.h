@@ -76,6 +76,29 @@ __aicore__ inline void InnerBatchMatMulKernel::LoadBFull(uint64_t offB, uint32_t
   DataCopy(bL1, bGm_[offB + static_cast<uint64_t>(nLo) / kFractalDim * (p_->k / kFractalDim) * kFractalElems], pf);
 }
 
+// K chunk ci of B -> the resident L1 column (C1: chunked fill).
+// The resident buffer is [n-frac][k-frac] over the whole K, i.e. the same column-major layout
+// GM uses, so one strided multi-block copy places chunk ci at its absolute k offset. Issuing
+// this per K-chunk (interleaved with the A chunks) lets the cold B DRAM stream overlap the
+// first tile's compute instead of running as one serial prologue.
+__aicore__ inline void InnerBatchMatMulKernel::LoadChunkBResident(uint32_t ci, uint64_t offB, uint32_t nLo,
+                                                                  uint32_t nCols) {
+  const uint32_t k0 = ci * kL1_;
+  const uint32_t kLenL1 = (p_->k - k0) < kL1_ ? (p_->k - k0) : kL1_;
+  const uint32_t kf = (kLenL1 + kFractalDim - 1) / kFractalDim;
+  LocalTensor<half> bL1 = b1Buf_.Get<half>();
+  const uint32_t k0Frac = ci * (kL1_ / kFractalDim);
+  const uint32_t skip = (kfAll_ - kf) * kFractalDim;
+  DataCopyParams pb;
+  pb.blockCount = static_cast<uint16_t>(nCols / kFractalDim);
+  pb.blockLen = static_cast<uint16_t>(kf * kFractalDim);
+  pb.srcStride = static_cast<uint16_t>(skip);
+  pb.dstStride = static_cast<uint16_t>(skip);
+  const uint64_t baseB =
+    offB + (static_cast<uint64_t>(nLo) / kFractalDim * kfAll_ + static_cast<uint64_t>(k0Frac)) * kFractalElems;
+  DataCopy(bL1[k0Frac * kFractalElems], bGm_[baseB], pb);
+}
+
 // L1 -> L0A[m][k] / L0B[k][n].
 __aicore__ inline void InnerBatchMatMulKernel::LoadL0(uint32_t ci, uint32_t buf, uint32_t m1, uint32_t n1,
                                                       uint32_t kf) {

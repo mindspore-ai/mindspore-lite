@@ -149,30 +149,50 @@ __aicore__ inline void InnerBatchMatMulKernel::ProcessTile1(uint32_t tileIdx) {
 
   FlushPending();  // write back the previous tile's C in parallel with this tile's compute
 
-  // Resident B: reload when the column changes.
+  // Resident B, C1: on a column change the column is filled CHUNK by chunk inside the K loop
+  // (LoadChunkBResident) instead of one serial prologue, so the cold B DRAM stream overlaps
+  // tile 0's compute. Later tiles of the same column reuse the (now complete) resident buffer.
   const uint32_t bKey = batchIdx * nTiles + ni;
-  if (bResident_ && bKey != bKey_) {
-    LoadBFull(offB, nLo, nCols);
+  const bool bFill = bResident_ && bKey != bKey_;
+  if (bFill) {
     bKey_ = bKey;
   }
 
   SetFlag<HardEvent::M_MTE1>(evM_[0]);  // L0 ping-pong token seed
   SetFlag<HardEvent::M_MTE1>(evM_[1]);
   LoadChunkA(0, offA, mLo, m1);
-  if (!bResident_) {
+  if (bFill) {
+    LoadChunkBResident(0, offB, nLo, nCols);
+  } else if (!bResident_) {
     LoadChunkB(0, offB, nLo, nCols);
+  }
+  // C2: per-slot MTE2->MTE1 tokens replace the per-chunk full barrier on the non-fill path, so
+  // the next A chunk is already in flight while the current one is loaded into L0. The fill
+  // tile keeps the full barrier (its B slices are not token-tracked).
+  if (!bFill) {
+    SetFlag<HardEvent::MTE2_MTE1>(evIn_[0]);
   }
   for (uint32_t ci = 0; ci < nChunk; ++ci) {
     const uint32_t k0 = ci * kL1_;
     const uint32_t kLenL1 = (p_->k - k0) < kL1_ ? (p_->k - k0) : kL1_;
     const uint32_t kf = (kLenL1 + 15) / 16;
+    const uint32_t s = ci & 1U;
 
-    Sync<HardEvent::MTE2_MTE1>();
-    if (ci + 1 < nChunk) {
-      LoadChunkA(ci + 1, offA, mLo, m1);
-      if (!bResident_) {
-        LoadChunkB(ci + 1, offB, nLo, nCols);
+    if (bFill) {
+      Sync<HardEvent::MTE2_MTE1>();  // A chunk ci + B slice ci landed
+      if (ci + 1 < nChunk) {
+        LoadChunkA(ci + 1, offA, mLo, m1);
+        LoadChunkBResident(ci + 1, offB, nLo, nCols);
       }
+    } else {
+      if (ci + 1 < nChunk) {
+        LoadChunkA(ci + 1, offA, mLo, m1);
+        if (!bResident_) {
+          LoadChunkB(ci + 1, offB, nLo, nCols);
+        }
+        SetFlag<HardEvent::MTE2_MTE1>(evIn_[1 - s]);
+      }
+      WaitFlag<HardEvent::MTE2_MTE1>(evIn_[s]);  // L1[s] is ready
     }
     const uint32_t p = ci & 1U;
     WaitFlag<HardEvent::M_MTE1>(evM_[p]);  // L0[p] was released by the Mmad two steps ago
@@ -220,7 +240,11 @@ __aicore__ inline void InnerBatchMatMulKernel::ProcessTile(uint32_t tileIdx, uin
   if (smallM_) {
     ProcessTileSmall(tileIdx);
   } else if (tileMul_ > 1U) {
-    ProcessTile2(tileIdx, nextTileIdx, hasNext);
+    if (bSlab_) {
+      ProcessTile2Slab(tileIdx, nextTileIdx, hasNext);
+    } else {
+      ProcessTile2(tileIdx, nextTileIdx, hasNext);
+    }
   } else {
     ProcessTile1(tileIdx);
   }
@@ -372,6 +396,76 @@ __aicore__ inline void InnerBatchMatMulKernel::RunGrpSched(uint32_t blockIdx) {
   }
 }
 
+// Balanced A-stationary schedule (grpSched = 2), batchCount == 1 only (host gate):
+//   The usedCoreNum cores are cut into coreGroups groups; group g owns the contiguous N slice
+//   [g*nig, (g+1)*nig). Inside a group, core `lane` sweeps every ni of the N slice for the A tiles
+//   it owns before moving on, so its A tile is re-read from L2 instead of DRAM; the tiles that do
+//   not fill a whole phase (mTiles % cpg) are flattened over ni and dealt out evenly, so all cores
+//   end with the same tile count. With coreGroups == 1 this covers mTiles % usedCoreNum == 0 too.
+__aicore__ inline void InnerBatchMatMulKernel::GrpSched2Step(uint32_t st, uint32_t blockIdx, uint32_t &mi,
+                                                             uint32_t &ni) const {
+  const uint32_t cg = (p_->coreGroups > 1U) ? p_->coreGroups : 1U;
+  const uint32_t cpg = p_->usedCoreNum / cg;  // cores per group
+  const uint32_t g = blockIdx / cpg;
+  const uint32_t lane = blockIdx - g * cpg;
+  const uint32_t nig = p_->nTiles / cg;  // N tiles per group
+  const uint32_t niBase = g * nig;
+  const uint32_t phases = p_->mTiles / cpg;
+  const uint32_t mainSteps = phases * nig;
+  if (st < mainSteps) {
+    mi = (st / nig) * cpg + lane;
+    ni = niBase + st % nig;
+  } else {
+    const uint32_t t = lane + (st - mainSteps) * cpg;
+    mi = phases * cpg + t / nig;
+    ni = niBase + t % nig;
+  }
+}
+
+// Host gate of the grpSched = 2 schedule, re-checked on the device. The formulas below assume that
+// both the cores and the N tiles split into whole core groups, and that the rem = mTiles % cpg
+// remainder block divides over the cores of a group (host: (remG * nig) % cpg == 0). With a stale or
+// hand-built tiling they would instead divide by zero (nig == 0) or walk only nig * cg N tiles and
+// leave the rest of the output silently unwritten.
+__aicore__ inline bool InnerBatchMatMulKernel::IsGrpSched2Valid() const {
+  const uint32_t cg = (p_->coreGroups > 1U) ? p_->coreGroups : 1U;
+  if ((p_->usedCoreNum % cg) != 0U || (p_->nTiles % cg) != 0U) {
+    return false;  // cores or N tiles do not split into whole groups
+  }
+  const uint32_t cpg = p_->usedCoreNum / cg;  // cores per group
+  const uint32_t nig = p_->nTiles / cg;       // N tiles per group
+  if (cpg == 0U || nig == 0U) {
+    return false;  // GrpSched2Step divides by both
+  }
+  // Same identity RunGrpSched2 walks: the steps of all cores have to cover the whole (mi, ni) grid
+  // exactly once, which only holds when the remainder block divides over the cores of a group.
+  const uint32_t rem = p_->mTiles % cpg;
+  const uint64_t steps = static_cast<uint64_t>(p_->mTiles / cpg) * nig + static_cast<uint64_t>(rem) * nig / cpg;
+  return steps * p_->usedCoreNum == static_cast<uint64_t>(p_->mTiles) * p_->nTiles;
+}
+
+__aicore__ inline void InnerBatchMatMulKernel::RunGrpSched2(uint32_t blockIdx) {
+  const uint32_t cg = (p_->coreGroups > 1U) ? p_->coreGroups : 1U;
+  const uint32_t cpg = p_->usedCoreNum / cg;
+  const uint32_t nig = p_->nTiles / cg;
+  const uint32_t rem = p_->mTiles % cpg;
+  const uint32_t steps = (p_->mTiles / cpg) * nig + rem * nig / cpg;
+  for (uint32_t st = 0; st < steps; ++st) {
+    uint32_t mi = 0;
+    uint32_t ni = 0;
+    GrpSched2Step(st, blockIdx, mi, ni);
+    const uint32_t t = ni * p_->mTiles + mi;
+    uint32_t nx = 0;
+    if (st + 1U < steps) {
+      uint32_t nmi = 0;
+      uint32_t nni = 0;
+      GrpSched2Step(st + 1U, blockIdx, nmi, nni);
+      nx = nni * p_->mTiles + nmi;
+    }
+    ProcessTile(t, nx, st + 1U < steps);
+  }
+}
+
 // Cross-core stride: at step s the usedCoreNum cores process neighbouring m tiles of the same n
 // column, so the B segment is shared by all cores.
 __aicore__ inline void InnerBatchMatMulKernel::RunStrideSchedule(uint32_t blockIdx) {
@@ -407,18 +501,28 @@ __aicore__ inline void InnerBatchMatMulKernel::Process() {
     return;
   }
   if (p_->strideAssign != 0U) {
-    if (p_->grpSched != 0U) {
+    if (p_->grpSched == 2U && IsGrpSched2Valid()) {
+      RunGrpSched2(blockIdx);
+    } else if (p_->grpSched == 1U) {
       RunGrpSched(blockIdx);
     } else {
+      // grpSched == 0, or a grpSched = 2 request that fails the device re-check: the stride schedule
+      // walks every tile, so a host/device contract drift degrades instead of losing output tiles.
       RunStrideSchedule(blockIdx);
     }
     FlushPending();  // the last tile's C must be written back
+    if (dwbTail_) {
+      Sync<HardEvent::MTE3_V>();  // drain the deferred 2x2 tail of the last tile before exit
+    }
     return;
   }
   if (!RunContiguousSchedule(blockIdx)) {
     return;
   }
   FlushPending();  // the last tile
+  if (dwbTail_) {
+    Sync<HardEvent::MTE3_V>();  // drain the deferred 2x2 tail of the last tile before exit
+  }
 }
 
 }  // namespace InnerBatchMatMul

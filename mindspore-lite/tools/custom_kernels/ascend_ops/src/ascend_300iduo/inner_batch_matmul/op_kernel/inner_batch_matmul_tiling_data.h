@@ -18,6 +18,12 @@ namespace InnerBatchMatMul {
 // entries (batchDimNum is always this value), so the host shape rules must agree -- the host
 // tiling static_asserts IBMM_MAX_BATCH_DIM == kIbmmMaxBatchDim.
 constexpr uint32_t kIbmmMaxBatchDim = 6;
+// K span of one L1 chunk (InnerBatchMatMulKernel::kL1_): 128 for a narrow tile (baseN <= 128 on the
+// 1x1 path), 64 once a 256-edge tile has to stay double buffered in L0 (tileMul = 2 or baseN > 128).
+// The host tiling emits the same pair (kKL1Narrow / kKL1Wide -> tileK) and aligns the slab depth
+// bSlabK to the wide value, so both sides read them from here instead of copying the literals.
+constexpr uint32_t kIbmmKL1Narrow = 128;
+constexpr uint32_t kIbmmKL1Wide = 64;
 // The 8-byte packing CANN assumes for the host->device tiling byte stream; #pragma pack and
 // alignas must use the same value.
 constexpr uint32_t kTilingPackAlign = 8;
@@ -43,7 +49,8 @@ struct alignas(kTilingPackAlign) InnerBatchMatMulParams {
   uint64_t x2BatchStride[kIbmmMaxBatchDim];  // element stride of each x2 batch dim (0 when broadcast)
   uint64_t cBatchStride[kIbmmMaxBatchDim];   // element stride of each output batch dim
   uint32_t strideAssign;  // 1 = cross-core stride assignment (cores share one B column when B is not resident)
-  uint32_t grpSched;      // 1 = A-stationary phased schedule (each core sweeps all ni of one mi before moving on)
+  uint32_t grpSched;      // 0 = contiguous (per tilePerCore); 1 = A-stationary phased (each core sweeps all ni of
+                          // one mi before moving on); 2 = N-wave / grouped A-stationary (split by coreGroups)
   uint32_t biasMode;      // 0 = no bias; 1 = row bias ([batch..., 1, N]); 2 = full bias ([batch..., M, N])
   uint64_t biasBatchStride[kIbmmMaxBatchDim];  // element stride of each bias batch dim (0 when broadcast)
   uint32_t smallM;  // 1 = small-M path (M <= 64): baseM = M, single L0 buffer, per-chunk prefetch
@@ -52,6 +59,17 @@ struct alignas(kTilingPackAlign) InnerBatchMatMulParams {
   //   0 = write-back fp32 broadcast Add (stage bias GM->UB, Cast, Add on the fp32 C tile).
   // The 2x2 path always uses the Mmad. Ignored when biasMode != 1.
   uint32_t rowBiasMmad;
+  // 2x2 path only: K depth of one L1 "slab" that A and B are prefetched in (0 = disabled, the
+  // per-chunk kL1 prefetch is kept). A slab must divide K exactly and be a multiple of the kernel
+  // kL1, so the 2x2 K loop stays tail-free. The GM->L1 copies then become 4x longer bursts
+  // (2 KB -> 8 KB per DataCopy block), which is what the 310P MTE2 pipe needs to reach its peak
+  // per-core rate; the per-chunk L0 fill / Mmad cadence is unchanged.
+  uint32_t bSlabK;
+  // A-stationary schedule (grpSched = 2): the cores are split into coreGroups groups, each owning a
+  // contiguous slice of the N tiles, so a wave only keeps coreGroups B columns resident in L2.
+  // 1 = all cores share the N sweep (biggest A footprint, one B column); 2 = halves the A footprint
+  // at the cost of a second B column. Ignored unless grpSched == 2 and nTiles % coreGroups == 0.
+  uint32_t coreGroups;
 };
 
 struct alignas(kTilingPackAlign) InnerBatchMatMulTilingData {

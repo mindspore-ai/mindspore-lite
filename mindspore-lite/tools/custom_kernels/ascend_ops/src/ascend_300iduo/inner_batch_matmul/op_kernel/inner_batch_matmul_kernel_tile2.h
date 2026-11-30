@@ -293,6 +293,58 @@ __aicore__ inline void InnerBatchMatMulKernel::Tile2PrefetchNextBias(uint32_t ne
   hasPrefetch_ = true;
 }
 
+// Deferred no-bias write-back. Only the L0C -> UB drains (MTE2) must complete before the next tile's
+// Cube writes L0C again; the Cast / NZ->ND / GM-store tail is issued afterwards and is deliberately
+// NOT waited on here, so it overlaps the next tile's Cube. Shared UB stages are re-ordered where they
+// are reused (V_MTE2 before the drain of ubFp32, MTE3_V before the NZ2ND that overwrites ubNd), never
+// on the critical path to the next tile's Cube; the last tile's tail is drained in Process().
+__aicore__ inline void InnerBatchMatMulKernel::Tile2WriteBackDeferred(LocalTensor<float> &c1, const Tile2Tile &t) {
+  if (dwbTail_) {
+    Sync<HardEvent::V_MTE2>();  // previous tile's tail: its q1 Cast read ubFp32
+  }
+  QuadDesc q[2];
+  for (uint32_t qi = 0; qi < t.qm; ++qi) {
+    q[qi].m1 = (qi == 0) ? ((t.m1 < t.m1sub) ? t.m1 : t.m1sub) : (t.m1 - t.m1sub);
+    q[qi].n1 = t.n1;  // all n-fractals of this row quadrant: contiguous in L0C
+    q[qi].l0cOff = qi * tileM_ * p_->baseN;
+    q[qi].mRowOff = t.mLo + qi * p_->baseM;
+    q[qi].nColOff = t.nLo;
+    q[qi].cOff = t.offC;
+  }
+  LocalTensor<float> ub32 = ubFp32_.Get<float>();
+  LocalTensor<half> ub16 = ubFp16_.Get<half>();
+  LocalTensor<half> ubNd = ubNd_.Get<half>();
+  // Serial part: drain every row quadrant out of L0C. Only the first quadrant is cast here; the
+  // remaining fp32 quadrant stays in ubFp32 (its Cast is part of the deferred tail).
+  DrainQuad(q[0], c1);
+  Sync<HardEvent::MTE2_V>();
+  Cast(ub16, ub32, RoundMode::CAST_NONE, q[0].m1 * q[0].n1 * kFractalElems);
+  for (uint32_t qi = 1; qi < t.qm; ++qi) {
+    Sync<HardEvent::V_MTE2>();  // ubFp32 was released by the Cast above
+    DrainQuad(q[qi], c1);
+    Sync<HardEvent::MTE2_V>();
+  }
+  // All L0C reads are done and visible -> the next tile's Cube may overwrite the accumulators.
+  Sync<HardEvent::MTE2_M>();
+  // Deferred tail (no trailing wait): NZ2ND + GM store of every quadrant, plus the Cast of the
+  // quadrants that stayed in fp32. It runs on the V/MTE3 pipes while the next tile's Cube runs.
+  // ubNd is only reused by the NZ2ND below, so its MTE3_V wait is placed AFTER this quadrant's
+  // Cast: the previous GM store (the q1 quadrant of the previous tile, or q0 of this tile) then
+  // overlaps the drain above and this Cast instead of blocking them.
+  for (uint32_t qi = 0; qi < t.qm; ++qi) {
+    if (qi > 0) {
+      Cast(ub16, ub32, RoundMode::CAST_NONE, q[qi].m1 * q[qi].n1 * kFractalElems);
+    }
+    if (qi > 0 || dwbTail_) {
+      Sync<HardEvent::MTE3_V>();  // ubNd is free again for this quadrant's NZ2ND
+    }
+    Nz2NdByVec(ubNd, ub16, q[qi].m1, q[qi].n1);
+    Sync<HardEvent::V_MTE3>();
+    StoreQuadNd(q[qi]);
+  }
+  dwbTail_ = true;
+}
+
 // Write-back of the four quadrants (L0C->UB->Cast->NZ2ND->GM). There is no L0C ping-pong, so the
 // write-back completes at the end of the tile.
 __aicore__ inline void InnerBatchMatMulKernel::Tile2WriteBack(LocalTensor<float> &c1, const Tile2Tile &t) {
@@ -300,6 +352,10 @@ __aicore__ inline void InnerBatchMatMulKernel::Tile2WriteBack(LocalTensor<float>
   // M_V does not cover MTE2: the quadrants below read L0C on the MTE2 pipe, so the Cube write must
   // be ordered against that pipe explicitly instead of leaning on the M_MTE1 drain timing.
   Sync<HardEvent::M_MTE2>();
+  if (wbFused_) {
+    Tile2WriteBackDeferred(c1, t);
+    return;
+  }
   const uint32_t nFrac0 = (t.n1 < t.n1sub) ? t.n1 : t.n1sub;
   const uint32_t nFrac1 = (t.n1 > t.n1sub) ? (t.n1 - t.n1sub) : 0U;
   for (uint32_t qi = 0; qi < t.qm; ++qi) {
