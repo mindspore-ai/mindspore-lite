@@ -197,13 +197,12 @@ MODEL_TYPES = {
         # Dual ~1GB omcs embed their weights in SubGraph_0.weight blobs so
         # each .omc file stays small (fed to NNRT via the buffer API).
         "external_weights": True,
-        # Match the official embedding conversation; the final assistant newline
-        # is the last valid token, not an appended endoftext token.
+        # The technical report pools the end-of-text token after the assistant header.
         "embedding_retrieval_template": (
             "{%- for message in messages %}"
             "{{- '<|im_start|>' + message['role'] + '\n' + message['content'] + '<|im_end|>\n' }}"
             "{%- endfor %}"
-            "{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n' }}{%- endif %}"
+            "{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n<|endoftext|>' }}{%- endif %}"
         ),
     },
 }
