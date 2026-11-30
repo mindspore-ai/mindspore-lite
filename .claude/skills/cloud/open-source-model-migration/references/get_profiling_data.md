@@ -2,6 +2,10 @@
 
 本文档沉淀使用 MindSpore Lite Benchmark 在 Ascend 上采集 profiling 数据，并用 msprof 解析导出 summary 的完整流程；同时记录在实际执行中遇到的问题与解决办法。
 
+> 选型提醒：新代码优先用 `mslite.Profiler` 在进程内划定采集窗口（窗口可控、可覆盖多模型/多轮），用法与坑见
+> [profiling.md](../../performance-optimization/references/profiling.md)。本文保留「用 `msprof` 包裹二进制」的采集法，
+> 适用于不改代码或需要整进程采集的场景；两者最终落在同一个进程级会话上，**不要同时使用**。
+
 ## 1. 前置条件
 
 - 已完成 ONNX→MindIR 转换，拿到可跑通的 MindIR（含 fp32 / fp16 两个版本均可）。

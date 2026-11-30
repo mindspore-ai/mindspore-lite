@@ -61,6 +61,7 @@ def _get_package_data():
         "converter.py",
         "model.py",
         "tensor.py",
+        "profiler.py",
         "_check_ascend.py",
         "_ascend_custom_ops.py",
         "lib/*.so*",
