@@ -43,6 +43,8 @@ class ReduceFP32Coder : public ReduceBaseCoder {
   std::string int_reduce_;
   TypeIdC data_type_{::kNumberTypeFloat32};
   std::vector<float *> data_buffers_;
+  bool is_log_mode_{false};
+  bool is_exp_log_mode_{false};
 
  private:
   int ReSize() override;

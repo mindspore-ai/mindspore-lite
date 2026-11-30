@@ -25,35 +25,55 @@
 namespace mindspore {
 namespace lite {
 namespace {
-int GetTensorRankByName(const onnx::GraphProto &onnx_graph, const std::string &name) {
-  const auto match_by_name = [&name](const auto &tensor) { return tensor.name() == name; };
-  auto input_iter = std::find_if(onnx_graph.input().begin(), onnx_graph.input().end(), match_by_name);
-  if (input_iter != onnx_graph.input().end() && input_iter->type().has_tensor_type()) {
-    return input_iter->type().tensor_type().shape().dim_size();
+bool GetTensorRankFromValueInfo(const onnx::ValueInfoProto &value_info, size_t *rank) {
+  MS_CHECK_TRUE_RET(rank != nullptr, false);
+  if (!value_info.has_type() || !value_info.type().has_tensor_type()) {
+    return false;
   }
-  auto info_iter = std::find_if(onnx_graph.value_info().begin(), onnx_graph.value_info().end(), match_by_name);
-  if (info_iter != onnx_graph.value_info().end() && info_iter->type().has_tensor_type()) {
-    return info_iter->type().tensor_type().shape().dim_size();
-  }
-  return 0;
+  const auto &shape = value_info.type().tensor_type().shape();
+  *rank = static_cast<size_t>(shape.dim_size());
+  return true;
 }
 
-// ONNX semantics: empty axes with noop_with_empty_axes=false reduces ALL axes. Normalize it
-// to an explicit full axis list here: a 0-element axes constant would later hang the MindRT
-// actor dispatch (the op never receives enough input notifications) and fail the micro coder
-// tensor parsing. Identity cases (skip_mode=true) are rewritten by AdjustReduceSumPass.
-void FillFullAxesIfEmpty(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node,
-                         std::vector<int32_t> *axes, bool skip_mode) {
-  if (!axes->empty() || skip_mode || onnx_node.input().empty()) {
-    return;
+template <typename ValueInfos>
+bool GetTensorRankFromValueInfos(const ValueInfos &value_infos, const std::string &tensor_name, size_t *rank) {
+  MS_CHECK_TRUE_RET(rank != nullptr, false);
+  for (const auto &value_info : value_infos) {
+    if (value_info.name() == tensor_name) {
+      return GetTensorRankFromValueInfo(value_info, rank);
+    }
   }
-  int32_t rank = GetTensorRankByName(onnx_graph, onnx_node.input(0));
-  for (int32_t i = 0; i < rank; ++i) {
-    axes->push_back(i);
+  return false;
+}
+
+bool GetTensorRankFromGraph(const onnx::GraphProto &onnx_graph, const std::string &tensor_name, size_t *rank) {
+  MS_CHECK_TRUE_RET(rank != nullptr, false);
+  if (GetTensorRankFromValueInfos(onnx_graph.input(), tensor_name, rank)) {
+    return true;
   }
-  if (rank > 0) {
-    MS_LOG(INFO) << "Fill full axis list for empty-axes reduce node: " << onnx_node.name() << ", rank: " << rank;
+  if (GetTensorRankFromValueInfos(onnx_graph.value_info(), tensor_name, rank)) {
+    return true;
   }
+  if (GetTensorRankFromValueInfos(onnx_graph.output(), tensor_name, rank)) {
+    return true;
+  }
+
+  for (const auto &initializer : onnx_graph.initializer()) {
+    if (initializer.name() == tensor_name) {
+      *rank = static_cast<size_t>(initializer.dims_size());
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<int32_t> BuildAllAxes(size_t rank) {
+  std::vector<int32_t> axes;
+  axes.reserve(rank);
+  for (size_t i = 0; i < rank; ++i) {
+    axes.push_back(static_cast<int32_t>(i));
+  }
+  return axes;
 }
 }  // namespace
 
@@ -64,10 +84,11 @@ PrimitiveCPtr OnnxReduceParser::Parse(const onnx::GraphProto &onnx_graph, const 
   auto prim_c = prim->GetPrim();
   MS_CHECK_TRUE_RET(prim_c != nullptr, nullptr);
   std::vector<int32_t> axes = {};
-  bool skip_mode = false;
+  bool has_axes = false;
   for (const auto &onnx_node_attr : onnx_node.attribute()) {
     const auto &attribute_name = onnx_node_attr.name();
     if (attribute_name == "axes") {
+      has_axes = true;
       const int &size = onnx_node_attr.ints_size();
       for (int i = 0; i < size; ++i) {
         axes.push_back(onnx_node_attr.ints(i));
@@ -77,17 +98,20 @@ PrimitiveCPtr OnnxReduceParser::Parse(const onnx::GraphProto &onnx_graph, const 
     } else if (attribute_name == "noop_with_empty_axes") {
       MS_LOG(INFO) << "The noop_with_empty_axes attribute for reduction‑type operators in the latest ONNX release "
                       "controls behavior when axes is omitted or empty (default: false).";
-      skip_mode = static_cast<bool>(onnx_node_attr.i());
-      prim->set_skip_mode(skip_mode);
+      prim->set_skip_mode(static_cast<bool>(onnx_node_attr.i()));
     }
   }
-  // ONNX semantics: empty axes with noop_with_empty_axes=false reduces ALL axes. Normalize it
-  // to an explicit full axis list here: a 0-element axes constant would later hang the MindRT
-  // actor dispatch (the op never receives enough input notifications) and fail the micro coder
-  // tensor parsing. Identity cases (skip_mode=true) are rewritten by AdjustReduceSumPass.
-  FillFullAxesIfEmpty(onnx_graph, onnx_node, &axes, skip_mode);
-  // An empty axis means that for all axes, the axis attributes will be adjusted to input in inputs_adjust.cc
-  (void)prim_c->AddAttr("axes", MakeValue(axes));
+
+  if (!has_axes && onnx_node.input_size() > 0) {
+    size_t rank = 0;
+    if (GetTensorRankFromGraph(onnx_graph, onnx_node.input(0), &rank) && rank > 0) {
+      axes = BuildAllAxes(rank);
+      has_axes = true;
+    }
+  }
+  if (has_axes) {
+    (void)prim_c->AddAttr("axes", MakeValue(axes));
+  }
 
   const auto &type = onnx_node.op_type();
   if (type == "ReduceMean") {

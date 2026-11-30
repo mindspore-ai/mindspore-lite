@@ -83,6 +83,7 @@ struct ConverterPara {
   bool train_model = false;
   bool no_fusion = false;
   bool optimize_transformer = false;
+  bool riscv_optimize = false;
   bool is_runtime_converter = false;
   bool enable_memory_offload = false;
   bool enable_const_fold = true;

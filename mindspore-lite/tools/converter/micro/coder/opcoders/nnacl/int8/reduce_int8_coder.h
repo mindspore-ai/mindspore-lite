@@ -32,6 +32,7 @@ class ReduceInt8Coder final : public ReduceBaseCoder {
 
   ~ReduceInt8Coder() override {
     begin_src_data_ = nullptr;
+    float_begin_src_ = nullptr;
     for (auto &arg : mean_multipliers_) {
       delete arg;
       arg = nullptr;
@@ -56,6 +57,9 @@ class ReduceInt8Coder final : public ReduceBaseCoder {
   int CalReduceMeanQuantParam();
   int CalReduceProdQuantParam();
   int CalReduceSumSquareQuantParam();
+  int MallocLogReduceTmpBuffer();
+  int DoCodeLogReduce(CoderContext *const context);
+  int DoCodeNormReduce(CoderContext *const context);
 
  private:
   ReduceQuantArg quant_arg_{0};
@@ -72,6 +76,15 @@ class ReduceInt8Coder final : public ReduceBaseCoder {
   int32_t bias_{0};
   QuantMulArg reduce_mean_quant_param_{};  // used for axes_hw_pattern_
   int8_t *nchw_in_data_{nullptr};
+  // LogSum / LogSumExp hybrid fp32 path
+  bool is_log_mode_{false};
+  bool is_exp_log_mode_{false};
+  // L1 / L2 norm hybrid fp32 path
+  bool is_hybrid_norm_mode_{false};
+  float *float_begin_src_{nullptr};          // dequantized input
+  float *float_exp_buf_{nullptr};            // exp(input) buffer for LogSumExp
+  std::vector<float *> float_data_buffers_;  // intermediate reduce outputs
+  float *float_output_buf_{nullptr};         // final fp32 output before quantize
 };
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_NNACL_INT8_REDUCE_INT8_CODER_H_

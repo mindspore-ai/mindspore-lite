@@ -76,14 +76,37 @@ int PadInt8CPUKernel::SetQuantParam() {
   pad_quant_args->out_quanr_args_->zp_ = out_quant_arg.front().zeroPoint;
   pad_quant_args->out_quanr_args_->scale_ = out_quant_arg.front().scale;
 
-  if (std::abs(pad_quant_args->in_quant_args_->scale_ - pad_quant_args->out_quanr_args_->scale_) > FLT_EPSILON ||
-      pad_quant_args->in_quant_args_->zp_ != pad_quant_args->out_quanr_args_->zp_) {
-    MS_LOG(ERROR) << "Pad int8 op : scale & zp of output and input must be equal.";
-    return RET_ERROR;
+  // if three input, constant_value=in_tensors_[2] else constant_value is zero(default value)
+  float fp32_constant_value;
+  if (in_tensors_.size() == Num3) {
+    auto *constant_value_tensor = in_tensors_.at(THIRD_INPUT);
+    auto constant_value_quant_arg = constant_value_tensor->quant_params();
+    int8_t const_value = *(int8_t *)constant_value_tensor->data();
+    auto constant_value_scale = constant_value_quant_arg.front().scale;
+    auto constant_value_zp = constant_value_quant_arg.front().zeroPoint;
+    fp32_constant_value = constant_value_scale * (const_value - constant_value_zp);
+    pad_quant_args->constant_value_[0] = QuantizeToInt8(fp32_constant_value, pad_quant_args->out_quanr_args_->scale_,
+                                                        pad_quant_args->out_quanr_args_->zp_);
+  } else {
+    fp32_constant_value = pad_param_->constant_value_;
+    pad_quant_args->constant_value_[0] = QuantizeToInt8(fp32_constant_value, pad_quant_args->out_quanr_args_->scale_,
+                                                        pad_quant_args->out_quanr_args_->zp_);
   }
+  // for constant pad, there are two situations, set is_within_boundary flag to distinguish.
+  // 1.pad constant_value in [input_min, input_max], such as input is (-127, -127) and pad value is -127
+  // 2.pad constant_value not in [input_min, input_max], such as input is (-127, -127) and pad value is 128
+  float input_min = pad_quant_args->in_quant_args_->scale_ * (INT8_MIN - pad_quant_args->in_quant_args_->zp_);
+  float input_max = pad_quant_args->in_quant_args_->scale_ * (INT8_MAX - pad_quant_args->in_quant_args_->zp_);
+  is_within_boundary_ = (fp32_constant_value >= input_min) && (fp32_constant_value <= input_max);
 
-  pad_quant_args->constant_value_[0] = QuantizeToInt8(
-    pad_param_->constant_value_, pad_quant_args->in_quant_args_->scale_, pad_quant_args->in_quant_args_->zp_);
+  // if pad constant_value in [input_min, input_max], input_quant_args should equal output_quant_args
+  if (is_within_boundary_) {
+    if (std::abs(pad_quant_args->in_quant_args_->scale_ - pad_quant_args->out_quanr_args_->scale_) > FLT_EPSILON ||
+        pad_quant_args->in_quant_args_->zp_ != pad_quant_args->out_quanr_args_->zp_) {
+      MS_LOG(ERROR) << "Pad int8 op : scale & zp of output and input must be equal.";
+      return RET_ERROR;
+    }
+  }
   return RET_OK;
 }
 
@@ -116,6 +139,10 @@ int PadInt8CPUKernel::ReSize() {
 }
 
 int PadInt8CPUKernel::Prepare() {
+  // assume pad with no-zero constant value
+  if (in_tensors_.size() == Num3) {
+    pad_param_->constant_value_ = *(int8_t *)in_tensors_[THIRD_INPUT][0].data();
+  }
   MS_CHECK_TRUE_RET(in_tensors_.size() == kInputSize1 || in_tensors_.size() == kInputSize2, RET_ERROR);
   MS_CHECK_TRUE_RET(out_tensors_.size() == 1, RET_ERROR);
   CHECK_NULL_RETURN(in_tensors_[0]);
@@ -175,7 +202,13 @@ int PadInt8CPUKernel::HandleMirrorPad() {
   if (ret != RET_OK) {
     return ret;
   }
-  mirror_offset_ = pad_param_->pad_mode_ == static_cast<int>(schema::PaddingMode_REFLECT) ? 1 : 0;
+  if (pad_param_->pad_mode_ == static_cast<int>(schema::PaddingMode_REFLECT)) {
+    mirror_offset_ = 1;
+  } else if (pad_param_->pad_mode_ == static_cast<int>(schema::PaddingMode_SYMMETRIC)) {
+    mirror_offset_ = 0;
+  } else {
+    mirror_offset_ = -1;
+  }
   return RET_OK;
 }
 
@@ -264,8 +297,9 @@ int PadInt8CPUKernel::CheckPaddings(const int *paddings, int length, const int *
 }
 
 int PadInt8CPUKernel::CopyPaddingFromInput() {
-  if (in_tensors_.size() != kMirrorPadInputSize) {
-    MS_LOG(ERROR) << "Pad Reflect or Symmetric mode need 2 inputs, got " << in_tensors_.size();
+  // assume Pad Reflect or Symmetric or Edge mode has input/paddings/constant_value.
+  if (in_tensors_.size() < kMirrorPadInputSize) {
+    MS_LOG(ERROR) << "Pad Reflect or Symmetric mode need at least 2 inputs, got " << in_tensors_.size();
     return RET_ERROR;
   }
   auto padding_tensor = in_tensors_.at(1);

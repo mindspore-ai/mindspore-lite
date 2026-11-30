@@ -65,6 +65,14 @@ void GetFuncGraphs(const FuncGraphPtr &func_graph, std::set<FuncGraphPtr> *all_f
 
 int UpdateDataType(const AnfNodePtr &node, TypeId new_data_type);
 
+int GetDataTypeFromAbstract(const AbstractBasePtr &abstract_base, TypeId *type_id);
+
+int GetOutputDataType(const AnfNodePtr &node, size_t output_index, TypeId *type_id);
+
+CNodePtr GetDataProducer(const AnfNodePtr &node);
+
+std::vector<schema::QuantParamT> GetOutputQuantParams(const AnfNodePtr &node, size_t output_index);
+
 bool IsGraphInDTypeCast(const CNodePtr &cnode);
 
 bool IsGraphOutDTypeCast(const FuncGraphPtr &func_graph, const CNodePtr &cnode);
@@ -147,6 +155,10 @@ std::vector<schema::QuantParamT> GetQuantParamWithFakeQuantNode(const CNodePtr &
 template <typename T>
 int DeQuantData(const int8_t *tensor_data, int64_t elements_num, std::vector<mindspore::QuantParam> quant_params,
                 std::vector<T> *dequant_data) {
+  if (tensor_data == nullptr || dequant_data == nullptr || elements_num <= 0) {
+    MS_LOG(ERROR) << "Invalid input for DeQuantData.";
+    return RET_ERROR;
+  }
   if (quant_params.size() != 1) {
     MS_LOG(ERROR) << "unexpected quant_params size: " << quant_params.size() << " only support per-layer now.";
     return RET_ERROR;

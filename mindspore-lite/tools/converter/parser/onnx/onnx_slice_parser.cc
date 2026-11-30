@@ -68,6 +68,9 @@ PrimitiveCPtr OnnxSliceParser::Parse(const onnx::GraphProto &onnx_graph, const o
       }
     }
   }
+  if (onnx_node.input_size() > THREE_TENSOR && onnx_node.input(FOURTH_INPUT).empty()) {
+    (void)prim_c->AddAttr("axes_empty", MakeValue(true));
+  }
   int size = -1;
   if (!starts.empty()) {
     size = static_cast<int>(starts.size());

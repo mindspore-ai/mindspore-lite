@@ -16,6 +16,7 @@
 
 #include "coder/opcoders/nnacl/fp32/reduce_fp32_coder.h"
 #include <string>
+#include "mindapi/base/types.h"
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_fp32_serializer.h"
 #include "coder/opcoders/file_collector.h"
 
@@ -51,38 +52,51 @@ int ReduceFP32Coder::DoCode(CoderContext *const context) {
   Collect(context,
           {
             "nnacl_c/fp32/reduce_fp32.h",
+            "nnacl_c/fp32/arithmetic_fp32.h",
+            "nnacl_c/fp32/arithmetic_self_fp32.h",
+            "nnacl_c/fp32/exp_fp32.h",
           },
           {
             "reduce_fp32.c",
+            "arithmetic_fp32.c",
+            "arithmetic_self_fp32.c",
+            "exp_fp32.c",
           });
 
-  // call the op function
   switch (mode_) {
-    case static_cast<int>(schema::ReduceMode_ReduceSum): {
+    case static_cast<int>(schema::ReduceMode_ReduceSum):
       reduce_ = "ReduceSum";
       break;
-    }
-    case static_cast<int>(schema::ReduceMode_ReduceMean): {
+    case static_cast<int>(schema::ReduceMode_ReduceMean):
       reduce_ = "ReduceMean";
       break;
-    }
-    case static_cast<int>(schema::ReduceMode_ReduceMax): {
+    case static_cast<int>(schema::ReduceMode_ReduceMax):
       reduce_ = "ReduceMax";
       break;
-    }
-    case static_cast<int>(schema::ReduceMode_ReduceMin): {
+    case static_cast<int>(schema::ReduceMode_ReduceMin):
       reduce_ = "ReduceMin";
       break;
-    }
-    case static_cast<int>(schema::ReduceMode_ReduceProd): {
+    case static_cast<int>(schema::ReduceMode_ReduceProd):
       reduce_ = "ReduceProd";
       int_reduce_ = "IntReduceProd";
       break;
-    }
-    case static_cast<int>(schema::ReduceMode_ReduceSumSquare): {
+    case static_cast<int>(schema::ReduceMode_ReduceSumSquare):
       reduce_ = "ReduceSumSquare";
       break;
-    }
+    case static_cast<int>(schema::ReduceMode_ReduceL2):
+      reduce_ = "ReduceL2Norm";
+      break;
+    case static_cast<int>(schema::ReduceMode_ReduceL1):
+      reduce_ = "ReduceL1";
+      break;
+    case static_cast<int>(mindspore::ReduceMode::Reduce_Log_Sum):
+    case static_cast<int>(mindspore::ReduceMode::Reduce_Log_Sum_Exp):
+      reduce_ = "ReduceSum";
+      is_log_mode_ = true;
+      if (mode_ == static_cast<int>(mindspore::ReduceMode::Reduce_Log_Sum_Exp)) {
+        is_exp_log_mode_ = true;
+      }
+      break;
     default:
       MS_LOG(ERROR) << "Reduce unsupported reduce_ mode: " << mode_;
       return RET_ERROR;
@@ -90,10 +104,24 @@ int ReduceFP32Coder::DoCode(CoderContext *const context) {
   GenerateCode(context);
   return RET_OK;
 }
+
 void ReduceFP32Coder::GenerateCode(CoderContext *const context) {
   NNaclFp32Serializer code;
+  int output_count = output_tensor_->ElementsNum();
   std::string src_addr = allocator_->GetRuntimeAddr(input_tensor_);
   std::string dst_addr;
+  // For LogSumExp: exp(input) → reduce → log
+  // For LogSum: reduce → log
+  if (is_exp_log_mode_) {
+    // Allocate a temp buffer for exp(input)
+    auto *exp_buf = static_cast<float *>(
+      allocator_->Malloc(kNumberTypeFloat32, input_tensor_->ElementsNum() * sizeof(float), kWorkspace));
+    std::string exp_buf_addr = allocator_->GetRuntimeAddr(exp_buf);
+    code << "#define LOGSUMEXP_INPUT_SIZE " << input_tensor_->ElementsNum() << "\n";
+    code.CodeFunction("ExpFp32", src_addr, exp_buf_addr, "LOGSUMEXP_INPUT_SIZE");
+    src_addr = exp_buf_addr;
+  }
+
   for (int i = 0; i < num_axes_; ++i) {
     if (i != num_axes_ - 1) {
       dst_addr = allocator_->GetRuntimeAddr(data_buffers_.at(i));
@@ -103,12 +131,14 @@ void ReduceFP32Coder::GenerateCode(CoderContext *const context) {
     outer_size_ = outer_sizes_.at(i);
     inner_size_ = inner_sizes_.at(i);
     axis_size_ = axis_sizes_.at(i);
-    if (data_type_ == ::kNumberTypeInt32) {
-      code.CodeFunction(int_reduce_, outer_size_, inner_size_, axis_size_, src_addr, dst_addr, 0, thread_num_);
-    } else {
-      code.CodeFunction(reduce_, outer_size_, inner_size_, axis_size_, src_addr, dst_addr, 0, thread_num_);
-    }
+    code.CodeFunction(reduce_, outer_size_, inner_size_, axis_size_, src_addr, dst_addr, 0, thread_num_);
     src_addr = dst_addr;
+  }
+
+  // Post-reduce ElementLog for LogSum / LogSumExp
+  if (is_log_mode_) {
+    code << "#define LOG_OUTPUT_SIZE " << output_count << "\n";
+    code.CodeFunction("ElementLog", dst_addr, dst_addr, "LOG_OUTPUT_SIZE");
   }
   context->AppendCode(code.str());
 }

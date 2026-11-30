@@ -153,6 +153,100 @@ int UpdateDataType(const AnfNodePtr &node, TypeId new_data_type) {
   return RET_OK;
 }
 
+int GetDataTypeFromAbstract(const AbstractBasePtr &abstract_base, TypeId *type_id) {
+  CHECK_NULL_RETURN(abstract_base);
+  CHECK_NULL_RETURN(type_id);
+  TypePtr type = nullptr;
+  if (utils::isa<abstract::AbstractTensorPtr>(abstract_base)) {
+    auto abstract_tensor = utils::cast<abstract::AbstractTensorPtr>(abstract_base);
+    CHECK_NULL_RETURN(abstract_tensor);
+    CHECK_NULL_RETURN(abstract_tensor->element());
+    type = abstract_tensor->element()->GetTypeTrack();
+  } else if (utils::isa<abstract::AbstractScalarPtr>(abstract_base)) {
+    auto abstract_scalar = utils::cast<abstract::AbstractScalarPtr>(abstract_base);
+    CHECK_NULL_RETURN(abstract_scalar);
+    type = abstract_scalar->GetTypeTrack();
+  } else {
+    MS_LOG(WARNING) << "Unsupported abstract type: " << abstract_base->type_name();
+    return RET_NOT_SUPPORT;
+  }
+  CHECK_NULL_RETURN(type);
+  *type_id = type->type_id();
+  return RET_OK;
+}
+
+int GetOutputDataType(const AnfNodePtr &node, size_t output_index, TypeId *type_id) {
+  CHECK_NULL_RETURN(node);
+  CHECK_NULL_RETURN(type_id);
+  auto output_abstract = node->abstract();
+  CHECK_NULL_RETURN(output_abstract);
+  if (utils::isa<abstract::AbstractTuplePtr>(output_abstract)) {
+    auto abstract_tuple = utils::cast<abstract::AbstractTuplePtr>(output_abstract);
+    CHECK_NULL_RETURN(abstract_tuple);
+    if (output_index >= abstract_tuple->elements().size()) {
+      MS_LOG(ERROR) << "Output index " << output_index << " is out of range for node " << node->fullname_with_scope();
+      return RET_ERROR;
+    }
+    output_abstract = abstract_tuple->elements().at(output_index);
+  } else if (output_index != 0) {
+    MS_LOG(ERROR) << "Single-output node " << node->fullname_with_scope() << " has no output " << output_index;
+    return RET_ERROR;
+  }
+  return GetDataTypeFromAbstract(output_abstract, type_id);
+}
+
+CNodePtr GetDataProducer(const AnfNodePtr &node) {
+  auto producer = node == nullptr ? nullptr : node->cast<CNodePtr>();
+  while (producer != nullptr && opt::CheckPrimitiveType(producer, prim::kPrimDepend)) {
+    if (producer->size() <= kPrimOffset) {
+      return nullptr;
+    }
+    producer = producer->input(kPrimOffset)->cast<CNodePtr>();
+  }
+  return producer;
+}
+
+std::vector<schema::QuantParamT> GetOutputQuantParams(const AnfNodePtr &node, size_t output_index) {
+  auto cnode = node->cast<mindspore::CNodePtr>();
+  MS_CHECK_TRUE_MSG(cnode != nullptr, {}, "Cast node to CNodePtr failed.");
+  // TupleGetItem is a structural node that just extracts one output of a multi-output producer
+  // (e.g. BatchNorm2d). The quant params live on the producer at the TupleGetItem's index, not on
+  // the TupleGetItem itself, so resolve through to the producer before looking up the attr.
+  if (opt::CheckPrimitiveType(cnode, prim::kPrimTupleGetItem)) {
+    auto producer = cnode->input(kPrimOffset);
+    if (producer == nullptr) {
+      return {};
+    }
+    size_t item_index = output_index;
+    if (cnode->size() > kPrimOffset + 1) {
+      auto index_node = cnode->input(kPrimOffset + 1);
+      if (index_node != nullptr && index_node->isa<ValueNode>()) {
+        auto index_value = GetValueNode<ValuePtr>(index_node);
+        if (index_value != nullptr) {
+          item_index = static_cast<size_t>(GetValue<int64_t>(index_value));
+        }
+      }
+    }
+    return GetOutputQuantParams(producer, item_index);
+  }
+  auto cnode_primitive = GetValueNode<PrimitivePtr>(cnode->input(0));
+  MS_CHECK_TRUE_MSG(cnode_primitive != nullptr, {}, "Primitive is nullptr.");
+  if (!cnode_primitive->HasAttr(quant::kQuantParam)) {
+    MS_LOG(WARNING) << node->fullname_with_scope() << " dont have quant param.";
+    return {};
+  }
+  auto quantization_param_value = cnode_primitive->GetAttr(quant::kQuantParam);
+  MS_CHECK_TRUE_MSG(quantization_param_value != nullptr, {}, "quantization_param_value is nullptr.");
+  auto quantization_param_list = GetValue<std::vector<QuantizationParamPtr>>(quantization_param_value);
+  if (quantization_param_list.size() <= output_index) {
+    MS_LOG(WARNING) << "This node: " << cnode->fullname_with_scope()
+                    << "'s output quant_params size: " << quantization_param_list.size()
+                    << ", but index: " << output_index;
+    return {};
+  }
+  return quant::ConvertQuantizationParamToQuantParamT(quantization_param_list.at(output_index));
+}
+
 bool IsGraphInDTypeCast(const CNodePtr &cnode) {
   if (!opt::CheckPrimitiveType(cnode, prim::kPrimQuantDTypeCast)) {
     return false;

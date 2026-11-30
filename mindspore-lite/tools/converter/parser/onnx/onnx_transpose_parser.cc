@@ -22,6 +22,25 @@
 
 namespace mindspore {
 namespace lite {
+namespace {
+constexpr int kBuildInputFlagZero = 0;
+
+std::vector<int32_t> GetTensorShape(const onnx::ValueInfoProto &value) {
+  std::vector<int32_t> shape;
+  const auto &tensor_type = value.type().tensor_type();
+  const auto &dims = tensor_type.shape().dim();
+
+  for (const auto &d : dims) {
+    if (d.has_dim_value()) {
+      shape.push_back(d.dim_value());
+    } else {
+      shape.push_back(-1);
+    }
+  }
+  return shape;
+}
+}  // namespace
+
 PrimitiveCPtr OnnxTransposeParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
   auto prim = std::make_unique<ops::Transpose>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
@@ -37,6 +56,16 @@ PrimitiveCPtr OnnxTransposeParser::Parse(const onnx::GraphProto &onnx_graph, con
       }
     }
   }
+
+  if (onnx_node.attribute().size() == kBuildInputFlagZero) {
+    for (const auto &v : onnx_graph.input()) {
+      auto shape = GetTensorShape(v);
+      for (int i = static_cast<int>(shape.size() - 1); i >= 0; --i) {
+        perm.push_back(i);
+      }
+    }
+  }
+
   auto perm_value = MakeValue(perm);
   MS_CHECK_TRUE_MSG(perm_value != nullptr, nullptr, "MakeValue failed");
   (void)prim_c->AddAttr("perm", perm_value);

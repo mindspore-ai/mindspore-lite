@@ -96,6 +96,7 @@
 #include "tools/optimizer/graph/specify_graph_input_format.h"
 #include "tools/optimizer/graph/dump_graph.h"
 #include "tools/optimizer/graph/eliminate_redundant_cast_pass.h"
+#include "tools/optimizer/graph/adjust_transpose3d_perm_pass.h"
 #include "tools/converter/quantizer/quantization_optimizer.h"
 #include "tools/optimizer/parallel/split_strategy.h"
 #include "tools/optimizer/parallel/spliter.h"
@@ -655,6 +656,8 @@ int AnfTransform::RunConvertPass(const FuncGraphPtr &old_graph, const std::share
   CHECK_NULL_RETURN(convert_pm);
   convert_pm->AddPass(std::make_shared<opt::RemoveRedundantOpPass>(param->train_model));
   convert_pm->AddPass(std::make_shared<opt::InferShapePass>(param->fmk_type, param->train_model));
+  // if 3D input such as MaxPool1D, use AdjustTranspose3DPermPass adjust perm to {0,2,1}
+  convert_pm->AddPass(std::make_shared<opt::AdjustTranspose3DPermPass>());
   convert_pm->AddPass(std::make_shared<opt::CastOpAdjust>());
   convert_pm->AddPass(std::make_shared<opt::UpdateConv2DParamPass>());
   optimizer->AddPassManager(convert_pm);

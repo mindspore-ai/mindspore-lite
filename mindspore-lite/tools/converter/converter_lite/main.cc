@@ -100,6 +100,7 @@ int main(int argc, const char **argv) {
       converter.SetNoFusion(flags.disableFusion);
       converter.SetDevice(flags.device);
       converter.SetOptimizeTransformer(flags.optimizeTransformer);
+      converter.SetRiscvOpt(flags.riscvOpt);
       converter.SetChipName(flags.chip_name);
 
       auto status = converter.Convert();

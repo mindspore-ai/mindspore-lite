@@ -64,6 +64,17 @@ int TransOut2InputDimIndex(int out_dim_index, int left_pad, int in_dim, int offs
   return in_dim_index;
 }
 
+int TransOut2InputDimIndexEdge(int out_dim_index, int left_pad, int in_dim) {
+  if (out_dim_index < left_pad) {
+    return 0;
+  }
+  out_dim_index -= left_pad;
+  if (out_dim_index < in_dim) {
+    return out_dim_index;
+  }
+  return in_dim - 1;
+}
+
 int GetInputFlattenIndex(int out_flatten_index, const int32_t *input_shape, const int *in_strides,
                          const int *out_strides, const int *paddings, int mirror_offset) {
   int in_flatten_index = 0;
@@ -72,7 +83,12 @@ int GetInputFlattenIndex(int out_flatten_index, const int32_t *input_shape, cons
     NNACL_CHECK_ZERO_RETURN_ERR(out_strides[i]);
     int out_dim_index = out_flatten_index / out_strides[i];
     out_flatten_index %= out_strides[i];
-    int in_dim_index = TransOut2InputDimIndex(out_dim_index, left_pad, input_shape[i], mirror_offset);
+    int in_dim_index;
+    if (mirror_offset != -1) {
+      in_dim_index = TransOut2InputDimIndex(out_dim_index, left_pad, input_shape[i], mirror_offset);
+    } else {
+      in_dim_index = TransOut2InputDimIndexEdge(out_dim_index, left_pad, input_shape[i]);
+    }
     in_flatten_index += in_dim_index * in_strides[i];
   }
   return in_flatten_index;

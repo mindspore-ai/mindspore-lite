@@ -77,6 +77,9 @@ class MS_API Converter {
   void SetOptimizeTransformer(bool optimize_transformer);
   bool GetOptimizeTransformer();
 
+  void SetRiscvOpt(bool riscv_optimize);
+  bool GetRiscvOpt();
+
   inline void SetDevice(const std::string &device);
   inline std::string GetDevice();
   void SetDeviceId(int32_t device_id);

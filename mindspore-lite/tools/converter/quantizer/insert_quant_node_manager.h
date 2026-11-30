@@ -78,6 +78,8 @@ class InsertQuantNodeManager {
  private:
   int CheckDataType(const AnfNodePtr &input_node, TypeId check_type_id) const;
 
+  int CheckInputDataType(const CNodePtr &cnode, size_t input_index, TypeId check_type_id) const;
+
   int NewDynamicQuantNode(const FuncGraphPtr &graph, const CNodePtr &cnode, bool activation_channel = false);
 
   int MarkDynamicQuantize(const CNodePtr &cnode);
@@ -101,6 +103,11 @@ class InsertQuantNodeManager {
   int InsertQuantDtypeCastNodeNew(const FuncGraphPtr &graph, const CNodePtr &cnode, InsertDirection insert_direction,
                                   TypeId cast_dtype, CastNodeType cast_node_type, size_t index,
                                   const AnfNodePtr &output_node);
+
+  int TryInsertFp32InputCast(const FuncGraphPtr &graph, const CNodePtr &cnode, TypeId cast_dtype, size_t index,
+                             quant::QuantType pre_quant_type);
+
+  int InsertTupleDequantNode(const FuncGraphPtr &graph, const CNodePtr &cnode, TypeId cast_dtype, size_t index);
 
   int InsertBackwardDeQuantNode(const FuncGraphPtr &graph, const CNodePtr &cnode, TypeId cast_dtype, size_t index,
                                 const AnfNodePtr &output_node);
@@ -163,7 +170,9 @@ class InsertQuantNodeManager {
 
     ShapeVector transfer_shape = {tensor_info->shape_c().at(1), tensor_info->shape_c().at(0)};
     tensor_info->set_shape(transfer_shape);
+    MS_CHECK_TRUE_MSG(param_node != nullptr, RET_NULL_PTR, "param_node is nullptr.");
     auto abstract = param_node->abstract();
+    MS_CHECK_TRUE_MSG(abstract != nullptr, RET_NULL_PTR, "abstract is nullptr.");
     abstract->set_shape(std::make_shared<abstract::Shape>(transfer_shape));
     T *origin_data = static_cast<T *>(tensor_info->data_c());
     Transpose2Dim(origin_data, out_data, strides, perm, lite::quant::ConvertShapeVectorToInt32(transfer_shape).data());

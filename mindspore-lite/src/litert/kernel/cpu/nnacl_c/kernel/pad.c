@@ -282,7 +282,13 @@ void PadCalculateStrides(PadStruct *pad) {
 }
 
 int PadHandleMirrorPad(PadStruct *pad) {
-  pad->mirror_offset_ = pad->pad_mode_ == PaddingMode_Reflect ? 1 : 0;
+  if (pad->pad_mode_ == PaddingMode_Reflect) {
+    pad->mirror_offset_ = 1;
+  } else if (pad->pad_mode_ == PaddingMode_Symmetric) {
+    pad->mirror_offset_ = 0;
+  } else {
+    pad->mirror_offset_ = -1;
+  }
   (void)PadCheckPaddings(pad->paddings_, DEFAULT_PAD_NDIMS, pad->in_, pad->pad_mode_);
   PadCalculateStrides(pad);
   return PadInitMirrorPadBlock(pad);

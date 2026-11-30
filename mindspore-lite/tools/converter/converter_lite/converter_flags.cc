@@ -96,6 +96,8 @@ Flags::Flags() {
   AddFlag(&Flags::optimizeStr, "optimize", "The type of optimization. none | general | gpu_oriented | ascend_oriented",
           "general");
   AddFlag(&Flags::optimizeTransformerStr, "optimizeTransformer", "Enable Fast-Transformer fusion true|false", "false");
+  AddFlag(&Flags::riscvOptStr, "riscvOpt",
+          "Optimized for Conv & Matmul & LSTM & Pooling with specific attribute true|false", "false");
 }
 
 int Flags::InitInputOutputDataType() {
@@ -308,6 +310,18 @@ int Flags::InitOptimizeTransformer() {
   return RET_OK;
 }
 
+int Flags::InitRiscvOpt() {
+  if (this->riscvOptStr == "true") {
+    this->riscvOpt = true;
+  } else if (this->riscvOptStr == "false") {
+    this->riscvOpt = false;
+  } else {
+    std::cerr << "INPUT ILLEGAL:  riscvOpt must be true|false " << std::endl;
+    return RET_INPUT_PARAM_INVALID;
+  }
+  return RET_OK;
+}
+
 int Flags::PreInit(int argc, const char **argv) {
   if (argc == 1) {
     std::cout << this->Usage() << std::endl;
@@ -382,6 +396,13 @@ int Flags::InitOptimizationConfig() {
     std::cerr << "Init optimize transformers failed." << std::endl;
     return RET_INPUT_PARAM_INVALID;
   }
+
+  ret = InitRiscvOpt();
+  if (ret != RET_OK) {
+    std::cerr << "Init riscv optimize failed." << std::endl;
+    return RET_INPUT_PARAM_INVALID;
+  }
+
   ret = InitPreInference();
   if (ret != RET_OK) {
     std::cerr << "Init pre inference failed." << std::endl;

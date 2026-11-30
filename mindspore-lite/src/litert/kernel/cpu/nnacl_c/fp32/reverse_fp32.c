@@ -26,3 +26,37 @@ int Reverse(const float *input, float *output, size_t elem_size, int32_t *index)
   }
   return NNACL_OK;
 }
+
+void DoReverseFp32(const float *input, float *output, int elem_size, const int *shape, int shape_size, const int *axis,
+                   int num_axis) {
+  int strides[REVERSE_SHAPE_MAX_SIZE];
+  int in_count[REVERSE_SHAPE_MAX_SIZE];
+  int out_count[REVERSE_SHAPE_MAX_SIZE];
+
+  // compute strides, in_count, out_count for each reversed axis
+  for (int i = 0; i < num_axis; i++) {
+    int a = axis[i];
+    strides[i] = 1;
+    for (int j = a + 1; j < shape_size; j++) {
+      strides[i] *= shape[j];
+    }
+    in_count[i] = shape[a];
+    out_count[i] = 1;
+    for (int j = 0; j < a; j++) {
+      out_count[i] *= shape[j];
+    }
+  }
+
+  // compute reversed position for each element and copy
+  for (int i = 0; i < elem_size; i++) {
+    int tmp = i;
+    for (int j = 0; j < num_axis; j++) {
+      int C = in_count[j];
+      int out = tmp / (C * strides[j]);
+      int in = tmp / strides[j] - out * C;
+      int m = tmp % strides[j];
+      tmp = out * C * strides[j] + strides[j] * (C - 1 - in) + m;
+    }
+    output[tmp] = input[i];
+  }
+}

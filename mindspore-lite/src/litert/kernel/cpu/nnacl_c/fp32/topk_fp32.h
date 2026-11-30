@@ -24,6 +24,11 @@ typedef struct TopkNode {
   int32_t index;
 } TopkNode;
 
+typedef struct TopkNodeInt32 {
+  int32_t element;
+  int32_t index;
+} TopkNodeInt32;
+
 typedef struct TopkParameter {
   // primitive parameter
   OpParameter op_parameter_;

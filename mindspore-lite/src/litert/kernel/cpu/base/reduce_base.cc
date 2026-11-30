@@ -17,6 +17,7 @@
 #include "src/litert/kernel/cpu/base/reduce_base.h"
 #include <set>
 #include <string>
+#include <unordered_set>
 #include "src/litert/kernel_registry.h"
 #include "schema/model_generated.h"
 #include "include/errorcode.h"
@@ -66,14 +67,6 @@ int ReduceBaseCPUKernel::CheckParameters() {
   for (auto dim : in_tensors_.at(0)->shape()) {
     shape_info += std::to_string(dim) + ",";
   }
-  if (static_cast<size_t>(num_axes_) > input_rank) {
-    MS_LOG(ERROR) << "Reduce op invalid num of reduce axes " << num_axes_ << " larger than input rank " << input_rank
-                  << ": the axes list must not contain duplicate values and every axis must be within the input "
-                     "rank. Got axes ["
-                  << axes_info << "], input shape [" << shape_info << "]. Please fix the 'axes' in the source model.";
-    return RET_ERROR;
-  }
-
   for (auto i = 0; i < num_axes_; i++) {
     if (axes_[i] < -(static_cast<int>(input_rank)) || axes_[i] >= static_cast<int>(input_rank)) {
       MS_LOG(ERROR) << "Reduce got invalid axis " << axes_[i] << ", axis should be in ["
@@ -117,6 +110,43 @@ int ReduceBaseCPUKernel::CheckParameters() {
   return RET_OK;
 }
 
+int ReduceBaseCPUKernel::OptimizeAxes() {
+  auto axes_tensor = in_tensors_.at(1);
+  MS_CHECK_TRUE_MSG(axes_tensor != nullptr, RET_ERROR, "axes-tensor is a nullptr.");
+  MS_CHECK_FALSE_MSG((axes_tensor->data_type() != kNumberTypeInt && axes_tensor->data_type() != kNumberTypeInt32),
+                     RET_ERROR, "The data type of axes tensor should be int32");
+  int ori_num_axes = static_cast<int>(axes_tensor->ElementsNum());
+  if (axes_tensor->data() != nullptr && (ori_num_axes <= 0)) {
+    MS_LOG(ERROR) << "input axes invalid.";
+    return RET_ERROR;
+  }
+  if (axes_tensor->data() == nullptr) {
+    num_axes_ = static_cast<int>(in_tensors_.at(0)->shape().size());
+    MS_CHECK_TRUE_MSG(num_axes_ < MAX_SHAPE_SIZE, RET_ERROR, "input axes invalid.");
+    for (auto i = 0; i < num_axes_; i++) {
+      axes_[i] = i;
+    }
+  } else {
+    MS_CHECK_FALSE(axes_tensor->Size() == 0, RET_ERROR);
+    int unique_num_axes = 0;
+    std::vector<int> unique_axes;
+    std::unordered_set<int> axes_set;
+    unique_axes.reserve(ori_num_axes);
+    auto axes_data = reinterpret_cast<int32_t *>(axes_tensor->data());
+    for (int i = 0; i < ori_num_axes; ++i) {
+      int ax = static_cast<int>(axes_data[i]);
+      if (axes_set.insert(ax).second) {
+        unique_axes.push_back(ax);
+        unique_num_axes += 1;
+      }
+    }
+    num_axes_ = unique_num_axes;
+    MS_CHECK_TRUE_MSG(num_axes_ < MAX_SHAPE_SIZE, RET_ERROR, "input axes invalid.");
+    (void)memcpy(axes_, unique_axes.data(), unique_axes.size() * sizeof(int));
+  }
+  return RET_OK;
+}
+
 int ReduceBaseCPUKernel::Prepare() {
   auto ret = CheckInputsOutputs();
   if (ret != RET_OK) {
@@ -129,23 +159,9 @@ int ReduceBaseCPUKernel::Prepare() {
   }
   MS_CHECK_FALSE_MSG(op_parameter_->thread_num_ == 0, RET_ERROR, "thread_num_ should not be 0");
   if (in_tensors_.size() > 1) {
-    auto axes_tensor = in_tensors_.at(1);
-    MS_CHECK_TRUE_MSG(axes_tensor != nullptr, RET_ERROR, "axes-tensor is a nullptr.");
-    MS_CHECK_FALSE_MSG((axes_tensor->data_type() != kNumberTypeInt && axes_tensor->data_type() != kNumberTypeInt32),
-                       RET_ERROR, "The data type of axes tensor should be int32");
-    num_axes_ = static_cast<int>(axes_tensor->ElementsNum());
-    if (axes_tensor->data() != nullptr && (num_axes_ <= 0 || num_axes_ > MAX_SHAPE_SIZE)) {
-      MS_LOG(ERROR) << "input axes invalid.";
-      return RET_ERROR;
-    }
-    if (axes_tensor->data() == nullptr) {
-      num_axes_ = static_cast<int>(in_tensors_.at(0)->shape().size());
-      for (auto i = 0; i < num_axes_; i++) {
-        axes_[i] = i;
-      }
-    } else {
-      MS_CHECK_FALSE(axes_tensor->Size() == 0, RET_ERROR);
-      (void)memcpy(axes_, axes_tensor->data(), axes_tensor->Size());
+    ret = OptimizeAxes();
+    if (ret != RET_OK) {
+      return ret;
     }
   } else {
     num_axes_ = 0;

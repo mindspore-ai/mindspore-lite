@@ -22,7 +22,6 @@
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_m.h"
 namespace mindspore::lite::quant {
 
-const std::set<PrimitivePtr> kHasBiasOperator = {prim::kPrimConv2DFusion,    prim::kPrimConv2dTransposeFusion,
-                                                 prim::kPrimMatMulFusion,    prim::kPrimFullConnection,
-                                                 prim::kPrimLayerNormFusion, prim::kPrimMatMul};
+const std::set<PrimitivePtr> kHasBiasOperator = {prim::kPrimConv2DFusion, prim::kPrimConv2dTransposeFusion,
+                                                 prim::kPrimMatMulFusion, prim::kPrimFullConnection, prim::kPrimMatMul};
 }  // namespace mindspore::lite::quant

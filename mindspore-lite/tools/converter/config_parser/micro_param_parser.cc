@@ -22,6 +22,16 @@
 
 namespace mindspore {
 namespace lite {
+namespace {
+STATUS ParseAndCheck(STATUS parse_result, const std::string &err_msg) {
+  if (parse_result != RET_OK) {
+    MS_LOG(ERROR) << err_msg;
+    return RET_INPUT_PARAM_INVALID;
+  }
+  return RET_OK;
+}
+}  // namespace
+
 STATUS MicroParamParser::ParseTarget(const std::string &target, micro::MicroParam *micro_param) {
   CHECK_NULL_RETURN(micro_param);
   MS_LOG(DEBUG) << "Micro HW target: " << target;
@@ -124,6 +134,21 @@ STATUS MicroParamParser::ParseChangeableWeightsName(const std::string &changeabl
   return RET_OK;
 }
 
+STATUS MicroParamParser::ParseAllocateMemoryType(const std::string &allocate_memory_type,
+                                                 micro::MicroParam *micro_param) {
+  CHECK_NULL_RETURN(micro_param);
+  MS_LOG(DEBUG) << "Micro allocate memory type: " << allocate_memory_type;
+  if (allocate_memory_type.empty()) {
+    return RET_OK;
+  }
+  if (allocate_memory_type != "static" && allocate_memory_type != "dynamic") {
+    MS_LOG(ERROR) << "Micro param invalid, allocate_memory_type can only be set as static or dynamic.";
+    return RET_INPUT_PARAM_INVALID;
+  }
+  micro_param->allocate_memory_type = allocate_memory_type;
+  return RET_OK;
+}
+
 STATUS MicroParamParser::ParseGraphInputsShapeTemplate(
   const std::string &graph_inputs_shape_template, const std::map<std::string, std::vector<int>> &dynamic_symbols_map,
   micro::MicroParam *micro_param) {
@@ -205,54 +230,46 @@ STATUS MicroParamParser::ParseGraphInputsShapeTemplate(
 
 STATUS MicroParamParser::ParseMicroParam(const MicroParamString &micro_param_string, micro::MicroParam *micro_param) {
   CHECK_NULL_RETURN(micro_param);
-  if (ParseTarget(micro_param_string.target, micro_param) != RET_OK) {
-    MS_LOG(ERROR) << "Parse HW target val: " << micro_param_string.target;
-    return RET_INPUT_PARAM_INVALID;
-  }
-  if (ParseCodeGenMode(micro_param_string.codegen_mode, micro_param) != RET_OK) {
-    MS_LOG(ERROR) << "Parse codegen_mode val； " << micro_param_string.codegen_mode;
-    return RET_INPUT_PARAM_INVALID;
-  }
-  if (ParseSupportParallel(micro_param_string.support_parallel, micro_param) != RET_OK) {
-    MS_LOG(ERROR) << "Parse support_parallel val； " << micro_param_string.support_parallel;
-    return RET_INPUT_PARAM_INVALID;
-  }
-  if (ParseDebugMode(micro_param_string.debug_mode, micro_param) != RET_OK) {
-    MS_LOG(ERROR) << "Parse debug mode val； " << micro_param_string.debug_mode;
-    return RET_INPUT_PARAM_INVALID;
-  }
-  if (ParseEnableMicro(micro_param_string.enable_micro, micro_param) != RET_OK) {
-    MS_LOG(ERROR) << "Parse enable micro val； " << micro_param_string.enable_micro;
-    return RET_INPUT_PARAM_INVALID;
-  }
-  if (ParseSavePath(micro_param_string.save_path, micro_param) != RET_OK) {
-    MS_LOG(ERROR) << "Parse save path val failed: " << micro_param_string.save_path;
-    return RET_INPUT_PARAM_INVALID;
-  }
-  if (ParseProjName(micro_param_string.project_name, micro_param) != RET_OK) {
-    MS_LOG(ERROR) << "Parse project name val failed: " << micro_param_string.project_name;
-    return RET_INPUT_PARAM_INVALID;
-  }
+  STATUS ret = ParseAndCheck(ParseTarget(micro_param_string.target, micro_param),
+                             "Parse HW target val: " + micro_param_string.target);
+  if (ret != RET_OK) return ret;
+  ret = ParseAndCheck(ParseCodeGenMode(micro_param_string.codegen_mode, micro_param),
+                      "Parse codegen_mode val: " + micro_param_string.codegen_mode);
+  if (ret != RET_OK) return ret;
+  ret = ParseAndCheck(ParseSupportParallel(micro_param_string.support_parallel, micro_param),
+                      "Parse support_parallel val: " + micro_param_string.support_parallel);
+  if (ret != RET_OK) return ret;
+  ret = ParseAndCheck(ParseDebugMode(micro_param_string.debug_mode, micro_param),
+                      "Parse debug mode val: " + micro_param_string.debug_mode);
+  if (ret != RET_OK) return ret;
+  ret = ParseAndCheck(ParseEnableMicro(micro_param_string.enable_micro, micro_param),
+                      "Parse enable micro val: " + micro_param_string.enable_micro);
+  if (ret != RET_OK) return ret;
+  ret = ParseAndCheck(ParseSavePath(micro_param_string.save_path, micro_param),
+                      "Parse save path val failed: " + micro_param_string.save_path);
+  if (ret != RET_OK) return ret;
+  ret = ParseAndCheck(ParseProjName(micro_param_string.project_name, micro_param),
+                      "Parse project name val failed: " + micro_param_string.project_name);
+  if (ret != RET_OK) return ret;
   if (!micro_param_string.keep_original_weight.empty()) {
-    if (ParseKeepOriginalWeight(micro_param_string.keep_original_weight, micro_param) != RET_OK) {
-      MS_LOG(ERROR) << "Parse keep_original_weight failed, the val: " << micro_param_string.keep_original_weight;
-      return RET_INPUT_PARAM_INVALID;
-    }
+    ret = ParseAndCheck(ParseKeepOriginalWeight(micro_param_string.keep_original_weight, micro_param),
+                        "Parse keep_original_weight failed, the val: " + micro_param_string.keep_original_weight);
+    if (ret != RET_OK) return ret;
   }
   if (!micro_param_string.changeable_weights_name.empty() && !micro_param->keep_original_weight) {
     MS_LOG(ERROR) << "When changeable_weights_name is set, the keep_original_weight must be true.";
     return RET_INPUT_PARAM_INVALID;
   }
-  if (ParseChangeableWeightsName(micro_param_string.changeable_weights_name, micro_param) != RET_OK) {
-    MS_LOG(ERROR) << "Parse changeable_weights_name failed, the val: " << micro_param_string.changeable_weights_name;
-    return RET_INPUT_PARAM_INVALID;
-  }
-  if (ParseGraphInputsShapeTemplate(micro_param_string.inputs_shape, micro_param_string.dynamic_symbols_map,
-                                    micro_param) != RET_OK) {
-    MS_LOG(ERROR) << "Parse inputs_shape & dynamic_dim_params failed, the inputs_shape val: "
-                  << micro_param_string.inputs_shape;
-    return RET_INPUT_PARAM_INVALID;
-  }
+  ret = ParseAndCheck(ParseChangeableWeightsName(micro_param_string.changeable_weights_name, micro_param),
+                      "Parse changeable_weights_name failed, the val: " + micro_param_string.changeable_weights_name);
+  if (ret != RET_OK) return ret;
+  ret = ParseAndCheck(
+    ParseGraphInputsShapeTemplate(micro_param_string.inputs_shape, micro_param_string.dynamic_symbols_map, micro_param),
+    "Parse inputs_shape & dynamic_dim_params failed, the inputs_shape val: " + micro_param_string.inputs_shape);
+  if (ret != RET_OK) return ret;
+  ret = ParseAndCheck(ParseAllocateMemoryType(micro_param_string.allocate_memory_type, micro_param),
+                      "Parse allocate_memory_type failed, the val: " + micro_param_string.allocate_memory_type);
+  if (ret != RET_OK) return ret;
   return RET_OK;
 }
 }  // namespace lite

@@ -16,6 +16,7 @@
 #include "coder/opcoders/nnacl/int8/reduce_int8_coder.h"
 #include <vector>
 #include <string>
+#include "mindapi/base/types.h"
 #include "coder/opcoders/file_collector.h"
 #include "coder/log.h"
 #include "coder/opcoders/parallel.h"
@@ -110,6 +111,7 @@ int ReduceInt8Coder::CalculateQuantArgs() {
   quant_arg_.in_out_right_shift_ = shift > 0 ? shift : 0;
   MS_CHECK_TRUE(num_axes_ < MAX_SHAPE_SIZE, "the number of axes should be less the max num");
   int ret = RET_OK;
+  MS_LOG(INFO) << "Reduce mode currently is: " << mode_;
   switch (mode_) {
     case static_cast<int>(schema::ReduceMode_ReduceSum):
     case static_cast<int>(schema::ReduceMode_ReduceMax):
@@ -123,6 +125,15 @@ int ReduceInt8Coder::CalculateQuantArgs() {
       break;
     case static_cast<int>(schema::ReduceMode_ReduceSumSquare):
       ret = CalReduceSumSquareQuantParam();
+      break;
+    case static_cast<int>(schema::ReduceMode_ReduceL2):
+    case static_cast<int>(schema::ReduceMode_ReduceL1):
+      ret = RET_OK;
+      break;
+    case static_cast<int>(mindspore::ReduceMode::Reduce_Log_Sum):
+    case static_cast<int>(mindspore::ReduceMode::Reduce_Log_Sum_Exp):
+      // Hybrid fp32 path: only basic in/out quant params are needed.
+      ret = RET_OK;
       break;
     default:
       ret = RET_ERROR;
@@ -172,60 +183,84 @@ void ReduceInt8Coder::GetQuantArgs(size_t index) {
 
 int ReduceInt8Coder::Prepare(CoderContext *const context) {
   MS_CHECK_RET_CODE(ReduceBaseCoder::Init(), "Init failed");
+  // Detect LogSum / LogSumExp up front: these run a hybrid fp32 path
+  // (Dequantize → ExpFp32 → ReduceSum → ElementLog → Quantize) because
+  // exp/log cannot be represented in int8 domain.
+  if (mode_ == static_cast<int>(mindspore::ReduceMode::Reduce_Log_Sum) ||
+      mode_ == static_cast<int>(mindspore::ReduceMode::Reduce_Log_Sum_Exp)) {
+    is_log_mode_ = true;
+    if (mode_ == static_cast<int>(mindspore::ReduceMode::Reduce_Log_Sum_Exp)) {
+      is_exp_log_mode_ = true;
+    }
+  }
+  // Detect L1 / L2 norm: these run a hybrid fp32 path because abs/sqrt
+  // cannot be represented correctly in int8 quantized domain.
+  if (mode_ == static_cast<int>(schema::ReduceMode_ReduceL1) ||
+      mode_ == static_cast<int>(schema::ReduceMode_ReduceL2)) {
+    is_hybrid_norm_mode_ = true;
+  }
+  // if axes = [1,2] or [2,1], pattern=true
+  bool pattern = false;
+  if (num_axes_ == kTwo) {
+    const int axis1 = axes_[0];
+    const int axis2 = axes_[1];
+    if ((axis1 + axis2 == kThree) && (axis1 != 0 && axis1 != kThree)) {
+      pattern = true;
+    }
+  }
+  if (input_tensor_->shape().size() == DIMENSION_4D && pattern &&
+      mode_ == static_cast<int>(schema::ReduceMode_ReduceMean)) {
+    axes_hw_pattern_ = true;
+  }
   std::vector<int> in_shape = input_tensor_->shape();
+  MS_CHECK_RET_CODE(ReduceBaseCoder::ReSize(), "ReSize failed");
   if (!in_shape.empty()) {
     this->valid_shape_ = true;
   } else {
     this->valid_shape_ = false;
   }
-  switch (mode_) {
-    case static_cast<int>(schema::ReduceMode_ReduceMean): {
-      reducer_ = "ReduceMeanInt8";
-      last_reducer_ = "ReduceMeanLastAxis";
-      break;
+  if (!is_log_mode_ && !is_hybrid_norm_mode_) {
+    switch (mode_) {
+      case static_cast<int>(schema::ReduceMode_ReduceMean): {
+        reducer_ = "ReduceMeanInt8";
+        last_reducer_ = "ReduceMeanLastAxis";
+        break;
+      }
+      case static_cast<int>(schema::ReduceMode_ReduceSum): {
+        reducer_ = "ReduceSumInt8";
+        last_reducer_ = "ReduceSumLastAxis";
+        break;
+      }
+      case static_cast<int>(schema::ReduceMode_ReduceMax): {
+        reducer_ = "ReduceMaxInt8";
+        last_reducer_ = "ReduceMaxLastAxis";
+        break;
+      }
+      case static_cast<int>(schema::ReduceMode_ReduceMin): {
+        reducer_ = "ReduceMinInt8";
+        last_reducer_ = "ReduceMinLastAxis";
+        break;
+      }
+      case static_cast<int>(schema::ReduceMode_ReduceProd): {
+        reducer_ = "ReduceProdInt8";
+        last_reducer_ = "ReduceProdLastAxis";
+        break;
+      }
+      case static_cast<int>(schema::ReduceMode_ReduceSumSquare): {
+        reducer_ = "ReduceSumSquareInt8";
+        last_reducer_ = "ReduceSumSquareLastAxis";
+        break;
+      }
+      default:
+        MS_LOG(ERROR) << "Reduce unsupported reduce mode" << mode_;
+        return RET_ERROR;
     }
-    case static_cast<int>(schema::ReduceMode_ReduceSum): {
-      reducer_ = "ReduceSumInt8";
-      last_reducer_ = "ReduceSumLastAxis";
-      break;
-    }
-    case static_cast<int>(schema::ReduceMode_ReduceMax): {
-      reducer_ = "ReduceMaxInt8";
-      last_reducer_ = "ReduceMaxLastAxis";
-      break;
-    }
-    case static_cast<int>(schema::ReduceMode_ReduceMin): {
-      reducer_ = "ReduceMinInt8";
-      last_reducer_ = "ReduceMinLastAxis";
-      break;
-    }
-    case static_cast<int>(schema::ReduceMode_ReduceProd): {
-      reducer_ = "ReduceProdInt8";
-      last_reducer_ = "ReduceProdLastAxis";
-      break;
-    }
-    case static_cast<int>(schema::ReduceMode_ReduceSumSquare): {
-      reducer_ = "ReduceSumSquareInt8";
-      last_reducer_ = "ReduceSumSquareLastAxis";
-      break;
-    }
-    default:
-      MS_LOG(ERROR) << "Reduce unsupported reduce mode" << mode_;
-      return RET_ERROR;
-  }
-  // ReSize() normalizes empty-axes (reduce all axes) via CheckParameters(), so quant
-  // args must be computed AFTER ReSize to see the correct num_axes_.
-  MS_CHECK_RET_CODE(ReduceBaseCoder::ReSize(), "ReSize failed");
-  // The HW fast path (ReduceMeanHW) is ReduceMean-specific and only valid for reducing
-  // exactly the H/W axes {1, 2} of a 4D input; it must also be decided after ReSize() so
-  // negative axes are already normalized. A sum-of-axes test (sum == 3) wrongly captures
-  // axes {0, 3} (N+C), producing NCHW-packed H/W reduction and garbage output.
-  if (mode_ == static_cast<int>(schema::ReduceMode_ReduceMean) && input_tensor_->shape().size() == DIMENSION_4D &&
-      num_axes_ == kTwo &&
-      ((axes_[0] == kNHWC_H && axes_[1] == kNHWC_W) || (axes_[0] == kNHWC_W && axes_[1] == kNHWC_H))) {
-    axes_hw_pattern_ = true;
   }
   MS_CHECK_RET_CODE(CalculateQuantArgs(), "CalculateQuantArgs failed");
+  if (is_log_mode_ || is_hybrid_norm_mode_) {
+    MS_CHECK_RET_CODE(MallocLogReduceTmpBuffer(), "MallocLogReduceTmpBuffer failed");
+    return RET_OK;
+  }
   if (axes_hw_pattern_) {
     nchw_in_data_ = static_cast<int8_t *>(
       allocator_->Malloc(kNumberTypeInt8, sizeof(int8_t) * input_tensor_->ElementsNum(), kWorkspace));
@@ -240,6 +275,12 @@ int ReduceInt8Coder::Prepare(CoderContext *const context) {
 }
 
 int ReduceInt8Coder::DoCode(CoderContext *const context) {
+  if (is_log_mode_) {
+    return DoCodeLogReduce(context);
+  }
+  if (is_hybrid_norm_mode_) {
+    return DoCodeNormReduce(context);
+  }
   NNaclInt8Serializer code;
   if (axes_hw_pattern_) {
     Collect(context,
@@ -255,9 +296,12 @@ int ReduceInt8Coder::DoCode(CoderContext *const context) {
     std::string input_origin = allocator_->GetRuntimeAddr(input_tensor_);
     std::string input_nchw = allocator_->GetRuntimeAddr(nchw_in_data_);
     std::string output = allocator_->GetRuntimeAddr(output_tensor_);
-    int n = input_tensor_->Batch();
-    int plane = input_tensor_->Height() * input_tensor_->Width();
-    int c = input_tensor_->Channel();
+    auto in_shape = input_tensor_->shape();
+    int n = in_shape.at(C0NUM);
+    int h = in_shape.at(C1NUM);
+    int w = in_shape.at(C2NUM);
+    int plane = h * w;
+    int c = in_shape.at(C3NUM);
     code.CodeFunction("PackNHWCToNCHWInt8", input_origin, input_nchw, n, plane, c);
     std::string quant_param = "quant_param";
     code.CodeStruct(quant_param, reduce_mean_quant_param_);
@@ -305,6 +349,174 @@ int ReduceInt8Coder::DoCode(CoderContext *const context) {
       begin_src_data_src = dst_addr;
     }
   }
+  context->AppendCode(code.str());
+  return RET_OK;
+}
+
+int ReduceInt8Coder::MallocLogReduceTmpBuffer() {
+  float_data_buffers_.clear();
+  if (num_axes_ != static_cast<int>(buffer_sizes_.size())) {
+    MS_LOG(ERROR) << "num_axes_ size is invalid";
+    return RET_ERROR;
+  }
+  // fp32 buffer for dequantized input
+  float_begin_src_ = static_cast<float *>(
+    allocator_->Malloc(kNumberTypeFloat32, sizeof(float) * input_tensor_->ElementsNum(), kWorkspace));
+  MS_CHECK_PTR(float_begin_src_);
+  // fp32 buffer for exp(input) (LogSumExp only)
+  if (is_exp_log_mode_) {
+    float_exp_buf_ = static_cast<float *>(
+      allocator_->Malloc(kNumberTypeFloat32, sizeof(float) * input_tensor_->ElementsNum(), kWorkspace));
+    MS_CHECK_PTR(float_exp_buf_);
+  }
+  // fp32 buffers for intermediate reductions (all but last axis)
+  for (auto buffer_size : buffer_sizes_) {
+    auto *buf = static_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, sizeof(float) * buffer_size, kWorkspace));
+    MS_CHECK_PTR(buf);
+    float_data_buffers_.emplace_back(buf);
+  }
+  // fp32 buffer for the final reduce output (before ElementLog / Quantize)
+  float_output_buf_ = static_cast<float *>(
+    allocator_->Malloc(kNumberTypeFloat32, sizeof(float) * output_tensor_->ElementsNum(), kWorkspace));
+  MS_CHECK_PTR(float_output_buf_);
+  return RET_OK;
+}
+int ReduceInt8Coder::DoCodeLogReduce(CoderContext *const context) {
+  NNaclInt8Serializer code;
+  // Hybrid path: int8 → fp32 (Dequantize) → [ExpFp32] → ReduceSum → ElementLog → fp32 → int8 (Quantize).
+  Collect(context,
+          {
+            "nnacl_c/int8/quantize.h",
+            "nnacl_c/fp32/reduce_fp32.h",
+            "nnacl_c/fp32/arithmetic_self_fp32.h",
+            "nnacl_c/fp32/exp_fp32.h",
+          },
+          {
+            "quantize.c",
+            "reduce_fp32.c",
+            "arithmetic_self_fp32.c",
+            "exp_fp32.c",
+            "fixed_point.c",
+          });
+
+  std::string src_int8 = allocator_->GetRuntimeAddr(input_tensor_);
+  std::string fp32_in = allocator_->GetRuntimeAddr(float_begin_src_);
+  std::string fp32_out = allocator_->GetRuntimeAddr(float_output_buf_);
+  std::string dst_int8 = allocator_->GetRuntimeAddr(output_tensor_);
+
+  int input_count = input_tensor_->ElementsNum();
+  int output_count = output_tensor_->ElementsNum();
+
+  // Step 1: int8 → fp32
+  code << "#define DEQUANT_INPUT_SIZE " << input_count << "\n";
+  code.CodeFunction("Dequantize", src_int8, "DEQUANT_INPUT_SIZE", quant_arg_.in_scale_, quant_arg_.in_zp_, fp32_in);
+
+  // Step 2 (LogSumExp only): exp(input)
+  std::string reduce_src = fp32_in;
+  if (is_exp_log_mode_) {
+    std::string exp_buf = allocator_->GetRuntimeAddr(float_exp_buf_);
+    code << "#define EXP_INPUT_SIZE " << input_count << "\n";
+    code.CodeFunction("ExpFp32", fp32_in, exp_buf, "EXP_INPUT_SIZE");
+    reduce_src = exp_buf;
+  }
+
+  // Step 3: fp32 ReduceSum across each axis (last axis writes to fp32_out)
+  for (int i = 0; i < num_axes_; ++i) {
+    std::string dst_addr;
+    if (i != num_axes_ - 1) {
+      dst_addr = allocator_->GetRuntimeAddr(float_data_buffers_.at(i));
+    } else {
+      dst_addr = fp32_out;
+    }
+    outer_size_ = outer_sizes_.at(i);
+    inner_size_ = inner_sizes_.at(i);
+    axis_size_ = axis_sizes_.at(i);
+    code.CodeFunction("ReduceSum", outer_size_, inner_size_, axis_size_, reduce_src, dst_addr, 0, thread_num_);
+    reduce_src = dst_addr;
+  }
+
+  // Step 4: log(reduce_sum)
+  code << "#define LOG_OUTPUT_SIZE " << output_count << "\n";
+  code.CodeFunction("ElementLog", fp32_out, fp32_out, "LOG_OUTPUT_SIZE");
+
+  // Step 5: fp32 → int8
+  code << "#define QUANT_OUTPUT_SIZE " << output_count << "\n";
+  code.CodeFunction("Quantize", fp32_out, "QUANT_OUTPUT_SIZE", quant_arg_.out_scale_, quant_arg_.out_zp_, dst_int8);
+
+  context->AppendCode(code.str());
+  return RET_OK;
+}
+
+int ReduceInt8Coder::DoCodeNormReduce(CoderContext *const context) {
+  // Hybrid path for L1/L2 norm: int8 → fp32 (Dequantize) → [ElementAbs] →
+  // ReduceSum/ReduceL2Norm → fp32 → int8 (Quantize).
+  // L1 (Reduce_L1): Dequantize → ElementAbs → ReduceSum → Quantize
+  // L2 (Reduce_L2): Dequantize → ReduceL2Norm → Quantize
+  NNaclInt8Serializer code;
+  bool is_l1 = (mode_ == static_cast<int>(schema::ReduceMode_ReduceL1));
+
+  Collect(context,
+          {
+            "nnacl_c/int8/quantize.h",
+            "nnacl_c/fp32/reduce_fp32.h",
+          },
+          {
+            "quantize.c",
+            "reduce_fp32.c",
+            "fixed_point.c",
+          });
+  if (is_l1) {
+    Collect(context,
+            {
+              "nnacl_c/fp32/arithmetic_self_fp32.h",
+            },
+            {
+              "arithmetic_self_fp32.c",
+            });
+  }
+
+  std::string src_int8 = allocator_->GetRuntimeAddr(input_tensor_);
+  std::string fp32_in = allocator_->GetRuntimeAddr(float_begin_src_);
+  std::string fp32_out = allocator_->GetRuntimeAddr(float_output_buf_);
+  std::string dst_int8 = allocator_->GetRuntimeAddr(output_tensor_);
+
+  int input_count = input_tensor_->ElementsNum();
+  int output_count = output_tensor_->ElementsNum();
+
+  // Step 1: int8 → fp32
+  code << "#define DEQUANT_INPUT_SIZE " << input_count << "\n";
+  code.CodeFunction("Dequantize", src_int8, "DEQUANT_INPUT_SIZE", quant_arg_.in_scale_, quant_arg_.in_zp_, fp32_in);
+
+  // Step 2 (L1 only): abs(input)
+  std::string reduce_src = fp32_in;
+  if (is_l1) {
+    code << "#define ABS_INPUT_SIZE " << input_count << "\n";
+    code.CodeFunction("ElementAbs", fp32_in, fp32_in, "ABS_INPUT_SIZE");
+  }
+
+  // Step 3: fp32 reduce across each axis
+  const char *reduce_fn = is_l1 ? "ReduceSum" : "ReduceL2Norm";
+  for (int i = 0; i < num_axes_; ++i) {
+    std::string dst_addr;
+    if (i != num_axes_ - 1) {
+      dst_addr = allocator_->GetRuntimeAddr(float_data_buffers_.at(i));
+    } else {
+      dst_addr = fp32_out;
+    }
+    outer_size_ = outer_sizes_.at(i);
+    inner_size_ = inner_sizes_.at(i);
+    axis_size_ = axis_sizes_.at(i);
+    code << "#define REDUCE_OUTER " << outer_size_ << "\n"
+         << "#define REDUCE_INNER " << inner_size_ << "\n"
+         << "#define REDUCE_AXIS " << axis_size_ << "\n";
+    code.CodeFunction(reduce_fn, "REDUCE_OUTER", "REDUCE_INNER", "REDUCE_AXIS", reduce_src, dst_addr, 0, thread_num_);
+    reduce_src = dst_addr;
+  }
+
+  // Step 4: fp32 → int8
+  code << "#define QUANT_OUTPUT_SIZE " << output_count << "\n";
+  code.CodeFunction("Quantize", fp32_out, "QUANT_OUTPUT_SIZE", quant_arg_.out_scale_, quant_arg_.out_zp_, dst_int8);
+
   context->AppendCode(code.str());
   return RET_OK;
 }

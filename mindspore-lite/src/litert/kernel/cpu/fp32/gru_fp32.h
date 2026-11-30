@@ -49,6 +49,8 @@ class GruCPUKernel : public LiteKernel {
   const int weight_g_index = 1;
   const int weight_r_index = 2;
   const int bias_index = 3;
+  const int seq_len_index = 4;
+  const int hidden_state_index = 5;
 
   float *buffer_[4] = {nullptr};
   const int gate_num = 3;

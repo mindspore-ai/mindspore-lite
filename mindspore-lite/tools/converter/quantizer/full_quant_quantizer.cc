@@ -33,6 +33,7 @@
 #include "tools/converter/quantizer/insert_quant_node_manager.h"
 #include "tools/converter/quantizer/layer_decision_reporter.h"
 #include "tools/converter/quantizer/quantize_util.h"
+#include "tools/converter/quantizer/quant_whitelist.h"
 #include "tools/optimizer/common/gllo_utils.h"
 #include "src/common/log_adapter.h"
 #include "tools/common/tensor_util.h"
@@ -42,11 +43,13 @@
 #include "src/common/log_util.h"
 #include "tools/converter/quantizer/bias_correction_strategy.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_a.h"
+#include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_b.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_c.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_e.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_f.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_l.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_m.h"
+#include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_n.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_o.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_q.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_r.h"
@@ -62,14 +65,9 @@ namespace mindspore::lite::quant {
 FullQuantQuantizer::~FullQuantQuantizer() {}
 
 std::vector<schema::QuantParamT> FullQuantQuantizer::GetQuantParam(
-  const AnfNodePtr &input_node, const std::unique_ptr<DataDistribution> &info) const {
+  TypeId type_id, const std::unique_ptr<DataDistribution> &info) const {
   std::vector<schema::QuantParamT> quant_params;
   schema::QuantParamT quant_param;
-  TypeId type_id = kTypeUnknown;
-  if (opt::GetDataTypeFromAnfNode(input_node, &type_id) != RET_OK) {
-    MS_LOG(ERROR) << "Get data type failed.";
-    return quant_params;
-  }
   if (type_id == kNumberTypeFloat32 && info != nullptr) {
     quant_param.scale = info->GetScale();
     quant_param.zeroPoint = info->GetZeroPoint();
@@ -146,6 +144,11 @@ int FullQuantQuantizer::IsSupportWeightQuant(const AnfNodePtr &input_node) {
 
 int FullQuantQuantizer::DoParameterNodeQuant(const CNodePtr &cnode, const ParameterPtr &input_node,
                                              size_t input_index) {
+  // Preserve whitelisted operator inputs in fp32 during full quantization.
+  if (ShouldPreserveFp32Input(cnode, input_index)) {
+    MS_LOG(INFO) << cnode->fullname_with_scope() << " keep input " << input_index - kPrimOffset << " in fp32.";
+    return RET_NO_CHANGE;
+  }
   auto ret = IsSupportWeightQuant(input_node);
   if (ret != RET_OK) {
     return ret;
@@ -185,6 +188,11 @@ int FullQuantQuantizer::DoParameterNodeQuant(const CNodePtr &cnode, const Parame
 }
 
 int FullQuantQuantizer::DoValueNodeQuant(const CNodePtr &cnode, const ValueNodePtr &input_node, size_t input_index) {
+  // Check if fp32 input needs to be preserved.
+  if (ShouldPreserveFp32Input(cnode, input_index)) {
+    MS_LOG(INFO) << cnode->fullname_with_scope() << " keep input " << input_index - kPrimOffset << " in fp32.";
+    return RET_NO_CHANGE;
+  }
   auto ret = IsSupportWeightQuant(input_node);
   if (ret != RET_OK) {
     return ret;
@@ -258,7 +266,7 @@ int FullQuantQuantizer::QuantNodeGraphInput(const PrimitivePtr &primitive, const
 }
 
 int FullQuantQuantizer::QuantNodeCNode(const CNodePtr &cnode, const AnfNodePtr &input_node,
-                                       const std::unique_ptr<DataDistribution> &info) {
+                                       const std::unique_ptr<DataDistribution> &info, size_t input_index) {
   auto input_cnode = input_node->cast<mindspore::CNodePtr>();
   MS_CHECK_TRUE_MSG(input_cnode != nullptr, RET_NULL_PTR, "input_cnode is nullptr.");
   auto input_cnode_primitive = GetValueNode<PrimitivePtr>(input_cnode->input(0));
@@ -267,7 +275,21 @@ int FullQuantQuantizer::QuantNodeCNode(const CNodePtr &cnode, const AnfNodePtr &
     MS_LOG(INFO) << input_node->fullname_with_scope() << " quant param already exist.";
     return RET_NO_CHANGE;
   }
-  auto quant_params = GetQuantParam(input_node, info);
+  auto input_abstract = opt::GetCNodeInputAbstract(cnode, input_index);
+  if (input_abstract == nullptr) {
+    MS_LOG(WARNING) << input_node->fullname_with_scope() << " input abstract is invalid.";
+    return RET_NO_CHANGE;
+  }
+  TypeId input_type_id = kTypeUnknown;
+  if (GetDataTypeFromAbstract(input_abstract, &input_type_id) != RET_OK) {
+    MS_LOG(WARNING) << input_node->fullname_with_scope() << " input data type is invalid.";
+    return RET_NO_CHANGE;
+  }
+  if (input_type_id != kNumberTypeFloat32) {
+    MS_LOG(INFO) << input_node->fullname_with_scope() << " is not float32, skip activation quantization.";
+    return RET_NO_CHANGE;
+  }
+  auto quant_params = GetQuantParam(input_type_id, info);
   if (quant_params.empty()) {
     MS_LOG(INFO) << input_node->fullname_with_scope() << " quant param not exist.";
     return RET_NO_CHANGE;
@@ -328,7 +350,7 @@ int FullQuantQuantizer::QuantNodeSimpleOp(const CNodePtr &cnode) {
       }
     } else if (input_node->isa<mindspore::CNode>()) {
       auto &info = (*inputs_diverg_info)[op_name][i - 1];
-      ret = QuantNodeCNode(cnode, input_node, info);
+      ret = QuantNodeCNode(cnode, input_node, info, i);
       if (ret != RET_NO_CHANGE && ret != RET_OK) {
         MS_LOG(ERROR) << input_node->fullname_with_scope() << " Do cnode quant failed.";
         return RET_ERROR;
@@ -424,9 +446,48 @@ int FullQuantQuantizer::QuantNode(const FuncGraphPtr &func_graph) {
 
     auto op_type = primitive->name();
     if (op_type == mindspore::ops::kNameTupleGetItem) {
-      auto status = QuantTupleGetItemNode(cnode, primitive);
-      if (status != RET_OK) {
-        return status;
+      if (primitive->HasAttr(quant::kQuantParam)) {
+        primitive->EraseAttr(quant::kQuantParam);
+      }
+      primitive->AddAttr(quant::kQuantType, MakeValue(static_cast<int>(quant::QUANT_NONE)));
+      constexpr int tuple_get_item_input_size = 3;
+      MS_CHECK_TRUE_MSG(cnode->size() == tuple_get_item_input_size, RET_ERROR, "cnode->size() != 3");
+      auto input_cnode = GetDataProducer(cnode->input(FIRST_INPUT + kPrimOffset));
+      if (input_cnode == nullptr) {
+        MS_LOG(WARNING) << cnode->fullname_with_scope() << " input is not a CNode.";
+        continue;
+      }
+      quant::QuantType input_quant_type = quant::QUANT_NONE;
+      if (GetQuantTypeNew(input_cnode, &input_quant_type) != RET_OK) {
+        MS_LOG(ERROR) << "Get input quant type failed, cnode name: " << cnode->fullname_with_scope();
+        return RET_ERROR;
+      }
+      if (input_quant_type != quant::QUANT_ALL) {
+        MS_LOG(INFO) << cnode->fullname_with_scope() << " input node is not quantized.";
+        continue;
+      }
+      auto index_node = cnode->input(THIRD_INPUT);
+      auto index_value_node = index_node->cast<mindspore::ValueNodePtr>();
+      if (index_value_node == nullptr) {
+        MS_LOG(WARNING) << "index value node is null";
+        continue;
+      }
+      auto index_int_value = opt::CastToInt(index_value_node->value());
+      if (index_int_value.empty()) {
+        MS_LOG(WARNING) << "index_value_node->value() is null";
+        continue;
+      }
+      size_t index = static_cast<size_t>(index_int_value.front());
+      auto input_node_quant_params = GetOutputQuantParams(cnode->input(FIRST_INPUT + kPrimOffset), index);
+      std::vector<ValuePtr> quantization_list;
+      auto quantization_ptr = quant::ConvertQuantParamTToQuantizationParam(input_node_quant_params);
+      if (quantization_ptr != nullptr) {
+        quantization_list.push_back(quantization_ptr);
+        primitive->AddAttr(quant::kQuantParam, std::make_shared<ValueList>(quantization_list));
+        primitive->AddAttr(quant::kQuantType, MakeValue(static_cast<int>(quant::QUANT_ALL)));
+      } else {
+        MS_LOG(INFO) << cnode->fullname_with_scope() << " TupleGetItem output " << index
+                     << " does not need quantization.";
       }
       continue;
     } else {  // do simple op quant
@@ -449,24 +510,31 @@ int FullQuantQuantizer::QuantNode(const FuncGraphPtr &func_graph) {
       MS_LOG(ERROR) << "infos is empty.";
       return RET_ERROR;
     }
-    // For self-infer ops (e.g. Unstack), all outputs share the input's quant params.
-    static const std::set<PrimitivePtr> kSelfInferOps = {prim::kPrimUnstack};
-    bool is_self_infer = CheckNodeInSet(cnode, kSelfInferOps);
-    std::vector<schema::QuantParamT> self_infer_params;
-    if (is_self_infer) {
-      auto &input_infos = (*inputs_diverg_info)[op_name];
-      if (!input_infos.empty() && input_infos.begin()->second != nullptr) {
-        self_infer_params = GetQuantParam(cnode, input_infos.begin()->second);
-      }
-    }
-
     std::vector<ValuePtr> quantization_list;
     for (size_t index = 0; index < infos.size(); index++) {
-      auto quant_params = is_self_infer ? self_infer_params : GetQuantParam(cnode, infos.at(index));
-      auto quantization_ptr = quant::ConvertQuantParamTToQuantizationParam(quant_params);
-      if (quantization_ptr != nullptr) {
-        quantization_list.push_back(quantization_ptr);
+      auto &info = infos.at(index);
+      std::vector<schema::QuantParamT> quant_params;
+      size_t quant_param_input_index = 0;
+      if (GetInputIndexForOutputQuantParam(cnode, index, &quant_param_input_index)) {
+        quant_params = GetOutputQuantParams(cnode->input(quant_param_input_index), 0);
+        if (quant_params.empty()) {
+          quant_params = quant::GetInputNodeQuantParam(cnode, quant_param_input_index);
+        }
+      } else {
+        TypeId output_type_id = kTypeUnknown;
+        if (GetOutputDataType(cnode, index, &output_type_id) != RET_OK) {
+          MS_LOG(ERROR) << "Get output data type failed, cnode name: " << cnode->fullname_with_scope()
+                        << ", output index: " << index;
+          return RET_ERROR;
+        }
+        quant_params = GetQuantParam(output_type_id, info);
       }
+      auto quantization_ptr = quant::ConvertQuantParamTToQuantizationParam(quant_params);
+      if (quantization_ptr == nullptr) {
+        // Preserve the output position so TupleGetItem can distinguish an unquantized output from a missing output.
+        quantization_ptr = std::make_shared<mindspore::QuantizationParam>(quant::kLinearQuant);
+      }
+      quantization_list.push_back(quantization_ptr);
     }
     primitive->AddAttr(quant::kQuantParam, std::make_shared<ValueList>(quantization_list));
     primitive->AddAttr(quant::kQuantType, MakeValue(static_cast<int>(quant::QUANT_ALL)));
@@ -532,42 +600,68 @@ void FullQuantQuantizer::InitCpuConfig() {
     prim::kPrimTranspose,
     prim::kPrimShape,
     prim::kPrimUnsqueeze,
+    prim::kPrimBroadcastTo,
   };
   if (param_->fullQuantParam.enable_all_ops) {
     (void)support_int8_ops_.emplace(prim::kPrimMaxPoolFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimAvgPoolFusion);
     (void)support_int8_ops_.emplace(prim::kPrimActivation);
     (void)support_int8_ops_.emplace(prim::kPrimSoftmax);
     (void)support_int8_ops_.emplace(prim::kPrimMulFusion);
     (void)support_int8_ops_.emplace(prim::kPrimAddFusion);
     (void)support_int8_ops_.emplace(prim::kPrimSubFusion);
+    (void)support_int8_ops_.emplace(prim::kPrimGatherD);
     (void)support_int8_ops_.emplace(prim::kPrimGather);
-    (void)support_int8_ops_.emplace(prim::kPrimErf);
+    (void)support_int8_ops_.emplace(prim::kPrimConcat);
+    (void)support_int8_ops_.emplace(prim::kPrimSplit);
+    (void)support_int8_ops_.emplace(prim::kPrimFloor);
+    (void)support_int8_ops_.emplace(prim::kPrimCeil);
+    (void)support_int8_ops_.emplace(prim::kPrimRound);
+    (void)support_int8_ops_.emplace(prim::kPrimAbs);
+    (void)support_int8_ops_.emplace(prim::kPrimNeg);
+    (void)support_int8_ops_.emplace(prim::kPrimSin);
+    (void)support_int8_ops_.emplace(prim::kPrimCos);
+    (void)support_int8_ops_.emplace(prim::kPrimExpFusion);
+    (void)support_int8_ops_.emplace(prim::kPrimLog);
+    (void)support_int8_ops_.emplace(prim::kPrimSqrt);
+    (void)support_int8_ops_.emplace(prim::kPrimRsqrt);
+    (void)support_int8_ops_.emplace(prim::kPrimSquare);
+    (void)support_int8_ops_.emplace(prim::kPrimL2NormalizeFusion);
+    (void)support_int8_ops_.emplace(prim::kPrimLayerNormFusion);
+    (void)support_int8_ops_.emplace(prim::kPrimFusedBatchNorm);
+    (void)support_int8_ops_.emplace(prim::kPrimStridedSlice);
+    (void)support_int8_ops_.emplace(prim::kPrimSliceFusion);
+    (void)support_int8_ops_.emplace(prim::kPrimReduceFusion);
     (void)support_int8_ops_.emplace(prim::kPrimDepthToSpace);
     (void)support_int8_ops_.emplace(prim::kPrimSpaceToDepth);
-    (void)support_int8_ops_.emplace(prim::kPrimStack);
-    (void)support_int8_ops_.emplace(prim::kPrimUnstack);
-    (void)support_int8_ops_.emplace(prim::kPrimTriu);
-    (void)support_int8_ops_.emplace(prim::kPrimTril);
+    (void)support_int8_ops_.emplace(prim::kPrimTileFusion);
+    (void)support_int8_ops_.emplace(prim::kPrimDivFusion);
+    (void)support_int8_ops_.emplace(prim::kPrimResize);
+    (void)support_int8_ops_.emplace(prim::kPrimCumSum);
+    (void)support_int8_ops_.emplace(prim::kPrimPReLUFusion);
+    (void)support_int8_ops_.emplace(prim::kPrimPowFusion);
+    (void)support_int8_ops_.emplace(prim::kPrimPadFusion);
+    (void)support_int8_ops_.emplace(prim::kPrimLstm);
+    (void)support_int8_ops_.emplace(prim::kPrimReverseV2);
     (void)support_int8_ops_.emplace(prim::kPrimTupleGetItem);
-    (void)support_int8_ops_.emplace(prim::kPrimMaximum);
-    (void)support_int8_ops_.emplace(prim::kPrimMinimum);
-    (void)support_int8_ops_.emplace(prim::kPrimConstantOfShape);
+    (void)support_int8_ops_.emplace(prim::kPrimFill);
+    (void)support_int8_ops_.emplace(prim::kPrimFlatten);
+    (void)support_int8_ops_.emplace(prim::kPrimWhere);
+    (void)support_int8_ops_.emplace(prim::kPrimReverseSequence);
     (void)support_int8_ops_.emplace(prim::kPrimReduceFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimEltwise);
+    (void)support_int8_ops_.emplace(prim::kPrimErf);
+    (void)support_int8_ops_.emplace(prim::kPrimTopKFusion);
   }
   skip_check_dtype_ops_ = {prim::kPrimTupleGetItem, prim::kPrimShape};
   per_channel_ops_ = {prim::kPrimConv2DFusion, prim::kPrimConv2dTransposeFusion, prim::kPrimMatMulFusion,
-                      prim::kPrimFullConnection, prim::kPrimLayerNormFusion};
+                      prim::kPrimFullConnection};
   support_activation_ = {
-    RELU, RELU6, HSWISH, SIGMOID, TANH,
+    RELU, RELU6, HSWISH, SWISH, SIGMOID, TANH, HARD_TANH, LEAKY_RELU,
     // LEAKY_RELU must be symmetric.
   };
   if (param_->fullQuantParam.enable_all_ops) {
     (void)support_activation_.emplace(ELU);
-    (void)support_activation_.emplace(GELU);
     (void)support_activation_.emplace(HSIGMOID);
-    (void)support_activation_.emplace(CELU);
+    (void)support_activation_.emplace(static_cast<mindspore::ActivationType>(schema::ActivationType_CELU));
   }
 }
 

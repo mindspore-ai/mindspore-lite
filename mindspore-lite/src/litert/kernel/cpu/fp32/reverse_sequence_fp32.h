@@ -18,7 +18,9 @@
 
 #include <vector>
 #include "src/litert/lite_kernel.h"
+#include "nnacl_c/int8/quantize.h"
 #include "nnacl_c/fp32/reverse_sequence_fp32.h"
+#include "nnacl_c/int8/reverse_sequence_int8.h"
 
 namespace mindspore::kernel {
 class ReverseSequenceCPUKernel : public LiteKernel {
@@ -33,6 +35,7 @@ class ReverseSequenceCPUKernel : public LiteKernel {
   int Run() override;
 
  private:
+  ReverseSequenceQuantArg quant_param_;
   void ConvertAxisToPositive(const std::vector<int> shape, int *axis) const;
   int CalcCountPreAxis(const std::vector<int> shape, int axis) const;
   int CalcCountAfterAxis(const std::vector<int> shape, int axis) const;

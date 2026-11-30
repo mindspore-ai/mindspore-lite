@@ -31,6 +31,7 @@
 #include "tools/optimizer/common/format_utils.h"
 #include "tools/common/node_util.h"
 #include "tools/common/tensor_util.h"
+#include "tools/converter/quantizer/quant_whitelist.h"
 #include "tools/converter/quantizer/fse_decoder.h"
 #include "tools/converter/adapter/acl/mapper/tbe_op_def.h"
 #include "infer/fse_decode.h"
@@ -59,6 +60,23 @@ constexpr int kLastFisrtIndex = -1;
 constexpr int kLastSecondIndex = -2;
 const char *ATTR_NO_NEED_CONSTANT_FOLDING = "no_need_constant_folding";
 constexpr char IN_STRATEGY[] = "in_strategy";
+
+int GetInputQuantType(const AnfNodePtr &input_node, quant::QuantType *quant_type) {
+  CHECK_NULL_RETURN(quant_type);
+  *quant_type = quant::QUANT_NONE;
+  auto producer = GetDataProducer(input_node);
+  // TupleGetItem is a structural node that just extracts one output of a multi-output producer
+  // (e.g. BatchNorm2d). Resolve through to the producer so the producer's quant type is used,
+  // otherwise a fp32 input looks QUANT_NONE and its fp32->int8 quant cast is never inserted, which
+  // later makes the quantized Conv2D dispatch to the fp32 delegate and reject its int8 weight.
+  if (producer != nullptr && opt::CheckPrimitiveType(producer, prim::kPrimTupleGetItem) && producer->size() > 1) {
+    auto tuple_producer = producer->input(kPrimOffset)->cast<CNodePtr>();
+    if (tuple_producer != nullptr) {
+      producer = tuple_producer;
+    }
+  }
+  return producer == nullptr ? RET_OK : GetQuantTypeNew(producer, quant_type);
+}
 }  // namespace
 int InsertQuantNodeManager::SetCastNodeAbstract(const CNodePtr &cnode, const AnfNodePtr &input_node,
                                                 const CNodePtr &cast_cnode) {
@@ -100,6 +118,17 @@ int InsertQuantNodeManager::CheckDataType(const AnfNodePtr &input_node, TypeId c
     }
   }
   return RET_OK;
+}
+
+int InsertQuantNodeManager::CheckInputDataType(const CNodePtr &cnode, size_t input_index, TypeId check_type_id) const {
+  MS_CHECK_TRUE_MSG(cnode != nullptr && input_index < cnode->size(), RET_NO_CHANGE, "Invalid cnode input index.");
+  auto input_abstract = opt::GetCNodeInputAbstract(cnode, input_index);
+  TypeId type_id = kTypeUnknown;
+  if (input_abstract != nullptr && GetDataTypeFromAbstract(input_abstract, &type_id) == RET_OK) {
+    return type_id == check_type_id ? RET_OK : RET_NO_CHANGE;
+  }
+  MS_LOG(WARNING) << "Fetch input data type failed.";
+  return CheckDataType(cnode->input(input_index), check_type_id);
 }
 
 int InsertQuantNodeManager::InsertDynamicQuantWithIndex(const FuncGraphPtr &graph, const CNodePtr &cnode, size_t index,
@@ -352,7 +381,7 @@ int InsertQuantNodeManager::InsertForwardQuantNodeNew(const FuncGraphPtr &graph,
     MS_LOG(ERROR) << "Invalid input node, input node name: " << input_node->fullname_with_scope();
     return RET_ERROR;
   }
-  if (CheckDataType(input_node, cast_dtype) != RET_OK) {
+  if (CheckInputDataType(cnode, index, cast_dtype) != RET_OK) {
     return RET_NO_CHANGE;
   }
   // insert forward cast_node
@@ -375,21 +404,14 @@ int InsertQuantNodeManager::InsertForwardQuantNodeNew(const FuncGraphPtr &graph,
   } else {
     src_dtype = kNumberTypeInt8;
     dst_dtype = cast_dtype;
-    auto input_cnode = std::dynamic_pointer_cast<mindspore::CNode>(input_node);
-    auto input_cnode_primitive_c = GetValueNode<std::shared_ptr<mindspore::Primitive>>(input_cnode->input(0));
-    if (input_cnode_primitive_c == nullptr) {
-      MS_LOG(DEBUG) << "input: " << index << " " << input_cnode->fullname_with_scope() << ": "
-                    << " PrimitiveC is null";
+    cast_input_quant_params = GetOutputQuantParams(input_node, 0);
+    if (cast_input_quant_params.empty()) {
+      // Auxiliary outputs of multi-output ops (e.g. BatchNorm2d running mean/var, reached via
+      // TupleGetItem) legitimately carry no quant param; skip the dequant cast instead of failing
+      // the whole quantization.
+      MS_LOG(WARNING) << input_node->fullname_with_scope() << " quantization param Not exist, skip dequant cast.";
       return RET_NO_CHANGE;
     }
-    auto quantization_param_value = input_cnode_primitive_c->GetAttr(quant::kQuantParam);
-    MS_CHECK_TRUE_MSG(quantization_param_value != nullptr, RET_ERROR, "quantization_param_value is nullptr.");
-    auto quantization_param_list = GetValue<std::vector<QuantizationParamPtr>>(quantization_param_value);
-    if (quantization_param_list.empty()) {
-      MS_LOG(ERROR) << input_node->fullname_with_scope() << " quantization param Not exist.";
-      return RET_ERROR;
-    }
-    cast_input_quant_params = quant::ConvertQuantizationParamToQuantParamT(quantization_param_list.front());
     std::copy(cast_input_quant_params.cbegin(), cast_input_quant_params.cend(),
               std::back_inserter(cast_output_quant_params));
   }
@@ -603,32 +625,92 @@ int InsertQuantNodeManager::InsertForwardCastNode(const FuncGraphPtr &graph, con
   return RET_OK;
 }
 
-int InsertQuantNodeManager::InsertCastNodeForFullQuant(const FuncGraphPtr &graph, const CNodePtr &cnode,
-                                                       TypeId cast_dtype, quant::QuantType curr_quant_type) {
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimTupleGetItem)) {
+// Try to handle inputs that must remain in FP32. If the input is marked to preserve FP32 and its
+// upstream node is fully quantized, insert a DeQuant cast before the current node. If the input
+// does not need FP32 preservation, return RET_NO_CHANGE so the caller can continue with normal
+// quant/dequant insertion logic.
+int InsertQuantNodeManager::TryInsertFp32InputCast(const FuncGraphPtr &graph, const CNodePtr &cnode, TypeId cast_dtype,
+                                                   size_t index, quant::QuantType pre_quant_type) {
+  // Check if fp32 input needs to be preserved.
+  if (!ShouldPreserveFp32Input(cnode, index)) {
+    return RET_NO_CHANGE;
+  }
+  // Constants and graph inputs are already fp32; dequantize only when an upstream CNode is quantized.
+  if (pre_quant_type != quant::QUANT_ALL) {
     return RET_OK;
   }
-  // Resolve the quant type of a CNode input; TupleGetItem merely extracts one output of a
-  // (possibly quantized) multi-output op (e.g. Unstack). Treat it as transparent by inheriting
-  // its producer's quant type; otherwise a cast would be inserted between the multi-output op
-  // and the TupleGetItem, corrupting the graph (Unstack(int8) -> [cast] -> TupleGetItem breaks
-  // multi-output extraction, and the malformed cast node later makes the downstream Stack
-  // InferShape fail with ret=-500).
-  auto get_input_quant_type = [this, &cnode](const mindspore::CNodePtr &input_cnode,
-                                             quant::QuantType *pre_quant_type) -> int {
-    auto resolve_node = input_cnode;
-    if (opt::CheckPrimitiveType(input_cnode, prim::kPrimTupleGetItem) && input_cnode->size() > 1) {
-      auto producer = input_cnode->input(1)->cast<mindspore::CNodePtr>();
-      if (producer != nullptr) {
-        resolve_node = producer;
+  auto status = InsertQuantDtypeCastNodeNew(graph, cnode, FORWARD, cast_dtype, kDeQuant, index, nullptr);
+  if (status != RET_OK && status != RET_NO_CHANGE) {
+    MS_LOG(ERROR) << "InsertQuantDtypeCastNode kDeQuant failed, cnode name: " << cnode->fullname_with_scope();
+    return status;
+  }
+  return RET_OK;
+}
+
+int InsertQuantNodeManager::InsertTupleDequantNode(const FuncGraphPtr &graph, const CNodePtr &cnode, TypeId cast_dtype,
+                                                   size_t index) {
+  CHECK_NULL_RETURN(graph);
+  CHECK_NULL_RETURN(cnode);
+  MS_CHECK_TRUE_MSG(index < cnode->size(), RET_ERROR, "Invalid cnode input index.");
+  auto input_node = cnode->input(index);
+  CHECK_NULL_RETURN(input_node);
+  auto input_cnode = input_node->cast<CNodePtr>();
+  auto tuple_abstract =
+    input_node->abstract() == nullptr ? nullptr : input_node->abstract()->cast<abstract::AbstractTuplePtr>();
+  if (input_cnode == nullptr || tuple_abstract == nullptr) {
+    return RET_NO_CHANGE;
+  }
+
+  std::vector<AnfNodePtr> make_tuple_inputs = {NewValueNode(prim::kPrimMakeTuple)};
+  CHECK_NULL_RETURN(make_tuple_inputs.front());
+  for (size_t output_index = 0; output_index < tuple_abstract->elements().size(); ++output_index) {
+    auto output_abstract = tuple_abstract->elements().at(output_index);
+    CHECK_NULL_RETURN(output_abstract);
+    auto tuple_get_item = opt::GenTupleGetItemNode(graph, input_cnode, output_index);
+    CHECK_NULL_RETURN(tuple_get_item);
+    tuple_get_item->set_abstract(output_abstract->Clone());
+
+    AnfNodePtr output_node = tuple_get_item;
+    TypeId output_type = kTypeUnknown;
+    auto quant_params = GetOutputQuantParams(input_node, output_index);
+    if (GetDataTypeFromAbstract(output_abstract, &output_type) == RET_OK && output_type == cast_dtype &&
+        !quant_params.empty()) {
+      auto cast_primitive = NewQuantCastPrimitive(kNumberTypeInt8, cast_dtype, tuple_get_item, quant_params, 0, true);
+      CHECK_NULL_RETURN(cast_primitive);
+      auto cast_cnode = graph->NewCNode({cast_primitive, tuple_get_item});
+      CHECK_NULL_RETURN(cast_cnode);
+      cast_cnode->set_fullname_with_scope(cnode->fullname_with_scope() + "_dtype_cast_" + std::to_string(index) +
+                                          "_output_" + std::to_string(output_index) + "_pre");
+      cast_cnode->set_abstract(output_abstract->Clone());
+      if (UpdateDataType(cast_cnode, cast_dtype) != RET_OK) {
+        MS_LOG(ERROR) << "UpdateDataType failed, cnode name: " << cast_cnode->fullname_with_scope();
+        return RET_ERROR;
       }
+      output_node = cast_cnode;
     }
-    if (GetQuantTypeNew(resolve_node, pre_quant_type) != RET_OK) {
-      MS_LOG(ERROR) << "Get quant type failed, cnode name: " << cnode->fullname_with_scope();
-      return RET_ERROR;
-    }
+    make_tuple_inputs.push_back(output_node);
+  }
+
+  auto make_tuple = graph->NewCNode(make_tuple_inputs);
+  CHECK_NULL_RETURN(make_tuple);
+  make_tuple->set_fullname_with_scope(cnode->fullname_with_scope() + "_dequant_tuple_" + std::to_string(index));
+  make_tuple->set_abstract(tuple_abstract->Clone());
+  auto manager = graph->manager();
+  if (manager == nullptr) {
+    manager = Manage(graph, true);
+  }
+  CHECK_NULL_RETURN(manager);
+  manager->SetEdge(cnode, index, make_tuple);
+  return RET_OK;
+}
+
+int InsertQuantNodeManager::InsertCastNodeForFullQuant(const FuncGraphPtr &graph, const CNodePtr &cnode,
+                                                       TypeId cast_dtype, quant::QuantType curr_quant_type) {
+  // TupleGetItem selects one tuple output and Depend forwards its data input unchanged. Casting inside either
+  // structural node would alter the wrong boundary; their consumers handle tensor casts after state propagation.
+  if (opt::CheckPrimitiveType(cnode, prim::kPrimTupleGetItem) || opt::CheckPrimitiveType(cnode, prim::kPrimDepend)) {
     return RET_OK;
-  };
+  }
   // inputs
   for (size_t index = 1; index < cnode->size(); index++) {
     auto input_node = cnode->input(index);
@@ -638,12 +720,27 @@ int InsertQuantNodeManager::InsertCastNodeForFullQuant(const FuncGraphPtr &graph
       continue;
     }
     quant::QuantType pre_quant_type = quant::QUANT_NONE;
-    if (input_node->isa<mindspore::CNode>()) {
-      auto ret = get_input_quant_type(input_node->cast<mindspore::CNodePtr>(), &pre_quant_type);
-      if (ret != RET_OK) {
-        return ret;
+    if (GetInputQuantType(input_node, &pre_quant_type) != RET_OK) {
+      MS_LOG(ERROR) << "Get quant type failed, cnode name: " << cnode->fullname_with_scope();
+      return RET_ERROR;
+    }
+
+    if (pre_quant_type == quant::QUANT_ALL && curr_quant_type == quant::QUANT_NONE) {
+      auto tuple_status = InsertTupleDequantNode(graph, cnode, cast_dtype, index);
+      if (tuple_status == RET_OK) {
+        continue;
+      } else if (tuple_status != RET_NO_CHANGE) {
+        return tuple_status;
       }
     }
+
+    auto status = TryInsertFp32InputCast(graph, cnode, cast_dtype, index, pre_quant_type);
+    if (status == RET_OK) {
+      continue;
+    } else if (status != RET_NO_CHANGE) {
+      return status;
+    }
+
     if (pre_quant_type == quant::QUANT_NONE && curr_quant_type == quant::QUANT_ALL) {
       auto status = InsertQuantDtypeCastNodeNew(graph, cnode, FORWARD, cast_dtype, kQuant, index, nullptr);
       if (status != RET_OK && status != RET_NO_CHANGE) {

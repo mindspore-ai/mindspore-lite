@@ -41,6 +41,7 @@ class Flags : public virtual mindspore::lite::FlagParser {
   int InitOptimize();
   int InitSaveType();
   int InitOptimizeTransformer();
+  int InitRiscvOpt();
 
   int Init(int argc, const char **argv);
   int PreInit(int argc, const char **argv);
@@ -79,6 +80,8 @@ class Flags : public virtual mindspore::lite::FlagParser {
   std::string chip_name;
   std::string optimizeTransformerStr;
   bool optimizeTransformer = false;
+  std::string riscvOptStr;
+  bool riscvOpt = false;
 
  private:
   int InitModelFormat();

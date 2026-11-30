@@ -17,28 +17,82 @@
 #include "nnacl_c/fp32/topk_fp32.h"
 #include "nnacl_c/errorcode.h"
 
-int DescendCmp(const void *a, const void *b) {
-  NNACL_CHECK_NULL_RETURN_ERR(a);
-  NNACL_CHECK_NULL_RETURN_ERR(b);
-  float sub = ((const TopkNode *)b)->element - ((const TopkNode *)a)->element;
-  if (sub > 0) {
+static int CompareIndices(int32_t lhs, int32_t rhs) {
+  if (lhs > rhs) {
     return 1;
-  } else if (sub < 0) {
+  }
+  if (lhs < rhs) {
     return -1;
   }
-  if (((const TopkNode *)a)->index > ((const TopkNode *)b)->index) {
-    return 1;
-  } else {
-    return -1;
-  }
+  return 0;
 }
 
-int IndexSortCmp(const void *a, const void *b) {
-  if (((const TopkNode *)a)->index > ((const TopkNode *)b)->index) {
-    return 1;
-  } else {
+static int TopkNodeDescendCmp(const void *a, const void *b) {
+  NNACL_CHECK_NULL_RETURN_ERR(a);
+  NNACL_CHECK_NULL_RETURN_ERR(b);
+  const TopkNode *lhs = (const TopkNode *)a;
+  const TopkNode *rhs = (const TopkNode *)b;
+  if (lhs->element > rhs->element) {
     return -1;
   }
+  if (lhs->element < rhs->element) {
+    return 1;
+  }
+  return CompareIndices(lhs->index, rhs->index);
+}
+
+static int TopkNodeAscendCmp(const void *a, const void *b) {
+  NNACL_CHECK_NULL_RETURN_ERR(a);
+  NNACL_CHECK_NULL_RETURN_ERR(b);
+  const TopkNode *lhs = (const TopkNode *)a;
+  const TopkNode *rhs = (const TopkNode *)b;
+  if (lhs->element < rhs->element) {
+    return -1;
+  }
+  if (lhs->element > rhs->element) {
+    return 1;
+  }
+  return CompareIndices(lhs->index, rhs->index);
+}
+
+static int TopkNodeIndexCmp(const void *a, const void *b) {
+  NNACL_CHECK_NULL_RETURN_ERR(a);
+  NNACL_CHECK_NULL_RETURN_ERR(b);
+  return CompareIndices(((const TopkNode *)a)->index, ((const TopkNode *)b)->index);
+}
+
+static int TopkNodeInt32DescendCmp(const void *a, const void *b) {
+  NNACL_CHECK_NULL_RETURN_ERR(a);
+  NNACL_CHECK_NULL_RETURN_ERR(b);
+  const TopkNodeInt32 *lhs = (const TopkNodeInt32 *)a;
+  const TopkNodeInt32 *rhs = (const TopkNodeInt32 *)b;
+  if (lhs->element > rhs->element) {
+    return -1;
+  }
+  if (lhs->element < rhs->element) {
+    return 1;
+  }
+  return CompareIndices(lhs->index, rhs->index);
+}
+
+static int TopkNodeInt32AscendCmp(const void *a, const void *b) {
+  NNACL_CHECK_NULL_RETURN_ERR(a);
+  NNACL_CHECK_NULL_RETURN_ERR(b);
+  const TopkNodeInt32 *lhs = (const TopkNodeInt32 *)a;
+  const TopkNodeInt32 *rhs = (const TopkNodeInt32 *)b;
+  if (lhs->element < rhs->element) {
+    return -1;
+  }
+  if (lhs->element > rhs->element) {
+    return 1;
+  }
+  return CompareIndices(lhs->index, rhs->index);
+}
+
+static int TopkNodeInt32IndexCmp(const void *a, const void *b) {
+  NNACL_CHECK_NULL_RETURN_ERR(a);
+  NNACL_CHECK_NULL_RETURN_ERR(b);
+  return CompareIndices(((const TopkNodeInt32 *)a)->index, ((const TopkNodeInt32 *)b)->index);
 }
 
 void Topk(void *input_data, void *output_data, int32_t *output_index, TopkParameter *parameter) {
@@ -60,9 +114,9 @@ void Topk(void *input_data, void *output_data, int32_t *output_index, TopkParame
         top_map[m].element = *(cur_input_data + offset);
         top_map[m].index = m;
       }
-      qsort(top_map, dim_size, sizeof(top_map[0]), DescendCmp);
+      qsort(top_map, dim_size, sizeof(top_map[0]), parameter->largest_ ? TopkNodeDescendCmp : TopkNodeAscendCmp);
       if (!parameter->sorted_) {
-        qsort(top_map, k, sizeof(top_map[0]), IndexSortCmp);
+        qsort(top_map, k, sizeof(top_map[0]), TopkNodeIndexCmp);
       }
       for (int m = 0; m < k; m++) {
         int offset = out_offset + m * inner_loop_num + j;
@@ -78,7 +132,7 @@ void TopkInt(void *input_data, void *output_data, int32_t *output_index, TopkPar
   int outer_loop_num = parameter->outer_loop_num_;
   int inner_loop_num = parameter->inner_loop_num_;
   int k = parameter->k_;
-  TopkNode *top_map = (TopkNode *)parameter->topk_node_list_;
+  TopkNodeInt32 *top_map = (TopkNodeInt32 *)parameter->topk_node_list_;
 
   int32_t *cur_input_data = (int32_t *)input_data;
   int32_t *cur_output_data = (int32_t *)output_data;
@@ -89,16 +143,17 @@ void TopkInt(void *input_data, void *output_data, int32_t *output_index, TopkPar
     for (int j = 0; j < inner_loop_num; j++) {
       for (int m = 0; m < dim_size; m++) {
         int offset = in_offset + m * inner_loop_num + j;
-        top_map[m].element = (float)(*(cur_input_data + offset));
+        top_map[m].element = *(cur_input_data + offset);
         top_map[m].index = m;
       }
-      qsort(top_map, dim_size, sizeof(top_map[0]), DescendCmp);
+      qsort(top_map, dim_size, sizeof(top_map[0]),
+            parameter->largest_ ? TopkNodeInt32DescendCmp : TopkNodeInt32AscendCmp);
       if (!parameter->sorted_) {
-        qsort(top_map, k, sizeof(top_map[0]), IndexSortCmp);
+        qsort(top_map, k, sizeof(top_map[0]), TopkNodeInt32IndexCmp);
       }
       for (int m = 0; m < k; m++) {
         int offset = out_offset + m * inner_loop_num + j;
-        cur_output_data[offset] = (int)(top_map[m].element);
+        cur_output_data[offset] = top_map[m].element;
         cur_output_index[offset] = top_map[m].index;
       }
     }
