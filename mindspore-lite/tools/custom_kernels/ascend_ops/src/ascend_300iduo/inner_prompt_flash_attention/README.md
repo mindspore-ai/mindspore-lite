@@ -41,11 +41,11 @@ out    = attn @ V                            # [B, N, S1, D]
 - **NZ 域 softmax**：因 Atlas 300I Duo Cube 输出为 NZ（Fractal）格式，`bmm1`（Q@K^T）结果直接落在 `VECCALC` 上的 NZ tensor，后续 softmax 在 NZ 域完成（[kernel_operator_softmax_compute_nz.h](op_kernel/kernel_operator_softmax_compute_nz.h)），通过 `BlockReduceMax` + `TransDataTo5HD` 做 NZ 块内 reduce，避免 NZ↔ND 反复转置。精度随 `inner_precise` 变化：`0`（高精度）下 `bmm1` 输出、softmax、max/sum 均为 FP32；`1`（高性能，默认）下 `bmm1`/softmax 为 FP16、max/sum 仍为 FP32；`4`（近似）下 max/sum 也降为 FP16。
 - **data_copy_transpose**：`bmm2`（attn@V）结果为 NZ，输出需转回 ND 并按 `BNSD→BSH`/`BSND` 等 layout 排布，由 [kernel_data_copy_transpose.h](op_kernel/kernel_data_copy_transpose.h) 的 `DataCopyTransposeOut` 完成，支持 `NZ2ND_0213`、`NZ2ND_012_WITH_N` 等多种转置枚举（[data_copy_transpose_tiling_def.h](op_host/data_copy_transpose_tiling_def.h)）。
 - **多 tilingKey 特化**：Atlas 300I Duo 仅分发 4 个 FP16 tilingKey（见 [inner_prompt_flash_attention_tilingkey.h](op_kernel/inner_prompt_flash_attention_tilingkey.h)）：
-  - `12288` → BNSD 高性能（`QINT8_KVFP16_OUTBF16_HIGHLEVELAPI_MDL_NOTAIL_CUBEVECTORDIFF_BNSD_310TILING`，注：名称虽含 QINT8 但 kernel 实际以 `PFATypeNZ<PFALayoutNZ::BNSD, half, int8_t, half>` 实例化，mask 用 int8_t 表示 bool）
-  - `22288` → BSH 高性能
-  - `12888` → BNSD 高精度（`QFP4E1M2_KVFP16_OUTBF16_..._310TILING`，额外传 `ModeNZ::HighPrecisionNZ`）
-  - `22888` → BSH 高精度
-  - `inner_precise=4`（APPROXIMATE_COMPUTATION）复用 `12288/22288`，tiling 侧用内部 `sparseMode=99` 标记近似 softmax。
+    - `12288` → BNSD 高性能（`QINT8_KVFP16_OUTBF16_HIGHLEVELAPI_MDL_NOTAIL_CUBEVECTORDIFF_BNSD_310TILING`，注：名称虽含 QINT8 但 kernel 实际以 `PFATypeNZ<PFALayoutNZ::BNSD, half, int8_t, half>` 实例化，mask 用 int8_t 表示 bool）
+    - `22288` → BSH 高性能
+    - `12888` → BNSD 高精度（`QFP4E1M2_KVFP16_OUTBF16_..._310TILING`，额外传 `ModeNZ::HighPrecisionNZ`）
+    - `22888` → BSH 高精度
+    - `inner_precise=4`（APPROXIMATE_COMPUTATION）复用 `12288/22288`，tiling 侧用内部 `sparseMode=99` 标记近似 softmax。
 - **`S1 != S2` 与 band 快路径**：[inner_prompt_flash_attention_s1s2_bns1_x310.h](op_kernel/inner_prompt_flash_attention_s1s2_bns1_x310.h) 的 `ComputeEachCore` 已拆为三个内联辅助函数：`ResolveBandFastPath` 在形状指纹命中（`needCalMask`、无 `actual_seq_lengths`、`sparseMode==99`（300IDUO 近似模式内部标记）、`headSize==128`、`headNumRatio==4`）且 `S2>=S1` 时，把声明为全窗口的 `preTokens/nextTokens` 还原为真实 causal+prefix band（`nextTokens=S2-S1`，`S1==S2` 时为 `-1`，`preTokens=INT32_MAX`），直接跳过整块被 mask 的 KV 尾块；`ComputeSInnerLoopRange` 在全注意力窗口（`preTokens >= S1` 且 `nextTokens == 0 || nextTokens >= S2`）时短路 S2 内层循环 `[0, maxInnerLoopTimes)`，避免原 band-mapping 算术在 `S1 < S2` 时漏算 KV 尾块（代码注释 `[S1!=S2 change ②]`）；`ApplyBandTailOverride` 在 band 终点落在全局尾块之前时把尾块尺寸组临时覆写为整块尺寸，修正尺寸路径截断（band 含全局尾块时恢复原值）。同时 host tiling 解除了原 `s == seqInnerSize` 的强约束（注释 `[S1!=S2 change ⑤]`），仅保留 `S1 % 128 == 0`（或 `S1` 恰为 32/64）与 mask 下 `S1 % 16 == 0 && S2 % 16 == 0` 的硬件对齐约束。
 - **混合核型**：kernel 声明 `KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2)`，Cube 与 Vector 协同，`Bmm1/Bmm2` 走 Cube（NZ format），softmax/elewise 走 Vector。
 
@@ -120,7 +120,7 @@ host 侧 `InnerPromptFlashAttentionTilingData`（[inner_prompt_flash_attention_t
 | S1（query 序列长） | **必须 128 对齐，或为 32/64**；`S1 <= 65536` | Atlas 300I Duo 尾块约束：`s % 128 != 0 && s != 32 && s != 64` 直接 `GRAPH_FAILED`，因 kernel tail-block 路径在非 128 对齐时输出 NaN/无效；S1=32/64 时 `AdjustCVTiling` 选择单个完整 outer 块（无尾块），故放行。 |
 | S2（kv 序列长） | `S2 <= 65536`；mask 存在时需 `S2 % 16 == 0`；bool mask 还需 mask 自身最后一维 `% 32 == 0`，且 `S2 < 128` 时 `S2 % 32 == 0` | S2 无 128 对齐硬约束（内层 softmax 循环覆盖尾块）。mask 存在时 S1/S2 均需 16 对齐。 |
 | S1 != S2 | **支持**（本算子增强点） | host 解除 `s == seqInnerSize` 约束；kernel 全注意力窗口下短路 S2 循环。但 mask 存在时 S1/S2 仍需 16 对齐。 |
-| D（每头维度） | `D <= 512`；BSH 下 `H = N*D <= 512*256` | `GetAndCheckEmptyQueryShape`：`d > 512` 报错。BaseApi 路径（`CheckBaseAPISupportScenarios`）要求 `sparse_mode ∈ {20,21,22}` 且 query 为 4D（BSH/BNSD）、`dim(3) == BLOCK_SIZE == 16`（即 `D == 16`）时才置 `atbRunFlag_=true`；不满足时退回常规 tiling 路径，不报错。 |
+| D（每头维度） | 精确路径（`inner_precise=0/1/2/3`）**D <= 256**；`inner_precise=4` 按 scratch 守卫另行放行；BSH 下 `H = N*D <= 512*256` | `GetAndCheckEmptyQueryShape` 先做 `d > 512` 硬校验；随后 Atlas 300I Duo 对精确路径增加 `D > 256` 拒绝（实测 D=320 带 mask 即丢行、D>=384 大面积 NaN/错误，见 §3.2 与 `PERFORMANCE_ANALYSIS.md` §17/§18）。p4 的 D 上限由单 chunk softmax 的 UB scratch 守卫决定。BaseApi 路径（`CheckBaseAPISupportScenarios`）要求 `sparse_mode ∈ {20,21,22}` 且 query 为 4D（BSH/BNSD）、`dim(3) == BLOCK_SIZE == 16`（即 `D == 16`）时才置 `atbRunFlag_=true`；不满足时退回常规 tiling 路径，不报错。 |
 | N（query 头数） | `N <= 256` | `CheckInputDimAndHeadNum`：`nQ > 256` 报错。 |
 | GQA 头数关系 | `N % N_kv == 0` 且 `N/N_kv <= 64` | `SetTilingHeadNumRatio`：分组数 `G` 上限 64。`num_key_value_heads=0` 等价于 `=num_heads`（MHA）。 |
 | B（batch） | `B <= 65536` | `GetAndCheckEmptyQueryShape`：`b > BLIMIT(65536)` 报错。 |
@@ -129,7 +129,7 @@ host 侧 `InnerPromptFlashAttentionTilingData`（[inner_prompt_flash_attention_t
 | actual_seq_lengths | 元素 `∈ [0, S1]`，长度为 1 或 `>= B` | `CheckActualSeqLength`。TND layout 下要求单调不减且长度 `<= 4096`（`MAX_VAR_LEN_SEQ_LEN`）。 |
 | actual_seq_lengths_kv | 元素 `∈ [0, S2]`（PA 场景仅 `>= 0`） | 同上。 |
 | 精度模式 | `inner_precise ∈ {0,1,4}` | `0`=高精度（`bmm1`/softmax/max/sum 全 FP32，tilingKey +600）、`1`=高性能（`bmm1`/softmax 为 FP16，max/sum 仍 FP32）、`4`=近似（max/sum 也降为 FP16，仅 Atlas 300I Duo）。`> 4` 仅 warn 不报错。FP16+pse 非空强制升为 0（Atlas 300I Duo 不支持 pse）。 |
-| workspace | Atlas 300I Duo：系统 workspace（`GetLibApiWorkSpaceSize`） | Atlas 300I Duo 不额外申请 PFA workspace（`GetPFAWorkSpaceSize` 对 Atlas 300I Duo 直接返回 `defaultSysWorkspaceSize`）。空 KV 场景固定 `16 MiB`。 |
+| workspace | Atlas 300I Duo：系统 workspace（`GetLibApiWorkSpaceSize`）；bool mask 且 `gridBits >= 1024` 时额外申请 mask 位图 `coreNum × ceil(rowBlocks × innerCount / 64) × 8` 字节（512B 对齐） | `GetPFAWorkSpaceSize` 在 Atlas 300I Duo 启用位图时返回 `sysWorkspaceSize + flagBytes`，否则返回 `defaultSysWorkspaceSize`。空 KV 场景固定 `16 MiB`。 |
 
 ### 3.2 不支持的场景
 
@@ -147,6 +147,7 @@ host 侧 `InnerPromptFlashAttentionTilingData`（[inner_prompt_flash_attention_t
 - **`preTokens < S1` 或 `nextTokens` 非 0 且 `< S2`（Atlas 300I Duo）**：报错，Atlas 300I Duo 仅支持满足全注意力窗口不等式的组合。
 - **GQA 分组 > 64**：`N/N_kv > 64` 报错。
 - **头数 > 256 / D > 512 / B > 65536**：均报错。
+- **`D > 256` 且 `inner_precise != 4`（Atlas 300I Duo）**：精确 softmax 路径在 Atlas 300I Duo 上只验证到 D=256。实测 D=288 正常、D=320 带 causal mask 开始丢行（finite=0.9375）、D>=384 在 mask/无 mask 下大面积 NaN 或数值错误，且部分组合多次执行结果不一致。该边界随 shape/负载漂移，故直接 `GRAPH_FAILED`，不做静默输出；大 D 请改用 `inner_precise=4`（受其 scratch 守卫约束）或把 D 控制在 256 以内。
 - **MSD（per-token 反量化）路径（Atlas 300I Duo）**：`enableMsd` 触发的 `QFP16_KVFP8_*` tilingKey 在 Atlas 300I Duo 无 kernel 产物（仅 Atlas 800I A2）。
 - **PA perchannel antiquant（Atlas 300I Duo）**：`CheckPAAntiquantSupportScenarios` 要求 `sparse_mode == RIGHT_DOWN(3)` 且 mask 非空，但 Atlas 300I Duo 上 PA 本身就不支持。
 - **tiling 下沉（`tiling_schedule_optimize=True` / `reduce-overhead` 模式）+ TND layout**：`actualSequenceLengthQ/KV` 的 `GetData()` 为 null 时报错。
@@ -156,11 +157,11 @@ host 侧 `InnerPromptFlashAttentionTilingData`（[inner_prompt_flash_attention_t
 
 - **PrecisionReduceFlag(true)**：def 中 `OpAICoreConfig.PrecisionReduceFlag(true)`，允许框架在精度无损前提下做 dtype 降维优化。
 - **inner_precise 行为**：
-  - `0`（HIGH_PRECISION）：tilingKey 加 600 → `ModeNZ::HighPrecisionNZ`，`bmm1` 输出 FP32，softmax/max/sum 用 FP32，`SoftmaxBasicComputeFirstTail` 走 `SoftmaxFlashV2<float>`。
-  - `1`（HIGH_PERFORMANCE，默认）：tilingKey 不加 600 → `ModeNZ::HighPerformanceNZ`，`bmm1` 输出与 softmax exp 为 FP16，但 `isHighPrecision_` 仍为 `true`，max/sum 走 FP32，即 `SoftmaxFlashV2<half>`（非 `Tmp` 版本）。
-  - `4`（APPROXIMATE_COMPUTATION）：仅 Atlas 300I Duo 支持；tiling 置 `softmaxDataTypeNZ_ = FLOAT16SIZE` 并把内部 `sparseMode` 标记为 `99`，kernel 侧 `isHighPrecision_ = false`，max/sum 也降为 FP16（`SoftmaxFlashV2Tmp<half>`）；Atlas 800I A2 报错。
-- **mask 叠加语义**：bool mask 在 `AttenMaskTransND2NZ` 中先 cast 为 fp16，再 `Muls(..., -10000.0)`，即 `True→0`（保留）、`False→-10000`（屏蔽）。FP16 mask 不支持 invalid line 修正（`isRowInvalid`）。
-- **NZ 域 softmax 精度**：NZ 格式下 `BlockReduceMax` 按 16 元素块内 reduce，再 `TransDataTo5HD` 重排，等价于 ND 域行 reduce，无精度损失。
+    - `0`（HIGH_PRECISION）：tilingKey 加 600 → `ModeNZ::HighPrecisionNZ`，`bmm1` 输出 FP32，softmax/max/sum 用 FP32，`SoftmaxBasicComputeFirstTail` 走 `SoftmaxFlashV2<float>`。
+    - `1`（HIGH_PERFORMANCE，默认）：tilingKey 不加 600 → `ModeNZ::HighPerformanceNZ`，`bmm1` 输出与 softmax exp 为 FP16，但 `isHighPrecision_` 仍为 `true`，max/sum 走 FP32；该组合（`softmaxType == half && mm1OutputType == half`）改走本仓库 `pfa310::SoftmaxFlashV2HalfF32NZ`（[kernel_operator_softmax_flashv2_nz.h](op_kernel/kernel_operator_softmax_flashv2_nz.h)，位等价于 CANN `SoftmaxFlashV2<half>` 的非 `Tmp` 路径）。
+    - `4`（APPROXIMATE_COMPUTATION）：仅 Atlas 300I Duo 支持；tiling 置 `softmaxDataTypeNZ_ = FLOAT16SIZE` 并把内部 `sparseMode` 标记为 `99`，kernel 侧 `isHighPrecision_ = false`，max/sum 也降为 FP16（`SoftmaxFlashV2Tmp<half>`）；Atlas 800I A2 报错。
+- **mask 叠加语义**：bool mask 在 `AttenMaskTransND2NZ` 中先 cast 为 fp16，再 `Muls(..., -10000.0)`，即 `True(1)→-10000`（屏蔽）、`False(0)→0`（保留）。FP16 mask 不支持 invalid line 修正（`isRowInvalid`）。
+- **NZ 域 softmax 精度**：NZ 格式下 `BlockReduceMax` 按 16 元素块内 reduce，再 `TransDataTo5HD` 重排；`inner_precise=1` 走本仓库 `pfa310::SoftmaxFlashV2HalfF32NZ`（in-place NZ half tile），其 NZ tiling 由 `SoftMaxFlashV2TilingFuncPFA` 重新计算（`reduceM = ndinfo.m` 单 chunk），归约按 K 块顺序进行，与 CANN `SoftmaxFlashV2<half>` 的 float 拷贝语义不同，但按该顺序结果位一致。
 - **bmm1/bmm2 矩阵类型**：Atlas 300I Duo 上 `bmm1` A/B 来自 GM ND，输出 `VECCALC` NZ；`bmm2` A 来自 `VECCALC` NZ，B 来自 GM ND，输出 `VECCALC` ND。高精度下 bmm1 输出 FP32，`ComputeEachCoreSInnerLoop` 中额外 `Cast` 回 FP16 再喂 bmm2。
 - **GQA 复用**：K/V 头按 `headNumRatio = N/N_kv` 在 N 维复用同一 K/V 块，`bmm1.SetOrgShape(..., strideQ, strideK=strideQ/ratio)`。
 
@@ -168,3 +169,14 @@ host 侧 `InnerPromptFlashAttentionTilingData`（[inner_prompt_flash_attention_t
 
 - **CANN ops-transformer flash_attention_score README 格式参考**：<https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attention_score/README.md>
 - **CANN 算子开发指南**（Ascend C 算子开发，Cube/Vector 流水、`Matmul`/`Nd2Nz`/`SoftmaxFlashV2`/`TransDataTo5HD` 等原语）：<https://www.hiascend.com/document/detail/zh/CANNCommunityEdition>
+
+## 5 当前状态、守卫与性能摘要（2026-11-29）
+
+- **`inner_precise`**：1/3 = 精确 NZ softmax（生产默认 1）；4 = 近似 ExpFast 路径；0/2 = CANN 内置 float 路径。
+- **守卫（明确拒绝而非静默 NaN）**：
+    - `inner_precise ∈ {0,2}` 且存在 bool mask、且某 batch 的 Q 长度超过 SOuterTile 并产生 partial outer block → `GRAPH_FAILED`（CANN 内置 float 路径既有缺陷；可改用 precise 1/3、增大 S1/S2 或去掉 mask）。
+    - `inner_precise = 4` 且内层 tile 面积 `< 2048`（或 `== 2048` 且带 mask）→ `GRAPH_FAILED`（可改用 p1/p3 或增大 S1/S2）。tile 的 K 维按每个 batch 的真实长度计算，即 varlen `actual_seq_lengths_kv` 的短尾块也纳入判定（形状上的 S2 更大也不会漏判）。
+    - `inner_precise = 4` 且单 chunk softmax 的 UB scratch 不足（update 路径需要 `splitSize + 4 × srcM × 16` 个 float，超过 `tmpSoftMaxV2Size/4`）→ `GRAPH_FAILED`（大 D 时 UB 预留随 D 缩小；可改用 p1/p3 或减小 D）。
+    - `inner_precise != 4` 且 `D > 256` → `GRAPH_FAILED`（精确路径在 Atlas 300I Duo 上 D=320 带 mask 起即丢行，D>=384 大面积 NaN/错误；可改用 `inner_precise=4` 或 D<=256）。
+- **性能**：p1 image 26.6→24.2 ms（−8.7%）、p4 image 16.1→14.2 ms（−11.3%）；
+  p1/p4 生产 10 形状输出 sha 逐位一致、官方 100 例（含 stress）通过；详见同目录 `PERFORMANCE_ANALYSIS.md`。

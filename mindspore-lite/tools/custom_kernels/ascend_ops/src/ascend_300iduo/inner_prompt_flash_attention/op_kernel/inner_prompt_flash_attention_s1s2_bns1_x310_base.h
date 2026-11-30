@@ -25,6 +25,7 @@
 #include "lib/matmul_intf.h"
 #include "kernel_data_copy_transpose.h"          // NOLINT(build/include_subdir)
 #include "kernel_operator_softmax_compute_nz.h"  // NOLINT(build/include_subdir)
+#include "kernel_operator_softmax_flashv2_nz.h"  // NOLINT(build/include_subdir)
 
 using namespace matmul;  // NOLINT(build/namespaces)
 
@@ -61,13 +62,16 @@ struct InnerPromptFlashAttentionTypeTraitsNZ {
   using mmInputType = T;
   using mmBiasType = T;
   using mmOutputType = T;
+  // Keep the C++11 spelling: the Ascend kernel toolchain ships libstdc++ 4.8.5 headers, which do
+  // not provide the C++14 `std::conditional_t` alias (the failure shows up as a cascade of
+  // "no matching function" errors in Muls/Add/Mul/SoftmaxFlashV2/AdjustSoftMaxRes).
   using softmaxType = typename std::conditional<M == ModeNZ::HighPrecisionNZ, float, T>::type;
   using mm1OutputType = typename std::conditional<M == ModeNZ::HighPrecisionNZ, float, T>::type;
 };
 
 constexpr uint32_t BOOLBYTENUM_NZ = 32U;
 constexpr uint32_t UB_ALIGN_NZ = 32U;
-constexpr uint32_t FP16BYTENUM = 16U;
+constexpr uint32_t REDUCE_BYTES_PER_REPEAT_NZ = 256U;  // one vector repeat covers 256 bytes
 
 template <typename PFAT>
 class InnerPromptFlashAttentionS1s2Bns1X310Base {
@@ -168,6 +172,22 @@ class InnerPromptFlashAttentionS1s2Bns1X310Base {
 
   bool useMask;
   bool needCalMask_ = false;
+  // [mask-grid skip] Bit grid of "this (rowBlock, innerTile) mask tile is all
+  // zero". The mask does not depend on the head, so one pass over the mask grid
+  // at kernel start lets every inner tile whose mask is all zero skip its mask
+  // copy, bool->half cast, -10000 scale and the score add. Skipping a +0.0 add is
+  // bit-exact for every finite score (and a -0.0 -> +0.0 flip cannot reach the
+  // output: exp(-0) == exp(+0) and the max only feeds a subtraction). Private per
+  // core (no cross-core sharing, hence no extra synchronization).
+  bool useMaskFlagGrid_ = false;
+  bool maskFlagActive_ = false;  // flags valid for the current outer block
+  bool skipMaskTile_ = false;    // current inner tile needs no mask work
+  uint32_t maskFlagInnerCount_ = 0;
+  uint32_t maskFlagRowBlocks_ = 0;
+  uint64_t maskFlagWordsPerCore_ = 0;
+  uint64_t maskFlagCoreBase_ = 0;
+  uint64_t maskFlagTileBase_ = 0;
+  GlobalTensor<uint64_t> maskFlagGm_;
   bool isHighPrecision_ = true;
   uint32_t tmp_block_idx;
   uint32_t loopSNum;
@@ -325,6 +345,12 @@ class InnerPromptFlashAttentionS1s2Bns1X310Base {
 
   __aicore__ inline void Bmm1Compute(LocalTensor<mmInputType> &a1Local, LocalTensor<mmInputType> &b1Local,
                                      int32_t singleM, int32_t singleN, int32_t singleK);
+
+  // [mask-grid skip] mask-tile all-zero probe + per-tile lookup
+  __aicore__ inline void BuildMaskFlagGrid();
+  __aicore__ inline bool MaskTileIsZeroAt(uint64_t bitIndex) const {
+    return ((maskFlagGm_.GetValue(maskFlagCoreBase_ + (bitIndex >> 6U)) >> (bitIndex & 63U)) & 1ULL) == 0ULL;
+  }
 };
 
 template <typename PFAT>
@@ -445,6 +471,40 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::Init(
     attentionMaskStride = tilingData->promptAttentionBaseParams.maskKVsSize;
   }
 
+  // [mask-grid skip] Bind this core's private flag grid in the user workspace.
+  // The layout must match GetPFAWorkSpaceSize() on the host: wordsPerCore =
+  // ceil(seqCount * rowBlocks * innerCount / 64) uint64 words per core.
+  if (needCalMask_ && (workspace != nullptr) && (maskTypeByteNum == BOOLBYTENUM_NZ)) {
+    InitTensorSize(&tilingData->promptAttentionTensorSizeRect);  // make the UB sizes below valid
+    const uint32_t gridSOuter = tilingData->promptAttentionSingleCoreParams.singleProcessSOuterSize;
+    const uint32_t gridSInner = tilingData->promptAttentionSingleCoreParams.singleProcessSInnerSize;
+    const uint64_t gridSeqSize = tilingData->promptAttentionBaseParams.seqSize;
+    const uint64_t gridSeqInner = tilingData->promptAttentionBaseParams.seqInnerSize;
+    const uint32_t gridSeqCount = tilingData->promptAttentionBaseParams.dimNumOfseq;
+    if ((gridSOuter != 0U) && (gridSInner != 0U) && (gridSeqCount == 1U) && (attenMaskBatch == 1U)) {
+      maskFlagRowBlocks_ = static_cast<uint32_t>((gridSeqSize + gridSOuter - 1U) / gridSOuter);
+      maskFlagInnerCount_ = static_cast<uint32_t>((gridSeqInner + gridSInner - 1U) / gridSInner);
+      const uint64_t gridBits = static_cast<uint64_t>(gridSeqCount) * maskFlagRowBlocks_ * maskFlagInnerCount_;
+      maskFlagWordsPerCore_ = (gridBits + 63U) / 64U;
+      maskFlagGm_.SetGlobalBuffer((__gm__ uint64_t *)workspace);
+      maskFlagCoreBase_ = static_cast<uint64_t>(tmp_block_idx) * maskFlagWordsPerCore_;
+      // The all-zero probe casts the mask tile to mmOutputType and reduces it: the cast
+      // destination needs attenMaskUbSize elements, the reduction scratch 2 elements per
+      // 128-element repeat, and the whole-tile ReduceMax one result per 256B repeat -- all
+      // taken from the softmax tmp buffer.
+      const uint32_t redTmpHalfs = 4U * ((attenMaskUbSize + 127U) / 128U) + 256U;
+      const uint32_t reduceElemsPerRepeat = REDUCE_BYTES_PER_REPEAT_NZ / sizeof(mmOutputType);
+      const uint32_t redDstElems = (attenMaskUbSize + reduceElemsPerRepeat - 1U) / reduceElemsPerRepeat;
+      // A full-mask scan is pure overhead on tiny grids: only build one when the
+      // skippable tiles clearly outweigh it.
+      const uint64_t minGridBits = 1024U;
+      useMaskFlagGrid_ = (maskFlagInnerCount_ != 0U) && (maskFlagRowBlocks_ != 0U) && (maskFlagWordsPerCore_ != 0U) &&
+                         (gridBits >= minGridBits) &&
+                         (static_cast<uint64_t>(softMaxV2Size_) / sizeof(mmOutputType) >
+                          static_cast<uint64_t>(attenMaskUbSize) + redTmpHalfs + redDstElems);
+    }
+  }
+
   if (tilingData->promptAttentionInitOutputParams.needInit == 1) {
     InitOutputSingleCore();
   }
@@ -465,6 +525,106 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::InitMsd(
   __gm__ uint8_t *key_antiquant_scale, __gm__ uint8_t *key_antiquant_offset, __gm__ uint8_t *value_antiquant_scale,
   __gm__ uint8_t *value_antiquant_offset) {
   return;
+}
+
+template <typename PFAT>
+__aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::BuildMaskFlagGrid() {
+  // [mask-grid skip] One pass over this core's mask grid. Every tile is copied
+  // with exactly the parameters AttenMaskCopyIn() uses (same rows / blockLen /
+  // srcStride / offset), so the flag describes the bytes the kernel would add.
+  // A tile is flagged "mask in use" (bit 1) unless its whole copied region is
+  // zero, and rows outside the sequence are flagged "in use" as well, so a wrong
+  // flag can only cost the skip, never accuracy.
+  if (!useMaskFlagGrid_) {
+    return;
+  }
+  // A core without a share of the work never reads this grid, so skip the whole scan there.
+  if (tmp_block_idx >= static_cast<uint32_t>(tilingData->promptAttentionSingleCoreParams.actualCoreNums)) {
+    return;
+  }
+  const uint32_t sOuter = tilingData->promptAttentionSingleCoreParams.singleProcessSOuterSize;
+  const uint32_t sInner = tilingData->promptAttentionSingleCoreParams.singleProcessSInnerSize;
+  const uint32_t kvSize = tilingData->promptAttentionBaseParams.maskKVsSize;
+  const uint32_t maskQs = tilingData->promptAttentionBaseParams.maskQsSize;
+  const uint32_t seqCount = tilingData->promptAttentionBaseParams.dimNumOfseq;
+  const int64_t capLen = static_cast<int64_t>(tilingData->promptAttentionBaseParams.seqInnerSize) +
+                         static_cast<int64_t>(static_cast<int32_t>(tilingData->promptAttentionBaseParams.preTokens));
+  LocalTensor<U> srcUb = attenMaskUb_.template Get<U>(attenMaskUbSize);
+  LocalTensor<mmOutputType> tmpUb =
+    tmpSoftmaxFlashV2Ub_.template Get<mmOutputType>(softMaxV2Size_ / sizeof(mmOutputType));
+  LocalTensor<mmOutputType> cvtUb = tmpUb;
+  const uint32_t redTmpHalfs = 4U * ((attenMaskUbSize + 127U) / 128U) + 256U;
+  const uint32_t reduceElemsPerRepeat = REDUCE_BYTES_PER_REPEAT_NZ / sizeof(mmOutputType);
+  LocalTensor<mmOutputType> redTmp = tmpUb[attenMaskUbSize];
+  LocalTensor<mmOutputType> redDst = tmpUb[attenMaskUbSize + redTmpHalfs];
+
+  DataCopyParams intriParams;
+  intriParams.blockLen = static_cast<uint16_t>(sInner / maskTypeByteNum);
+  intriParams.srcStride = static_cast<uint16_t>((kvSize - sInner) / maskTypeByteNum);
+  intriParams.dstStride = 0;
+
+  uint64_t bitPos = 0;
+  uint64_t acc = 0;
+  for (uint32_t sIdx = 0; sIdx < seqCount; ++sIdx) {
+    int64_t actualLen = isActualLenDimsNull ? static_cast<int64_t>(tilingData->promptAttentionBaseParams.seqSize)
+                                            : actualSeqLengthsGm.GetValue(sIdx);
+    if ((attentionMaskType == 0) && (actualLen > capLen)) {
+      actualLen = capLen;
+    }
+    const uint64_t batchOff = (attenMaskBatch != 1U) ? static_cast<uint64_t>(sIdx) * kvSize * maskQs : 0ULL;
+    for (uint32_t rb = 0; rb < maskFlagRowBlocks_; ++rb) {
+      const int64_t rowStart = static_cast<int64_t>(rb) * static_cast<int64_t>(sOuter);
+      uint32_t rows = 0U;
+      if (rowStart < actualLen) {
+        const int64_t left = actualLen - rowStart;
+        rows = (left > static_cast<int64_t>(sOuter)) ? sOuter : static_cast<uint32_t>(left);
+      }
+      for (uint32_t t = 0; t < maskFlagInnerCount_; ++t) {
+        uint64_t inUse = 1ULL;
+        if (rows != 0U) {
+          intriParams.blockCount = static_cast<uint16_t>(rows);
+          DataCopy(srcUb,
+                   attenMaskGm[batchOff + static_cast<uint64_t>(rowStart) * kvSize + static_cast<uint64_t>(t) * sInner],
+                   intriParams);
+          SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+          WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
+          const int32_t count = static_cast<int32_t>(rows * sInner);
+          Cast(cvtUb, srcUb, RoundMode::CAST_NONE, count);
+          PipeBarrier<PIPE_V>();
+          ReduceMax(redDst, cvtUb, redTmp, count);
+          event_t eventIdVToS = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_S));
+          SetFlag<HardEvent::V_S>(eventIdVToS);
+          WaitFlag<HardEvent::V_S>(eventIdVToS);
+          event_t eventIdSToV = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_V));
+          // Whole-tile ReduceMax emits one result per 256B repeat, so the tile counts as
+          // all-zero only when every result is zero; probing result 0 alone would cover
+          // just the first repeat (128 half elements).
+          const uint32_t repeatCount =
+            (static_cast<uint32_t>(count) + reduceElemsPerRepeat - 1U) / reduceElemsPerRepeat;
+          uint32_t anyNonZero = 0U;
+          for (uint32_t i = 0; i < repeatCount; ++i) {
+            // scalar compare of half values is rejected by the toolchain: test the bits
+            anyNonZero |= (redDst.template ReinterpretCast<uint16_t>().GetValue(i) & 0x7FFFU);
+          }
+          inUse = (anyNonZero != 0U) ? 1ULL : 0ULL;
+          SetFlag<HardEvent::S_V>(eventIdSToV);
+          WaitFlag<HardEvent::S_V>(eventIdSToV);
+          event_t eventIdVToMTE2 = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE2));
+          SetFlag<HardEvent::V_MTE2>(eventIdVToMTE2);
+          WaitFlag<HardEvent::V_MTE2>(eventIdVToMTE2);
+        }
+        acc |= (inUse << (bitPos & 63U));
+        bitPos += 1U;
+        if ((bitPos & 63U) == 0U) {
+          maskFlagGm_.SetValue(maskFlagCoreBase_ + (bitPos >> 6U) - 1U, acc);
+          acc = 0ULL;
+        }
+      }
+    }
+  }
+  if ((bitPos & 63U) != 0U) {
+    maskFlagGm_.SetValue(maskFlagCoreBase_ + (bitPos >> 6U), acc);
+  }
 }
 
 template <typename PFAT>
@@ -608,7 +768,7 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::ElewiseC
 
   Muls(mmResUb, mmResUb, static_cast<mm1OutputType>(tilingData->promptAttentionBaseParams.scaleValue), computeSize);
   PipeBarrier<PIPE_V>();
-  if (needCalMask_) {
+  if (needCalMask_ && !skipMaskTile_) {  // [mask-grid skip] all-zero mask tile adds nothing
     if constexpr (IsSameType<mm1OutputType, float>::value) {
       LocalTensor<mmOutputType> attenMaskUb = this->attenMaskUb_.template Get<mmOutputType>(this->attenMaskUbSize);
       LocalTensor<mm1OutputType> tmpUb = this->tmpSoftmaxFlashV2Ub_.template Get<mm1OutputType>(this->attenMaskUbSize);
@@ -628,9 +788,14 @@ template <typename PFAT>
 __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::SoftmaxBasicComputeFirstTail(
   LocalTensor<mm1OutputType> &mmResUb, LocalTensor<float> &softmaxMaxUb, LocalTensor<float> &softmaxSumUb,
   LocalTensor<softmaxType> &softmaxExpUb, LocalTensor<uint8_t> &sharedTmpUb, const SoftMaxShapeInfo &softmaxShapeInfo) {
-  SoftmaxFlashV2<softmaxType, false, true, true, true>(mmResUb, softmaxSumUb, softmaxMaxUb, mmResUb, softmaxExpUb,
-                                                       softmaxSumUb, softmaxMaxUb, sharedTmpUb, softmaxFlashTilingData,
-                                                       softmaxShapeInfo);
+  if constexpr (IsSameType<softmaxType, half>::value && IsSameType<mm1OutputType, half>::value) {
+    SoftmaxFlashV2HalfF32NZ<false>(mmResUb, softmaxSumUb, softmaxMaxUb, mmResUb, softmaxExpUb, softmaxSumUb,
+                                   softmaxMaxUb, sharedTmpUb, softmaxFlashTilingData, softmaxShapeInfo);
+  } else {
+    SoftmaxFlashV2<softmaxType, false, true, true, true>(mmResUb, softmaxSumUb, softmaxMaxUb, mmResUb, softmaxExpUb,
+                                                         softmaxSumUb, softmaxMaxUb, sharedTmpUb,
+                                                         softmaxFlashTilingData, softmaxShapeInfo);
+  }
   if (this->isSoftmaxResNeedUpdate) {
     SoftMaxShapeInfo softmaxShapeInfo{
       static_cast<uint32_t>(tilingData->promptAttentionSingleCoreParams.singleProcessSOuterSize),
@@ -646,9 +811,14 @@ template <typename PFAT>
 __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::SoftmaxBasicComputeTail(
   LocalTensor<mm1OutputType> &mmResUb, LocalTensor<float> &softmaxMaxUb, LocalTensor<float> &softmaxSumUb,
   LocalTensor<softmaxType> &softmaxExpUb, LocalTensor<uint8_t> &sharedTmpUb, const SoftMaxShapeInfo &softmaxShapeInfo) {
-  SoftmaxFlashV2<softmaxType, true, true, true, true>(mmResUb, softmaxSumUb, softmaxMaxUb, mmResUb, softmaxExpUb,
-                                                      softmaxSumUb, softmaxMaxUb, sharedTmpUb, softmaxFlashTilingData,
-                                                      softmaxShapeInfo);
+  if constexpr (IsSameType<softmaxType, half>::value && IsSameType<mm1OutputType, half>::value) {
+    SoftmaxFlashV2HalfF32NZ<true>(mmResUb, softmaxSumUb, softmaxMaxUb, mmResUb, softmaxExpUb, softmaxSumUb,
+                                  softmaxMaxUb, sharedTmpUb, softmaxFlashTilingData, softmaxShapeInfo);
+  } else {
+    SoftmaxFlashV2<softmaxType, true, true, true, true>(mmResUb, softmaxSumUb, softmaxMaxUb, mmResUb, softmaxExpUb,
+                                                        softmaxSumUb, softmaxMaxUb, sharedTmpUb, softmaxFlashTilingData,
+                                                        softmaxShapeInfo);
+  }
   if (this->isSoftmaxResNeedUpdate) {
     // Updates the softmaxSapeInfo using parameters from tilingData
     SoftMaxShapeInfo softmaxShapeInfo{
