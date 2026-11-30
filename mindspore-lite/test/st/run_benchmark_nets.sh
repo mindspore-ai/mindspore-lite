@@ -278,3 +278,16 @@ if [[ $backend == "all" || $backend == "mslite_large_model_cloud_infer" ]]; then
     exit 1
   fi
 fi
+
+# ascend custom single-operator unit cases. The entry script takes the vendor
+# from the release package run_ascend.sh already extracted under
+# /home/$USER/benchmark_test/<device_id>, so this runs AFTER the ascend
+# backend block above; all the logic lives in the entry script.
+if [[ $backend == "arm_ascend310p_cloud" ]]; then
+  bash $cur_path/ascend_custom_ops/run_ascend_custom_ops.sh -d $device_id -e $backend
+  custom_ops_status=$?
+  if [[ ${custom_ops_status} -ne 0 ]]; then
+    echo "Run ascend custom ops failed"
+    exit 1
+  fi
+fi

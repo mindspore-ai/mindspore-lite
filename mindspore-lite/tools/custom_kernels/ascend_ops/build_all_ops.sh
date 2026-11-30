@@ -342,9 +342,15 @@ EOF
 
   local jobs="${ASCEND_CUSTOM_THREADS:-$(nproc)}"
   echo "build target: binary (-j${jobs})"
-  _run_build_target "${build_dir}" binary "${jobs}" "${log_file}"
+  if ! _run_build_target "${build_dir}" binary "${jobs}" "${log_file}"; then
+    echo "[ERROR] 'binary' target failed for ${soc_name}; binary_info_config.json was not generated." >&2
+    return 1
+  fi
   echo "build target: install"
-  _run_build_target "${build_dir}" install "${jobs}" "${log_file}"
+  if ! _run_build_target "${build_dir}" install "${jobs}" "${log_file}"; then
+    echo "[ERROR] 'install' target failed for ${soc_name}; staged vendor is incomplete." >&2
+    return 1
+  fi
 
   # 5. Copy the (dereferenced) vendor folder into a per-SoC output dir. The wheel
   #    ships this folder as-is; the import hook points ASCEND_CUSTOM_OPP_PATH at it
