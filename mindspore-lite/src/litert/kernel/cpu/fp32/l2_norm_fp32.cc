@@ -133,6 +133,34 @@ int L2NormCPUKernel::CalcL2NormTrailingAxis(int task_id) const {
   return ThreadTrailingAxis(input_ptr_, output_ptr_, l2_norm_param_, begin, end);
 }
 
+int L2NormCPUKernel::CalcL2NormSpecifiedAxis(int task_id) const {
+  CHECK_LESS_RETURN(in_tensors_.size(), 1);
+  auto input = in_tensors_.at(0);
+  CHECK_NULL_RETURN(input);
+  auto shape = input->shape();
+  MS_CHECK_TRUE_MSG(!shape.empty(), RET_ERROR, "Input shape of L2Norm is empty.");
+  int target_axis = l2_norm_param_->axis_[0];
+  int axis_size = shape[target_axis];
+  int left_size = 1;
+  for (int i = 0; i < target_axis; ++i) {
+    left_size *= shape[i];
+  }
+  int stride = 1;
+  for (int i = target_axis + 1; i < static_cast<int>(l2_norm_param_->shape_num_); ++i) {
+    stride *= shape[i];
+  }
+  int outer_size = left_size * stride;
+  int unit = UP_DIV(outer_size, op_parameter_->thread_num_);
+  if (INT_MUL_OVERFLOW(task_id, unit)) {
+    MS_LOG(ERROR) << "int mul overflow.";
+    return RET_ERROR;
+  }
+  int begin = task_id * unit;
+  int end = MSMIN(begin + unit, outer_size);
+  return ThreadSpecifiedAxis(input_ptr_, output_ptr_, l2_norm_param_, target_axis, axis_size, stride, left_size, begin,
+                             end);
+}
+
 int SquareSumRun(void *cdata, int task_id, float, float) {
   auto kernel = reinterpret_cast<const L2NormCPUKernel *>(cdata);
   auto ret = kernel->CalcSquareSum(task_id);
@@ -160,6 +188,17 @@ int L2NormTrailingAxisRun(void *cdata, int task_id, float, float) {
   auto ret = kernel->CalcL2NormTrailingAxis(task_id);
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "L2Norm TrailingAxisRun error task_id[" << task_id << "] error_code[" << ret << "]";
+    return RET_ERROR;
+  }
+  return RET_OK;
+}
+
+int L2NormSpecifiedAxisRun(void *cdata, int task_id, float, float) {
+  CHECK_NULL_RETURN(cdata);
+  auto kernel = reinterpret_cast<const L2NormCPUKernel *>(cdata);
+  auto ret = kernel->CalcL2NormSpecifiedAxis(task_id);
+  if (ret != RET_OK) {
+    MS_LOG(ERROR) << "L2Norm SpecifiedAxisRun error task_id[" << task_id << "] error_code[" << ret << "]";
     return RET_ERROR;
   }
   return RET_OK;
@@ -197,8 +236,14 @@ int L2NormCPUKernel::Run() {
       MS_LOG(ERROR) << "L2Norm error: error_code[" << ret << "]";
       return RET_ERROR;
     }
+  } else if (l2_norm_param_->axis_num_ == 1) {
+    ret = ParallelLaunch(this->ms_context_, L2NormSpecifiedAxisRun, this, op_parameter_->thread_num_);
+    if (ret != RET_OK) {
+      MS_LOG(ERROR) << "L2Norm error: error_code[" << ret << "]";
+      return RET_ERROR;
+    }
   } else {
-    MS_LOG(ERROR) << "L2Norm only support reduce on all axis and trailing axis with trailing axis";
+    MS_LOG(ERROR) << "L2Norm axis error";
     return RET_ERROR;
   }
   return RET_OK;

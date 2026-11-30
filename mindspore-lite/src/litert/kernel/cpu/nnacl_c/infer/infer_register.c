@@ -94,6 +94,7 @@
 #include "nnacl_c/infer/lstm_grad_weight_infer.h"
 #include "nnacl_c/infer/lstm_infer.h"
 #include "nnacl_c/infer/matmul_infer.h"
+#include "nnacl_c/infer/mat_mul_integer_infer.h"
 #include "nnacl_c/infer/max_min_grad_infer.h"
 #include "nnacl_c/infer/mfcc_infer.h"
 #include "nnacl_c/infer/nllloss_grad_infer.h"
@@ -104,6 +105,7 @@
 #include "nnacl_c/infer/pooling_grad_infer.h"
 #include "nnacl_c/infer/pooling_infer.h"
 #include "nnacl_c/infer/power_infer.h"
+#include "nnacl_c/infer/prelu_infer.h"
 #include "nnacl_c/infer/prior_box_infer.h"
 #include "nnacl_c/infer/quant_dtype_cast_infer.h"
 #include "nnacl_c/infer/ragged_range_infer.h"
@@ -318,7 +320,7 @@ void RegAllInferFunc3() {
   g_infer_func[PrimType_PartialFusion] = InvalidInferShape;
   g_infer_func[PrimType_PowerGrad] = CommonGradInferShape;
   g_infer_func[PrimType_PowFusion] = PowerInferShape;
-  g_infer_func[PrimType_PReLUFusion] = CommonInferShape;
+  g_infer_func[PrimType_PReLUFusion] = PReluInferShape;
   g_infer_func[PrimType_PriorBox] = PriorBoxInferShape;
   g_infer_func[PrimType_QuantDTypeCast] = QuantDtypeCastInferShape;
   g_infer_func[PrimType_RaggedRange] = RaggedRangeInferShape;
@@ -418,6 +420,13 @@ void RegAllInferFunc5() {
   g_inner_op_infer_func[PrimType_Inner_ToFormat - PrimType_InnerOpMin] = NULL;
 }
 
+#ifdef MSLITE_ENABLE_MICRO
+void RegAllInferFunc6() {
+  g_infer_func[PrimType_LogicalXor] = ArithmeticInferShape;
+  g_infer_func[PrimType_MatMulInteger] = MatMulIntegerInferShapeEntry;
+}
+#endif
+
 #else
 __attribute__((init_priority(101))) InferShape g_infer_func[PrimType_MAX] = {0};
 __attribute__((init_priority(101))) InferShape g_inner_op_infer_func[PrimType_InnerOpMax - PrimType_InnerOpMin] = {0};
@@ -431,6 +440,9 @@ InferShape GetInferFunc(int prim_type) {
     RegAllInferFunc3();
     RegAllInferFunc4();
     RegAllInferFunc5();
+#ifdef MSLITE_ENABLE_MICRO
+    RegAllInferFunc6();
+#endif
   }
 #endif
   if (prim_type > PrimType_MIN && prim_type < PrimType_MAX) {

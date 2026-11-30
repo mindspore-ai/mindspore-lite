@@ -42,6 +42,7 @@ class LayerNormInt8CPUKernel : public LiteKernel {
 
  private:
   int SetQuantArgs();
+  int CalStaticInput();
 
  private:
   LayerNormParameter *param_ = nullptr;

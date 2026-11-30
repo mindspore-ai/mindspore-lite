@@ -28,6 +28,9 @@ extern "C" {
 
 int8_t MinInt8(int8_t a, int8_t b);
 int8_t MaxInt8(int8_t a, int8_t b);
+int NNACLRoundFloatToInt(float value);
+int8_t NNACLRoundClampInt8(float value);
+int32_t NNACLRoundClampInt32(float value);
 int Offset(const int *shape, const int dim0, const int dim1, const int dim2, const int dim3);
 int64_t OffsetComm(const int *shape, const int dim0, const int dim1, const int dim2);
 int Offset4d(const int *shape, const int *dims);

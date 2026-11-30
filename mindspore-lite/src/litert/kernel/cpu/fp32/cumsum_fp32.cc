@@ -63,7 +63,11 @@ int CumSumCPUKernel::ReSize() {
   auto axis_tensor = in_tensors_.at(1);
   CHECK_NULL_RETURN(axis_tensor);
   int *axis_data = reinterpret_cast<int *>(axis_tensor->data());
-  CHECK_NULL_RETURN(axis_data);
+  // During quantizer calibration, Build() calls Prepare()/ReSize() before feeding input data,
+  // so axis data can be null. Defer to Run() which will call ReSize() again with actual data.
+  if (axis_data == nullptr) {
+    return RET_OK;
+  }
 
   param_->axis_ = *axis_data;
   if (param_->axis_ < 0) {
@@ -136,7 +140,12 @@ int CumSumCPUKernel::DoCumsumInt(int task_id) {
 }
 
 int CumSumCPUKernel::Run() {
-  int ret = ParallelLaunch(this->ms_context_, CumsumLaunch, this, op_parameter_->thread_num_);
+  int ret = ReSize();
+  if (ret != RET_OK) {
+    MS_LOG(ERROR) << "Cumsum ReSize fail in Run!";
+    return ret;
+  }
+  ret = ParallelLaunch(this->ms_context_, CumsumLaunch, this, op_parameter_->thread_num_);
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "Crop launch fail!ret: " << ret;
     return RET_ERROR;

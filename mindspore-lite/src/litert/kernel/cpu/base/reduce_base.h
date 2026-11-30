@@ -35,7 +35,7 @@ class ReduceBaseCPUKernel : public LiteKernel {
  protected:
   int CheckInputsOutputs();
   int CheckParameters();
-
+  int OptimizeAxes();
   void CalculateTmpBufferSize();
   void CalculateInnerOuterSize();
   void DecideIfOnlyCopy();

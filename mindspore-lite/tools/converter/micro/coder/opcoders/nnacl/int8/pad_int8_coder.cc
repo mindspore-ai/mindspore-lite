@@ -68,14 +68,37 @@ int PadInt8Coder::Prepare(CoderContext *context) {
   pad_quant_args->out_quanr_args_->zp_ = out_quant_arg.front().zeroPoint;
   pad_quant_args->out_quanr_args_->scale_ = out_quant_arg.front().scale;
 
-  if (std::abs(pad_quant_args->in_quant_args_->scale_ - pad_quant_args->out_quanr_args_->scale_) > FLT_EPSILON ||
-      pad_quant_args->in_quant_args_->zp_ != pad_quant_args->out_quanr_args_->zp_) {
-    MS_LOG(ERROR) << "Pad int8 op : scale & zp of output and input must be equal.";
-    return RET_ERROR;
+  // if three input, constant_value=input_tensors_[2] else constant_value is zero(default value)
+  float fp32_constant_value;
+  if (input_tensors().size() == DIMENSION_3D) {
+    auto *constant_value_tensor = input_tensors_.at(THIRD_INPUT);
+    auto constant_value_quant_arg = constant_value_tensor->quant_params();
+    int8_t const_value = *(int8_t *)constant_value_tensor[0].data();
+    auto constant_value_scale = constant_value_quant_arg.front().scale;
+    auto constant_value_zp = constant_value_quant_arg.front().zeroPoint;
+    fp32_constant_value = constant_value_scale * (const_value - constant_value_zp);
+    pad_quant_args->constant_value_[0] = QuantizeToInt8(fp32_constant_value, pad_quant_args->out_quanr_args_->scale_,
+                                                        pad_quant_args->out_quanr_args_->zp_);
+  } else {
+    fp32_constant_value = pad_param_->constant_value_;
+    pad_quant_args->constant_value_[0] = QuantizeToInt8(fp32_constant_value, pad_quant_args->out_quanr_args_->scale_,
+                                                        pad_quant_args->out_quanr_args_->zp_);
   }
+  // for constant pad, there are two situations, set is_within_boundary_ flag to distinguish.
+  // 1.pad constant_value in [input_min, input_max], such as input is (-127, -127) and pad value is -127
+  // 2.pad constant_value not in [input_min, input_max], such as input is (-127, -127) and pad value is 128
+  float input_min = pad_quant_args->in_quant_args_->scale_ * (INT8_MIN - pad_quant_args->in_quant_args_->zp_);
+  float input_max = pad_quant_args->in_quant_args_->scale_ * (INT8_MAX - pad_quant_args->in_quant_args_->zp_);
+  is_within_boundary_ = (fp32_constant_value >= input_min) && (fp32_constant_value <= input_max);
 
-  pad_quant_args->constant_value_[0] = QuantizeToInt8(
-    pad_param_->constant_value_, pad_quant_args->in_quant_args_->scale_, pad_quant_args->in_quant_args_->zp_);
+  // if pad constant_value in [input_min, input_max], input_quant_args should equal output_quant_args
+  if (is_within_boundary_) {
+    if (std::abs(pad_quant_args->in_quant_args_->scale_ - pad_quant_args->out_quanr_args_->scale_) > FLT_EPSILON ||
+        pad_quant_args->in_quant_args_->zp_ != pad_quant_args->out_quanr_args_->zp_) {
+      MS_LOG(ERROR) << "Pad int8 op : scale & zp of output and input must be equal.";
+      return RET_ERROR;
+    }
+  }
   return InitPadParam();
 }
 
@@ -134,11 +157,11 @@ int PadInt8Coder::CopyPaddingFromInput() {
     return RET_ERROR;
   }
 
-  auto ret = ExtendPaddings(pad_param_->paddings_, MAX_SHAPE_SIZE, paddings, padding_tensor->ElementsNum());
+  auto ret = ExtendPaddings(pad_param_->paddings_, MAX_PAD_SIZE, paddings, padding_tensor->ElementsNum());
   if (ret != RET_OK) {
     return ret;
   }
-  pad_param_->padding_length = MAX_SHAPE_SIZE;
+  pad_param_->padding_length = MAX_PAD_SIZE;
   return RET_OK;
 }
 
@@ -168,19 +191,23 @@ int PadInt8Coder::CheckPaddings(const int *paddings, int length, const int *inpu
   return RET_OK;
 }
 
-int PadInt8Coder::CalculateStrides() {
+int PadInt8Coder::CalculateStrides(int *in_dim, int *out_dim, int *in_strides, int *out_strides) {
+  MS_CHECK_PTR(in_dim);
+  MS_CHECK_PTR(out_dim);
+  MS_CHECK_PTR(in_strides);
+  MS_CHECK_PTR(out_strides);
   in_strides[COMM_SHAPE_SIZE - 1] = 1;
   for (auto i = COMM_SHAPE_SIZE - 2; i >= 0; --i) {
-    MS_CHECK_FALSE_MSG(INT_MUL_OVERFLOW(in_dims_[i + 1], in_strides[i + 1]), RET_ERROR, "mul overflow");
-    in_strides[i] = in_dims_[i + 1] * in_strides[i + 1];
+    MS_CHECK_FALSE_MSG(INT_MUL_OVERFLOW(in_dim[i + 1], in_strides[i + 1]), RET_ERROR, "mul overflow");
+    in_strides[i] = in_dim[i + 1] * in_strides[i + 1];
   }
   for (auto i = 0; i < COMM_SHAPE_SIZE; ++i) {
-    out_dims_[i] = in_dims_[i] + pad_param_->paddings_[i * kDouble] + pad_param_->paddings_[i * kDouble + 1];
+    out_dim[i] = in_dim[i] + pad_param_->paddings_[i * kDouble] + pad_param_->paddings_[i * kDouble + 1];
   }
   out_strides[COMM_SHAPE_SIZE - 1] = 1;
   for (auto i = COMM_SHAPE_SIZE - 2; i >= 0; --i) {
-    MS_CHECK_FALSE_MSG(INT_MUL_OVERFLOW(out_dims_[i + 1], out_strides[i + 1]), RET_ERROR, "mul overflow");
-    out_strides[i] = out_dims_[i + 1] * out_strides[i + 1];
+    MS_CHECK_FALSE_MSG(INT_MUL_OVERFLOW(out_dim[i + 1], out_strides[i + 1]), RET_ERROR, "mul overflow");
+    out_strides[i] = out_dim[i + 1] * out_strides[i + 1];
   }
   return RET_OK;
 }
@@ -194,11 +221,17 @@ int PadInt8Coder::HandleMirrorPad() {
   if (ret != RET_OK) {
     return ret;
   }
-  ret = CalculateStrides();
+  ret = CalculateStrides(in_dims_, out_dims_, in_strides_, out_strides_);
   if (ret != RET_OK) {
     return ret;
   }
-  mirror_offset_ = pad_param_->pad_mode_ == static_cast<int>(schema::PaddingMode_REFLECT) ? 1 : 0;
+  if (pad_param_->pad_mode_ == static_cast<int>(schema::PaddingMode_REFLECT)) {
+    mirror_offset_ = 1;
+  } else if (pad_param_->pad_mode_ == static_cast<int>(schema::PaddingMode_SYMMETRIC)) {
+    mirror_offset_ = 0;
+  } else {
+    mirror_offset_ = -1;
+  }
   return RET_OK;
 }
 
@@ -209,6 +242,7 @@ int PadInt8Coder::DoCode(CoderContext *const context) {
           },
           {
             "pad_int8.c",
+            "common_func.c",
           });
   NNaclInt8Serializer code;
   MS_CHECK_GT(output_tensors_[0]->ElementsNum(), 0, RET_ERROR);
@@ -218,6 +252,19 @@ int PadInt8Coder::DoCode(CoderContext *const context) {
     code.CodeFunction("memset", output_tensor_, pad_quant_arg_.constant_value_[0], output_tensor_->Size());
     code << "int out_dims[" << COMM_SHAPE_SIZE << "]=" << ToString(out_dims_) << ";\n";
     code << "int paddings[" << MAX_PAD_SIZE << "]=" << ToString(pad_param_->paddings_) << ";\n";
+
+    // if pad constant value not in [input_min, input_max], need dequant then quant with output quant_args to avoid
+    // input tensor be scaled, for example: if output_scale is twice of input_scale, input_tensor will be scaled
+    if (!is_within_boundary_) {
+      int input_elements = input_tensor_->ElementsNum();
+      code << "float tmp_input[" << input_elements << "];\n";
+      code.CodeFunction("memset", "tmp_input", "0", input_elements * sizeof(float));
+      code.CodeFunction("DoDequantizeInt8ToFp32", input_tensor_, "tmp_input", pad_quant_arg_.in_quant_args_->scale_,
+                        pad_quant_arg_.in_quant_args_->zp_, input_elements);
+      code.CodeFunction("DoQuantizeFp32ToInt8", "tmp_input", input_tensor_, pad_quant_arg_.out_quanr_args_->scale_,
+                        pad_quant_arg_.out_quanr_args_->zp_, input_elements, static_cast<int32_t>(INT8_MIN),
+                        static_cast<int32_t>(INT8_MAX));
+    }
     code.CodeFunction("PadConstant4D", input_tensor_, output_tensor_, "in_dims", "out_dims", "paddings", 0, 1);
   } else {
     if (HandleMirrorPad() != RET_OK) {
@@ -225,8 +272,11 @@ int PadInt8Coder::DoCode(CoderContext *const context) {
       return RET_ERROR;
     }
     code.CodeStruct("param", *pad_param_);
-    code.CodeFunction("MirrorPadInt8", input_tensor_, output_tensor_, "in_dims", mirror_offset_, in_strides,
-                      out_strides, pad_param_->paddings_, 0, output_tensor_->ElementsNum());
+    code << "int in_strides[" << DEFAULT_PAD_NDIMS << "] = " << ToString(in_strides_) << ";\n";
+    code << "int out_strides[" << DEFAULT_PAD_NDIMS << "] = " << ToString(out_strides_) << ";\n";
+    code << "int paddings[" << MAX_PAD_SIZE << "]=" << ToString(pad_param_->paddings_) << ";\n";
+    code.CodeFunction("MirrorPadInt8", input_tensor_, output_tensor_, "in_dims", mirror_offset_, "in_strides",
+                      "out_strides", "paddings", 0, output_tensor_->ElementsNum());
   }
 
   context->AppendCode(code.str());

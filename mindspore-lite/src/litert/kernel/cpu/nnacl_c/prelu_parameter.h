@@ -18,9 +18,21 @@
 #define NNACL_PRELU_PARAMETER_H_
 
 #include "nnacl_c/op_base.h"
+
+typedef enum PReluBroadcastMode {
+  PRELU_BROADCAST_SCALAR = 0,
+  PRELU_BROADCAST_GENERIC = 1,
+} PReluBroadcastMode;
+
 typedef struct PReluParameter {
   OpParameter op_parameter_;
   bool channel_shared_;
+  int broadcast_mode_;
+  int rank_;
+  int input_shape_[MAX_SHAPE_SIZE];
+  int slope_shape_[MAX_SHAPE_SIZE];
+  int slope_strides_[MAX_SHAPE_SIZE];
+  int element_num_;
 } PReluParameter;
 
 #endif  // NNACL_PRELU_PARAMETER_H_

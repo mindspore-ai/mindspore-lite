@@ -48,7 +48,6 @@ typedef struct Pooling3DParameter {
   int output_d_;
   int pad_f_;  // front
   int pad_b_;  // back
-  bool count_include_pad_;
   int divisor_override_;
 } Pooling3DParameter;
 

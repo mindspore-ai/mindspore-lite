@@ -25,6 +25,7 @@ typedef struct ArgMinMaxParameter {
   int32_t topk_;
   bool keep_dims_;
   bool out_value_;
+  bool select_last_index_;
 } ArgMinMaxParameter;
 
 #endif  // NNACL_ARG_MIN_MAX_PARAMETER_H_

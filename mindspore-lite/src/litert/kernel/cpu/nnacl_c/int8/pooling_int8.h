@@ -28,6 +28,7 @@
 extern "C" {
 #endif
 #define MAX_MAXPOOL_SIZE 256
+#define POOLING_STRIDE_TWO 2
 
 int AvgPoolingInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
                    PoolingComputeParam *compute_args, QuantArg **quant_args);
@@ -46,6 +47,9 @@ void MaxPoolingWithQuantInt8(const int8_t *input_ptr, int8_t *output_ptr, Poolin
 
 void MaxPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, PoolingParameter *pooling_param,
                        PoolingComputeParam *compute_args, int task_id, int thread_num);
+
+void MaxPooling2X2Int8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
+                       PoolingComputeParam *compute_args, QuantArg **quant_args);
 #ifdef __cplusplus
 }
 #endif

@@ -139,8 +139,8 @@ bool ParseAutoPad(const onnx::AttributeProto &onnx_node_attr, const std::unique_
   if (onnx_node_attr.s() == "SAME_UPPER") {
     prim->set_pad_mode(mindspore::PadMode::SAME);
   } else if (onnx_node_attr.s() == "SAME_LOWER") {
-    MS_LOG(ERROR) << "PadMode_SAME_LOWER is not supported now";
-    return false;
+    prim->set_pad_mode(mindspore::PadMode::SAME);
+    prim->set_is_same_lower(true);
   }
   return true;
 }
@@ -271,6 +271,7 @@ bool ParseDilationsAttr1D(const onnx::AttributeProto &onnx_node_attr) {
 PrimitiveCPtr OnnxMaxPoolParser::ParseMaxPool1D(const onnx::NodeProto &onnx_node,
                                                 std::unique_ptr<ops::MaxPoolFusion> &prim) {
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
+  prim->set_kernel_size({1});
   auto prim_c = prim->GetPrim();
   MS_CHECK_TRUE_RET(prim_c != nullptr, nullptr);
   (void)prim_c->AddAttr(mindspore::ops::kOriginalFormat, MakeValue<int64_t>(mindspore::Format::NCW));
@@ -291,9 +292,10 @@ PrimitiveCPtr OnnxMaxPoolParser::ParseMaxPool1D(const onnx::NodeProto &onnx_node
     } else if (attribute_name == "auto_pad") {
       if (onnx_node_attr.s() == "SAME_UPPER") {
         prim->set_pad_mode(mindspore::PadMode::SAME);
+        prim->set_is_same_lower(false);
       } else if (onnx_node_attr.s() == "SAME_LOWER") {
-        MS_LOG(ERROR) << "PadMode_SAME_LOWER is not supported now";
-        return nullptr;
+        prim->set_pad_mode(mindspore::PadMode::SAME);
+        prim->set_is_same_lower(true);
       }
     } else if (attribute_name == "pads") {
       if (!ParsePadsAttr1D(onnx_node_attr, prim, &pads)) {
@@ -334,9 +336,10 @@ bool OnnxMaxPoolParser::ParseMaxPool2DAttrs(const onnx::NodeProto &onnx_node, st
     } else if (attribute_name == "auto_pad") {
       if (onnx_node_attr.s() == "SAME_UPPER") {
         prim->set_pad_mode(mindspore::PadMode::SAME);
+        prim->set_is_same_lower(false);
       } else if (onnx_node_attr.s() == "SAME_LOWER") {
-        MS_LOG(ERROR) << "PadMode_SAME_LOWER is not supported now";
-        return false;
+        prim->set_pad_mode(mindspore::PadMode::SAME);
+        prim->set_is_same_lower(true);
       }
     } else if (attribute_name == "pads") {
       if (onnx_node_attr.ints_size() != kNumShapeSize4) {

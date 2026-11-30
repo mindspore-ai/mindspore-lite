@@ -32,6 +32,10 @@ class ReshapeBaseCoder final : public OperatorCoder {
   int Prepare(CoderContext *const context) override;
 
   int DoCode(CoderContext *const context) override;
+
+  int CollectTrainingInfo(TrainingMemoryPlan *plan) override;
+
+  int DoTrainingCode(CoderContext *const context) override;
 };
 }  // namespace mindspore::lite::micro
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_BASE_RESHAPE_BASE_CODER_H_

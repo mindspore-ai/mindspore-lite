@@ -41,4 +41,24 @@ typedef struct LstmParameter {
   bool has_bias_;
 } LstmParameter;
 
+typedef struct LstmInferParameter {
+  // shape correlative
+  int input_size_;
+  int hidden_size_;
+  int seq_len_;
+  // ─ input-side matmul quant params ─
+  int32_t input_act_zp;
+  int32_t input_filter_zp;
+  float input_acc_scale;
+  // ─ hidden-side matmul quant params ─
+  int32_t hidden_act_zp;
+  int32_t hidden_filter_zp;
+  float hidden_acc_scale;
+  // ─ output quant params ─
+  float hidden_out_scale;
+  int32_t hidden_out_zp;
+  float out_scale;
+  int32_t out_zp;
+} LstmInferParameter;
+
 #endif  // NNACL_LSTM_PARAMETER_H_

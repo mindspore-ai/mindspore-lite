@@ -43,6 +43,7 @@ typedef struct ArithmeticParameter {
   int multiples0_[ARITHMETIC_SUPPORT_DIMS_NUM];
   int multiples1_[ARITHMETIC_SUPPORT_DIMS_NUM];
   int eltwise_mode_;  // eltwise need
+  int fmod_;          // Mod op: 0 = remainder sign follows divisor, 1 = fmod (sign follows dividend)
 } ArithmeticParameter;
 
 #endif  // NNACL_ARTITHMETIC_PARAMETER_H_

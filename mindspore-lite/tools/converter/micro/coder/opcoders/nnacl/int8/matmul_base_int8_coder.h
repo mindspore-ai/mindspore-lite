@@ -34,6 +34,10 @@ class MatMulBaseInt8Coder : public OperatorCoder {
 
   int DoCode(CoderContext *const context) override;
 
+  int CollectTrainingInfo(TrainingMemoryPlan *plan) override;
+
+  int DoTrainingCode(CoderContext *const context) override;
+
  protected:
   int Init();
   void InitParameter();
@@ -49,8 +53,15 @@ class MatMulBaseInt8Coder : public OperatorCoder {
   int InitTmpBuffer();
   int *MallocWeightBiasSums();
   int CalcWeightBiasSumsMatrixBOffline();
+  // Train updates RISC-V constant weights in RAM, so their bias sums must be recomputed at runtime.
+  bool UseOnlineWeightBiasSums() const;
   int CalcWeightBiasSumsMatrixBOnline(std::string filter_tensor_name, std::string bias_ptr_str,
                                       NNaclInt8Serializer &code);
+  // Expand quantization scales to output-column granularity for FC backward and SGD update.
+  int PrepareTrainingScales(std::vector<float> *effective_scale, std::vector<float> *weight_inv_scale_square,
+                            std::vector<float> *bias_inv_scale_square) const;
+  // Emit tiled FC backward code that computes dx/dw/db and updates int8 weights with momentum SGD.
+  int DoTrainingTileCode(NNaclInt8Serializer *code) const;
 
  protected:
   bool filter_per_channel_{true};

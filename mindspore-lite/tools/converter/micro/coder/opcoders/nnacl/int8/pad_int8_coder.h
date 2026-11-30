@@ -54,16 +54,17 @@ class PadInt8Coder final : public OperatorCoder {
   int InitPadParam();
   int ExtendPaddings(int *paddings, int length, const int *ori_paddings, int ori_length) const;
   int CopyPaddingFromInput();
-  int CalculateStrides();
+  int CalculateStrides(int *in_dim, int *out_dim, int *in_strides, int *out_strides);
   int HandleMirrorPad();
   int CheckPaddings(const int *paddings, int length, const int *input_shape, int mode);
   PadParameter *pad_param_ = nullptr;
   int in_dims_[COMM_SHAPE_SIZE] = {0};
   int out_dims_[COMM_SHAPE_SIZE] = {0};
 
-  int in_strides[DEFAULT_PAD_NDIMS] = {0};
-  int out_strides[DEFAULT_PAD_NDIMS] = {0};
+  int in_strides_[DEFAULT_PAD_NDIMS] = {0};
+  int out_strides_[DEFAULT_PAD_NDIMS] = {0};
   int mirror_offset_{0};
+  bool is_within_boundary_{false};
   PadQuantArg pad_quant_arg_;
 };
 }  // namespace mindspore::lite::micro::nnacl

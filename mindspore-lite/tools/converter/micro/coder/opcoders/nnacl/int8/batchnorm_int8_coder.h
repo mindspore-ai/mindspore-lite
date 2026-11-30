@@ -27,9 +27,7 @@ class BatchNormInt8Coder final : public OperatorCoder {
  public:
   BatchNormInt8Coder(const std::vector<Tensor *> &in_tensors, const std::vector<Tensor *> &out_tensors,
                      const LiteGraph::Node *node, size_t node_index, Target target)
-      : OperatorCoder(in_tensors, out_tensors, node, node_index, target) {
-    batchnorm_param_ = reinterpret_cast<BatchNormParameter *>(parameter_);
-  }
+      : OperatorCoder(in_tensors, out_tensors, node, node_index, target) {}
 
   ~BatchNormInt8Coder() override = default;
 
@@ -40,6 +38,7 @@ class BatchNormInt8Coder final : public OperatorCoder {
  private:
   int InitConstTensor();
   int InitFusedConstTensor();
+  int SetQuantArgs();
 
   float *alpha_addr_{nullptr};
   float *beta_addr_{nullptr};
@@ -47,6 +46,7 @@ class BatchNormInt8Coder final : public OperatorCoder {
   int unit_{0};
   int units_{0};
   int channel_{0};
+  BatchNormQuantArg quant_param_{};
   BatchNormParameter *batchnorm_param_;
 };
 }  // namespace mindspore::lite::micro::nnacl

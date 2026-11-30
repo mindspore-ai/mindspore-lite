@@ -31,14 +31,25 @@ class ConcatInt8Coder final : public OperatorCoder {
       : OperatorCoder(in_tensors, out_tensors, node, node_index, target) {}
 
   ~ConcatInt8Coder() {
-    if (concat_param_ == nullptr) {
-      return;
-    }
-    if (concat_param_->quant_arg_.in_args_ != nullptr) {
-      free(concat_param_->quant_arg_.in_args_);
+    if (concat_param_ != nullptr) {
+      if (concat_param_->quant_arg_.in_args_ != nullptr) {
+        free(concat_param_->quant_arg_.in_args_);
+        concat_param_->quant_arg_.in_args_ = nullptr;
+      }
     }
     if (micro_concat_.input_shapes_ != nullptr) {
+      for (int i = 0; i < static_cast<int>(micro_concat_.input_num_); i++) {
+        if (micro_concat_.input_shapes_[i] != nullptr) {
+          free(micro_concat_.input_shapes_[i]);
+          micro_concat_.input_shapes_[i] = nullptr;
+        }
+      }
       free(micro_concat_.input_shapes_);
+      micro_concat_.input_shapes_ = nullptr;
+    }
+    if (micro_concat_.output_shapes_ != nullptr) {
+      free(micro_concat_.output_shapes_);
+      micro_concat_.output_shapes_ = nullptr;
     }
   }
 

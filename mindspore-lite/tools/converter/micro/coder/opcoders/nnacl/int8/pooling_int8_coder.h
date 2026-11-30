@@ -36,6 +36,10 @@ class PoolingInt8Coder final : public OperatorCoder {
 
   int DoCode(CoderContext *const context) override;
 
+  int CollectTrainingInfo(TrainingMemoryPlan *plan) override;
+
+  int DoTrainingCode(CoderContext *const context) override;
+
  private:
   PoolingComputeParam compute_param_;
 };

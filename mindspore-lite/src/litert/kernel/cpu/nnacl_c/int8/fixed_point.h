@@ -68,6 +68,8 @@ int exp_on_negative_values(int a, const int tIntegerBits);
 
 void GetSqrtQuantMultiplierExp(int32_t input, int reverse_shift, int32_t *multiplier, int32_t *shift);
 
+int32_t Requant(float input, int32_t zp_in, float multiplier, int32_t zp_out);
+
 #ifdef __cplusplus
 }
 #endif

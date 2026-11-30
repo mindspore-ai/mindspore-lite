@@ -17,6 +17,7 @@
 #include "src/litert/kernel/cpu/int8/pooling_int8.h"
 #include <cfloat>
 #include "nnacl_c/int8/pooling_int8.h"
+#include "nnacl_c/int8/quantize.h"
 #include "include/errorcode.h"
 #include "ops_utils/op_constants.h"
 #include "src/litert/kernel_registry.h"
@@ -76,6 +77,14 @@ int PoolingInt8CPUKernel::SetQuantParam() {
   pooling_quant_arg_[0][0].zp_ = in_quant_arg.front().zeroPoint;
   pooling_quant_arg_[1][0].scale_ = out_quant_arg.front().scale;
   pooling_quant_arg_[1][0].zp_ = out_quant_arg.front().zeroPoint;
+
+  int32_t activation_min;
+  int32_t activation_max;
+  CalculateActivationRangeQuantized(pooling_param_->act_type_ == ActType_Relu,
+                                    pooling_param_->act_type_ == ActType_Relu6, pooling_quant_arg_[1][0].zp_,
+                                    pooling_quant_arg_[1][0].scale_, &activation_min, &activation_max);
+  compute_.minf = activation_min;
+  compute_.maxf = activation_max;
 
   if (std::abs(pooling_quant_arg_[0][0].scale_ - pooling_quant_arg_[1][0].scale_) < FLT_EPSILON &&
       pooling_quant_arg_[0][0].zp_ == pooling_quant_arg_[1][0].zp_) {

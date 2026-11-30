@@ -30,8 +30,11 @@ file(GLOB CODER_GENERATOR_SRC
         )
 
 file(GLOB CODER_OPCODERS_SRC
+        ${MICRO_DIR}/coder/opcoders/riscv/blocks/*.cc
         ${MICRO_DIR}/coder/wrapper/int8/*.c
         ${MICRO_DIR}/coder/opcoders/*.cc
+        #### synthetic coder
+        ${MICRO_DIR}/coder/opcoders/synthetic/*.cc
         #### serializer
         ${MICRO_DIR}/coder/opcoders/serializers/nnacl_serializer/*.cc
         #### base coder

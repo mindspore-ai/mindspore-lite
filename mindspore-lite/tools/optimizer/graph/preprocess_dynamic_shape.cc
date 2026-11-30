@@ -433,6 +433,31 @@ int ReshapeInferShape(const CNodePtr &cnode, const std::vector<ShapeVector> &in_
   return lite::RET_OK;
 }
 
+int64_t NormalizeShapeSliceIndex(int64_t index, int64_t rank) {
+  if (index < 0) {
+    index += rank;
+  }
+  return std::clamp(index, int64_t{0}, rank);
+}
+
+int64_t GetShapeOutputLength(const PrimitivePtr &prim, int64_t rank) {
+  if (prim == nullptr) {
+    return rank;
+  }
+  auto start_attr = prim->GetAttr("start");
+  auto start = start_attr == nullptr ? 0 : GetValue<int64_t>(start_attr);
+  start = NormalizeShapeSliceIndex(start, rank);
+
+  auto has_end_attr = prim->GetAttr("has_end");
+  if (has_end_attr == nullptr || !GetValue<bool>(has_end_attr)) {
+    return rank - start;
+  }
+  auto end_attr = prim->GetAttr("end");
+  auto end = end_attr == nullptr ? 0 : GetValue<int64_t>(end_attr);
+  end = NormalizeShapeSliceIndex(end, rank);
+  return std::max(end - start, int64_t{0});
+}
+
 int ShapeInferShape(const CNodePtr &cnode, const std::vector<ShapeVector> &in_shapes,
                     std::vector<ShapeVector> *out_shapes) {
   MS_ASSERT(cnode != nullptr);
@@ -440,7 +465,8 @@ int ShapeInferShape(const CNodePtr &cnode, const std::vector<ShapeVector> &in_sh
     MS_LOG(ERROR) << "Shape should have one inputs.";
     return lite::RET_ERROR;
   }
-  ShapeVector out_shape = {static_cast<int64_t>(in_shapes.front().size())};
+  auto rank = static_cast<int64_t>(in_shapes.front().size());
+  ShapeVector out_shape = {GetShapeOutputLength(GetCNodePrimitive(cnode), rank)};
   out_shapes->clear();
   out_shapes->push_back(out_shape);
   return lite::RET_OK;
@@ -541,7 +567,7 @@ int StackInferShape(const CNodePtr &cnode, const std::vector<ShapeVector> &in_sh
   auto dims = in_shapes.front().size();
   if (std::any_of(in_shapes.begin(), in_shapes.end(),
                   [dims](const ShapeVector &in_shape) { return in_shape.size() != dims; })) {
-    MS_LOG(ERROR) << "Stack all-inputs should hava same rank.";
+    MS_LOG(ERROR) << "Stack all-inputs should have same rank.";
     return lite::RET_INPUT_TENSOR_ERROR;
   }
   if (std::any_of(in_shapes.begin(), in_shapes.end(), [](const ShapeVector &in_shape) {
@@ -795,6 +821,9 @@ int DynamicShapePreprocessor::ProcessOps(const FuncGraphPtr &func_graph) {
       continue;
     }
     auto cnode = node->cast<CNodePtr>();
+    if (cnode == nullptr) {
+      continue;
+    }
     auto prim = GetCNodePrimitive(cnode);
     if (prim == nullptr) {
       continue;

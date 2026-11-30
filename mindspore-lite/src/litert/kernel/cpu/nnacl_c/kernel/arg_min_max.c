@@ -35,6 +35,7 @@ int ArgMinMaxPrepare(KernelBase *self) {
   arg_min_max->compute_.axis_ = param->axis_;
   arg_min_max->compute_.keep_dims_ = param->keep_dims_;
   arg_min_max->compute_.out_value_ = param->out_value_;
+  arg_min_max->compute_.select_last_index_ = param->select_last_index_;
   arg_min_max->compute_.get_max_ = self->param_->type_ == PrimType_ArgMinFusion ? false : true;
   return NNACL_OK;
 }

@@ -215,6 +215,12 @@ typedef struct ResizeFloatScaleQuantArg {
   int32_t *y_axis_upper_;
 } ResizeFloatScaleQuantArg;
 
+typedef struct ReverseSequenceQuantArg {
+  double alpha_;
+  int zp_in_;
+  int zp_out_;
+} ReverseSequenceQuantArg;
+
 #ifdef __cplusplus
 extern "C" {
 #endif

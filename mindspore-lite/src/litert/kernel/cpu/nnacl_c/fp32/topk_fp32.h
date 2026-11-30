@@ -30,6 +30,7 @@ typedef struct TopkParameter {
   int k_;
   int axis_;
   bool sorted_;
+  bool largest_;
 
   // other parameter
   int dim_size_;

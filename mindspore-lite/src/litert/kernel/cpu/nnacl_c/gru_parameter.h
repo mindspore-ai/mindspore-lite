@@ -29,10 +29,17 @@ typedef struct GruParameter {
   // other parameter
   int output_step_;
   bool bidirectional_;
+  bool reverse_;
   int input_row_align_;
   int input_col_align_;
   int state_row_align_;
   int state_col_align_;
+  // ONNX GRU full attribute support
+  bool has_bias_;
+  bool has_initial_h_;
+  bool has_seq_lens_;
+  bool linear_before_reset_;
+  float clip_;
 } GruParameter;
 
 #endif  // NNACL_GRU_PARAMETER_H_

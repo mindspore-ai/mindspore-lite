@@ -60,6 +60,7 @@ int TransposeFp32Coder::ResetStatus() {
 int TransposeFp32Coder::ComputeOfflineInfo() {
   auto in_shape = input_tensor_->shape();
   auto out_shape = output_tensor_->shape();
+  MS_CHECK_TRUE_RET(param_->num_axes_ > 0, RET_ERROR);
   param_->strides_[param_->num_axes_ - 1] = 1;
   param_->out_strides_[param_->num_axes_ - 1] = 1;
   param_->data_num_ = static_cast<int>(input_tensor_->ElementsNum());
@@ -110,10 +111,12 @@ int TransposeFp32Coder::DoCode(CoderContext *const context) {
             "nnacl_c/transpose_parameter.h",
             "nnacl_c/errorcode.h",
             "nnacl_c/fp32/transpose_fp32.h",
+            "nnacl_c/fp32/pack_fp32.h",
           },
           {
             "transpose_fp32_wrapper.c",
             "transpose_fp32.c",
+            "pack_fp32.c",
           });
 
   NNaclFp32Serializer code;
@@ -127,10 +130,12 @@ int TransposeFp32Coder::DoCode(CoderContext *const context) {
     MS_CHECK_TRUE_RET(input_perm != nullptr, RET_ERROR);
     MS_CHECK_TRUE_RET(input_perm->data() != nullptr, RET_ERROR);
     int *perm_data = reinterpret_cast<int *>(input_perm->data());
-    for (int i = 0; i < input_perm->ElementsNum(); ++i) {
+    int perm_num = input_perm->ElementsNum();
+    MS_CHECK_TRUE_RET(perm_num >= 0 && perm_num <= MAX_SHAPE_SIZE, RET_ERROR);
+    for (int i = 0; i < perm_num; ++i) {
       param_->perm_[i] = perm_data[i];
     }
-    for (int i = input_perm->ElementsNum(); i < MAX_SHAPE_SIZE; ++i) {
+    for (int i = perm_num; i < MAX_SHAPE_SIZE; ++i) {
       param_->perm_[i] = 0;
     }
   }

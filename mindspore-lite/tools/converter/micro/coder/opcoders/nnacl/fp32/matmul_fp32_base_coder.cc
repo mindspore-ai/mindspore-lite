@@ -38,10 +38,10 @@ int MatMulFP32BaseCoder::ReSize() {
   MS_CHECK_TRUE(thread_count_ != 0, "thread_count_ = 0");
   thread_stride_ = UP_DIV(UP_DIV(params_.col_align_, col_tile_), thread_count_);
   // can not call Malloc in DoCode,so move this runtime init to final resize
-  if (!params_.a_const_ && target_ != kRiscV) {
+  if (!params_.a_const_ && target_ != kRiscV && target_ != kARM32) {
     MS_CHECK_RET_CODE(InitBufferA(), "InitBufferA failed");
   }
-  if (!params_.b_const_ && target_ != kRiscV) {
+  if (!params_.b_const_ && target_ != kRiscV && target_ != kARM32) {
     MS_CHECK_RET_CODE(InitBufferB(), "InitBufferB failed");
   }
   return RET_OK;
@@ -59,7 +59,7 @@ void MatMulFP32BaseCoder::CalculateOutBatchSize() {
 int MatMulFP32BaseCoder::InitBufferForBias() {
   if (input_tensors_.size() == DIMENSION_3D) {
     int max_bias_data = 0;
-    if (target_ == kRiscV) {
+    if (target_ == kRiscV || target_ == kARM32) {
       max_bias_data = params_.col_;
     } else {
       max_bias_data = params_.col_align_;
@@ -102,6 +102,7 @@ int MatMulFP32BaseCoder::InitBufferA() {
   a_pack_ptr_size_ =
     static_cast<size_t>(params_.a_batch_ * params_.row_align_ * params_.deep_ * DataTypeSize(data_type_));
   if (params_.a_const_) {
+    MS_CHECK_TRUE_MSG(allocator_ != nullptr, RET_ERROR, "allocator_ is nullptr");
     a_pack_ptr_ = allocator_->GetSharedWeightAddr(input_tensors_.at(0));
     if (a_pack_ptr_ == nullptr) {
       a_pack_ptr_ = allocator_->Malloc(data_type_, kOnlineSize, kOnlinePackWeight,
@@ -124,6 +125,7 @@ int MatMulFP32BaseCoder::InitBufferB() {
   b_pack_ptr_size_ =
     static_cast<size_t>(params_.b_batch_ * params_.col_align_ * params_.deep_ * DataTypeSize(data_type_));
   if (params_.b_const_) {
+    MS_CHECK_TRUE_MSG(allocator_ != nullptr, RET_ERROR, "allocator_ is nullptr");
     b_pack_ptr_ = allocator_->GetSharedWeightAddr(input_tensors_.at(1));
     if (b_pack_ptr_ == nullptr) {
       b_pack_ptr_ = allocator_->Malloc(data_type_, b_pack_ptr_size_, kOnlinePackWeight,
@@ -153,10 +155,10 @@ int MatMulFP32BaseCoder::Init() {
   thread_count_ = thread_num_;
   ResizeParameter();
   MS_CHECK_RET_CODE(InitBufferForBias(), "InitBufferForBias failed");
-  if (params_.a_const_ && target_ != kRiscV) {
+  if (params_.a_const_ && target_ != kRiscV && target_ != kARM32) {
     MS_CHECK_RET_CODE(InitBufferA(), "InitBufferA failed");
   }
-  if (params_.b_const_ && target_ != kRiscV) {
+  if (params_.b_const_ && target_ != kRiscV && target_ != kARM32) {
     MS_CHECK_RET_CODE(InitBufferB(), "InitBufferB failed");
   }
   return RET_OK;
@@ -176,15 +178,7 @@ int MatMulFP32BaseCoder::CollectFilesForTarget(CoderContext *const context) {
             "matmul_fp32.c",
             "matmul_fp32_wrapper.c",
           });
-  if (target_ == kARM32) {
-    Collect(context, {}, {},
-            {
-              "MatmulFp32.S",
-              "MatmulFp32Opt.S",
-              "MatmulFp32Opt12x4.S",
-              "MatVecMulFp32.S",
-            });
-  } else if (target_ == kARM64) {
+  if (target_ == kARM64) {
     Collect(context, {}, {},
             {
               "BigMatmulFp32Opt.S",
@@ -262,16 +256,18 @@ int MatMulFP32BaseCoder::DoCode(CoderContext *const context) {
   NNaclFp32Serializer code, init_code;
   size_t w_buf_size = 0;
   std::string param_name = "mat_mul_parameter";
-  code.CodeStruct(param_name, params_);
-  if (support_parallel_) {
-    code << "    " << param_name << ".thread_num_ = 1;\n";
+  if (config_->target() != kRiscV && config_->target() != kARM32) {
+    code.CodeStruct(param_name, params_);
+    if (support_parallel_) {
+      code << "    " << param_name << ".thread_num_ = 1;\n";
+    }
   }
   // do bias packing to init
-  if (input_tensors_.size() == DIMENSION_3D) {
+  if (input_tensors_.size() == kInputSize2) {
     init_code.CodeBufferOffsetExpression(bias_ptr_, context->weight_name(), context->weight_offset_name(),
                                          context->weight_size_name(), bias_pack_ptr_size_);
     w_buf_size += bias_pack_ptr_size_;
-    int max_bias_data = (target_ == kRiscV) ? params_.col_ : params_.col_align_;
+    int max_bias_data = (target_ == kRiscV || target_ == kARM32) ? params_.col_ : params_.col_align_;
     if (is_bias_broadcast_) {
       float broad_cast_data = (reinterpret_cast<float *>(bias_tensor_->data()))[0];
       std::string bias_ptr_str = allocator_->GetRuntimeAddr(bias_ptr_);
@@ -287,7 +283,7 @@ int MatMulFP32BaseCoder::DoCode(CoderContext *const context) {
   std::string a_str = allocator_->GetRuntimeAddr(input_tensor_);
   std::string b_str = allocator_->GetRuntimeAddr(filter_tensor_, true);
   std::string c_str = allocator_->GetRuntimeAddr(output_tensor_);
-  if (config_->target() != kRiscV) {
+  if (config_->target() != kRiscV && config_->target() != kARM32) {
     std::string a_pack_str = allocator_->GetRuntimeAddr(static_cast<float *>(a_pack_ptr_));
     std::string b_pack_str = allocator_->GetRuntimeAddr(static_cast<float *>(b_pack_ptr_));
     // do const value packing to init

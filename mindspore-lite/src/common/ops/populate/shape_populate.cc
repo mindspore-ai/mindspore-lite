@@ -17,6 +17,8 @@
 #include "src/common/ops/populate/populate_register.h"
 #include "src/common/log_adapter.h"
 #include "src/tensor.h"
+#include "nnacl_c/shape_parameter.h"
+#include "include/securec.h"
 using mindspore::schema::PrimitiveType_Shape;
 
 namespace mindspore {
@@ -25,14 +27,25 @@ OpParameter *PopulateShapeParameter(const void *prim) {
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
   auto primitive = static_cast<const schema::Primitive *>(prim);
 
-  auto *param = reinterpret_cast<OpParameter *>(MSLiteMalloc(sizeof(OpParameter)));
+  auto *param = reinterpret_cast<ShapeParameter *>(MSLiteMalloc(sizeof(ShapeParameter)));
   if (param == nullptr) {
     MS_LOG(ERROR) << "malloc ShapeParameter failed.";
     return nullptr;
   }
-  memset(param, 0, sizeof(OpParameter));
+  auto ret = memset_s(param, sizeof(ShapeParameter), 0, sizeof(ShapeParameter));
+  MS_CHECK_TRUE_RET(ret == EOK, nullptr);
 
-  param->type_ = primitive->value_type();
+  param->op_parameter_.type_ = primitive->value_type();
+  auto attr = primitive->value_as_Shape();
+  if (attr != nullptr) {
+    param->start_ = attr->start();
+    param->end_ = attr->end();
+    param->has_end_ = attr->has_end();
+  } else {
+    param->start_ = 0;
+    param->end_ = 0;
+    param->has_end_ = false;
+  }
   return reinterpret_cast<OpParameter *>(param);
 }
 

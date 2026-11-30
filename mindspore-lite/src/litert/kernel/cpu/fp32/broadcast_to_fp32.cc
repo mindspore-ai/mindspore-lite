@@ -66,6 +66,8 @@ int BroadcastToCPUKernel::Run() {
       return BroadcastToSize32(input_data, &shape_info_, output_data);
     case kNumberTypeBool:
       return BroadcastToSize8(input_data, &shape_info_, output_data);
+    case kNumberTypeInt8:
+      return BroadcastToSize8(input_data, &shape_info_, output_data);
     case kNumberTypeUInt8:
       return BroadcastToSize8(input_data, &shape_info_, output_data);
     default:
@@ -77,6 +79,7 @@ int BroadcastToCPUKernel::Run() {
 REG_KERNEL(kCPU, kNumberTypeInt32, PrimitiveType_BroadcastTo, LiteKernelCreator<BroadcastToCPUKernel>)
 REG_KERNEL(kCPU, kNumberTypeFloat32, PrimitiveType_BroadcastTo, LiteKernelCreator<BroadcastToCPUKernel>)
 REG_KERNEL(kCPU, kNumberTypeBool, PrimitiveType_BroadcastTo, LiteKernelCreator<BroadcastToCPUKernel>)
+REG_KERNEL(kCPU, kNumberTypeInt8, PrimitiveType_BroadcastTo, LiteKernelCreator<BroadcastToCPUKernel>)
 REG_KERNEL(kCPU, kNumberTypeFloat16, PrimitiveType_BroadcastTo, LiteKernelCreator<BroadcastToCPUKernel>)
 REG_KERNEL(kCPU, kNumberTypeUInt8, PrimitiveType_BroadcastTo, LiteKernelCreator<BroadcastToCPUKernel>)
 }  // namespace mindspore::kernel

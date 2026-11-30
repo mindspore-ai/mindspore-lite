@@ -16,6 +16,7 @@
 
 #include "nnacl_c/fp32/reduce_fp32.h"
 #include <float.h>
+#include <math.h>
 #include "nnacl_c/errorcode.h"
 #include "nnacl_c/common_func.h"
 #include "nnacl_c/reduce_fp32_simd.h"
@@ -134,6 +135,12 @@ RegReduceOp(ReduceSumSquare, float);
 #define ReduceL2NormMidCalc tmp += (inner_src[i * inner_size] * inner_src[i * inner_size]);
 #define ReduceL2NormPostDeal outer_dst[k] = sqrt(tmp);
 RegReduceOp(ReduceL2Norm, float);
+
+// ReduceL1
+#define ReduceL1PreDeal float tmp = 0;
+#define ReduceL1MidCalc tmp += fabsf(inner_src[i * inner_size]);
+#define ReduceL1PostDeal outer_dst[k] = tmp;
+RegReduceOp(ReduceL1, float);
 
 // IntReduceSum
 #define IntReduceSumPreDeal int tmp = 0;

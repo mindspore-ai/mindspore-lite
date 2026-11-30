@@ -40,6 +40,7 @@
 #include "nnacl_c/kernel/local_response_norm.h"
 #include "nnacl_c/kernel/layer_norm.h"
 #include "nnacl_c/kernel/matmul.h"
+#include "nnacl_c/kernel/mat_mul_integer_kernel.h"
 #include "nnacl_c/kernel/non_max_suppression.h"
 #include "nnacl_c/kernel/non_zero.h"
 #include "nnacl_c/kernel/nllloss.h"
@@ -229,6 +230,9 @@ void InitVSKernelI(KernelCreator **creators) {
   creators[PrimType_LogicalAnd][REGIST_DT(kNumberTypeInt32)] = CreateArithmetic;
   creators[PrimType_LogicalOr][REGIST_DT(kNumberTypeFloat32)] = CreateArithmetic;
   creators[PrimType_LogicalOr][REGIST_DT(kNumberTypeBool)] = CreateArithmetic;
+#ifdef MSLITE_ENABLE_MICRO
+  creators[PrimType_LogicalXor][REGIST_DT(kNumberTypeBool)] = CreateArithmetic;
+#endif
   creators[PrimType_Log][REGIST_DT(kNumberTypeFloat32)] = CreateArithmeticSelf;
   creators[PrimType_LogSoftmax][REGIST_DT(kNumberTypeFloat32)] = CreateLogSoftmax;
   creators[PrimType_Log1p][REGIST_DT(kNumberTypeFloat32)] = CreateArithmeticSelf;
@@ -238,6 +242,10 @@ void InitVSKernelI(KernelCreator **creators) {
   creators[PrimType_Maximum][REGIST_DT(kNumberTypeFloat32)] = CreateArithmetic;
   creators[PrimType_Maximum][REGIST_DT(kNumberTypeInt32)] = CreateArithmetic;
   creators[PrimType_MatMulFusion][REGIST_DT(kNumberTypeFloat32)] = CreateMatmul;
+#ifdef MSLITE_ENABLE_MICRO
+  creators[PrimType_MatMulInteger][REGIST_DT(kNumberTypeInt8)] = CreateMatMulInteger;
+  creators[PrimType_MatMulInteger][REGIST_DT(kNumberTypeUInt8)] = CreateMatMulInteger;
+#endif
   creators[PrimType_Mod][REGIST_DT(kNumberTypeFloat32)] = CreateArithmetic;
   creators[PrimType_Mod][REGIST_DT(kNumberTypeInt32)] = CreateArithmetic;
   creators[PrimType_MulFusion][REGIST_DT(kNumberTypeFloat32)] = CreateArithmetic;

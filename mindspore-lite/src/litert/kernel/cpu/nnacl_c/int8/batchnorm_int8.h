@@ -17,8 +17,8 @@
 #ifndef NNACL_INT8_BATCHNORM_H_
 #define NNACL_INT8_BATCHNORM_H_
 
-#include "nnacl_c/op_base.h"
 #include "nnacl_c/batchnorm_parameter.h"
+#include "nnacl_c/op_base.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,6 +26,10 @@ extern "C" {
 
 void BatchNormInt8(int8_t *output_ptr, const int8_t *input_ptr, const float *alpha_ptr, const float *beta_ptr,
                    int task_id, int unit, int units, int channel);
+
+void BatchNormDynamicInt8(int8_t *output_ptr, const int8_t *input_ptr, const int8_t *scale_ptr, const int8_t *bias_ptr,
+                          const int8_t *mean_ptr, const int8_t *var_ptr, const BatchNormQuantArg *quant_param_,
+                          float epsilon, int task_id, int unit, int units, int channel);
 
 #ifdef __cplusplus
 }

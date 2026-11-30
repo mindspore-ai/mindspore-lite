@@ -18,6 +18,8 @@
 #include "src/common/log_adapter.h"
 #include "coder/log.h"
 #include "coder/opcoders/parallel.h"
+#include "nnacl_c/l2_norm_parameter.h"
+#include "nnacl_c/reverse_sequence_parameter.h"
 
 namespace mindspore::lite::micro::nnacl {
 int NNaclFp32Serializer::count = 0;
@@ -48,8 +50,8 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const PoolingCompu
 }
 
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const BatchNormStruct &bn_struct) {
-  CodeBaseStruct<false>("BatchNormStruct", name, "{}", bn_struct.data_type_, bn_struct.mean_, bn_struct.variance_,
-                        bn_struct.momentum_, bn_struct.unit_, bn_struct.channel_, bn_struct.epsilon_);
+  CodeBaseStruct<false>("BatchNormStruct", name, "{}", bn_struct.data_type_, "NULL", "NULL", bn_struct.momentum_,
+                        bn_struct.unit_, bn_struct.channel_, bn_struct.epsilon_);
 }
 
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const InstanceNormParameter &param) {
@@ -65,7 +67,7 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const ArithmeticPa
                         arithmetic_parameter.in_elements_num1_, ToString(arithmetic_parameter.out_shape_),
                         arithmetic_parameter.out_elements_num_, ToString(arithmetic_parameter.in_strides0_),
                         ToString(arithmetic_parameter.in_strides1_), ToString(arithmetic_parameter.out_strides_),
-                        ToString(arithmetic_parameter.multiples0_), ToString(arithmetic_parameter.multiples1_));
+                        ToString(arithmetic_parameter.multiples0_), ToString(arithmetic_parameter.multiples1_), 0);
 }
 
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const SoftmaxParameter &softmax_parameter) {
@@ -256,11 +258,17 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const SliceStruct 
                  ToString(param.shape_), ToString(param.end_), param.param_length_);
 }
 
-void NNaclFp32Serializer::CodeStruct(const std::string &name, const SliceStruct &param,
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const ArgMinMaxComputeParam &param) {
+  CodeBaseStruct("ArgMinMaxComputeParam", name, param.axis_, param.dims_size_, param.topk_, param.get_max_,
+                 param.keep_dims_, param.out_value_, param.select_last_index_, ToString(param.in_strides_),
+                 ToString(param.out_strides_), nullptr);
+}
+
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const SliceStruct &slice_struct,
                                      const SliceDynamicParameter &dynamic_slice_param) {
-  CodeBaseStruct<false>("SliceStruct", name, "{}", param.data_type_size_, ToString(param.begin_),
+  CodeBaseStruct<false>("SliceStruct", name, "{}", slice_struct.data_type_size_, ToString(slice_struct.begin_),
                         dynamic_slice_param.size_, dynamic_slice_param.shape_, dynamic_slice_param.end_,
-                        param.param_length_);
+                        slice_struct.param_length_);
 }
 
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const ArithmeticWrapperInfo &arithmetic_wrapper_info) {
@@ -317,6 +325,14 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const CustomGruPar
                         op_param.input_size, op_param.hidden_size);
 }
 
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const GruParameter &op_param) {
+  CodeBaseStruct<false>("GruParameter", name, op_param.op_parameter_, op_param.input_size_, op_param.hidden_size_,
+                        op_param.seq_len_, op_param.batch_, op_param.output_step_, op_param.bidirectional_,
+                        op_param.reverse_, op_param.input_row_align_, op_param.input_col_align_,
+                        op_param.state_row_align_, op_param.state_col_align_, op_param.has_bias_,
+                        op_param.has_initial_h_, op_param.has_seq_lens_, op_param.linear_before_reset_, op_param.clip_);
+}
+
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const SlidingWindowParam &param) {
   CodeBaseStruct<false>("SlidingWindowParam", name, param.left_, param.right_, param.top_, param.bottom_,
                         param.c_block_, param.block_channel_, param.ic_align_, param.out_step_, param.out_h_step_,
@@ -357,5 +373,18 @@ void NNaclFp32Serializer::CodeArrayStruct(const std::string &name, TensorC *tens
   }
   code << tensor_names[size - 1];
   code << "};\n";
+}
+
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const L2NormParameter &param) {
+  CodeBaseStruct<false>("L2NormParameter", name, param.op_parameter_, param.epsilon_, ToString(param.axis_),
+                        param.axis_num_, param.data_num_, "NULL", param.shape_num_, param.act_type_, param.p_);
+}
+
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const ReverseSequenceParameter &op_param) {
+  CodeBaseStruct<false>("ReverseSequenceParameter", name, op_param.op_parameter_, op_param.seq_axis_,
+                        op_param.batch_axis_, ToString(op_param.input_shape0_), ToString(op_param.output_shape_),
+                        ToString(op_param.input_stride_), ToString(op_param.output_stride_), op_param.ndim_,
+                        op_param.outer_count_, op_param.outer_stride_, op_param.inner_count_, op_param.inner_stride_,
+                        op_param.copy_byte_size_, op_param.total_data_size_, op_param.is_seq_length_int32_);
 }
 }  // namespace mindspore::lite::micro::nnacl

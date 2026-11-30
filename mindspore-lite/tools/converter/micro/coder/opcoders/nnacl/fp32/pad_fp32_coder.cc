@@ -50,6 +50,39 @@ int PadFP32Coder::ReSize() {
                         "Extendpadding error");
       pad_param_->padding_length = MAX_PAD_SIZE;
     }
+  } else {
+    int ori_paddings[MAX_PAD_SIZE];
+    for (int i = 0; i < pad_param_->padding_length; ++i) {
+      ori_paddings[i] = pad_param_->paddings_[i];
+    }
+    MS_CHECK_RET_CODE(ExtendShape(in_, DEFAULT_PAD_NDIMS, input_tensor_->shape().data(), rank),
+                      "ExtendShape input error");
+    MS_CHECK_RET_CODE(ExtendShape(out_, DEFAULT_PAD_NDIMS, output_tensor_->shape().data(), rank),
+                      "ExtendShape output error");
+    MS_CHECK_RET_CODE(ExtendPaddings(pad_param_->paddings_, MAX_PAD_SIZE, ori_paddings, pad_param_->padding_length),
+                      "Extendpadding error");
+    MS_CHECK_RET_CODE(PadCalculateStrides(in_, out_, in_strides_, out_strides_), "PadCalculateStrides error");
+    pad_param_->padding_length = MAX_PAD_SIZE;
+  }
+  return RET_OK;
+}
+
+int PadFP32Coder::PadCalculateStrides(int *in_shape, int *out_shape, int *in_strides, int *out_strides) {
+  MS_CHECK_PTR(in_shape);
+  MS_CHECK_PTR(out_shape);
+  MS_CHECK_PTR(in_strides);
+  MS_CHECK_PTR(out_strides);
+  in_strides[DEFAULT_PAD_NDIMS - 1] = 1;
+  auto paddings = pad_param_->paddings_;
+  for (int i = DEFAULT_PAD_NDIMS - Num2; i >= 0; --i) {
+    in_strides[i] = in_shape[i + 1] * in_strides[i + 1];
+  }
+  for (int i = 0; i < DEFAULT_PAD_NDIMS; ++i) {
+    out_[i] = in_shape[i] + paddings[i * Num2] + paddings[i * Num2 + 1];
+  }
+  out_strides[DEFAULT_PAD_NDIMS - 1] = 1;
+  for (int i = DEFAULT_PAD_NDIMS - Num2; i >= 0; --i) {
+    out_strides[i] = out_[i + 1] * out_strides[i + 1];
   }
   return RET_OK;
 }
@@ -86,6 +119,7 @@ int PadFP32Coder::DoCode(CoderContext *const context) {
           },
           {
             "pad_fp32.c",
+            "common_func.c",
           });
 
   NNaclFp32Serializer code;
@@ -94,11 +128,33 @@ int PadFP32Coder::DoCode(CoderContext *const context) {
   code.CodeArray("padding_", pad_param_->paddings_, MAX_PAD_SIZE);
 
   int output_size = output_tensor_->ElementsNum();
-  if (pad_param_->constant_value_ - 0.0f < 1e-5) {
-    code.CodeFunction("memset", output_tensor_, "0", output_size * sizeof(float));
+  MS_CHECK_TRUE_MSG(output_size >= 0, RET_ERROR, "output size is invalid.");
+  if (pad_param_->pad_mode_ == static_cast<int>(schema::PaddingMode_CONSTANT)) {
+    if (input_tensors().size() == DIMENSION_3D) {
+      pad_param_->constant_value_ = *(float *)input_tensors()[THIRD_INPUT]->data();
+    }
+    if (std::fabs(pad_param_->constant_value_ - 0.0f) < 1e-5) {
+      code.CodeFunction("memset", output_tensor_, "0", output_size * sizeof(float));
+    } else {
+      std::vector<float> constant_values(output_size, pad_param_->constant_value_);
+      code.CodeArray("output_tmp_tensor", constant_values.data(), output_size);
+      code.CodeFunction("memcpy", output_tensor_, "output_tmp_tensor", output_size * sizeof(float));
+    }
+    code.CodeFunction("Pad", input_tensor_, output_tensor_, "in_", "out_", "padding_", kDefaultTaskId, thread_num_);
   } else {
-    std::vector<float> constant_values(output_size, pad_param_->constant_value_);
-    code.CodeArray("output_tensor_", constant_values.data(), output_size);
+    code.CodeArray("in_strides", in_strides_, DEFAULT_PAD_NDIMS);
+    code.CodeArray("out_strides", out_strides_, DEFAULT_PAD_NDIMS);
+    int unit = UP_DIV(output_size, thread_num_);
+    int begin = unit * kDefaultTaskId;
+    int end = MSMIN(begin + unit, output_size);
+    int mirror_offset = -1;
+    if (pad_param_->pad_mode_ == static_cast<int>(schema::PaddingMode_REFLECT)) {
+      mirror_offset = 1;
+    } else if (pad_param_->pad_mode_ == static_cast<int>(schema::PaddingMode_SYMMETRIC)) {
+      mirror_offset = 0;
+    }
+    code.CodeFunction("MirrorPad", input_tensor_, output_tensor_, "in_", "in_strides", "out_strides", "padding_",
+                      mirror_offset, begin, end);
   }
   code.CodeFunction("Pad", input_tensor_, output_tensor_, "in_", "out_", "padding_", kDefaultTaskId, thread_num_);
   context->AppendCode(code.str());

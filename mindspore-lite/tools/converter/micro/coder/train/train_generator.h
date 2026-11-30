@@ -26,8 +26,11 @@
 namespace mindspore::lite::micro {
 class TrainGenerator : public Generator {
  public:
-  TrainGenerator(std::unique_ptr<CoderContext> ctx, std::vector<std::pair<std::string, bool>> code_blocks_with_flag)
-      : Generator(std::move(ctx)), code_blocks_with_flag_(std::move(code_blocks_with_flag)) {}
+  TrainGenerator(std::unique_ptr<CoderContext> ctx, std::vector<std::pair<std::string, bool>> forward_code_blocks,
+                 std::vector<std::string> backward_code_blocks)
+      : Generator(std::move(ctx)),
+        forward_code_blocks_(std::move(forward_code_blocks)),
+        backward_code_blocks_(std::move(backward_code_blocks)) {}
   ~TrainGenerator() override = default;
 
  private:
@@ -37,7 +40,9 @@ class TrainGenerator : public Generator {
   int CodeNetCFile() override;
 
  private:
-  std::vector<std::pair<std::string, bool>> code_blocks_with_flag_;  // <code block, is op only in train mode>
+  // <code block, loss_code>. loss_code blocks run only when Execute(compute_loss=true) is called.
+  std::vector<std::pair<std::string, bool>> forward_code_blocks_;
+  std::vector<std::string> backward_code_blocks_;
 };
 }  // namespace mindspore::lite::micro
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_TRAIN_TRAIN_GENERATOR_H_

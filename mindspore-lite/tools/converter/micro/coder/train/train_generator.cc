@@ -22,45 +22,47 @@
 #include "tools/common/string_util.h"
 
 namespace mindspore::lite::micro {
-void TrainGenerator::CodeTrainAndEvalFunc(std::ofstream &ofs) {
-  size_t i = 0;
-  size_t code_blocks_size = code_blocks_with_flag_.size();
-  while (i < code_blocks_size) {
-    bool is_train_only = code_blocks_with_flag_.at(i).second;
-    if (!is_train_only) {
-      ofs << "  {\n" << code_blocks_with_flag_.at(i).first << "  }\n";
-      i++;
-      continue;
-    }
-
-    size_t j = i;
-    while (j < code_blocks_size && code_blocks_with_flag_.at(j).second) {  // is loss or grad op
-      j++;
-    }
-    ofs << "  if (train_mode) {\n";
-    for (; i < j; i++) {
-      auto code_block = code_blocks_with_flag_.at(i).first;
-      (void)FindAndReplaceAll(&code_block, "    ", "      ");
-      ofs << "    {\n" << code_block << "    }\n";
-    }
-    ofs << "  }\n";
-  }
+namespace {
+constexpr auto kComputeLossParamName = "compute_loss";
 }
 
 void TrainGenerator::CodeNetExecuteFunc(std::ofstream &ofs) {
-  ofs << "void Execute" << ctx_->GetCurModelIndex() << "(bool train_mode) {\n";
+  ofs << "void Execute" << ctx_->GetCurModelIndex() << "(bool " << kComputeLossParamName << ") {\n";
   if (config_->support_parallel()) {
     ofs << "  " << gThreadNum << " = GetCurrentThreadNum();\n";
     ofs << "  SetSpinCountMaxValue();\n";
   }
 
-  CodeTrainAndEvalFunc(ofs);
+  for (const auto &item : forward_code_blocks_) {
+    if (item.second) {
+      ofs << "  if (" << kComputeLossParamName << ") {\n"
+          << "    {\n"
+          << item.first << "    }\n"
+          << "  }\n";
+    } else {
+      ofs << "  {\n" << item.first << "  }\n";
+    }
+  }
 
   if (config_->support_parallel()) {
     ofs << "  SetSpinCountMinValue();\n";
   }
 
-  ofs << "}\n";
+  ofs << "}\n\n";
+
+  // backward function
+  ofs << "void Backward" << ctx_->GetCurModelIndex() << "() {\n";
+  if (config_->support_parallel()) {
+    ofs << "  " << gThreadNum << " = GetCurrentThreadNum();\n";
+    ofs << "  SetSpinCountMaxValue();\n";
+  }
+  for (const auto &block : backward_code_blocks_) {
+    ofs << "  {\n" << block << "  }\n";
+  }
+  if (config_->support_parallel()) {
+    ofs << "  SetSpinCountMinValue();\n";
+  }
+  ofs << "}\n\n";
 }
 
 int TrainGenerator::CodeNetHFile() {
@@ -68,7 +70,8 @@ int TrainGenerator::CodeNetHFile() {
   std::ofstream ofs(net_include_file);
   MS_CHECK_TRUE(!ofs.bad(), "filed to open file");
   MS_LOG(INFO) << "write " << net_include_file;
-  CodeCommonNetH(ofs);
+  CodeCommonNetH(ofs, kComputeLossParamName);
+  ofs << "void Backward" << ctx_->GetCurModelIndex() << "();\n";
   CodeCopyTrainOutputsState(ofs, ctx_->GetCurModelIndex());
   ofs << kEndExternCpp;
   ofs.close();
@@ -76,7 +79,7 @@ int TrainGenerator::CodeNetHFile() {
 }
 
 int TrainGenerator::CodeNetCFile() {
-  std::string net_impl_file = net_src_file_path_ + net_src_cfile_;
+  std::string net_impl_file = model_dir_ + net_src_cfile_;
   std::ofstream ofs(net_impl_file);
   MS_CHECK_TRUE(!ofs.bad(), "filed to open file");
   MS_LOG(INFO) << "write " << net_impl_file;

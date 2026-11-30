@@ -31,8 +31,10 @@
 
 namespace mindspore {
 namespace lite {
+constexpr int kOffsetOne = 1;
 constexpr int kOffsetTwo = 2;
 constexpr int kOffsetThree = 3;
+constexpr size_t kMinShapeSizeOne = 1;
 constexpr size_t kMinShapeSizeTwo = 2;
 constexpr size_t kMinShapeSizeFour = 4;
 typedef OpParameter *(*ParameterGen)(const void *prim);

@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 #include "tools/converter/micro/coder/session.h"
+#include "tools/converter/micro/coder/opcoders/synthetic/synthetic_loss_base_coder.h"
 namespace mindspore::lite::micro {
 class CoderTrainSession : public CoderSession {
  public:
@@ -33,6 +34,8 @@ class CoderTrainSession : public CoderSession {
 
  private:
   int DoCode() override;
+  int DoTrainingCode();
+  int AssignSyntheticLossOutputs();
   int UpdateCodeBlocksWithFlag();
   int PassArgsToContext(const std::string &model_name) override;
   void FindEvalCoders(OperatorCoder *coder);
@@ -40,9 +43,13 @@ class CoderTrainSession : public CoderSession {
   int CompileEvalCoders(const std::map<std::string, std::vector<Tensor *>> &eval_outputs_map);
 
  private:
-  std::vector<std::pair<std::string, bool>> code_blocks_with_flag_;  // <code block, is op only in train mode>
+  // Execute blocks include normal forward code and compute-loss code.
+  // Backward/update code is emitted into a separate Backward function.
+  std::vector<std::pair<std::string, bool>> forward_code_blocks_;
+  std::vector<std::string> backward_code_blocks_;
   std::vector<OperatorCoder *> train_op_coders_;
   std::vector<OperatorCoder *> eval_op_coders_;
+  SyntheticLossNode loss_node_;
 };
 }  // namespace mindspore::lite::micro
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_TRAIN_TRAIN_SESSION_H_

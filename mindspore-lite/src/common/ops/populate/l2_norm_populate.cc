@@ -16,6 +16,7 @@
 #include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "nnacl_c/l2_norm_parameter.h"
+
 using mindspore::schema::PrimitiveType_L2NormalizeFusion;
 
 namespace mindspore {
@@ -57,6 +58,13 @@ OpParameter *PopulateL2NormParameter(const void *prim) {
     param->epsilon_ = 1e-6;
   } else {
     param->epsilon_ = value->epsilon();
+  }
+  if (value->p() != Num1 && value->p() != Num2) {
+    MS_LOG(ERROR) << "input p must be 1 or 2, but get " << value->p();
+    free(param);
+    return nullptr;
+  } else {
+    param->p_ = static_cast<int>(value->p());
   }
   if (value->activation_type() == static_cast<int>(schema::ActivationType_RELU)) {
     param->act_type_ = ActType_Relu;

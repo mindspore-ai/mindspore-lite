@@ -51,6 +51,7 @@ void DoArgMinMaxQuant(const int8_t *input, int8_t *output1, int8_t *output2, con
                       int pre_axis_count, int axis_count, int after_axis_count, const QuantArg *in_quant_arg,
                       const QuantArg *out_quant_arg) {
   bool out_value = param->out_value_;
+  bool select_last_index = param->select_last_index_;
   const float output_inverse_scale = 1.f / out_quant_arg->scale_;
   float bias = -in_quant_arg->zp_ * in_quant_arg->scale_;
   int32_t output_zp = out_quant_arg->zp_;
@@ -66,12 +67,12 @@ void DoArgMinMaxQuant(const int8_t *input, int8_t *output1, int8_t *output2, con
       for (int k = 0; k < axis_count; ++k) {
         float value_tmp = input[input_offset + k * after_axis_count + j] * in_quant_arg->scale_ + bias;
         if (param->get_max_) {
-          if (value_tmp > value) {
+          if (value_tmp > value || (select_last_index && value_tmp == value)) {
             value = value_tmp;
             index = k;
           }
         } else {
-          if (value_tmp < value) {
+          if (value_tmp < value || (select_last_index && value_tmp == value)) {
             value = value_tmp;
             index = k;
           }

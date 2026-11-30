@@ -23,7 +23,7 @@ void LayerNormGammaAndBetaInt8(int8_t *dst, const int8_t *src, const float *gamm
     float fp32_dst = (fp32_src - mean) * deno;
     fp32_dst = fp32_dst * gamma_data[i] + beta_data[i];
     int32_t int32_dst = (int32_t)round(fp32_dst * 1.0 / quant->out_scale_ + quant->out_zp_);
-    dst[i] = (int8_t)MSMAX(MSMIN(int32_dst, 127), -128);
+    dst[i] = (int8_t)MSMAX(MSMIN(int32_dst, INT8_MAX), INT8_MIN);
   }
 }
 

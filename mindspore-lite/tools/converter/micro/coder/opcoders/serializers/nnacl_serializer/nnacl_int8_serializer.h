@@ -21,29 +21,36 @@
 #include "nnacl_c/pooling_parameter.h"
 #include "nnacl_c/softmax_parameter.h"
 #include "coder/opcoders/serializers/serializer.h"
-#include "nnacl_c/op_base.h"
+#include "nnacl_c/batchnorm_parameter.h"
+#include "nnacl_c/conv_parameter.h"
 #include "nnacl_c/int8/add_int8.h"
 #include "nnacl_c/int8/arithmetic_int8.h"
-#include "nnacl_c/conv_parameter.h"
-#include "nnacl_c/matmul_parameter.h"
-#include "wrapper/base/micro_parameter.h"
+#include "nnacl_c/reverse_sequence_parameter.h"
 #include "nnacl_c/int8/concat_int8.h"
+#include "nnacl_c/int8/hswish_int8.h"
 #include "nnacl_c/int8/quantize.h"
-#include "nnacl_c/reshape_parameter.h"
-#include "nnacl_c/slice_parameter.h"
-#include "nnacl_c/batchnorm_parameter.h"
-#include "nnacl_c/layer_norm_parameter.h"
-#include "nnacl_c/kernel/layer_norm.h"
-#include "nnacl_c/pad_parameter.h"
-#include "nnacl_c/kernel/tile.h"
-#include "nnacl_c/transpose_parameter.h"
 #include "nnacl_c/int8/relux_int8.h"
-#include "wrapper/int8/concat_int8_wrapper.h"
-#include "nnacl_c/kernel/pooling.h"
+#include "nnacl_c/kernel/arg_min_max.h"
 #include "nnacl_c/kernel/batch_norm.h"
+#include "nnacl_c/kernel/depth_to_space.h"
+#include "nnacl_c/kernel/layer_norm.h"
+#include "nnacl_c/kernel/pooling.h"
+#include "nnacl_c/kernel/slice.h"
+#include "nnacl_c/kernel/tile.h"
+#include "nnacl_c/l2_norm_parameter.h"
+#include "nnacl_c/layer_norm_parameter.h"
+#include "nnacl_c/matmul_parameter.h"
 #include "nnacl_c/mul_parameter.h"
 #include "nnacl_c/split_parameter.h"
-#include "nnacl_c/kernel/depth_to_space.h"
+#include "nnacl_c/op_base.h"
+#include "nnacl_c/pow_parameter.h"
+#include "nnacl_c/pad_parameter.h"
+#include "nnacl_c/reshape_parameter.h"
+#include "nnacl_c/slice_parameter.h"
+#include "nnacl_c/transpose_parameter.h"
+#include "wrapper/base/micro_parameter.h"
+#include "wrapper/int8/concat_int8_wrapper.h"
+#include "nnacl_c/lstm_parameter.h"
 
 namespace mindspore::lite::micro::nnacl {
 class NNaclInt8Serializer : public Serializer {
@@ -84,6 +91,19 @@ class NNaclInt8Serializer : public Serializer {
   void CodeStruct(const std::string &name, const SplitParameter &split_parameter);
   void CodeStruct(const std::string &name, const DepthToSpaceArgs &args);
   void CodeStruct(const std::string &name, const int *list, int size);
+  void CodeStruct(const std::string &name, const L2NormParameter &param);
+  void CodeStruct(const std::string &name, const ReverseSequenceParameter &op_param);
+  void CodeStruct(const std::string &name, const ReverseSequenceQuantArg &reverse_sequence_parameter);
+  void CodeStruct(const std::string &name, const SliceStruct &param);
+  void CodeStruct(const std::string &name, const LstmParameter &lstm_parameter);
+  void CodeStruct(const std::string &name, const LstmInferParameter &lstm_parameter);
+  void CodeStruct(const std::string &name, const PowQuantArg &pow_quant_arg);
+  void CodeStruct(const std::string &name, const PowParameter &pow_parameter);
+  void CodeStruct(const std::string &name, const ArgMinMaxComputeParam &param);
+  void CodeStruct(const std::string &name, const HswishQuantArg &hswish_quant_arg);
+  void CodeStruct(const std::string &name, const BatchNormQuantArg &bn_quant_arg);
+  void CodeStruct(const std::string &name, const L2NormQuantArg &l2norm_quant_arg);
+  void CodeStruct(const std::string &name, const SliceQuantArg &slice_quant_arg);
 };
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_SERIALIZERS_NNACL_SERIALIZER_NNACL_INT8_SERIALIZER_H_

@@ -38,6 +38,7 @@ class L2NormCPUKernel : public LiteKernel {
   int CalcSquareSum(int task_id) const;
   int DivSqrtSum(int task_id) const;
   int CalcL2NormTrailingAxis(int task_id) const;
+  int CalcL2NormSpecifiedAxis(int task_id) const;
 
   int Prepare() override;
   int ReSize() override;

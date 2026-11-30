@@ -33,3 +33,23 @@ int64_t Offset6d(const int *shape, const int *dims) {
 int8_t MinInt8(int8_t a, int8_t b) { return b ^ ((a ^ b) & -(a < b)); }
 
 int8_t MaxInt8(int8_t a, int8_t b) { return a ^ ((a ^ b) & -(a < b)); }
+
+int NNACLRoundFloatToInt(float value) { return (int)(value >= 0.0f ? value + 0.5f : value - 0.5f); }
+
+int8_t NNACLRoundClampInt8(float value) {
+  int rounded = NNACLRoundFloatToInt(value);
+  rounded = MSMIN(rounded, INT8_MAX);
+  rounded = MSMAX(rounded, INT8_MIN);
+  return (int8_t)rounded;
+}
+
+int32_t NNACLRoundClampInt32(float value) {
+  double rounded = (double)value >= 0.0 ? (double)value + 0.5 : (double)value - 0.5;
+  if (rounded >= (double)INT32_MAX) {
+    return INT32_MAX;
+  }
+  if (rounded <= (double)INT32_MIN) {
+    return INT32_MIN;
+  }
+  return (int32_t)rounded;
+}

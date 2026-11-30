@@ -24,6 +24,7 @@ using mindspore::lite::RET_OK;
 using mindspore::schema::PrimitiveType_L2NormalizeFusion;
 
 namespace mindspore::kernel {
+const int kPrecisionQ15 = 15;
 L2NormInt8CPUKernel::~L2NormInt8CPUKernel() {
   if (quant_param_ != nullptr) {
     MSLiteFree(quant_param_);
@@ -61,6 +62,14 @@ int L2NormInt8CPUKernel::Prepare() {
   quant_param_->in_.zp_ = input_params.front().zeroPoint;
   quant_param_->out_.scale_ = static_cast<float>(output_params.front().scale);
   quant_param_->out_.zp_ = output_params.front().zeroPoint;
+  float divisor = 128.0f * quant_param_->out_.scale_;
+  float multiplier_f = 1.0f / divisor;
+  quant_param_->out_shift_ = kPrecisionQ15;
+  if (multiplier_f > (float)INT_MAX / (1 << kPrecisionQ15)) {
+    quant_param_->out_multiplier_ = INT_MAX;
+  } else {
+    quant_param_->out_multiplier_ = (int32_t)roundf(multiplier_f * (1 << kPrecisionQ15));
+  }
   return ReSize();
 }
 
@@ -75,8 +84,8 @@ int L2NormInt8Run(void *cdata, int task_id, float, float) {
 }
 
 int L2NormInt8CPUKernel::Run() {
-  if (l2_norm_param_->axis_num_ != 1 || l2_norm_param_->axis_[0] != static_cast<int>(l2_norm_param_->shape_num_) - 1) {
-    MS_LOG(ERROR) << "L2Norm only support reduce on all axis and trailing axis with trailing axis";
+  if (l2_norm_param_->axis_num_ != 1) {
+    MS_LOG(ERROR) << "L2Norm support reduce on any specified axis, instead of all axis.";
     return RET_ERROR;
   }
   auto ret = ParallelLaunch(this->ms_context_, L2NormInt8Run, this, op_parameter_->thread_num_);
@@ -86,15 +95,15 @@ int L2NormInt8CPUKernel::Run() {
   return ret;
 }
 
-int L2NormInt8CPUKernel::DoExecute(int task_id) {
+int L2NormInt8CPUKernel::L2NormalizationInt8Run(int task_id) {
   auto input_tensor = static_cast<lite::Tensor *>(in_tensors().front());
-  auto input_shape = input_tensor->shape();
-  // Input tensor shape cannot be empty
-  MS_CHECK_GT(input_shape.size(), 0, RET_ERROR);
-  // Input tensor last dim size must be greater than 0.
-  MS_CHECK_GT(input_shape.back(), 0, RET_ERROR);
+  int8_t *input_data = static_cast<int8_t *>(in_tensors().front()->MutableData());
+  CHECK_NULL_RETURN(input_data);
+  MS_CHECK_GT(input_tensor->shape().back(), 0, RET_ERROR);
   MS_CHECK_GT(input_tensor->ElementsNum(), 0, RET_ERROR);
-  int outer_size = input_tensor->ElementsNum() / input_shape.back();
+  int8_t *output_data = static_cast<int8_t *>(out_tensors().front()->MutableData());
+  CHECK_NULL_RETURN(output_data);
+  int outer_size = input_tensor->ElementsNum() / input_tensor->shape().back();
   int stride = UP_DIV(outer_size, op_parameter_->thread_num_);
   if (INT_MUL_OVERFLOW(task_id, stride)) {
     MS_LOG(ERROR) << "int mul overflow.";
@@ -102,13 +111,50 @@ int L2NormInt8CPUKernel::DoExecute(int task_id) {
   }
   int begin = task_id * stride;
   int end = MSMIN(begin + stride, outer_size);
+  return L2NormalizationInt8(input_data, output_data, l2_norm_param_, quant_param_, begin, end);
+}
 
+int L2NormInt8CPUKernel::L2NormalizationWithAxisInt8Run(int task_id) {
+  auto input_tensor = static_cast<lite::Tensor *>(in_tensors().front());
   int8_t *input_data = static_cast<int8_t *>(in_tensors().front()->MutableData());
   CHECK_NULL_RETURN(input_data);
+  CHECK_EQUAL_RETURN(out_tensors().size(), 0);
   int8_t *output_data = static_cast<int8_t *>(out_tensors().front()->MutableData());
   CHECK_NULL_RETURN(output_data);
+  int target_axis = l2_norm_param_->axis_[0];
+  int axis_size = input_tensor->shape()[target_axis];
+  int left_size = 1;
+  for (int i = 0; i < target_axis; ++i) {
+    left_size *= input_tensor->shape()[i];
+  }
+  int stride = 1;
+  for (int i = target_axis + 1; i < static_cast<int>(l2_norm_param_->shape_num_); ++i) {
+    stride *= input_tensor->shape()[i];
+  }
+  int outer_size = left_size * stride;
+  int unit = UP_DIV(outer_size, op_parameter_->thread_num_);
+  if (INT_MUL_OVERFLOW(task_id, unit)) {
+    MS_LOG(ERROR) << "int mul overflow.";
+    return RET_ERROR;
+  }
+  int begin = task_id * unit;
+  int end = MSMIN(begin + unit, outer_size);
+  return L2NormalizationWithAxisInt8(input_data, output_data, l2_norm_param_, quant_param_, target_axis, axis_size,
+                                     stride, left_size, begin, end);
+}
+
+int L2NormInt8CPUKernel::DoExecute(int task_id) {
+  CHECK_LESS_RETURN(in_tensors().size(), C1NUM);
+  CHECK_LESS_RETURN(out_tensors().size(), C1NUM);
+  CHECK_EQUAL_RETURN(out_tensors().size(), 0);
   MS_ASSERT(l2_norm_param_);
-  return L2NormalizationInt8(input_data, output_data, l2_norm_param_, quant_param_, begin, end);
+  if (l2_norm_param_->axis_num_ == 1 && l2_norm_param_->axis_[0] == static_cast<int>(l2_norm_param_->shape_num_) - 1) {
+    return L2NormalizationInt8Run(task_id);
+  } else if (l2_norm_param_->axis_num_ == 1) {
+    return L2NormalizationWithAxisInt8Run(task_id);
+  } else {
+    return RET_ERROR;
+  }
 }
 
 REG_KERNEL(kCPU, kNumberTypeInt8, PrimitiveType_L2NormalizeFusion, LiteKernelCreator<L2NormInt8CPUKernel>)

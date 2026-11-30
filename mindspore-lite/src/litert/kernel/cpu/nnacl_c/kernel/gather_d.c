@@ -92,6 +92,9 @@ int GatherDCompute(struct KernelBase *self) {
     } else if (input_dtype == kNumberTypeInt32) {
       status = GATHER_D(int32_t, int32_t, (int32_t *)output_data, (int32_t *)input_data, (int32_t *)index_data,
                         input_shape, input->shape_size_, output_shape, output->shape_size_, param->axis_);
+    } else if (input_dtype == kNumberTypeInt8) {
+      status = GATHER_D(int8_t, int32_t, (int8_t *)output_data, (int8_t *)input_data, (int32_t *)index_data,
+                        input_shape, input->shape_size_, output_shape, output->shape_size_, param->axis_);
     }
   } else if (index_dtype == kNumberTypeInt64) {
     if (input_dtype == kNumberTypeFloat32) {
@@ -104,6 +107,9 @@ int GatherDCompute(struct KernelBase *self) {
 #endif
     } else if (input_dtype == kNumberTypeInt32) {
       status = GATHER_D(int32_t, int64_t, (int32_t *)output_data, (int32_t *)input_data, (int64_t *)index_data,
+                        input_shape, input->shape_size_, output_shape, output->shape_size_, param->axis_);
+    } else if (input_dtype == kNumberTypeInt8) {
+      status = GATHER_D(int8_t, int64_t, (int8_t *)output_data, (int8_t *)input_data, (int64_t *)index_data,
                         input_shape, input->shape_size_, output_shape, output->shape_size_, param->axis_);
     }
   }
@@ -123,3 +129,4 @@ KernelBase *CreateGatherD(OpParameter *param, int data_type) {
 REG_KERNEL_CREATOR(PrimType_GatherD, kNumberTypeFloat32, CreateGatherD);
 REG_KERNEL_CREATOR(PrimType_GatherD, kNumberTypeInt32, CreateGatherD);
 REG_KERNEL_CREATOR(PrimType_GatherD, kNumberTypeFloat16, CreateGatherD);
+REG_KERNEL_CREATOR(PrimType_GatherD, kNumberTypeInt8, CreateGatherD);
