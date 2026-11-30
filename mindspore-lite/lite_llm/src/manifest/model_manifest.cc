@@ -919,6 +919,7 @@ MSLlmStatus ParseNpuConfig(const JsonValue &root, NpuConfig &out, std::string *e
   GetInt(*npu, "max_length", &out.max_length);
   GetInt(*npu, "chunk_size", &out.chunk_size);
   GetBool(*npu, "embedding_quant", &out.embedding_quant);
+  GetBool(*npu, "backend_sampling", &out.backend_sampling);
   GetInt(*npu, "scale_gp_size", &out.scale_gp_size);
   GetBool(*npu, "skip_lmhead", &out.skip_lmhead);
   if (!ParseEmbeddingFormat(GetString(*npu, "embedding_format", "FP16"), out, error_message)) {
@@ -1218,6 +1219,7 @@ bool ReadKvNpuConfig(const MslPackageReader &reader, NpuConfig &out, std::string
   if (reader.GetKvUint32(msl_format::key::kNpuScaleGpSize, &u32)) parsed.scale_gp_size = u32;
   if (reader.GetKvBool(msl_format::key::kNpuEmbeddingQuant, &flag)) parsed.embedding_quant = flag;
   if (reader.GetKvBool(msl_format::key::kNpuSkipLmhead, &flag)) parsed.skip_lmhead = flag;
+  if (reader.GetKvBool(msl_format::key::kNpuBackendSampling, &flag)) parsed.backend_sampling = flag;
   std::string embedding_format;
   if (reader.GetKvString("npu.embedding_format", &embedding_format) &&
       !ParseEmbeddingFormat(embedding_format, parsed, error_message)) {

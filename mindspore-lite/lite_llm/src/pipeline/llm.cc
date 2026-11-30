@@ -41,6 +41,7 @@
 #include "pipeline/model_instance.h"
 #include "tokenizer/tokenizer.h"
 #include "sampler/sampler.h"
+#include "sampler/sampler_npu.h"
 #include "backend/common/backend.h"
 #include "include/securec.h"
 #include "pipeline/engine_internal.h"
@@ -67,6 +68,7 @@ MSLlmGenerateConfig ToInternalGenConfig(const MSLLMGenerationConfig &c) {
   gc.top_k = c.top_k;
   gc.top_p = c.top_p;
   gc.repetition_penalty = c.repetition_penalty;
+  gc.seed = c.seed;
   gc.override_sampler = 1;
   return gc;
 }
@@ -82,13 +84,6 @@ int32_t GetMaxSeqLen(const InternalEngine *e) {
 
 bool IsEosToken(int32_t token_id, const InternalEngine *e) { return e->tokenizer->IsStopTokenId(token_id); }
 
-int32_t SampleStepLogits(mslite_llm::Sampler *sampler, const mslite_llm::BackendOutput &output) {
-  if (output.logits_view != nullptr) {
-    return sampler->Sample(output.logits_view, output.logits_view_size);
-  }
-  return sampler->Sample(output.logits);
-}
-
 // ─── Generation loop helper ─────────────────────────────────────────────────
 
 struct GenContext {
@@ -99,7 +94,7 @@ struct GenContext {
 /// Run one forward step: prefill on the first call, decode on subsequent calls.
 /// Returns false on error.
 bool StepForward(GenContext *ctx, const std::vector<int32_t> &token_ids, int32_t position,
-                 mslite_llm::BackendOutput *output) {
+                 mslite_llm::BackendOutput *output, const mslite_llm::SamplingParams *sampling) {
   auto *model = ctx->engine->model.get();
   if (model == nullptr || output == nullptr) {
     return false;
@@ -119,7 +114,7 @@ bool StepForward(GenContext *ctx, const std::vector<int32_t> &token_ids, int32_t
     phase = mslite_llm::BackendExecutionPhase::kDecode;
   }
 
-  auto status = model->Execute(token_ids, position_ids, phase, output);
+  auto status = model->Execute(token_ids, position_ids, phase, output, sampling);
   return status == MSLLM_SUCCESS;
 }
 
@@ -183,11 +178,18 @@ struct GenerationOutcome {
 GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &input_ids, int32_t max_new,
                                 const std::atomic<bool> *cancel, const std::function<void(int32_t)> &on_token) {
   GenContext ctx{e, true};
+  mslite_llm::SamplerNpu sampler_npu(e->backend_sampling);
   mslite_llm::BackendOutput backend_output;
-  if (!StepForward(&ctx, input_ids, 0, &backend_output)) {
+  const int32_t vocab_size = e->model->GetWeights().vocab_size;
+  const mslite_llm::SamplingParams *step_sampling = sampler_npu.PrepareStep(*e->sampler);
+  if (!StepForward(&ctx, input_ids, 0, &backend_output, step_sampling)) {
     return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR};
   }
-  int32_t token_id = SampleStepLogits(e->sampler.get(), backend_output);
+  int32_t token_id = 0;
+  if (!sampler_npu.PickToken(*e->sampler, backend_output, vocab_size, &token_id)) {
+    return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR};
+  }
+  sampler_npu.RecordToken(token_id);
   int32_t position = static_cast<int32_t>(input_ids.size());
   int32_t generated_count = 1;
   const int32_t max_seq_len = GetMaxSeqLen(e);
@@ -203,10 +205,14 @@ GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &i
       return {kMSLLM_SUCCESS, limit, emitted_token};
     }
     std::vector<int32_t> single_token = {token_id};
-    if (!StepForward(&ctx, single_token, position, &backend_output)) {
+    step_sampling = sampler_npu.PrepareStep(*e->sampler);
+    if (!StepForward(&ctx, single_token, position, &backend_output, step_sampling)) {
       return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR, emitted_token};
     }
-    token_id = SampleStepLogits(e->sampler.get(), backend_output);
+    if (!sampler_npu.PickToken(*e->sampler, backend_output, vocab_size, &token_id)) {
+      return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR, emitted_token};
+    }
+    sampler_npu.RecordToken(token_id);
     ++position;
     ++generated_count;
   }
@@ -297,11 +303,18 @@ MSLLMStatus MSLLMSetGenerationConfig(MSLLMModelHandle llm_model, const MSLLMGene
   if (config.max_new_tokens < -1) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
+  if (config.seed < 0) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  // repetition_penalty applies to both strategies (sampler applies it before
+  // sampling); negatives (and NaN — the comparison form rejects both) are
+  // invalid, 0 falls back to 1.0 in the normalization below.
+  if (!(config.repetition_penalty >= 0.0f)) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
   if (config.do_sample) {
     // do_sample=true consumes temperature/top_k/top_p; do_sample=false
     // (greedy) ignores them, so they are not validated then (#5).
-    // repetition_penalty applies to both strategies (sampler applies it
-    // before sampling), has no defined range and 0 falls back to 1.0.
     if (config.temperature < 0.0f || config.temperature > 2.0f || config.top_k < 0 || config.top_p < 0.0f ||
         config.top_p > 1.0f) {
       return kMSLLM_ERROR_INVALID_ARGS;

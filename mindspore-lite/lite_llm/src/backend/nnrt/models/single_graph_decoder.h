@@ -30,6 +30,7 @@
 #include "backend/nnrt/nnrt_kvcache.h"
 #include "backend/nnrt/nnrt_wrapper.h"
 #include "manifest/msl_package_reader.h"
+#include "sampler/sampler_npu.h"
 
 namespace mslite {
 namespace backend {
@@ -59,8 +60,12 @@ class SingleGraphDecoder {
 
   bool Build(const NnrtConfig &config);
   // Caller must reset generation state before starting a new sequence.
-  bool Prefill(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output);
-  bool Decode(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output);
+  // In the pure in-graph sampling form both executions carry the sample_*
+  // knob inputs, so both entry points write them from `sampling`.
+  bool Prefill(const std::vector<int> &input_ids, const mslite_llm::SamplingParams *sampling,
+               mslite_llm::BackendOutput *output);
+  bool Decode(const std::vector<int> &input_ids, const mslite_llm::SamplingParams *sampling,
+              mslite_llm::BackendOutput *output);
   bool Reset();
   NnrtChunkContext ChunkContext();
   bool EmbedWithPlan(const std::vector<int> &input_ids, const NnrtChunkPlan &plan, std::vector<float> *embedding_out);
@@ -82,6 +87,7 @@ class SingleGraphDecoder {
   bool ValidateModelContract();
   // Contract-check stages: I/O count check (skipped with a warning on NNRTs
   // too old to expose counts) and output-name forensics logging.
+  std::vector<std::string> BuildBaseInputNames() const;
   bool ValidateInputNames(const NNRTFunctions &api);
   bool ValidateIoCounts(const NNRTFunctions &api, size_t expected_input_count, size_t expected_output_count,
                         size_t &actual_output_count);
@@ -109,6 +115,9 @@ class SingleGraphDecoder {
   bool WriteSkipLmhead(const std::vector<NN_Tensor *> &inputs, int32_t skip, const char *phase);
   // Publish the final ION-backed logits buffer as a step-scoped read-only view.
   bool ReadLogits(mslite_llm::BackendOutput *output) const;
+  bool ValidDecodeArgs(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output) const;
+  // Read the trailing token_id output tensor into output->next_token_id.
+  bool ReadTokenId(mslite_llm::BackendOutput *output) const;
 
   bool RunChunks(const std::vector<int> &input_ids, const NnrtChunkPlan *plan);
   // Chunked pooled-output run with fresh KV state.
@@ -135,10 +144,13 @@ class SingleGraphDecoder {
   int num_key_value_heads_{0};
   int num_layers_{0};
   size_t device_id_{0};
-  size_t non_kv_inputs_{0};    // six dynamic inputs plus the shared embedding inputs
-  bool has_kv_outputs_{true};  // false for operators that mutate persistent input caches
-  bool skip_lmhead_{false};    // graph carries the skip_lmhead scalar
-  size_t skip_idx_{0};         // its input index: 6 + embedding input count (7 for Q4_0, 8 for S16S4)
+  size_t non_kv_inputs_{0};       // six dynamic inputs plus the shared embedding inputs
+  bool has_kv_outputs_{true};     // false for operators that mutate persistent input caches
+  bool skip_lmhead_{false};       // graph carries the skip_lmhead scalar
+  size_t skip_idx_{0};            // its input index: 6 + embedding input count (7 for Q4_0, 8 for S16S4)
+  bool backend_sampling_{false};  // fused in-graph MsSample appends token_id
+  size_t sample_base_{0};         // input index of the first sample_* tensor
+  size_t token_out_idx_{0};       // output index of token_id (trailing)
   NnrtEmbedding embedding_;
   bool is_embedding_{false};  // NnrtConfig.task == "embedding": pooled-hidden output, no decode gear
   std::vector<std::string> auxiliary_input_names_;
@@ -159,6 +171,9 @@ class SingleGraphDecoder {
   std::vector<NN_Tensor *> prefill_inputs_;  // 7-9 non-KV (chunk_size shape)
   std::vector<NN_Tensor *> decode_inputs_;   // 7-9 non-KV (1 shape)
   NN_Tensor *logits_tensor_{nullptr};        // output [1,1,1,model_vocab] fp32
+  std::vector<NN_Tensor *> sample_tensors_;  // 13 static sample_* inputs (both gears)
+  NN_Tensor *token_tensor_{nullptr};         // output int32[1] token_id (rank-1, matches the ONNX declaration)
+  mslite_llm::SampleGraphInputs sample_inputs_;
   // Embedding task: output 0 is the pooled hidden row instead of logits.
   NN_Tensor *embedding_tensor_{nullptr};
   int64_t embedding_dim_{0};    // element count of embedding_tensor_

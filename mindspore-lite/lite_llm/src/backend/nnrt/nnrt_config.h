@@ -87,6 +87,7 @@ struct NnrtConfig {
   EmbeddingFormat embedding_format = EmbeddingFormat::kFP16;
   bool skip_lmhead = false;  // graph carries the skip_lmhead scalar (input 8)
   int32_t eos_id = -1;
+  bool backend_sampling = false;  // fused in-graph MsSample emits token_id
 
   // ── Single-file .msl container ───────────────────────────────────────
   // Owns the reader so its .msl mmap stays alive for the executor's lifetime

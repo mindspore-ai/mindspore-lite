@@ -52,6 +52,21 @@ constexpr size_t kIdxRopeSin = 3;
 constexpr size_t kIdxInputEmbeds = 4;
 constexpr size_t kIdxAttnMask = 5;
 constexpr size_t kIdxEmbeddingWeight = 6;
+
+// fp16 conversion and tensor writes stay on the NNRT side of the seam.
+class NnrtSamplePort : public mslite_llm::SampleTensorPort {
+ public:
+  NnrtSamplePort(const NnrtGraph &graph, const std::vector<NN_Tensor *> &tensors) : graph_(graph), tensors_(tensors) {}
+  uint16_t Fp16Bits(float value) const override { return Fp32ToFp16Bits(value); }
+  bool WriteSlot(size_t slot, const void *data, size_t bytes) override {
+    return slot < tensors_.size() && graph_.WriteTensor(tensors_[slot], data, bytes);
+  }
+
+ private:
+  const NnrtGraph &graph_;
+  const std::vector<NN_Tensor *> &tensors_;
+};
+
 // ONNX ranks required by the on-device gear matcher.
 constexpr size_t kTensorRank3 = 3;  // rope_cos/rope_sin/inputs_embeds [1, seq, *]
 constexpr size_t kTensorRank4 = 4;  // attention_mask [1, 1, seq, ml] and logits [1, 1, 1, vocab]
@@ -90,6 +105,7 @@ bool SingleGraphDecoder::InitConfig(const NnrtConfig &config) {
   om_weight_dir_ = config.om_weight_dir;
   external_weight_entry_ = config.external_weight_entry.empty() ? "SubGraph_0.weight" : config.external_weight_entry;
   has_external_weights_ = config.has_external_weights;
+  backend_sampling_ = config.backend_sampling;
 
   omc_path_ = config.prefill_path;
   if (omc_path_.empty()) {
@@ -197,7 +213,8 @@ bool SingleGraphDecoder::BuildModel() {
 bool SingleGraphDecoder::ValidateModelContract() {
   const auto &api = NNRTWrapper::GetApi();
   // Expected contract, derived from config.num_layers: 7-9 non-KV inputs + interleaved
-  // past_key_i/past_val_i per layer; logits, with optional interleaved cache outputs.
+  // past_key_i/past_val_i per layer; one boundary output (logits, or token_id in the
+  // sampling form — the export never leaves both as outputs), with optional cache outputs.
   // Deriving from num_layers_ (rather than a fixed model) also catches config/model mismatch.
   // Embedding task: no in-graph lm_head → no embedding_weight input; instead
   // Pooled-output graphs place their declared auxiliary inputs after the mask.
@@ -207,12 +224,21 @@ bool SingleGraphDecoder::ValidateModelContract() {
   skip_idx_ = kIdxEmbeddingWeight + embedding_.InputCount();
   const size_t kv_layers = static_cast<size_t>(num_layers_);
   constexpr size_t kKvTensorsPerLayer = 2;  // past_key_i + past_val_i per layer
-  const size_t expected_input_count = kNonKvInputs + kKvTensorsPerLayer * kv_layers;
+  const size_t sample_inputs = backend_sampling_ ? mslite_llm::kSampleSlotCount : 0;
+  const size_t expected_input_count = kNonKvInputs + kKvTensorsPerLayer * kv_layers + sample_inputs;
+  // token_id replaces logits as the boundary output in the sampling form.
   size_t expected_output_count = 1 + kKvTensorsPerLayer * kv_layers;
+  size_t actual_output_count = expected_output_count;
+  sample_base_ = kNonKvInputs + kKvTensorsPerLayer * kv_layers;
+  token_out_idx_ = 0;
   has_kv_outputs_ = true;
 
-  if (!ValidateIoCounts(api, expected_input_count, expected_output_count, expected_output_count)) {
+  if (!ValidateIoCounts(api, expected_input_count, expected_output_count, actual_output_count)) {
     return false;
+  }
+  if (backend_sampling_) {
+    // token_id is always the trailing boundary output.
+    token_out_idx_ = actual_output_count - 1;
   }
 
   // Name check (degrade to count-only on old NNRT without TensorDesc_GetName).
@@ -224,15 +250,31 @@ bool SingleGraphDecoder::ValidateModelContract() {
   if (!ValidateInputNames(api)) {
     return false;
   }
-  LogOutputNames(api, expected_output_count);
-  MS_LOG(INFO) << "Model contract check passed (" << expected_input_count << " inputs / " << expected_output_count
+  LogOutputNames(api, actual_output_count);
+  MS_LOG(INFO) << "Model contract check passed (" << expected_input_count << " inputs / " << actual_output_count
                << " outputs, interleaved KV)";
   return true;
 }
 
+std::vector<std::string> SingleGraphDecoder::BuildBaseInputNames() const {
+  static const char *kBaseNames[9] = {"valid_seq_len",    "lmhead_idx",      "rope_cos",
+                                      "rope_sin",         "inputs_embeds",   "attention_mask",
+                                      "embedding_weight", "embedding_scale", "skip_lmhead"};
+  std::vector<std::string> names(kBaseNames,
+                                 kBaseNames + (is_embedding_ ? kIdxEmbeddingWeight : kIdxEmbeddingWeight + 1));
+  if (!is_embedding_) {
+    if (embedding_.InputCount() > 1) {
+      names.push_back(kBaseNames[kIdxEmbeddingWeight + 1]);  // embedding_scale exists only for S16S4
+    }
+    if (skip_lmhead_) {
+      names.push_back(kBaseNames[8]);
+    }
+  }
+  names.insert(names.end(), auxiliary_input_names_.begin(), auxiliary_input_names_.end());
+  return names;
+}
+
 bool SingleGraphDecoder::ValidateInputNames(const NNRTFunctions &api) {
-  static const char *kBaseNames[8] = {"valid_seq_len", "lmhead_idx",     "rope_cos",         "rope_sin",
-                                      "inputs_embeds", "attention_mask", "embedding_weight", "embedding_scale"};
   constexpr size_t kKvTensorsPerLayer = 2;
   auto check_name = [&api](NN_TensorDesc *desc, const std::string &expected, const char *io, size_t index) {
     const char *name = nullptr;
@@ -248,20 +290,8 @@ bool SingleGraphDecoder::ValidateInputNames(const NNRTFunctions &api) {
   };
   // Inputs keep their semantic names on device, so they are checked by name.
   // Embedding task: no in-graph lm_head → no embedding_weight input; instead
-  // Auxiliary input names are supplied by the embedding model. Generation task:
-  // embedding_scale exists only for S16S4, and skip_lmhead (when present) sits
-  // right after the embedding inputs — a plain count slice cannot express both.
-  std::vector<std::string> base_names(kBaseNames,
-                                      kBaseNames + (is_embedding_ ? kIdxEmbeddingWeight : kIdxEmbeddingWeight + 1));
-  if (!is_embedding_) {
-    if (embedding_.InputCount() > 1) {
-      base_names.push_back(kBaseNames[kIdxEmbeddingWeight + 1]);  // embedding_scale
-    }
-    if (skip_lmhead_) {
-      base_names.push_back("skip_lmhead");
-    }
-  }
-  base_names.insert(base_names.end(), auxiliary_input_names_.begin(), auxiliary_input_names_.end());
+  // Auxiliary input names are supplied by the embedding model.
+  const std::vector<std::string> base_names = BuildBaseInputNames();
   if (base_names.size() != non_kv_inputs_) {
     MS_LOG(ERROR) << "Contract check failed: derived " << base_names.size() << " non-KV names but expected "
                   << non_kv_inputs_;
@@ -278,6 +308,16 @@ bool SingleGraphDecoder::ValidateInputNames(const NNRTFunctions &api) {
     if (!check_name(api.Executor_CreateInputTensorDesc(nn_executor_, non_kv_inputs_ + i), expected, "input",
                     non_kv_inputs_ + i)) {
       return false;
+    }
+  }
+  // check the trailing sample_* inputs by kSampleSlots name.
+  if (backend_sampling_) {
+    for (size_t i = 0; i < mslite_llm::kSampleSlotCount; ++i) {
+      const std::string expected = mslite_llm::kSampleSlots[i].name;
+      if (!check_name(api.Executor_CreateInputTensorDesc(nn_executor_, sample_base_ + i), expected, "input",
+                      sample_base_ + i)) {
+        return false;
+      }
     }
   }
   return true;
@@ -332,6 +372,10 @@ void SingleGraphDecoder::ReadModelVocab() {
   // (e.g. cropped-vocab models: 114300 vs 151936). Logits tensors must use the model width;
   // sampling keeps reading only the first vocab_size_ entries.
   model_vocab_ = vocab_size_;  // fallback when the shape cannot be read
+  if (backend_sampling_) {
+    // output 0 is token_id, not logits, don't need to read the shape.
+    return;
+  }
   const auto &api = NNRTWrapper::GetApi();
   if (api.Executor_CreateOutputTensorDesc == nullptr || api.TensorDesc_GetShape == nullptr) {
     MS_LOG(WARNING) << "NNRT cannot report logits shape; assuming model vocab == config vocab_size " << vocab_size_;
@@ -575,13 +619,19 @@ void SingleGraphDecoder::AssembleGenerationIo(std::vector<NN_Tensor *> &in, std:
     in.push_back(kv_cache_manager_.GetKeyTensor(i));    // K_i
     in.push_back(kv_cache_manager_.GetValueTensor(i));  // V_i (interleaved)
   }
+  in.insert(in.end(), sample_tensors_.begin(), sample_tensors_.end());  // static sample_* knobs trail the KV inputs
   out.clear();
-  out.push_back(logits_tensor_);
+  if (logits_tensor_ != nullptr) {  // absent in the pure in-graph sampling form
+    out.push_back(logits_tensor_);
+  }
   if (has_kv_outputs_) {
     for (int i = 0; i < num_layers_; ++i) {
       out.push_back(kv_cache_manager_.GetKeyTensor(i));    // out_key_i (same object → in-place)
       out.push_back(kv_cache_manager_.GetValueTensor(i));  // out_val_i
     }
+  }
+  if (token_tensor_ != nullptr) {  // token_id is the trailing output
+    out.push_back(token_tensor_);
   }
 }
 
@@ -592,13 +642,48 @@ bool SingleGraphDecoder::CreateTensors() {
   if (!CreateGenerationInputs()) {
     return false;
   }
-  // Logits output tensor [1,1,1,model_vocab] fp32. The model's logits width may exceed the
-  // tokenizer vocab (two-vocab cropped model); sampling reads only the first vocab_size_.
-  {
+  // only cpu need logits output tensor.
+  if (!backend_sampling_) {
     const int32_t s_log[kTensorRank4] = {1, 1, 1, static_cast<int32_t>(model_vocab_)};
     logits_tensor_ = graph_.CreateOutputTensor(0, s_log, kTensorRank4, kOhNnFloat32, true);
     if (logits_tensor_ == nullptr) {
       MS_LOG(ERROR) << "logits Tensor_Create failed";
+      return false;
+    }
+  }
+
+  // if npu sampling, create tensors for all slots.
+  if (backend_sampling_) {
+    sample_tensors_.resize(mslite_llm::kSampleSlotCount);
+    const auto slot_length = [this](mslite_llm::SampleSlotKind kind) -> int32_t {
+      switch (kind) {
+        case mslite_llm::SampleSlotKind::kHistory:
+          return static_cast<int32_t>(max_length_);
+        case mslite_llm::SampleSlotKind::kBiasI32:
+        case mslite_llm::SampleSlotKind::kBiasF16:
+          return mslite_llm::kSampleBiasMax;
+        default:
+          return 1;
+      }
+    };
+    const auto slot_dtype = [](mslite_llm::SampleSlotKind kind) -> int32_t {
+      return kind == mslite_llm::SampleSlotKind::kF16Scalar || kind == mslite_llm::SampleSlotKind::kBiasF16
+               ? kOhNnFloat16
+               : kOhNnInt32;
+    };
+    for (size_t i = 0; i < mslite_llm::kSampleSlotCount; ++i) {
+      const mslite_llm::SampleSlotSpec &slot = mslite_llm::kSampleSlots[i];
+      const int32_t shape[1] = {slot_length(slot.kind)};
+      sample_tensors_[i] = CreateInputTensor(sample_base_ + i, shape, 1, slot_dtype(slot.kind));
+    }
+    if (std::any_of(sample_tensors_.begin(), sample_tensors_.end(), [](const auto *t) { return t == nullptr; })) {
+      return false;
+    }
+    // token_id output int32 [1] at the trailing index.
+    const int32_t s_tok[1] = {1};
+    token_tensor_ = graph_.CreateOutputTensor(token_out_idx_, s_tok, 1, kOhNnInt32, true);
+    if (token_tensor_ == nullptr) {
+      MS_LOG(ERROR) << "token_id Tensor_Create failed";
       return false;
     }
   }
@@ -673,14 +758,40 @@ bool SingleGraphDecoder::ReadLogits(mslite_llm::BackendOutput *output) const {
   return true;
 }
 
-bool SingleGraphDecoder::Prefill(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output) {
+bool SingleGraphDecoder::ReadTokenId(mslite_llm::BackendOutput *output) const {
+  const auto *token = static_cast<const int32_t *>(NNRTWrapper::GetApi().Tensor_GetDataBuffer(token_tensor_));
+  if (token == nullptr) {
+    MS_LOG(ERROR) << "NNRT returned null token_id buffer";
+    return false;
+  }
+  output->next_token_id = token[0];
+  return true;
+}
+
+bool SingleGraphDecoder::Prefill(const std::vector<int> &input_ids, const mslite_llm::SamplingParams *sampling,
+                                 mslite_llm::BackendOutput *output) {
   if (is_embedding_ || output == nullptr || input_ids.empty() || nn_executor_ == nullptr) {
     return false;
   }
-  if (!RunChunks(input_ids, nullptr) || !ReadLogits(output)) {
+  if (backend_sampling_) {
+    NnrtSamplePort port(graph_, sample_tensors_);
+    const auto warn = [](const char *message) { MS_LOG(WARNING) << message; };
+    if (sampling == nullptr || !sampling->present ||
+        !sample_inputs_.Write(*sampling, port, vocab_size_, max_length_, warn)) {
+      MS_LOG(ERROR) << "backend sampling requires SamplingParams on every step";
+      return false;
+    }
+  }
+  if (!RunChunks(input_ids, nullptr)) {
+    return false;
+  }
+  if (logits_tensor_ != nullptr && !ReadLogits(output)) {  // no logits output in the sampling form
     return false;
   }
   history_ = static_cast<int64_t>(input_ids.size());
+  if (backend_sampling_ && !ReadTokenId(output)) {
+    return false;
+  }
   sequence_ready_ = true;
   return true;
 }
@@ -900,10 +1011,24 @@ void SingleGraphDecoder::LogDecodeInputs() const {
   }
 }
 
-bool SingleGraphDecoder::Decode(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output) {
-  if (is_embedding_ || nn_executor_ == nullptr || output == nullptr || input_ids.empty() || !sequence_ready_) {
+bool SingleGraphDecoder::ValidDecodeArgs(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output) const {
+  return !is_embedding_ && nn_executor_ != nullptr && output != nullptr && !input_ids.empty() && sequence_ready_;
+}
+
+bool SingleGraphDecoder::Decode(const std::vector<int> &input_ids, const mslite_llm::SamplingParams *sampling,
+                                mslite_llm::BackendOutput *output) {
+  if (!ValidDecodeArgs(input_ids, output)) {
     MS_LOG(ERROR) << "Decode invalid params or executor not built";
     return false;
+  }
+  if (backend_sampling_) {
+    NnrtSamplePort port(graph_, sample_tensors_);
+    const auto warn = [](const char *message) { MS_LOG(WARNING) << message; };
+    if (sampling == nullptr || !sampling->present ||
+        !sample_inputs_.Write(*sampling, port, vocab_size_, max_length_, warn)) {
+      MS_LOG(ERROR) << "backend sampling requires SamplingParams on every step";
+      return false;
+    }
   }
   sequence_ready_ = false;
   const int hd = static_cast<int>(head_dim_);
@@ -932,7 +1057,10 @@ bool SingleGraphDecoder::Decode(const std::vector<int> &input_ids, mslite_llm::B
   }
 
   history_ = history + 1;
-  if (!ReadLogits(output)) {
+  if (logits_tensor_ != nullptr && !ReadLogits(output)) {  // no logits output in the sampling form
+    return false;
+  }
+  if (backend_sampling_ && !ReadTokenId(output)) {
     return false;
   }
   sequence_ready_ = true;

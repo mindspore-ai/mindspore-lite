@@ -112,3 +112,10 @@ def test_resource_name_escape_rejected(tmp_path):
         match=re.escape("resource name escapes output dir: '../x'"),
     ):
         mp.unpack_bytes(bytes(data), str(tmp_path / "out"))
+
+
+def test_backend_sampling_kv_mapping():
+    """backend_sampling maps to the npu.backend_sampling KV key (off = absent)."""
+    from utils.msl_pack import NPU_BOOL_KEYS
+
+    assert NPU_BOOL_KEYS["backend_sampling"] == "npu.backend_sampling"

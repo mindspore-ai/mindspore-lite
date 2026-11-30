@@ -63,6 +63,9 @@ struct InternalEngine {
   // ── Error ───────────────────────────────────────────────────────────
   std::string last_error;
   std::mutex error_mutex;
+
+  // ── Backend sampling ────────────────────────────────────────────────
+  bool backend_sampling = false;  // fused in-graph MsSample emits token_id
 };
 
 void SetError(InternalEngine *engine, const std::string &message);

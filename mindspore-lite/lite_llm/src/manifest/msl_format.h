@@ -165,6 +165,7 @@ inline constexpr const char kLitertVisionWeightPath[] = "litert.vision.weight.pa
 inline constexpr const char kNpuMaxLength[] = "npu.max_length";
 inline constexpr const char kNpuChunkSize[] = "npu.chunk_size";
 inline constexpr const char kNpuEmbeddingQuant[] = "npu.embedding_quant";
+inline constexpr const char kNpuBackendSampling[] = "npu.backend_sampling";
 inline constexpr const char kNpuScaleGpSize[] = "npu.scale_gp_size";
 // Only the tail prefill chunk computes lm_head (requires S16S4/W4A16 embedding).
 inline constexpr const char kNpuSkipLmhead[] = "npu.skip_lmhead";

@@ -135,6 +135,7 @@ struct NpuConfig {
   int32_t max_length = 0;          // max sequence length (must be a multiple of chunk_size)
   int32_t chunk_size = 0;          // prefill chunk size (prefill gear seq length)
   bool embedding_quant = false;    // W4A8/W4A16 int4-packed embedding weight
+  bool backend_sampling = false;   // fused in-graph MsSample emits token_id
   int32_t scale_gp_size = 32;      // embedding quant group size
   std::string q4_0_weight_layout;  // quantized models require kQ4_0WeightLayout
   EmbeddingFormat embedding_format = EmbeddingFormat::kFP16;

@@ -135,7 +135,7 @@ inline std::vector<uint8_t> BuildMinimalSentencePieceVocabBin() {
   return b;
 }
 
-inline std::string MinimalManifestJson(int32_t npu_max_length = 64) {
+inline std::string MinimalManifestJson(int32_t npu_max_length = 64, bool backend_sampling = false) {
   return std::string(R"({
   "model_name": "test-llm",
   "version": "1.0.0",
@@ -171,7 +171,11 @@ inline std::string MinimalManifestJson(int32_t npu_max_length = 64) {
   "npu": {
     "max_length": )") +
          std::to_string(npu_max_length) + R"(,
-    "chunk_size": 16
+    "chunk_size": 16)" +
+         std::string(backend_sampling ? R"(,
+    "backend_sampling": true)"
+                                      : "") +
+         R"(
   }
 })";
 }
@@ -294,8 +298,8 @@ inline ModelFixture WriteModelDirWithManifest(const std::string &manifest_json) 
   return WriteModelDirWithManifestAndVocab(manifest_json, BuildMinimalVocabBin());
 }
 
-inline ModelFixture WriteMinimalModelDir(int32_t npu_max_length = 64) {
-  return WriteModelDirWithManifest(MinimalManifestJson(npu_max_length));
+inline ModelFixture WriteMinimalModelDir(int32_t npu_max_length = 64, bool backend_sampling = false) {
+  return WriteModelDirWithManifest(MinimalManifestJson(npu_max_length, backend_sampling));
 }
 
 inline ModelFixture WriteMinimalEmbeddingModelDir() {

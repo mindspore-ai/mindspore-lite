@@ -85,6 +85,7 @@ bool NNRTBackend::BuildNnrtConfig(const BackendConfig &config, backend::nnrt::Nn
   nnrt->embedding_format = man.npu.embedding_format;
   nnrt->architecture_name = man.architecture.name;
   nnrt->embedding_quant = man.npu.embedding_quant;
+  nnrt->backend_sampling = man.npu.backend_sampling;
   nnrt->q4_0_weight_layout = man.npu.q4_0_weight_layout;
   nnrt->skip_lmhead = man.npu.skip_lmhead;
   if (man.npu.scale_gp_size > 0) {
@@ -151,13 +152,13 @@ MSLlmStatus NNRTBackend::Prefill(const BackendInput &input, BackendOutput *outpu
 
   std::vector<int> ids(input.input_ids.begin(), input.input_ids.end());
 
-  if (!text_model_->Prefill(ids, output)) {
+  // Sampling (argmax or stochastic) normally happens in Pipeline::Sampler on
+  // the host over the returned logits; with an in-graph fused sampler
+  // (npu.backend_sampling) Prefill fills output->next_token_id.
+  output->next_token_id = -1;
+  if (!text_model_->Prefill(ids, &input.sampling, output)) {
     return MSLLM_ERROR_INFERENCE;
   }
-
-  // Sampling (argmax or stochastic) happens in Pipeline::Sampler on the host;
-  // the text model supplies logits.
-  output->next_token_id = -1;
   return MSLLM_SUCCESS;
 }
 
@@ -173,12 +174,13 @@ MSLlmStatus NNRTBackend::Decode(const BackendInput &input, BackendOutput *output
   }
 
   std::vector<int> ids = {static_cast<int>(input.input_ids.back())};
-  if (!text_model_->Decode(ids, output)) {
+  // Sampling (argmax or stochastic) normally happens in Pipeline::Sampler on
+  // the host over the returned logits; with an in-graph fused sampler
+  // (npu.backend_sampling) Prefill fills output->next_token_id.
+  output->next_token_id = -1;
+  if (!text_model_->Decode(ids, &input.sampling, output)) {
     return MSLLM_ERROR_INFERENCE;
   }
-
-  // Sampling (argmax or stochastic) happens in Pipeline::Sampler on the host.
-  output->next_token_id = -1;
   return MSLLM_SUCCESS;
 }
 
