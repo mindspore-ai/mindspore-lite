@@ -391,11 +391,8 @@ class Qwen3VlEmbeddingOnnx:
         new_model = onnx.load(model_path)
         duplicate_shared_initializers(new_model)
         _save_onnx(new_model, model_path)
-        # No shape inference here: the >2 GB fp16 text graph cannot be
-        # serialized (protobuf hard limit) and inference on oversized
-        # in-memory protos corrupts them.  ``apply_quant`` runs full
-        # inference on the small quantized graph instead — same recipe as the
-        # proven Qwen2.5 pipeline.
+        # Defer shape inference to apply_quant, which runs it before loading
+        # external weights so the FP16 graph can exceed 2 GiB on disk.
         logger.info("Text graph export + slim + add-rmsnorm fusion done: %s", model_path)
 
     # ── vision graph ──────────────────────────────────────────────────────────

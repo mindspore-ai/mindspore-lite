@@ -350,70 +350,8 @@ def _set_custom_output_shape(graph, value_infos, name, shape):
         value_infos[name] = [graph.value_info[-1]]
 
 
-def _quantized_linear_output_shape(node, shape):
-    """Resolve a linear's output width only when its input width agrees."""
-    weight_shape = next((attr.s.decode() for attr in node.attribute
-                         if attr.name == "input1_shape"), None)
-    if weight_shape is None:
-        return None
-    weight_in, weight_out = map(int, weight_shape.split(","))
-    return shape[:-1] + [weight_out] if shape[-1] == weight_in else None
-
-
-def _quantized_graph_shapes(graph):
-    """Collect existing value metadata and concrete shapes from the graph."""
-    value_infos = {}
-    for value_info in (*graph.input, *graph.value_info, *graph.output):
-        value_infos.setdefault(value_info.name, []).append(value_info)
-    known_shapes = {initializer.name: list(initializer.dims) for initializer in graph.initializer}
-    for name, entries in value_infos.items():
-        dimensions = entries[0].type.tensor_type.shape.dim
-        if dimensions and all(dimension.HasField("dim_value") for dimension in dimensions):
-            known_shapes[name] = [dimension.dim_value for dimension in dimensions]
-    return value_infos, known_shapes
-
-
-def _annotate_quantized_linear_shapes(graph):
-    """Annotate concrete MsQuant outputs and their directly connected bias Adds.
-
-    A linear maps [..., K] to [..., N]. Resolve only that rule here; standard
-    ONNX inference handles other operators. Pending nodes allow quantized
-    graphs whose nodes have not yet been sorted topologically.
-    """
-    value_infos, known_shapes = _quantized_graph_shapes(graph)
-    quant_outputs = {node.output[0] for node in graph.node if node.op_type == "MsQuant4N0Group32"}
-    pending = []
-    for node in graph.node:
-        if node.op_type == "MsQuant4N0Group32":
-            pending.append(node)
-        elif node.op_type == "Add" and node.input[0] in quant_outputs and node.output[0] not in known_shapes:
-            pending.append(node)
-    while pending:
-        unresolved = []
-        for node in pending:
-            shape = known_shapes.get(node.input[0])
-            if not shape:
-                unresolved.append(node)
-                continue
-            if node.op_type == "Add":
-                other = known_shapes.get(node.input[1])
-                if other is None:
-                    continue
-                shape = list(np.broadcast_shapes(shape, other))
-            else:
-                shape = _quantized_linear_output_shape(node, shape)
-            if shape is None:
-                continue
-            known_shapes[node.output[0]] = shape
-            _set_custom_output_shape(graph, value_infos, node.output[0], shape)
-        if len(unresolved) == len(pending):
-            break
-        pending = unresolved
-
-
 def custom_op_infer_shape(graph, chunk_size, max_seq_len, num_kv_heads, num_q_heads, dim, is_prefill):
-    """Infer shapes for the custom operators before and after quantization."""
-    _annotate_quantized_linear_shapes(graph)
+    """Infer shapes for custom operators on the pre-quantization graph."""
     value_infos = {}
     for value_info in (*graph.input, *graph.value_info, *graph.output):
         value_infos.setdefault(value_info.name, []).append(value_info)
@@ -902,8 +840,7 @@ def apply_quant(input_model, output_model, model_config: ModelConfig):
     Shape inference runs before external tensor payloads are loaded so large
     models do not exceed protobuf's in-memory size limit during inference
     (oversized fp16 skeletons are always saved with external data, so the
-    structure-only proto stays small).  A second inference pass after
-    quantization annotates the MsQuant outputs on the now-small graph.
+    structure-only proto stays small).
     """
     model = onnx.load(input_model, load_external_data=False)
 
@@ -925,15 +862,6 @@ def apply_quant(input_model, output_model, model_config: ModelConfig):
         model, model_config.embedding_quant, model_config.decoder_quant,
         getattr(model_config, "require_lm_head", True)
     )
-    # The second inference pass annotates the MsQuant outputs (omg's engine
-    # cannot infer custom-op shapes); only a quantized graph carries them.
-    quant_configs = (c for c in (model_config.embedding_quant, model_config.decoder_quant)
-                     if c is not None)
-    if any(getattr(cfg, "is_quant", False) for cfg in quant_configs):
-        model = infer_shape(
-            model, model_config.chunk_size, model_config.max_length, kv_heads, q_heads, head_dim
-        )
-
     _save_onnx(model, output_model)
     return output_model
 
