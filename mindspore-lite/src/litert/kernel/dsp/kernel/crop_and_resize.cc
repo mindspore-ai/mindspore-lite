@@ -171,8 +171,8 @@ int CropAndResizeDSPKernel::Run() {
     MS_LOG(ERROR) << "CropAndResizeDSPKernel device ptr is null.";
     return RET_ERROR;
   }
-  std::vector<int> input_shape(image->shape().begin(), image->shape().end());
-  std::vector<int> output_shape(output->shape().begin(), output->shape().end());
+  std::vector<int> input_shape = image->shape();
+  std::vector<int> output_shape = output->shape();
   const auto *param = reinterpret_cast<const CropAndResizeParameter *>(op_parameter_);
   if (param == nullptr) {
     MS_LOG(ERROR) << "CropAndResizeDSPKernel param is null.";
