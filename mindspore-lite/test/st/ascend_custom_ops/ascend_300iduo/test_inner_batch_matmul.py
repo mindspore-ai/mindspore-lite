@@ -242,7 +242,7 @@ def _build(runtime, name, x1_shape, x2_shape, bias_shape=None, base_m=0, base_n=
         shape += f",baseM={base_m},baseN={base_n}"
 
     return Case(f"{name}__{tag}", OP, args, [t_y], shape, check,
-                decode={"y": np.float16})
+                decode={"y": np.float16}, seed=seed, refs={"y": y_ref})
 
 
 def _specs():

@@ -35,12 +35,42 @@ PATTERNS = [
     "mixed",      # row-wise scales  -- 1e-3 .. 1e2 in one tensor
     "ones",       # all 1.0
     "negative",   # -|N(0, 0.5)|     -- one-sided negative
+    # ---- boundary / abnormal data (see ABNORMAL) ----
+    "fp16_max",   # +-65504 mixture  -- the largest finite fp16 magnitude
+    "denorm",     # fp16 subnormals  -- flush / round behaviour at the floor
+    "neg_zero",   # -0.0 everywhere  -- sign-of-zero handling
+    "spike",      # zeros + one huge element per row (absmax dominance)
+    "row_zero",   # every other row all-zero (per-row reduce edges)
+    "inf",        # +-inf sprinkled  -- ABNORMAL: no numeric contract
+    "nan",        # NaN sprinkled    -- ABNORMAL: no numeric contract
 ]
+
+# Inputs whose arithmetic is undefined: those cases only assert that the
+# operator still completes (no device fault) and report the finite ratio.
+ABNORMAL = ("inf", "nan")
+
+# Global seed salt: 0 keeps every run on the historical fixed seeds
+# (bit-identical data across runs); a non-zero salt shifts EVERY seed (both
+# gen() and salted_rng()) so each run generates fresh data while staying
+# exactly reproducible by replaying with the same salt.
+_SEED_SALT = 0
+
+
+def set_seed_salt(salt):
+    """Shift every seed by ``salt`` (0 = historical fixed-seed behaviour)."""
+    global _SEED_SALT
+    _SEED_SALT = int(salt)
+
+
+def salted_rng(seed):
+    """Seeded RNG honouring the seed salt (for case helpers that draw data
+    directly instead of going through :func:`gen`)."""
+    return np.random.default_rng(int(seed) + _SEED_SALT)
 
 
 def gen(shape, pattern, seed=0, dtype=np.float16, scale=1.0):
     """Generate an input of ``shape`` following ``pattern``."""
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(int(seed) + _SEED_SALT)
     shape = tuple(shape)
     if pattern == "normal":
         data = rng.standard_normal(shape) * 0.5
@@ -78,29 +108,74 @@ def gen(shape, pattern, seed=0, dtype=np.float16, scale=1.0):
         data = np.ones(shape)
     elif pattern == "negative":
         data = -np.abs(rng.standard_normal(shape) * 0.5)
+    elif pattern == "fp16_max":
+        # +-65504 (largest finite fp16): the saturation corner
+        data = np.where(rng.random(shape) < 0.5, -65504.0, 65504.0)
+    elif pattern == "denorm":
+        # fp16 subnormals: 2^-24 .. 2^-14
+        data = rng.uniform(6e-8, 6e-5, shape) * np.where(rng.random(shape) < 0.5, -1, 1)
+    elif pattern == "neg_zero":
+        data = np.full(shape, -0.0)
+    elif pattern == "spike":
+        # zeros with ONE huge element per logical row (a row spans all but
+        # the last dim): absmax/quant must key off it. For 2D shapes this is
+        # one spike per matrix row; for [H, M, D] tensors one per (h, m).
+        data = np.zeros(shape)
+        rows = int(np.prod(shape[:-1])) if len(shape) >= 2 else 1
+        flat = data.reshape(rows, -1)
+        col = rng.integers(0, flat.shape[1], rows)
+        flat[np.arange(rows), col] = 3e4
+    elif pattern == "row_zero":
+        data = rng.standard_normal(shape) * 0.5
+        data[..., ::2, :] = 0.0          # every other row is exactly zero
+    elif pattern == "inf":
+        data = rng.standard_normal(shape) * 0.5
+        mask = rng.random(shape) < 0.02
+        data[mask] = np.inf * np.where(rng.random(mask.sum()) < 0.5, -1, 1)
+    elif pattern == "nan":
+        data = rng.standard_normal(shape) * 0.5
+        data[rng.random(shape) < 0.02] = np.nan
     else:
         raise ValueError(f"unknown pattern {pattern}")
     data = data * scale
-    if dtype == np.float16:
+    # "inf" must survive (clip would clamp it to 60000) and "fp16_max" must
+    # reach the true fp16 saturation corner 65504 (clip would cap it at
+    # 60000); every other pattern keeps the safety clip. NaN passes clip
+    # untouched either way.
+    if dtype == np.float16 and pattern not in ("inf", "fp16_max"):
         data = np.clip(data, -60000.0, 60000.0)
     return data.astype(dtype)
 
 
-def cosine(a, b):
+def smoke_metrics(outs):
+    """Guard for ABNORMAL inputs (inf/nan): the arithmetic has no numeric
+    contract, so the check only requires the launch to complete -- and reports
+    how much of each output stayed finite (informational, always PASS)."""
+    res = {}
+    for name, arr in outs.items():
+        arr = np.asarray(arr)
+        if arr.size:
+            res[f"{name}_finite_ratio"] = (float(np.isfinite(arr).mean()), True)
+    res["completes"] = (1, True)
+    return res
+
+
+def cosine(actual, ref):
     """Cosine similarity with the degenerate all-zero case defined as 1.0."""
-    a = np.asarray(a, dtype=np.float64).ravel()
-    b = np.asarray(b, dtype=np.float64).ravel()
-    na, nb = np.linalg.norm(a), np.linalg.norm(b)
-    if na == 0.0 and nb == 0.0:
+    actual = np.asarray(actual, dtype=np.float64).ravel()
+    ref = np.asarray(ref, dtype=np.float64).ravel()
+    norm_a, norm_r = np.linalg.norm(actual), np.linalg.norm(ref)
+    if norm_a == 0.0 and norm_r == 0.0:
         return 1.0
-    return float(a @ b / (na * nb + 1e-12))
+    return float(actual @ ref / (norm_a * norm_r + 1e-12))
 
 
-def nrmse(a, b):
-    """Normalized root-mean-square error of ``a`` relative to ``b``."""
-    a = np.asarray(a, dtype=np.float64).ravel()
-    b = np.asarray(b, dtype=np.float64).ravel()
-    return float(np.sqrt(((a - b) ** 2).mean()) / (np.sqrt((b ** 2).mean()) + 1e-12))
+def nrmse(actual, ref):
+    """Normalized root-mean-square error of ``actual`` relative to ``ref``."""
+    actual = np.asarray(actual, dtype=np.float64).ravel()
+    ref = np.asarray(ref, dtype=np.float64).ravel()
+    return float(np.sqrt(((actual - ref) ** 2).mean())
+                 / (np.sqrt((ref ** 2).mean()) + 1e-12))
 
 
 def rel_err_metric(value, ref, tol):

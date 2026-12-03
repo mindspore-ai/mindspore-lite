@@ -154,8 +154,14 @@ if [[ ! -d "${soc_path}" ]]; then
 fi
 
 echo "Run ${soc_name} custom ops unit cases"
+# Fresh data per gate run strengthens the guard; every run's seed salt is
+# printed in its log header, and a failed case dumps its seed, so any failure
+# is exactly replayable (run.py --seed-salt <salt>). Set
+# CUSTOM_OPS_SEED_MODE=fixed to fall back to the historical fixed seeds.
+seed_mode="${CUSTOM_OPS_SEED_MODE:-random}"
 python3 "${common_dir}/run.py" --case-dir "${soc_path}" --vendor "${vendor}" \
-    --device "${device_id}" --env "${env_name}" --log-dir "${log_dir}"
+    --device "${device_id}" --env "${env_name}" --log-dir "${log_dir}" \
+    --seed-mode "${seed_mode}"
 ret=$?
 # run.py already prints the full log of every failed op. A ret beyond 0/1
 # means the process itself died (e.g. a signal from a CANN segfault) with

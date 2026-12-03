@@ -156,7 +156,7 @@ def _make(runtime, name, layout, b, n, nkv, s1, s2, d, mask='none', precise=1, s
     if (qk_pattern, v_pattern) != ("normal", "normal"):
         shape += f"_{qk_pattern}_{v_pattern}"
     return Case(f"{name}__{shape}", OP, args, [t_out], shape, check,
-                decode={"out": np.float16})
+                decode={"out": np.float16}, seed=seed, refs={"out": ref})
 
 
 def _specs():
