@@ -13,10 +13,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <cstdlib>
 #include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+#include "include/api/allocator.h"
 #include "include/api/model_parallel_runner.h"
 #include "common/common_test.h"
 #include "src/common/file_utils.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore {
 namespace {
@@ -63,6 +69,180 @@ void SetInputTensorData(std::vector<MSTensor> *inputs) {
   input.SetData(bin_buf);
   return;
 }
+
+// Tracks the process-global dispatch traffic while a ModelParallelRunner builds, predicts and
+// tears its workers down. Plain and aligned routes are counted separately: issue 43737 is a
+// teardown crash where a buffer allocated on one route was released through the other route's
+// Free/FreeAlign. A foreign pointer is counted and deliberately leaked (never freed) so a pairing
+// regression fails readably instead of corrupting the heap.
+class DispatchTrackingAllocator : public mindspore::Allocator {
+ public:
+  using mindspore::Allocator::Malloc;
+
+  void *Malloc(size_t size) override {
+    void *ptr = std::malloc(size);
+    if (ptr != nullptr) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++malloc_count_;
+      plain_ref_counts_[ptr] = 1;
+    }
+    return ptr;
+  }
+
+  void *MallocAlign(size_t size, size_t aligned_size) override {
+    void *ptr = nullptr;
+    if (posix_memalign(&ptr, aligned_size, size) != 0) {
+      return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++align_malloc_count_;
+    align_ref_counts_[ptr] = 1;
+    return ptr;
+  }
+
+  void Free(void *ptr) override {
+    if (ptr == nullptr) {
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++free_count_;
+      if (plain_ref_counts_.erase(ptr) == 0) {
+        ++foreign_free_count_;  // aligned/foreign buffer on the plain route: leak instead of crashing
+        return;
+      }
+    }
+    std::free(ptr);
+  }
+
+  void FreeAlign(void *ptr) override {
+    if (ptr == nullptr) {
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++free_align_count_;
+      if (align_ref_counts_.erase(ptr) == 0) {
+        ++foreign_free_align_count_;  // plain/foreign buffer on the aligned route: leak instead of crashing
+        return;
+      }
+    }
+    std::free(ptr);
+  }
+
+  int RefCount(void *ptr) override {
+    if (ptr == nullptr) {
+      return -1;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto plain = plain_ref_counts_.find(ptr);
+    if (plain != plain_ref_counts_.end()) {
+      return plain->second;
+    }
+    auto aligned = align_ref_counts_.find(ptr);
+    return aligned == align_ref_counts_.end() ? -1 : aligned->second;
+  }
+
+  int SetRefCount(void *ptr, int ref_count) override {
+    if (ptr == nullptr) {
+      return -1;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto plain = plain_ref_counts_.find(ptr);
+    if (plain != plain_ref_counts_.end()) {
+      plain->second = ref_count;
+      return ref_count;
+    }
+    auto aligned = align_ref_counts_.find(ptr);
+    if (aligned == align_ref_counts_.end()) {
+      return -1;
+    }
+    aligned->second = ref_count;
+    return ref_count;
+  }
+
+  int IncRefCount(void *ptr, int ref_count) override {
+    if (ptr == nullptr) {
+      return -1;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto plain = plain_ref_counts_.find(ptr);
+    if (plain != plain_ref_counts_.end()) {
+      plain->second += ref_count;
+      return plain->second;
+    }
+    auto aligned = align_ref_counts_.find(ptr);
+    if (aligned == align_ref_counts_.end()) {
+      return -1;
+    }
+    aligned->second += ref_count;
+    return aligned->second;
+  }
+
+  int DecRefCount(void *ptr, int ref_count) override {
+    if (ptr == nullptr) {
+      return -1;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto plain = plain_ref_counts_.find(ptr);
+    if (plain != plain_ref_counts_.end()) {
+      plain->second -= ref_count;
+      return plain->second;
+    }
+    auto aligned = align_ref_counts_.find(ptr);
+    if (aligned == align_ref_counts_.end()) {
+      return 1;  // foreign buffer: positive return stops Tensor::FreeData from releasing it
+    }
+    aligned->second -= ref_count;
+    return aligned->second;
+  }
+
+  size_t malloc_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return malloc_count_;
+  }
+  size_t align_malloc_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return align_malloc_count_;
+  }
+  size_t free_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return free_count_;
+  }
+  size_t free_align_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return free_align_count_;
+  }
+  size_t foreign_free_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return foreign_free_count_;
+  }
+  size_t foreign_free_align_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return foreign_free_align_count_;
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  size_t malloc_count_ = 0;
+  size_t align_malloc_count_ = 0;
+  size_t free_count_ = 0;
+  size_t free_align_count_ = 0;
+  size_t foreign_free_count_ = 0;
+  size_t foreign_free_align_count_ = 0;
+  std::unordered_map<void *, int> plain_ref_counts_;
+  std::unordered_map<void *, int> align_ref_counts_;
+};
+
+// Resets the process-global dispatch on scope exit (including on an ASSERT return), so a failure
+// cannot leak this test's allocator into later cases of the binary.
+class GlobalAllocatorRegistration {
+ public:
+  explicit GlobalAllocatorRegistration(const std::shared_ptr<mindspore::Allocator> &allocator) {
+    mindspore::SetGlobalAllocator(allocator);
+  }
+  ~GlobalAllocatorRegistration() { mindspore::SetGlobalAllocator(nullptr); }
+};
 }  // namespace
 
 class ModelParallelRunnerTest : public mindspore::CommonTest {
@@ -217,6 +397,50 @@ TEST_F(ModelParallelRunnerTest, RunnerPredict) {
     delete[] data;
     tensor.SetData(nullptr);
   }
+}
+
+// Issue 43737: the teardown crash happened inside ModelPool when it destroyed its workers. This
+// case exercises the real ModelParallelRunner path with several workers: each worker builds the
+// model, one prediction runs, then the runner destroys the pool and every worker under the
+// process-global dispatch. The allocator is pre-registered, so the first-wins registration in
+// InnerContext keeps it in place for the worker sessions; after teardown the plain and aligned
+// allocation/release counts must pair exactly and no buffer may be released through the other
+// route.
+TEST_F(ModelParallelRunnerTest, RunnerWorkerTeardownAllocatorDispatchBalance) {
+  auto allocator = std::make_shared<DispatchTrackingAllocator>();
+  ASSERT_NE(allocator, nullptr);
+  GlobalAllocatorRegistration registration(allocator);
+  ASSERT_EQ(mindspore::GetGlobalAllocator().get(), allocator.get());
+
+  auto context = std::make_shared<Context>();
+  ASSERT_NE(context, nullptr);
+  auto cpu_info = std::make_shared<mindspore::CPUDeviceInfo>();
+  ASSERT_NE(cpu_info, nullptr);
+  context->MutableDeviceInfo().push_back(cpu_info);
+  auto runner_config = std::make_shared<RunnerConfig>();
+  ASSERT_NE(runner_config, nullptr);
+  runner_config->SetContext(context);
+  runner_config->SetWorkersNum(2);
+  {
+    ModelParallelRunner runner;
+    ASSERT_EQ(runner.Init(model_path, runner_config), kSuccess);
+    // The workers' own allocators must not have replaced the pre-registered global dispatch.
+    ASSERT_EQ(mindspore::GetGlobalAllocator().get(), allocator.get());
+    auto inputs = runner.GetInputs();
+    SetInputTensorData(&inputs);
+    std::vector<MSTensor> outputs;
+    ASSERT_EQ(runner.Predict(inputs, &outputs), kSuccess);
+    ASSERT_FALSE(outputs.empty());
+    for (auto &tensor : inputs) {
+      delete[] static_cast<char *>(tensor.MutableData());
+      tensor.SetData(nullptr);
+    }
+  }  // runner teardown: the issue 43737 crash window for the pool workers
+  EXPECT_GT(allocator->malloc_count() + allocator->align_malloc_count(), 0);
+  EXPECT_EQ(allocator->free_count(), allocator->malloc_count());
+  EXPECT_EQ(allocator->free_align_count(), allocator->align_malloc_count());
+  EXPECT_EQ(allocator->foreign_free_count(), 0);
+  EXPECT_EQ(allocator->foreign_free_align_count(), 0);
 }
 
 // repeat build

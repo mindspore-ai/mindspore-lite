@@ -18,6 +18,7 @@
 #include "src/common/version_manager.h"
 #include "src/common/tensor_util.h"
 #include "src/common/ops/populate/populate_register.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/fp32/winograd_utils.h"
 #include "nnacl_c/base/conv_common_base.h"
 #include "nnacl_c/infer/conv2d_infer.h"
@@ -43,14 +44,14 @@ int ConvDelegateDynamicFP16Coder::Prepare(CoderContext *const context) {
     conv_coder_ =
       CPUConvFP16DynamicCoderSelect(input_tensors_, output_tensors_, node_, node_index(), target_, schema_version_);
     MS_CHECK_PTR(conv_coder_);
-    ConvParameter *op_parameter = static_cast<ConvParameter *>(malloc(sizeof(ConvParameter)));
+    ConvParameter *op_parameter = static_cast<ConvParameter *>(MSLiteMalloc(sizeof(ConvParameter)));
     if (op_parameter == nullptr) {
       MS_LOG(ERROR) << "malloc ConvParameter failed.";
       return RET_ERROR;
     }
     if (memcpy_s(op_parameter, sizeof(ConvParameter), parameter_, sizeof(ConvParameter)) != EOK) {
       MS_LOG(ERROR) << "memcpy_s failed.";
-      free(op_parameter);
+      MSLiteFree(op_parameter);
       return RET_ERROR;
     }
     conv_coder_->set_type(GetPrimitiveType(node_->primitive_, schema_version_));
@@ -98,7 +99,7 @@ std::unique_ptr<OperatorCoder> CPUConvFP16DynamicCoderSelect(const std::vector<l
   conv_param->output_w_ = out_tensors.at(kOutputIndex)->Width();
   conv_param->output_channel_ = out_tensors.at(kOutputIndex)->Channel();
   conv_param->op_parameter_.thread_num_ = 1;
-  free(conv_param);
+  MSLiteFree(conv_param);
   std::unique_ptr<OperatorCoder> coder;
   if (kernel_h == 1 && kernel_w == 1) {
     MS_LOG(DEBUG) << "create Convolution1x1DynamicFP16CPUKernel";

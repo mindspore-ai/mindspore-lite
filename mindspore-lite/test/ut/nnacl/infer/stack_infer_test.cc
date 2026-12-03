@@ -99,7 +99,7 @@ TEST_F(StackInferTest, StackInferTest2) {
   inputs[0]->data_type_ = 1;
   std::vector<TensorC *> outputs(1, NULL);
   outputs[0] = new TensorC;
-  StackParameter *parameter = new StackParameter;
+  StackParameter *parameter = new StackParameter();
   parameter->axis_ = 0;
   int ret = StackInferShape((const TensorC **)inputs.data(), inputs.size(), outputs.data(), outputs.size(),
                             reinterpret_cast<OpParameter *>(parameter));

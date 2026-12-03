@@ -17,12 +17,16 @@
 #include "tools/converter/micro/coder/opcoders/op_coder.h"
 #include <vector>
 #include "tools/converter/micro/coder/opcoders/parallel.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::lite::micro {
 OperatorCoder::~OperatorCoder() {
   node_ = nullptr;
   if (parameter_ != nullptr) {
-    free(parameter_);
+    if (parameter_->destroy_func_ != nullptr) {
+      parameter_->destroy_func_(parameter_);
+    }
+    MSLiteFree(parameter_);
   }
   parameter_ = nullptr;
 }

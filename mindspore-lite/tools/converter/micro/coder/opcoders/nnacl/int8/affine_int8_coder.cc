@@ -25,6 +25,7 @@
 #include "tools/converter/micro/coder/opcoders/op_coder_builder.h"
 #include "src/litert/kernel/cpu/fp32/affine_fp32.h"
 #include "coder/opcoders/nnacl/fp32/affine_fp32_coder.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::schema::PrimitiveType_Affine;
 
@@ -118,6 +119,19 @@ int AffineInt8Coder::PrepareFullMatmulOp(CoderContext *const context) {
     matmul_inputs = {full_input_, input_tensors_.at(kWeightIndex)};
   }
   affine_param_->matmul_parameter_->act_type_ = static_cast<ActType>(affine_param_->activation_type_);
+  // Use an independent copy: the parent AffineParameter owns and frees matmul_parameter_ through
+  // DestroyAffineParas, while the child coder frees its own parameter_ through ~OperatorCoder.
+  auto *full_matmul_param = reinterpret_cast<MatMulParameter *>(MSLiteMalloc(sizeof(MatMulParameter)));
+  if (full_matmul_param == nullptr) {
+    MS_LOG(ERROR) << "malloc matmul_param failed.";
+    return RET_ERROR;
+  }
+  if (memcpy_s(full_matmul_param, sizeof(MatMulParameter), affine_param_->matmul_parameter_, sizeof(MatMulParameter)) !=
+      EOK) {
+    MS_LOG(ERROR) << "memcpy_s failed.";
+    MSLiteFree(full_matmul_param);
+    return RET_MEMORY_FAILED;
+  }
   auto matmul_primitive = CreateMatmulPrimitive();
   allocated_.emplace_back(matmul_primitive);
   matmul_node_ = CreateMatmulNode(matmul_primitive, node_->name_);
@@ -125,12 +139,16 @@ int AffineInt8Coder::PrepareFullMatmulOp(CoderContext *const context) {
   full_matmul_coder_ = builder.inputs(matmul_inputs)
                          .outputs(output_tensors_)
                          .node(node_)
-                         .parameter(reinterpret_cast<OpParameter *>(affine_param_->matmul_parameter_))
+                         .parameter(reinterpret_cast<OpParameter *>(full_matmul_param))
                          .target(target_)
                          .support_parallel(support_parallel_)
                          .data_type(kNumberTypeInt8)
                          .build(schema_version_);
-  MS_CHECK_PTR(full_matmul_coder_);
+  if (full_matmul_coder_ == nullptr) {
+    MS_LOG(ERROR) << "create full matmul coder failed.";
+    MSLiteFree(full_matmul_param);
+    return RET_ERROR;
+  }
   MS_CHECK_RET_CODE(full_matmul_coder_->Prepare(context), "full matmul coder prepare failed.");
   previous_output_ = reinterpret_cast<int8_t *>(
     allocator_->MallocWeightTensor(kNumberTypeInt8, output_tensor_->ElementsNum() * sizeof(int8_t), kWorkspace));
@@ -212,16 +230,17 @@ int AffineInt8Coder::PrepareIncreMatmulOp(CoderContext *const context) {
   matmul_row_ = output_tensors_.front()->shape().at(1);
   increment_output_ = allocator_->MallocTensor(kNumberTypeInt8, {1, 1, matmul_col_});
   increment_output_->set_quant_params(output_tensor_->quant_params());
-  auto matmul_param = reinterpret_cast<MatMulParameter *>(malloc(sizeof(*affine_param_->matmul_parameter_)));
+  // The child coder owns parameter_ and frees it through ~OperatorCoder (MSLiteFree), so allocate it
+  // from the same allocator domain and keep it out of allocated_ (which is freed with native free).
+  auto matmul_param = reinterpret_cast<MatMulParameter *>(MSLiteMalloc(sizeof(MatMulParameter)));
   if (matmul_param == nullptr) {
     MS_LOG(ERROR) << "malloc matmul_param failed.";
     return RET_ERROR;
   }
-  allocated_.emplace_back(matmul_param);
-
-  if (EOK != memcpy_s(matmul_param, sizeof(*affine_param_->matmul_parameter_), affine_param_->matmul_parameter_,
-                      sizeof(*affine_param_->matmul_parameter_))) {
+  if (EOK !=
+      memcpy_s(matmul_param, sizeof(MatMulParameter), affine_param_->matmul_parameter_, sizeof(MatMulParameter))) {
     MS_LOG(ERROR) << "memcpy_s failed.";
+    MSLiteFree(matmul_param);
     return RET_MEMORY_FAILED;
   }
   matmul_param->act_type_ = static_cast<ActType>(affine_param_->activation_type_);
@@ -234,7 +253,11 @@ int AffineInt8Coder::PrepareIncreMatmulOp(CoderContext *const context) {
                               .support_parallel(support_parallel_)
                               .data_type(kNumberTypeInt8)
                               .build(schema_version_);
-  MS_CHECK_TRUE_MSG(increment_matmul_coder_ != nullptr, RET_ERROR, "increment_matmul_coder_ is nullptr");
+  if (increment_matmul_coder_ == nullptr) {
+    MS_LOG(ERROR) << "create increment matmul coder failed.";
+    MSLiteFree(matmul_param);
+    return RET_ERROR;
+  }
   MS_CHECK_RET_CODE(increment_matmul_coder_->Prepare(context), "increment matmul coder prepare failed.");
   return RET_OK;
 }

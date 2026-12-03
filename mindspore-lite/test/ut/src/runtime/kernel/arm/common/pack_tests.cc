@@ -60,7 +60,7 @@ TEST_F(TestPack, PackInputFp32) {
   size_t input_size;
   std::string input_path = "./test_data/conv/convfp32_input_1_28_28_3.bin";
   auto input_data = reinterpret_cast<float *>(mindspore::lite::ReadFile(input_path.c_str(), &input_size));
-  auto conv_param = new ConvParameter;
+  auto conv_param = new ConvParameter();
   InitConvParamPack(conv_param);
   int kernel_h = conv_param->kernel_h_;
   int kernel_w = conv_param->kernel_w_;
@@ -123,7 +123,7 @@ TEST_F(TestPack, PackInputFp16) {
     fp16_input_data[i] = (float16_t)input_data[i];
   }
 
-  auto conv_param = new ConvParameter;
+  auto conv_param = new ConvParameter();
   InitConvParamPack(conv_param);
   int kernel_h = conv_param->kernel_h_;
   int kernel_w = conv_param->kernel_w_;

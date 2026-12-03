@@ -511,6 +511,7 @@ void CpuFp16SubGraph::FreeOriginInputData() {
     data_store = nullptr;
   }
   this->origin_input_data_.clear();
+  this->origin_input_allocators_.clear();
 }
 
 int CpuFp16SubGraph::PreProcess() {
@@ -525,6 +526,7 @@ int CpuFp16SubGraph::PreProcess() {
       auto float32_data = tensor->data();
       MS_ASSERT(float32_data != nullptr);
       auto tensor_own_data = tensor->own_data();
+      auto tensor_allocator = tensor->allocator();
       tensor->set_data(nullptr);
       tensor->set_data_type(TypeId::kNumberTypeFloat16);
       auto tmp_data = MSLiteMalloc(tensor->Size());
@@ -544,8 +546,10 @@ int CpuFp16SubGraph::PreProcess() {
       }
       tensor->set_allocator(nullptr);
       origin_input_data_.emplace_back(data_store);
+      origin_input_allocators_.emplace_back(tensor_allocator);
     } else {
       origin_input_data_.emplace_back(nullptr);
+      origin_input_allocators_.emplace_back(tensor->allocator());
     }
   }
   for (auto kernel : this->nodes_) {
@@ -602,10 +606,14 @@ int CpuFp16SubGraph::RestoreInputTensorsFromFp16ToFp32() {
       if (!origin_tensor_data->own_data_ || (tensor->data() != nullptr)) {
         MS_ASSERT(tensor != nullptr);
         MSLiteFree(tensor->data());
+        tensor->set_data(nullptr);
+        tensor->set_allocator(origin_input_allocators_.at(i));
         MS_ASSERT(origin_tensor_data->data_ != nullptr);
         tensor->set_data(origin_tensor_data->data_, origin_tensor_data->own_data_);
         tensor->set_data_type(kNumberTypeFloat32);
         origin_tensor_data->data_ = nullptr;
+      } else {
+        tensor->set_allocator(origin_input_allocators_.at(i));
       }
     }
   }

@@ -94,35 +94,23 @@ int AffineFp32CPUKernel::CheckActivationValid() {
 }
 
 AffineFp32CPUKernel::~AffineFp32CPUKernel() {
-  if (full_mult_kernel_ == nullptr) {
-    delete full_mult_kernel_;
-    full_mult_kernel_ = nullptr;
-  }
+  delete full_mult_kernel_;
+  full_mult_kernel_ = nullptr;
 
-  if (increment_mult_kernel_ == nullptr) {
-    delete increment_mult_kernel_;
-    increment_mult_kernel_ = nullptr;
-  }
+  delete increment_mult_kernel_;
+  increment_mult_kernel_ = nullptr;
 
-  if (full_input_ == nullptr) {
-    delete full_input_;
-    full_input_ = nullptr;
-  }
+  delete full_input_;
+  full_input_ = nullptr;
 
-  if (increment_input_ == nullptr) {
-    delete increment_input_;
-    increment_input_ = nullptr;
-  }
+  delete increment_input_;
+  increment_input_ = nullptr;
 
-  if (increment_output_ == nullptr) {
-    delete increment_output_;
-    increment_output_ = nullptr;
-  }
+  delete increment_output_;
+  increment_output_ = nullptr;
 
-  if (previous_output_ == nullptr) {
-    delete previous_output_;
-    previous_output_ = nullptr;
-  }
+  // previous_output_ is allocated from the session allocator's pool and is released together with it.
+  previous_output_ = nullptr;
 }
 
 int AffineFp32CPUKernel::FullRunInit() {
@@ -285,6 +273,8 @@ kernel::LiteKernel *AffineFp32CPUKernel::FullMatmulKernelCreate() {
       delete kernel;
       return nullptr;
     }
+  } else {
+    MSLiteFree(params);
   }
   return kernel;
 }
@@ -345,6 +335,8 @@ kernel::LiteKernel *AffineFp32CPUKernel::IncrementMatmulKernelCreate() {
       delete kernel;
       return nullptr;
     }
+  } else {
+    MSLiteFree(params);
   }
 
   return kernel;

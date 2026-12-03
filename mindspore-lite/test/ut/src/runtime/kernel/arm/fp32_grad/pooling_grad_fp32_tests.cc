@@ -60,11 +60,11 @@ void InitPoolingParamFP32(PoolingParameter *pooling_param) {
 
 TEST_F(TestPoolingGradFp32, AvgPoolingGradFp32) {
   // prepare stage
-  auto pooling_param = static_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  auto pooling_param = static_cast<PoolingParameter *>(calloc(1, sizeof(PoolingParameter)));
   ASSERT_NE(pooling_param, nullptr);
   InitPoolingParamFP32(pooling_param);
 
-  auto pooling_args = static_cast<PoolingComputeParam *>(malloc(sizeof(PoolingComputeParam)));
+  auto pooling_args = static_cast<PoolingComputeParam *>(calloc(1, sizeof(PoolingComputeParam)));
   ASSERT_NE(pooling_param, nullptr);
   InitPoolingArgsFp32(pooling_args);
 
@@ -119,12 +119,12 @@ TEST_F(TestPoolingGradFp32, AvgPoolingGradFp32) {
 
 TEST_F(TestPoolingGradFp32, AvgPoolingKernelGradFp32) {
   // prepare stage
-  auto pooling_param = static_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  auto pooling_param = static_cast<PoolingParameter *>(calloc(1, sizeof(PoolingParameter)));
   ASSERT_NE(pooling_param, nullptr);
   InitPoolingParamFP32(pooling_param);
   pooling_param->pool_mode_ = PoolMode_AvgPool;
 
-  auto pooling_args = static_cast<PoolingComputeParam *>(malloc(sizeof(PoolingComputeParam)));
+  auto pooling_args = static_cast<PoolingComputeParam *>(calloc(1, sizeof(PoolingComputeParam)));
   ASSERT_NE(pooling_param, nullptr);
   InitPoolingArgsFp32(pooling_args);
   pooling_args->output_channel_ = 3;
@@ -196,7 +196,7 @@ TEST_F(TestPoolingGradFp32, AvgPoolingKernelGradFp32) {
 
 TEST_F(TestPoolingGradFp32, AvgPoolingBatchGradFp32) {
   // prepare stage
-  auto pooling_param = static_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  auto pooling_param = static_cast<PoolingParameter *>(calloc(1, sizeof(PoolingParameter)));
   ASSERT_NE(pooling_param, nullptr);
 
   InitPoolingParamFP32(pooling_param);
@@ -265,14 +265,14 @@ TEST_F(TestPoolingGradFp32, AvgPoolingBatchGradFp32) {
 TEST_F(TestPoolingGradFp32, AvgPoolGradStride2Fp32) {
   // prepare stage
   // input size will be equal to the original size of x, output size will be the output size as in forward
-  auto pool = static_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  auto pool = static_cast<PoolingParameter *>(calloc(1, sizeof(PoolingParameter)));
   ASSERT_NE(pool, nullptr);
   InitPoolingParamFP32(pool);
   pool->pool_mode_ = PoolMode_AvgPool;
   pool->stride_h_ = 2;
   pool->stride_w_ = 2;
 
-  auto args = static_cast<PoolingComputeParam *>(malloc(sizeof(PoolingComputeParam)));
+  auto args = static_cast<PoolingComputeParam *>(calloc(1, sizeof(PoolingComputeParam)));
   ASSERT_NE(args, nullptr);
   InitPoolingArgsFp32(args);
   args->output_channel_ = 3;
@@ -332,14 +332,14 @@ TEST_F(TestPoolingGradFp32, AvgPoolGradStride2Fp32) {
 TEST_F(TestPoolingGradFp32, AvgPoolGradStride3Fp32) {
   // prepare stage
   // input size will be equal to the original size of x, output size will be the output size as in forward
-  auto pool = static_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  auto pool = static_cast<PoolingParameter *>(calloc(1, sizeof(PoolingParameter)));
   ASSERT_NE(pool, nullptr);
   InitPoolingParamFP32(pool);
   pool->pool_mode_ = PoolMode_AvgPool;
   pool->stride_h_ = 3;
   pool->stride_w_ = 3;
 
-  auto args = static_cast<PoolingComputeParam *>(malloc(sizeof(PoolingComputeParam)));
+  auto args = static_cast<PoolingComputeParam *>(calloc(1, sizeof(PoolingComputeParam)));
   ASSERT_NE(args, nullptr);
   InitPoolingArgsFp32(args);
   args->output_channel_ = 3;
@@ -401,12 +401,12 @@ TEST_F(TestPoolingGradFp32, AvgPoolGradStride3Fp32) {
 
 TEST_F(TestPoolingGradFp32, MaxPoolingGradFp32) {
   // prepare stage
-  auto pooling_param = static_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  auto pooling_param = static_cast<PoolingParameter *>(calloc(1, sizeof(PoolingParameter)));
   ASSERT_NE(pooling_param, nullptr);
   InitPoolingParamFP32(pooling_param);
   pooling_param->pool_mode_ = PoolMode_MaxPool;
 
-  auto args = static_cast<PoolingComputeParam *>(malloc(sizeof(PoolingComputeParam)));
+  auto args = static_cast<PoolingComputeParam *>(calloc(1, sizeof(PoolingComputeParam)));
   ASSERT_NE(args, nullptr);
   InitPoolingArgsFp32(args);
   args->output_channel_ = 3;
@@ -468,7 +468,7 @@ TEST_F(TestPoolingGradFp32, MaxPoolingGradFp32) {
 TEST_F(TestPoolingGradFp32, MaxPoolGradBatchFp32) {
   // prepare stage
   // input size will be equal to the original size of x, output size will be the output size as in forward
-  auto maxpool = static_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  auto maxpool = static_cast<PoolingParameter *>(calloc(1, sizeof(PoolingParameter)));
   ASSERT_NE(maxpool, nullptr);
   InitPoolingParamFP32(maxpool);
   maxpool->pool_mode_ = PoolMode_MaxPool;
@@ -533,14 +533,14 @@ TEST_F(TestPoolingGradFp32, MaxPoolGradBatchFp32) {
 TEST_F(TestPoolingGradFp32, MaxPoolGradStride2Fp32) {
   // prepare stage
   // input size will be equal to the original size of x, output size will be the output size as in forward
-  auto maxpool = static_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  auto maxpool = static_cast<PoolingParameter *>(calloc(1, sizeof(PoolingParameter)));
   ASSERT_NE(maxpool, nullptr);
   InitPoolingParamFP32(maxpool);
   maxpool->pool_mode_ = PoolMode_MaxPool;
   maxpool->stride_h_ = 2;
   maxpool->stride_w_ = 2;
 
-  auto args = static_cast<PoolingComputeParam *>(malloc(sizeof(PoolingComputeParam)));
+  auto args = static_cast<PoolingComputeParam *>(calloc(1, sizeof(PoolingComputeParam)));
   ASSERT_NE(args, nullptr);
   InitPoolingArgsFp32(args);
   args->output_channel_ = 3;
@@ -612,14 +612,14 @@ TEST_F(TestPoolingGradFp32, MaxPoolGradStride2Fp32) {
 TEST_F(TestPoolingGradFp32, MaxPoolGradStride3Fp32) {
   // prepare stage
   // input size will be equal to the original size of x, output size will be the output size as in forward
-  auto maxpool = static_cast<PoolingParameter *>(malloc(sizeof(PoolingParameter)));
+  auto maxpool = static_cast<PoolingParameter *>(calloc(1, sizeof(PoolingParameter)));
   ASSERT_NE(maxpool, nullptr);
   InitPoolingParamFP32(maxpool);
   maxpool->pool_mode_ = PoolMode_MaxPool;
   maxpool->stride_h_ = 3;
   maxpool->stride_w_ = 3;
 
-  auto args = static_cast<PoolingComputeParam *>(malloc(sizeof(PoolingComputeParam)));
+  auto args = static_cast<PoolingComputeParam *>(calloc(1, sizeof(PoolingComputeParam)));
   ASSERT_NE(args, nullptr);
   InitPoolingArgsFp32(args);
   args->output_channel_ = 3;

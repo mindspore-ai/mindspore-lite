@@ -28,6 +28,7 @@
 #include "ops/base_operator.h"
 
 #include "src/litert/kernel_registry.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::infer::mindir {
 
@@ -101,6 +102,12 @@ mindspore::kernel::KernelExec *MindirModel::FindLiteKernel(const std::vector<min
   if (ret != lite::RET_OK || kernel_exec == nullptr) {
     MS_LOG(ERROR) << "find lite kernel failed with code " << ret << ", node: " << node->name_
                   << ", type: " << node->op_type_;
+    if (op_parameter != nullptr) {
+      if (op_parameter->destroy_func_ != nullptr) {
+        op_parameter->destroy_func_(op_parameter);
+      }
+      MSLiteFree(op_parameter);
+    }
     return nullptr;
   }
   return kernel_exec;

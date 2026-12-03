@@ -29,6 +29,7 @@
 #include "src/common/ops/populate/populate_register.h"
 #include "src/litert/infer_manager.h"
 #include "src/litert/lite_model.h"
+#include "src/litert/allocator_dispatch.h"
 #include "include/errorcode.h"
 #include "include/model.h"
 #include "src/common/file_utils.h"
@@ -59,6 +60,16 @@ bool IsBuiltInCustomNode(const void *primitive, int schema_version) {
     }
   }
   return false;
+}
+
+void FreeOpParameter(OpParameter *parameter) {
+  if (parameter == nullptr) {
+    return;
+  }
+  if (parameter->destroy_func_ != nullptr) {
+    parameter->destroy_func_(parameter);
+  }
+  MSLiteFree(parameter);
 }
 }  // namespace
 
@@ -277,6 +288,7 @@ OpParameter *CoderSession::GenParameterAndInfer(const LiteGraph::Node *node, con
   } else if (ret != RET_OK) {
     MS_LOG(ERROR) << "InferShape failed, name: " << node->name_
                   << ", type: " << GetPrimitiveTypeName(primitive, schema_version_);
+    FreeOpParameter(parameter);
     return nullptr;
   }
   return parameter;
@@ -364,6 +376,7 @@ int CoderSession::CreateOpCoders() {
                                                 .build(schema_version_);
     if (op_coder == nullptr) {
       coder_graph_->DumpUnSupportLayer(code_target);
+      FreeOpParameter(parameter);
       return RET_ERROR;
     }
     op_coders_.push_back(std::move(op_coder));

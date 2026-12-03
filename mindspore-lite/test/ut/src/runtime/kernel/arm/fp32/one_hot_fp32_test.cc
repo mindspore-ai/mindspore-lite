@@ -72,7 +72,7 @@ void TestOneHotFp32::Prepare(const std::vector<int> &indices_shape, int *indices
   out_tensor_.set_shape(output_shape);
   out_tensor_.set_data(output_data);
 
-  param_ = reinterpret_cast<OneHotParameter *>(malloc(sizeof(OneHotParameter)));
+  param_ = reinterpret_cast<OneHotParameter *>(calloc(1, sizeof(OneHotParameter)));
   param_->op_parameter_.type_ = PrimType_OneHot;
   param_->op_parameter_.thread_num_ = thread_num;
   param_->axis_ = axis;

@@ -49,7 +49,7 @@ TEST_F(TestCastSelfOpenCL, Castfp32tofp16) {
   std::string correctOutputPath = "./test_data/out_castfp16.bin";
 
   MS_LOG(INFO) << " initialize param ";
-  auto param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  auto param = reinterpret_cast<OpParameter *>(calloc(1, sizeof(OpParameter)));
   if (param == nullptr) {
     MS_LOG(INFO) << " new OpParameter failed ";
     return;
@@ -159,7 +159,7 @@ TEST_F(TestCastSelfOpenCL, Castfp16tofp32) {
   std::string correctOutputPath = "./test_data/out_castfp32.bin";
 
   MS_LOG(INFO) << " initialize param ";
-  auto param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  auto param = reinterpret_cast<OpParameter *>(calloc(1, sizeof(OpParameter)));
   if (param == nullptr) {
     MS_LOG(INFO) << " new OpParameter failed ";
     return;

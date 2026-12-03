@@ -26,8 +26,10 @@
 #include "src/common/prim_util.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "src/litert/infer_manager.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/primitive_t_utils.h"
 #include "tools/common/node_util.h"
+#include "tools/common/tensor_list_utils.h"
 #include "src/common/string_utils.h"
 #include "src/common/log_util.h"
 #include "nnacl_c/op_base.h"
@@ -55,9 +57,8 @@ void FreeTensors(std::vector<Tensor *> *input_tensors, std::vector<Tensor *> *ou
     if (tensor == nullptr) {
       continue;
     }
-    if (tensor->data_type() != kObjectTypeString && tensor->data_type() != kObjectTypeTensorType) {
-      tensor->set_data(nullptr);
-    }
+    // Const data borrowed from the MetaGraphT is marked as non-owning in ConvertOtherTensor;
+    // buffers allocated during inference (own_data_ == true) are released by the destructor.
     delete tensor;
     tensor = nullptr;
   }
@@ -68,9 +69,6 @@ void FreeTensors(std::vector<Tensor *> *input_tensors, std::vector<Tensor *> *ou
     if (tensor == nullptr) {
       continue;
     }
-    if (tensor->data_type() != kObjectTypeString && tensor->data_type() != kObjectTypeTensorType) {
-      tensor->set_data(nullptr);
-    }
     delete tensor;
     tensor = nullptr;
   }
@@ -80,6 +78,58 @@ void FreeTensors(std::vector<Tensor *> *input_tensors, std::vector<Tensor *> *ou
 
 namespace {
 constexpr int kBytesPerInt = 4;
+
+bool ParseTensorListData(const std::vector<uint8_t> &tensor_data, TypeId *type, std::vector<int32_t> *tensor_shape,
+                         std::vector<int> *element_shape) {
+  std::vector<int> int_data;
+  if (!CopyTensorListData(tensor_data, &int_data)) {
+    MS_LOG(ERROR) << "copy tensorlist data failed.";
+    return false;
+  }
+  const int *data = int_data.data();
+  *type = TypeId(data[kTypeIndex]);
+  auto basic_data_size = tensor_data.size() / sizeof(int);
+  if (basic_data_size < static_cast<size_t>(kTensorListDataSize)) {
+    MS_LOG(ERROR) << "tensorlist data length illegal, which should be at least 3, now is " << basic_data_size;
+    return false;
+  }
+  if (data[kElementShapeIndex] < 0 || INT_ADD_OVERFLOW(data[kElementShapeIndex], kTensorListDataSize)) {
+    MS_LOG(ERROR) << "int add overflow.";
+    return false;
+  }
+  if (static_cast<size_t>((data[kElementShapeIndex] + kTensorListDataSize)) > basic_data_size) {
+    MS_LOG(ERROR) << "tensorlist data length illegal. current tensorlist data length should be at least "
+                  << (data[kElementShapeIndex] + kTensorListDataSize) << ", but now is " << basic_data_size;
+    return false;
+  }
+  auto element_num = data[data[kElementShapeIndex] + kFirstElementShapeIndex];
+  if (element_num > 0 && INT_ADD_OVERFLOW(element_num, 1)) {
+    MS_LOG(ERROR) << "int add overflow.";
+    return false;
+  }
+  auto shape_once = data[kElementShapeIndex] + 1;
+  auto shape_group_num = element_num < 0 ? 1 : element_num + 1;
+  if (INT_MUL_OVERFLOW(shape_once, shape_group_num)) {
+    MS_LOG(ERROR) << "int mul overflow.";
+    return false;
+  }
+  *tensor_shape = {element_num};
+  auto shape_info_size = shape_once * shape_group_num;
+  if (INT_ADD_OVERFLOW(shape_info_size, kFirstElementShapeIndex)) {
+    MS_LOG(ERROR) << "int add overflow.";
+    return false;
+  }
+  int real_data_size = shape_info_size + kFirstElementShapeIndex;
+  if (real_data_size <= 0 || static_cast<uint32_t>(real_data_size) != basic_data_size) {
+    MS_LOG(ERROR) << "current tensorlist data length should be " << real_data_size << ", but now is "
+                  << basic_data_size;
+    return false;
+  }
+  for (int j = 0; j < data[kElementShapeIndex]; ++j) {
+    element_shape->push_back(data[j + kFirstElementShapeIndex]);
+  }
+  return true;
+}
 }  // namespace
 
 void ConvertTensorList(const MetaGraphT *graph, uint32_t index, bool *convert_succ,
@@ -94,54 +144,9 @@ void ConvertTensorList(const MetaGraphT *graph, uint32_t index, bool *convert_su
   TypeId type = kTypeUnknown;
   std::vector<int> element_shape;
   if (tensorT->data.size() >= kBytesPerInt) {
-    int *data = reinterpret_cast<int *>(tensorT->data.data());
-    type = TypeId(data[kTypeIndex]);
-    auto basic_data_size = tensorT->data.size() / sizeof(int);
-    if (basic_data_size < static_cast<size_t>(kTensorListDataSize)) {
-      MS_LOG(ERROR) << "tensorlist data length illegal, which should be at least 3, now is " << basic_data_size;
+    if (!ParseTensorListData(tensorT->data, &type, &tensor_shape, &element_shape)) {
       *convert_succ = false;
       return;
-    }
-    if (data[kElementShapeIndex] < 0 || INT_ADD_OVERFLOW(data[kElementShapeIndex], kTensorListDataSize)) {
-      MS_LOG(ERROR) << "int add overflow.";
-      *convert_succ = false;
-      return;
-    }
-    if (static_cast<size_t>((data[kElementShapeIndex] + kTensorListDataSize)) > basic_data_size) {
-      MS_LOG(ERROR) << "tensorlist data length illegal. current tensorlist data length should be at least "
-                    << (data[kElementShapeIndex] + kTensorListDataSize) << ", but now is " << basic_data_size;
-      *convert_succ = false;
-      return;
-    }
-    auto element_num = data[data[kElementShapeIndex] + kFirstElementShapeIndex];
-    if (element_num > 0 && INT_ADD_OVERFLOW(element_num, 1)) {
-      MS_LOG(ERROR) << "int add overflow.";
-      *convert_succ = false;
-      return;
-    }
-    auto shape_once = data[kElementShapeIndex] + 1;
-    auto shape_group_num = element_num < 0 ? 1 : element_num + 1;
-    if (INT_MUL_OVERFLOW(shape_once, shape_group_num)) {
-      MS_LOG(ERROR) << "int mul overflow.";
-      *convert_succ = false;
-      return;
-    }
-    tensor_shape = {element_num};
-    auto shape_info_size = shape_once * shape_group_num;
-    if (INT_ADD_OVERFLOW(shape_info_size, kFirstElementShapeIndex)) {
-      MS_LOG(ERROR) << "int add overflow.";
-      *convert_succ = false;
-      return;
-    }
-    int real_data_size = shape_info_size + kFirstElementShapeIndex;
-    if (real_data_size <= 0 || static_cast<uint32_t>(real_data_size) != basic_data_size) {
-      MS_LOG(ERROR) << "current tensorlist data length should be " << real_data_size << ", but now is "
-                    << basic_data_size;
-      *convert_succ = false;
-      return;
-    }
-    for (int j = 0; j < data[kElementShapeIndex]; ++j) {
-      element_shape.push_back(data[j + kFirstElementShapeIndex]);
     }
   }
   lite_tensor = std::make_unique<TensorList>(tensor_shape, element_shape);
@@ -151,7 +156,7 @@ void ConvertTensorList(const MetaGraphT *graph, uint32_t index, bool *convert_su
     return;
   }
 
-  auto lite_tensor_list = reinterpret_cast<TensorList *>(lite_tensor.get());
+  auto lite_tensor_list = static_cast<TensorList *>(lite_tensor.get());
   std::vector<Tensor *> tensors{};
   if (!tensor_shape.empty() && tensor_shape.front() != -1) {
     for (int32_t i = 0; i < tensor_shape.front(); ++i) {
@@ -223,7 +228,8 @@ void ConvertOtherTensor(const MetaGraphT *graph, uint32_t index, bool *convert_s
     lite_tensors->emplace_back(runtime_tensor.release());
     return;
   }
-  runtime_tensor->set_data(tensorT->data.data());
+  // The data vector is owned by the MetaGraphT, so the runtime tensor must not take ownership.
+  runtime_tensor->set_data(tensorT->data.data(), false);
   lite_tensors->emplace_back(runtime_tensor.release());
 }
 
@@ -284,7 +290,7 @@ STATUS NodeInferShape(const std::unique_ptr<schema::CNodeT> &node, const std::ve
     if (parameter->destroy_func_ != nullptr) {
       parameter->destroy_func_(parameter);
     }
-    free(parameter);
+    MSLiteFree(parameter);
     parameter = nullptr;
   }
 
@@ -320,7 +326,7 @@ int SetDataType(MetaGraphT *graph, const std::vector<Tensor *> &output_tensors,
   output_tensor->format = static_cast<schema::Format>(output_tensors[i]->format());
   output_tensor->dataType = output_tensors[i]->data_type();
   if (output_tensors[i]->data_type() == kObjectTypeTensorType) {
-    auto tensor_list = reinterpret_cast<TensorList *>(output_tensors[i]);
+    auto tensor_list = static_cast<TensorList *>(output_tensors[i]);
     MSLITE_CHECK_PTR(tensor_list);
     int tensor_shape_dims = 0;
     if (!tensor_list->tensors().empty()) {
@@ -344,7 +350,9 @@ int SetDataType(MetaGraphT *graph, const std::vector<Tensor *> &output_tensors,
     }
     basic_data.push_back(tensor_list->tensors().size());
     for (size_t index = 0; index < tensor_list->tensors().size(); ++index) {
-      auto tensor_shape = tensor_list->GetTensor(static_cast<int>(index))->shape();
+      auto tensor = tensor_list->GetTensor(static_cast<int>(index));
+      MSLITE_CHECK_PTR(tensor);
+      auto tensor_shape = tensor->shape();
       basic_data.push_back(tensor_shape.size());
       for (size_t j = 0; j < tensor_shape.size(); ++j) {
         basic_data.push_back(tensor_shape[j]);

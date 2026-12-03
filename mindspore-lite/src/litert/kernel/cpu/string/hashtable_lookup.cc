@@ -18,7 +18,6 @@
 #include <algorithm>
 #include "src/litert/kernel_registry.h"
 #include "src/common/string_utils.h"
-#include "src/litert/allocator_dispatch.h"
 #include "src/litert/inner_allocator.h"
 
 using mindspore::lite::KernelRegistrar;
@@ -98,7 +97,7 @@ kernel::LiteKernel *CpuHashtableLookupKernelCreator(const std::vector<lite::Tens
   auto *kernel = new (std::nothrow) HashtableLookupCPUKernel(parameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "new HashtableLookupCPUKernel fail!";
-    MSLiteFree(parameter);
+    // Do not free parameter here, the caller frees it where it was allocated.
     return nullptr;
   }
   return kernel;

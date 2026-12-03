@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/opencl/opencl_subgraph.h"
+#include <cstring>
 #include <set>
 #include <map>
 #include <memory>
@@ -109,6 +110,8 @@ int OpenCLSubGraph::GenToFormatOp(const std::vector<lite::Tensor *> &in_tensors,
       new_tensor = nullptr;
       return RET_ERROR;
     }
+    // MSLiteMalloc memory is uninitialized; fields such as OpParameter::destroy_func_ must be zeroed before use.
+    (void)memset(parameter, 0, sizeof(*parameter));
 
     parameter->op_parameter.is_zero_shape_ = false;
     parameter->op_parameter.type_ = PrimType_Inner_ToFormat;
@@ -205,6 +208,8 @@ int OpenCLSubGraph::GenGLToCLOp(const std::vector<lite::Tensor *> &in_tensors,
       new_tensor = nullptr;
       return RET_ERROR;
     }
+    // MSLiteMalloc memory is uninitialized; fields such as OpParameter::destroy_func_ must be zeroed before use.
+    (void)memset(parameter, 0, sizeof(*parameter));
 
     parameter->op_parameter.is_zero_shape_ = false;
     parameter->op_parameter.type_ = PrimType::PrimType_Inner_GltextureToOpencl;

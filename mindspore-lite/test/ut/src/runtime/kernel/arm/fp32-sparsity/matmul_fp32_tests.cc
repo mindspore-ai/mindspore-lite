@@ -93,7 +93,7 @@ class TestSPMMFp32 : public mindspore::CommonTest {
   }
 
   static MatMulParameter *GetMVMParameter() {
-    auto parameter = reinterpret_cast<MatMulParameter *>(malloc(sizeof(MatMulParameter)));
+    auto parameter = reinterpret_cast<MatMulParameter *>(calloc(1, sizeof(MatMulParameter)));
     parameter->a_transpose_ = false;
     parameter->b_transpose_ = false;
     parameter->has_bias_ = true;

@@ -29,14 +29,19 @@ using mindspore::lite::RET_OK;
 using mindspore::schema::PrimitiveType_InstanceNorm;
 
 namespace mindspore::kernel {
+namespace {
+constexpr int kGammaIndex = 1;
+constexpr int kBetaIndex = 2;
+}  // namespace
+
 void InstanceNormFp16CPUKernel::FreeTmpBuffer() {
-  if (in_tensors_[1]->data_type() == kNumberTypeFloat32) {
+  if (in_tensors_[kGammaIndex]->data_type() == kNumberTypeFloat32) {
     if (gamma_data_ != nullptr) {
       MSLiteFree(gamma_data_);
       gamma_data_ = nullptr;
     }
   }
-  if (in_tensors_[2]->data_type() == kNumberTypeFloat32) {
+  if (in_tensors_[kBetaIndex]->data_type() == kNumberTypeFloat32) {
     if (beta_data_ != nullptr) {
       MSLiteFree(beta_data_);
       beta_data_ = nullptr;
@@ -92,11 +97,42 @@ int InstanceNormFp16CPUKernel::Run() {
   CHECK_NULL_RETURN(src_data_);
   CHECK_NULL_RETURN(dst_data_);
 
-  CHECK_NULL_RETURN(in_tensors_.at(1));
-  gamma_data_ = reinterpret_cast<float16_t *>(in_tensors_.at(1)->data());
+  CHECK_NULL_RETURN(in_tensors_.at(kGammaIndex));
+  // FreeTmpBuffer releases gamma/beta through MSLiteFree, so an fp32 (borrowed) input must be converted to owned data.
+  if (in_tensors_.at(kGammaIndex)->data_type() == kNumberTypeFloat32) {
+    auto gamma = reinterpret_cast<float *>(in_tensors_.at(kGammaIndex)->data());
+    CHECK_NULL_RETURN(gamma);
+    if (gamma_data_ == nullptr) {
+      MS_CHECK_INT_MUL_NOT_OVERFLOW(in_tensors_.at(kGammaIndex)->ElementsNum(), static_cast<int>(sizeof(float16_t)),
+                                    RET_ERROR);
+      gamma_data_ =
+        reinterpret_cast<float16_t *>(MSLiteMalloc(in_tensors_.at(kGammaIndex)->ElementsNum() * sizeof(float16_t)));
+      CHECK_NULL_RETURN(gamma_data_);
+    }
+    for (int64_t i = 0; i < in_tensors_.at(kGammaIndex)->ElementsNum(); ++i) {
+      gamma_data_[i] = static_cast<float16_t>(gamma[i]);
+    }
+  } else {
+    gamma_data_ = reinterpret_cast<float16_t *>(in_tensors_.at(kGammaIndex)->data());
+  }
   CHECK_NULL_RETURN(gamma_data_);
-  CHECK_NULL_RETURN(in_tensors_.at(2));
-  beta_data_ = reinterpret_cast<float16_t *>(in_tensors_.at(2)->data());
+  CHECK_NULL_RETURN(in_tensors_.at(kBetaIndex));
+  if (in_tensors_.at(kBetaIndex)->data_type() == kNumberTypeFloat32) {
+    auto beta = reinterpret_cast<float *>(in_tensors_.at(kBetaIndex)->data());
+    CHECK_NULL_RETURN(beta);
+    if (beta_data_ == nullptr) {
+      MS_CHECK_INT_MUL_NOT_OVERFLOW(in_tensors_.at(kBetaIndex)->ElementsNum(), static_cast<int>(sizeof(float16_t)),
+                                    RET_ERROR);
+      beta_data_ =
+        reinterpret_cast<float16_t *>(MSLiteMalloc(in_tensors_.at(kBetaIndex)->ElementsNum() * sizeof(float16_t)));
+      CHECK_NULL_RETURN(beta_data_);
+    }
+    for (int64_t i = 0; i < in_tensors_.at(kBetaIndex)->ElementsNum(); ++i) {
+      beta_data_[i] = static_cast<float16_t>(beta[i]);
+    }
+  } else {
+    beta_data_ = reinterpret_cast<float16_t *>(in_tensors_.at(kBetaIndex)->data());
+  }
   CHECK_NULL_RETURN(beta_data_);
 
   if (in_tensors_[0]->format() == NHWC) {

@@ -22,6 +22,8 @@
 #include "mindspore/ops/op_def/nn_ops.h"
 #include "mindspore/ops/op_def/lite_ops.h"
 #include "src/tensorlist.h"
+#include "src/litert/allocator_dispatch.h"
+#include "tools/common/tensor_list_utils.h"
 #include "tools/optimizer/common/format_utils.h"
 #include "utils/ms_utils_secure.h"
 #include "nnacl_c/op_base.h"
@@ -34,12 +36,18 @@ namespace {
 constexpr int kElementShapeIndex = 1;
 constexpr int kElementNumOffset = 2;
 constexpr int kBasicInfoMinSize = 3;
+
 bool CheckTensorListIsValid(const std::vector<uint8_t> &tensorlist_data) {
   if (tensorlist_data.empty()) {
     return true;
   }
   auto basic_data_size = tensorlist_data.size() / sizeof(int);
-  auto *data = reinterpret_cast<const int *>(tensorlist_data.data());
+  std::vector<int> int_data;
+  if (!lite::CopyTensorListData(tensorlist_data, &int_data)) {
+    MS_LOG(ERROR) << "copy tensorlist data failed.";
+    return false;
+  }
+  auto *data = int_data.data();
   if (basic_data_size < static_cast<size_t>(kBasicInfoMinSize)) {
     MS_LOG(ERROR) << "tensorlist data length illegal, which should be at least 3, now is " << basic_data_size;
     return false;
@@ -100,7 +108,12 @@ TensorPtr ConvertToLiteTensor(const lite::DataInfo &data_info) {
         MS_LOG(ERROR) << "tensor list is invalid.";
         return nullptr;
       }
-      if (tensor_list->Decode(reinterpret_cast<const int *>(data_info.data_.data()), tensor_size) != RET_OK) {
+      std::vector<int> int_data;
+      if (!lite::CopyTensorListData(data_info.data_, &int_data)) {
+        MS_LOG(ERROR) << "copy tensorlist data failed.";
+        return nullptr;
+      }
+      if (tensor_list->Decode(int_data.data(), tensor_size) != RET_OK) {
         MS_LOG(ERROR) << "Decode tensorlist data failed.";
         return nullptr;
       }
@@ -110,13 +123,13 @@ TensorPtr ConvertToLiteTensor(const lite::DataInfo &data_info) {
                       << " != data_size=" << tensor_size;
         return nullptr;
       }
-      auto tensor_data = malloc(tensor_size);
+      auto tensor_data = MSLiteMalloc(tensor_size);
       if (tensor_data == nullptr) {
         MS_LOG(ERROR) << "tensor_data is nullptr.";
         return nullptr;
       }
       if (memcpy_s(tensor_data, tensor_size, data_info.data_.data(), tensor_size) != EOK) {
-        free(tensor_data);
+        MSLiteFree(tensor_data);
         MS_LOG(ERROR) << "memcpy data error.";
         return nullptr;
       }
@@ -144,7 +157,12 @@ TensorPtr GetCNodeTensorListVarInput(const lite::DataInfo &data_info) {
     MS_LOG(ERROR) << "tensor list is invalid.";
     return nullptr;
   }
-  auto status = tensor_list->Decode(reinterpret_cast<const int *>(data_info.data_.data()), data_info.data_.size());
+  std::vector<int> int_data;
+  if (!lite::CopyTensorListData(data_info.data_, &int_data)) {
+    MS_LOG(ERROR) << "copy tensorlist data failed.";
+    return nullptr;
+  }
+  auto status = tensor_list->Decode(int_data.data(), data_info.data_.size());
   if (status != RET_OK) {
     MS_LOG(ERROR) << "decode tensor list failed.";
     return nullptr;

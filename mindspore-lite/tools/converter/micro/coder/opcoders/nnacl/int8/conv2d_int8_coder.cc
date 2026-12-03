@@ -26,6 +26,7 @@
 #include "src/litert/kernel/cpu/base/convolution_base.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "src/common/version_manager.h"
+#include "src/litert/allocator_dispatch.h"
 #include "coder/log.h"
 #include "coder/opcoders/file_collector.h"
 #include "coder/opcoders/parallel.h"
@@ -283,7 +284,7 @@ std::unique_ptr<OperatorCoder> CPUConv2DINT8CoderCreator(const std::vector<Tenso
   int stride_w = conv_param->stride_w_;
   int dilation_h = conv_param->dilation_h_;
   int dilation_w = conv_param->dilation_w_;
-  free(conv_param);
+  MSLiteFree(conv_param);
   std::unique_ptr<OperatorCoder> coder;
   if (kernel_h == kThree && kernel_w == kThree && stride_h == 1 && stride_w == 1 && dilation_h == 1 &&
       dilation_w == 1) {
@@ -336,7 +337,7 @@ std::unique_ptr<OperatorCoder> CPUConv2DFusionINT8CoderCreator(const std::vector
   } else {
     // group conv
   }
-  free(conv_param);
+  MSLiteFree(conv_param);
   if (coder == nullptr) {
     MS_LOG(ERROR) << "create conv2d int8 coder failed";
     return nullptr;

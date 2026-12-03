@@ -277,6 +277,7 @@ class CpuFp16SubGraph : public CpuSubGraph {
   int RestoreInputTensorsFromFp16ToFp32();
   void FreeOriginInputData();
   std::vector<DataStore *> origin_input_data_{};
+  std::vector<AllocatorPtr> origin_input_allocators_{};
 #endif
   bool support_fp16_ = false;
 };

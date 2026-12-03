@@ -53,11 +53,15 @@ void *ReadFileByMmap(const std::string &file, size_t *size) {
 #endif
 }
 
-void UnmapMmapBuffer(void *buffer, size_t size) {
+bool UnmapMmapBuffer(void *buffer, size_t size) {
+  if (buffer == nullptr) {
+    return false;
+  }
 #if !defined(_WIN32) && !defined(_WIN64)
-  (void)munmap(buffer, size);
+  return munmap(buffer, size) == 0;
 #else
   MS_LOG(ERROR) << "Mmap is unsupported on windows.";
+  return false;
 #endif
 }
 }  // namespace lite

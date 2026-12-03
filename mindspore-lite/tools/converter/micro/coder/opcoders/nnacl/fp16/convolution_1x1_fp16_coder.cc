@@ -52,18 +52,9 @@ int Convolution1x1FP16Coder::Prepare(CoderContext *const context) {
 }
 
 Convolution1x1FP16Coder::~Convolution1x1FP16Coder() {
-  FreeTmpBuffer();
   if (matmul_param_ != nullptr) {
     delete matmul_param_;
     matmul_param_ = nullptr;
-  }
-  return;
-}
-
-void Convolution1x1FP16Coder::FreeTmpBuffer() {
-  if (pre_trans_input_ && tmp_input_ != nullptr) {
-    free(tmp_input_);
-    tmp_input_ = nullptr;
   }
   return;
 }

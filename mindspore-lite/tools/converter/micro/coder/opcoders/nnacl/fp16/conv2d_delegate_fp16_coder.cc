@@ -18,6 +18,7 @@
 #include "src/common/version_manager.h"
 #include "src/common/tensor_util.h"
 #include "src/common/ops/populate/populate_register.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/fp32/winograd_utils.h"
 #include "nnacl_c/base/conv_common_base.h"
 #include "nnacl_c/infer/conv2d_infer.h"
@@ -42,14 +43,14 @@ int ConvDelegateFP16Coder::Prepare(CoderContext *const context) {
     conv_coder_ =
       CPUConvolutionFP16CoderSelect(input_tensors_, output_tensors_, node_, node_index(), target_, schema_version_);
     MS_CHECK_PTR(conv_coder_);
-    ConvParameter *op_parameter = static_cast<ConvParameter *>(malloc(sizeof(ConvParameter)));
+    ConvParameter *op_parameter = static_cast<ConvParameter *>(MSLiteMalloc(sizeof(ConvParameter)));
     if (op_parameter == nullptr) {
       MS_LOG(ERROR) << "malloc ConvParameter failed.";
       return RET_ERROR;
     }
     if (memcpy_s(op_parameter, sizeof(ConvParameter), parameter_, sizeof(ConvParameter)) != EOK) {
       MS_LOG(ERROR) << "memcpy_s failed.";
-      free(op_parameter);
+      MSLiteFree(op_parameter);
       return RET_ERROR;
     }
     conv_coder_->set_type(GetPrimitiveType(node_->primitive_, schema_version_));
@@ -136,7 +137,7 @@ std::unique_ptr<OperatorCoder> CPUConvolutionFP16CoderSelect(const std::vector<T
     out_unit = SelectOutUnit(conv_param);
     use_winograd = (out_unit > 1);
   }
-  free(conv_param);
+  MSLiteFree(conv_param);
   std::unique_ptr<OperatorCoder> coder;
   if (kernel_h == 1 && kernel_w == 1) {
     MS_LOG(DEBUG) << "create Convolution1x1FP16CPUKernel";
@@ -201,7 +202,7 @@ std::unique_ptr<OperatorCoder> CPUConvDwFp16CoderCreator(const std::vector<Tenso
                                                                   schema_version);
     }
     if (coder != nullptr) {
-      free(conv_param);
+      MSLiteFree(conv_param);
       return coder;
     }
   }
@@ -214,7 +215,7 @@ std::unique_ptr<OperatorCoder> CPUConvDwFp16CoderCreator(const std::vector<Tenso
     coder = CPUOpCoderCreator<ConvolutionDepthwiseFP16Coder>(in_tensors, out_tensors, node, node_index, target,
                                                              schema_version);
   }
-  free(conv_param);
+  MSLiteFree(conv_param);
   return coder;
 }
 
@@ -233,6 +234,7 @@ std::unique_ptr<OperatorCoder> CPUConv2DFusionFP16CoderCreator(const std::vector
     return nullptr;
   }
   auto conv_param = reinterpret_cast<ConvParameter *>(param_gen(node->primitive_));
+  MS_CHECK_PTR_RET_NULL(conv_param);
   std::unique_ptr<OperatorCoder> coder;
   if (conv_param->group_ == 1) {
     coder = CreateDelegateFp16Conv(in_tensors, out_tensors, node, node_index, target, schema_version);
@@ -240,8 +242,10 @@ std::unique_ptr<OperatorCoder> CPUConv2DFusionFP16CoderCreator(const std::vector
     coder = CPUConvDwFp16CoderCreator(in_tensors, out_tensors, node, node_index, target, schema_version);
   } else {
     // GroupConv
+    MSLiteFree(conv_param);
     return nullptr;
   }
+  MSLiteFree(conv_param);
   return coder;
 }
 

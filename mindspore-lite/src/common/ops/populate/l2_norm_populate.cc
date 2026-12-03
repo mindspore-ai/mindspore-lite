@@ -61,7 +61,7 @@ OpParameter *PopulateL2NormParameter(const void *prim) {
   }
   if (value->p() != Num1 && value->p() != Num2) {
     MS_LOG(ERROR) << "input p must be 1 or 2, but get " << value->p();
-    free(param);
+    MSLiteFree(param);
     return nullptr;
   } else {
     param->p_ = static_cast<int>(value->p());

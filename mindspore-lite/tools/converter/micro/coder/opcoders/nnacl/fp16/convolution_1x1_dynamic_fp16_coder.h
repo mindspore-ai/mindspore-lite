@@ -43,7 +43,6 @@ class Convolution1x1DynamicFP16Coder final : public OperatorCoder {
   int InitWeightBias(CoderContext *const context);
   int InitMatmulParam();
   int InitTmpBuffer(CoderContext *const context);
-  void FreeTmpBuffer();
   int ComputeWorkspace();
   MatMulParameter *matmul_param_{nullptr};
   ConvParameter *conv_param_{nullptr};

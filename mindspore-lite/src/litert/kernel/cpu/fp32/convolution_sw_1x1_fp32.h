@@ -39,7 +39,7 @@ class ConvolutionSW1x1CPUKernel : public LiteKernel {
   ~ConvolutionSW1x1CPUKernel() {
     if (matmul_base_ != nullptr) {
       op_parameter_ = nullptr;  // op_parameter will be freed in LiteKernel
-      matmul_base_->ws_allocated_ = this->ws_allocated_;
+      // workspace_ is owned by this kernel; matmul_base_ only borrows it via set_workspace.
       delete matmul_base_;
       matmul_base_ = nullptr;
     }
