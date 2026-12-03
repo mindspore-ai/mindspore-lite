@@ -40,6 +40,7 @@ OpParameter *PopulateTopKParameter(const void *prim) {
   param->axis_ = static_cast<int>(value->axis());
   param->largest_ = value->largest() != 0;
   param->sorted_ = value->sorted();
+  param->largest_ = value->largest() != 0;
   return reinterpret_cast<OpParameter *>(param);
 }
 REG_POPULATE(PrimitiveType_TopKFusion, PopulateTopKParameter, SCHEMA_CUR)

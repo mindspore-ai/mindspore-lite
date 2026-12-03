@@ -56,33 +56,25 @@ int PoolingRunImpl(PoolingStruct *pooling, int task_id) {
   float *output_ptr = (float *)pooling->base_.out_[OUTPUT_INDEX]->data_;
   NNACL_CHECK_NULL_RETURN_ERR(output_ptr);
 
+  int dispatch_ret = NNACL_OK;
   if (input_tensor->format_ == Format_NC4HW4) {
     if (param->pool_mode_ == PoolMode_MaxPool) {
-      return MaxPoolingFromNC4HW4ToNHWC(input_ptr, output_ptr, param, &pooling->compute_, task_id,
-                                        pooling->base_.thread_nr_);
+      dispatch_ret = MaxPoolingFromNC4HW4ToNHWC(input_ptr, output_ptr, param, &pooling->compute_, task_id,
+                                                pooling->base_.thread_nr_);
     } else {
-      return AvgPoolingFromNC4HW4ToNHWC(input_ptr, output_ptr, param, &pooling->compute_, task_id,
-                                        pooling->base_.thread_nr_);
+      dispatch_ret = AvgPoolingFromNC4HW4ToNHWC(input_ptr, output_ptr, param, &pooling->compute_, task_id,
+                                                pooling->base_.thread_nr_);
     }
-  } else if (input_tensor->format_ == Format_NHWC) {
+  } else if (input_tensor->format_ == Format_NHWC || input_tensor->shape_size_ == DIMENSION_3D) {
     if (param->pool_mode_ == PoolMode_MaxPool) {
-      return MaxPooling(input_ptr, output_ptr, param, &pooling->compute_, task_id, pooling->base_.thread_nr_);
+      dispatch_ret = MaxPooling(input_ptr, output_ptr, param, &pooling->compute_, task_id, pooling->base_.thread_nr_);
     } else {
-      return AvgPooling(input_ptr, output_ptr, param, &pooling->compute_, task_id, pooling->base_.thread_nr_);
+      dispatch_ret = AvgPooling(input_ptr, output_ptr, param, &pooling->compute_, task_id, pooling->base_.thread_nr_);
     }
-  } else if (input_tensor->shape_size_ == DIMENSION_3D) {
-    // 3D (1D pooling) NCW data: infer shape and the compute params map the
-    // channel dim onto the H slot (window_h/stride_h = 1), so the plain
-    // NHWC kernels are positional-compatible regardless of the (possibly
-    // default NCHW) format label.
-    if (param->pool_mode_ == PoolMode_MaxPool) {
-      return MaxPooling(input_ptr, output_ptr, param, &pooling->compute_, task_id, pooling->base_.thread_nr_);
-    } else {
-      return AvgPooling(input_ptr, output_ptr, param, &pooling->compute_, task_id, pooling->base_.thread_nr_);
-    }
+  } else {
+    dispatch_ret = NNACL_UNSUPPORTED_FORMAT;
   }
-
-  return NNACL_UNSUPPORTED_FORMAT;
+  return dispatch_ret;
 }
 
 int PoolingImpl(void *cdata, int task_id, float l, float r) {

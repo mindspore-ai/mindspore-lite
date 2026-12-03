@@ -39,6 +39,9 @@ OpParameter *PopulatePowerParameter(const void *prim) {
   param->op_parameter_.type_ = primitive->value_type();
   param->scale_ = value->scale();
   param->shift_ = value->shift();
+  if (param->scale_ == 0.0f) {
+    param->scale_ = 1.0f;
+  }
   return reinterpret_cast<OpParameter *>(param);
 }
 

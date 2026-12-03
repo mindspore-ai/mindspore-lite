@@ -450,8 +450,9 @@ int InsertQuantNodeManager::InsertForwardQuantNode(const FuncGraphPtr &graph, co
     auto curr_primitive_quant_param_holder = GetCNodeQuantHolder(cnode);
     CHECK_NULL_RETURN(curr_primitive_quant_param_holder);
     if (curr_primitive_quant_param_holder->get_input_quant_params().size() < index) {
-      MS_LOG(ERROR) << "quant param is invalid.";
-      return RET_ERROR;
+      MS_LOG(WARNING) << "quant param missing for input " << index << " of " << cnode->fullname_with_scope()
+                      << ", skip quantization for this input.";
+      return RET_NO_CHANGE;
     }
     output_quant_params = curr_primitive_quant_param_holder->get_input_quant_params()[index - 1];
     std::copy(output_quant_params.cbegin(), output_quant_params.cend(), std::back_inserter(input_quant_params));

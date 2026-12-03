@@ -42,6 +42,19 @@ namespace {
 constexpr size_t kSplitParamAttrIndex = 0;
 constexpr size_t kSplitSizesAttrIndex = 1;
 constexpr size_t kSplitReduceConcatAttrNum = 2;
+
+// These custom variants keep the immutable primitive pointer in the attr_data slot and never
+// write through it; copying the pointer value avoids casting the const qualifier away.
+bool StorePrimPointer(void *slot, size_t slot_bytes, const void *prim) {
+  if (slot == nullptr || slot_bytes < sizeof(void *)) {
+    return false;
+  }
+  errno_t ret = memcpy_s(slot, slot_bytes, &prim, sizeof(void *));
+  if (ret != EOK) {
+    return false;
+  }
+  return true;
+}
 }  // namespace
 
 bool GetDataFromPrim(void *dst, size_t len, const schema::Custom *custom_prim, size_t index) {
@@ -214,6 +227,39 @@ OpParameter *CreateCustomConv3DParameter(const schema::Custom *value) {
   auto ret = memset_s(param, sizeof(Conv3DParameter), 0, sizeof(Conv3DParameter));
   MS_CHECK_TRUE_MSG(ret == EOK, nullptr, "memset_s failed");
 
+  constexpr size_t kStrideDimNum = 3;  // spatial: D, H, W
+  constexpr size_t kPadDimNum = 6;     // begin + end for D, H, W
+  for (size_t i = 0; i < kStrideDimNum; ++i) {
+    param->strides[i] = 1;
+  }
+  auto read_attr = [&value](const std::string &key, void *dst, size_t len) {
+    for (auto *attr : *value->attr()) {
+      if (attr != nullptr && attr->name() != nullptr && attr->name()->str() == key && attr->data() != nullptr &&
+          attr->data()->size() == len) {
+        if (memcpy_s(dst, len, attr->data()->data(), len) != EOK) {
+          return false;
+        }
+        return true;
+      }
+    }
+    return false;
+  };
+  int64_t stride[kStrideDimNum] = {1, 1, 1};
+  if (read_attr("stride", stride, sizeof(stride))) {
+    for (size_t i = 0; i < kStrideDimNum; ++i) {
+      param->strides[i] = static_cast<int>(stride[i]);
+    }
+  }
+  int64_t pads[kPadDimNum] = {0};
+  if (read_attr("pad", pads, sizeof(pads))) {
+    for (size_t i = 0; i < kPadDimNum; ++i) {
+      param->pads[i] = static_cast<int>(pads[i]);
+    }
+  }
+  int64_t format = 0;
+  if (read_attr("format", &format, sizeof(format))) {
+    param->format = static_cast<int>(format);
+  }
   param->op_parameter_.type_ = PrimType_Inner_Conv3D;
   return reinterpret_cast<OpParameter *>(param);
 }
@@ -255,7 +301,11 @@ OpParameter *CreateNpuOfflineModelParameter(const void *prim) {
   MS_CHECK_TRUE_MSG(ret == EOK, nullptr, "memset_s failed");
   param->op_parameter_.type_ = PrimType_Inner_ThirdPartyModel;
   // The offline model only uses the attr_data [0] field, and other fields do not need to be assigned values.
-  param->attr_data[0] = static_cast<char *>(const_cast<void *>(prim));
+  if (!StorePrimPointer(&param->attr_data[0], sizeof(param->attr_data[0]), prim)) {
+    MS_LOG(ERROR) << "store primitive pointer failed.";
+    MSLiteFree(param);
+    return nullptr;
+  }
   return reinterpret_cast<OpParameter *>(param);
 }
 
@@ -297,7 +347,11 @@ OpParameter *PopulateCustomParameter(const void *prim) {
     MS_CHECK_TRUE_MSG(ret == EOK, nullptr, "memset_s failed");
     param->op_parameter_.type_ = static_cast<int>(PrimType_Inner_GraphKernel);
     // Just use the attr_data pointer to save the prim directly, the inner value is parsed as necessary.
-    param->attr_data[0] = static_cast<char *>(const_cast<void *>(prim));
+    if (!StorePrimPointer(&param->attr_data[0], sizeof(param->attr_data[0]), prim)) {
+      MS_LOG(ERROR) << "store primitive pointer failed.";
+      MSLiteFree(param);
+      return nullptr;
+    }
     return reinterpret_cast<OpParameter *>(param);
   } else if (type == "SplitReduceConcatFusion") {
     return PopulateSplitReduceConcatFusionParam(value);

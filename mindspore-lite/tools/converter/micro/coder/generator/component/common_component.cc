@@ -41,6 +41,12 @@ void CodeFreeResourceBody(std::ofstream &ofs, const std::unique_ptr<CoderContext
   for (size_t i = 0; i < size; ++i) {
     ofs << prefix << ctx->input_name() + std::to_string(i) << " = NULL;\n";
   }
+  // In train mode m*_weight points into m*_buffer, which is owned by runtime_buffer.
+  if (mode == CodeMode::Train) {
+    ofs << indent << "/* m*_weight aliases m*_buffer in train mode; runtime_buffer owns the memory. */\n";
+    ofs << indent << ctx->weight_name() << " = NULL;\n";
+    return;
+  }
   ofs << prefix << "void **allocated[] = {\n";
   size_t num = 0;
   auto &w_auxiliary = ctx->auxiliary_weights();
@@ -56,18 +62,12 @@ void CodeFreeResourceBody(std::ofstream &ofs, const std::unique_ptr<CoderContext
 
   ofs << prefix << "\n" << indent << "};\n";
 
-  // In train mode m*_weight points into m*_buffer, which is owned by runtime_buffer.
-  if (mode == CodeMode::Train) {
-    ofs << indent << "/* m*_weight aliases m*_buffer in train mode; runtime_buffer owns the memory. */\n";
-    ofs << indent << ctx->weight_name() << " = NULL;\n";
-  } else {
-    ofs << prefix << "for (int i = 0; i < " << num << "; ++i) {\n"
-        << indent << "*(allocated[i]) = NULL;\n"
-        << prefix << "}\n";
-    ofs << prefix << "if (" << ctx->weight_name() << " != NULL) {\n";
-    ofs << indent << "free(" << ctx->weight_name() << ");\n";
-    ofs << indent << ctx->weight_name() << " = NULL;\n" << prefix << "}\n";
-  }
+  ofs << prefix << "for (int i = 0; i < " << num << "; ++i) {\n"
+      << indent << "*(allocated[i]) = NULL;\n"
+      << prefix << "}\n";
+  ofs << prefix << "if (" << ctx->weight_name() << " != NULL) {\n";
+  ofs << indent << "free(" << ctx->weight_name() << ");\n";
+  ofs << indent << ctx->weight_name() << " = NULL;\n" << prefix << "}\n";
 }
 void CodeMSModelResizeSymbolCheck(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
                                   const std::map<std::string, std::vector<int>> &symbol_to_indexes) {
@@ -215,7 +215,7 @@ typedef MSStatus (*ModelPredict)(MSModelHandle model,
 )RAW";
 
 const char free_resource_state[] = R"RAW(
-typedef void (*FreeResource)();
+typedef void (*FreeResource)(void);
 )RAW";
 
 const char FREE_RESOURCE_STATE_STATIC[] = R"RAW(
@@ -408,19 +408,25 @@ static void CodeRuntimeBufferInit(std::ofstream &ofs, const std::unique_ptr<Code
 
 static void CodeTensorDynamicInit(std::ofstream &ofs, Tensor *tensor, const std::string &prefix, size_t index) {
   ofs << kAlignedString << prefix << "_tensors[" << index << "] = malloc(sizeof(MicroTensor));\n";
+  ofs << "  if (" << prefix << "_tensors[" << index << "] == NULL) {\n"
+      << "    return kMSStatusLiteMemoryFailed;\n"
+      << "  }\n";
   ofs << kAlignedString << prefix << "_tensors[" << index << "]->type = " << EnumNameMSDataType(tensor->data_type())
       << ";\n";
   ofs << kAlignedString << prefix << "_tensors[" << index << "]->format = kMSFormatNHWC;\n";
   ofs << kAlignedString << prefix << "_tensors[" << index << "]->ndim = " << tensor->shape().size() << ";\n";
+  ofs << kAlignedString << prefix << "_tensors[" << index << "]->data = NULL;\n";
+  ofs << kAlignedString << prefix << "_tensors[" << index << "]->owned = false;\n";
   size_t shape_size = tensor->shape().size();
   ofs << kAlignedString << prefix << "_tensors[" << index << "]->shape = "
       << "malloc(" << shape_size << " * sizeof(int64_t));\n";
+  ofs << "  if (" << prefix << "_tensors[" << index << "]->shape == NULL) {\n"
+      << "    return kMSStatusLiteMemoryFailed;\n"
+      << "  }\n";
   for (size_t i = 0; i < shape_size; i++) {
     ofs << kAlignedString << prefix << "_tensors[" << index << "]->shape[" << i << "]= " << tensor->shape()[i] << ";\n";
   }
   ofs << kAlignedString << prefix << "_tensors[" << index << "]->name = \"" << tensor->tensor_name() << "\";\n";
-  ofs << kAlignedString << prefix << "_tensors[" << index << "]->data = NULL;\n";
-  ofs << kAlignedString << prefix << "_tensors[" << index << "]->owned = false;\n";
 }
 
 static void CodeTensorStaticInit(std::ofstream &ofs, Tensor *tensor, const std::string &prefix, size_t index) {
@@ -448,6 +454,12 @@ static void CodeTensorArrayInit(std::ofstream &ofs, const std::vector<Tensor *> 
     ofs << "  model_" << prefix << "s.handle_list = (MSTensorHandle *)(g_" << prefix << "_ptrs);\n";
   } else {
     ofs << "  MicroTensor **" << prefix << "_tensors = malloc(" << tensors_size << " * sizeof(MicroTensor *));\n";
+    ofs << "  if (" << prefix << "_tensors == NULL) {\n"
+        << "    return kMSStatusLiteMemoryFailed;\n"
+        << "  }\n";
+    ofs << "  for (size_t i = 0; i < " << tensors_size << "; ++i) {\n"
+        << "    " << prefix << "_tensors[i] = NULL;\n"
+        << "  }\n";
     ofs << "  model_" << prefix << "s.handle_list = (MSTensorHandle *)(" << prefix << "_tensors);\n";
   }
   ofs << "  micro_model->" << prefix << "s = model_" << prefix << "s;\n";
@@ -519,7 +531,7 @@ void CodeMSModelBuildCommon(std::ofstream &ofs, const Configurator &config) {
   MSStatus ret =
     micro_model->build(model, model_data, data_size, model_context);
   if (ret != kMSStatusSuccess) {
-    MSModelDestroy(model);
+    MSModelDestroy(&model);
   }
   return ret;
 }
@@ -537,7 +549,7 @@ void CodeMSModelBuild(std::ofstream &ofs, const int modelIndex, const size_t wei
          "  if (model_data == NULL && data_size != 0) {\n"
          "    return kMSStatusLiteParamInvalid;\n"
          "  }\n";
-  if (config.changeable_weights_name().empty()) {
+  if (config.changeable_weights_name().empty() && config.code_mode() != CodeMode::Train) {
     ofs << "  if (data_size != " << weightSize
         << ") {\n"
            "    return kMSStatusLiteInputParamInvalid;\n"
@@ -611,7 +623,7 @@ void CodeMSModelResizeInit(std::ofstream &ofs, const std::unique_ptr<CoderContex
     return;
   }
   for (size_t i = 0; i < buffer_size.size(); i++) {
-    ofs << buffer_size[i] + workspace[i] << ", ";
+    ofs << (buffer_size[i] + workspace[i]) << ", ";
   }
   ofs << "};\n";
 }
@@ -913,7 +925,11 @@ void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
   ofs << "  }\n";
   ofs << "  SetInputs" << ctx->GetCurModelIndex() << "(inputs_data_array, " << inputs_num << ");\n";
   ofs << "  /* Predict is pure inference, so loss/backward inputs are ignored. */\n";
-  ofs << "  Execute" << ctx->GetCurModelIndex() << "(false);\n";
+  if (config.code_mode() == CodeMode::Train) {
+    ofs << "  int execute_ret = Execute" << ctx->GetCurModelIndex() << "(false);\n";
+  } else {
+    ofs << "  Execute" << ctx->GetCurModelIndex() << "(false);\n";
+  }
   ofs << "\n";
   if (!isStaticAlloc) {
     ofs << "  for (int i = 0; i < " << inputs_num << "; i++) {\n";
@@ -921,6 +937,14 @@ void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
     ofs << "      free((void *)inputs_data_array[i]);\n";
     ofs << "    }\n";
     ofs << "  }\n";
+  }
+  if (config.code_mode() == CodeMode::Train) {
+    ofs << "  if (execute_ret != RET_OK) {\n";
+    if (config.target() != kCortex_M && config.target() != kRiscV && !config.dynamic_shape()) {
+      ofs << "    UnLockBuffer(micro_model->runtime_buffer);\n";
+    }
+    ofs << "    return kMSStatusLiteError;\n"
+        << "  }\n";
   }
   ofs << "\n";
   CodeMSModelPredictOutputTypes(ofs, ctx, outputs_num);
@@ -1181,9 +1205,10 @@ void CodeFreeResourceImplement(std::ofstream &ofs, const std::unique_ptr<CoderCo
 void CodeExecuteState(std::ofstream &ofs, const int model_index, const Configurator &config,
                       const std::string &execute_param_name) {
   const std::string bool_type = config.allocate_memory_type() == AllocateMemoryType::kStatic ? "_Bool " : "bool ";
+  const std::string return_type = config.code_mode() == CodeMode::Train ? "int " : "void ";
   ofs << "/**\n"
       << "  * net execute function\n"
       << "  **/\n"
-      << "void Execute" << model_index << "(" << bool_type << execute_param_name << ");\n\n";
+      << return_type << "Execute" << model_index << "(" << bool_type << execute_param_name << ");\n\n";
 }
 }  // namespace mindspore::lite::micro

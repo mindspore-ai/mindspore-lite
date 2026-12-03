@@ -26,36 +26,9 @@
 #include "tools/converter/micro/coder/config.h"
 #include "tools/converter/micro/coder/log.h"
 #include "src/tensor.h"
+#include "tools/converter/micro/coder/train/train_weight_utils.h"
 
 namespace mindspore::lite::micro {
-
-// Align train weight buffer offsets so typed runtime pointers do not point at unaligned data.
-inline size_t TrainWeightAlignedOffset(size_t offset) {
-  constexpr size_t kTrainWeightBufferAlignment = 4;
-  return (offset + kTrainWeightBufferAlignment - 1) / kTrainWeightBufferAlignment * kTrainWeightBufferAlignment;
-}
-
-// Compute the RAM buffer size for train weights before generated files are emitted.
-inline size_t TrainWeightBufferSize(const std::map<std::string, Tensor *> &saved_weights,
-                                    const std::map<Tensor *, std::string> &tensors_map) {
-  size_t offset = 0;
-  for (const auto &item : saved_weights) {
-    Tensor *tensor = item.second;
-    if (tensor == nullptr || tensor->data() == nullptr) {
-      continue;
-    }
-    auto tensor_iter = tensors_map.find(tensor);
-    if (tensor_iter == tensors_map.end()) {
-      continue;
-    }
-    if (item.first != tensor_iter->second + kWeightSuffixName) {
-      continue;
-    }
-    offset = TrainWeightAlignedOffset(offset);
-    offset += tensor->Size();
-  }
-  return TrainWeightAlignedOffset(offset);
-}
 
 // Backward tensor-gradient memory for one training coder.
 // Size fields are fixed when the coder reports memory; the planner only fills offsets.
@@ -305,7 +278,7 @@ class TrainingMemoryPlan {
       return 0;
     }
     switch (optimizer) {
-      case Optimizer_SGDWithMomentum:
+      case OptimizerType::kSgdWithMomentum:
         return param_grad.dw_bytes + param_grad.db_bytes;
       default:
         return 0;

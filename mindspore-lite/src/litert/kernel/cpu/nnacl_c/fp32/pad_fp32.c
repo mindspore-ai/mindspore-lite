@@ -45,20 +45,23 @@ void Pad(const float *input_data, float *output_data, const int32_t *input_shape
 }
 
 int TransOut2InputDimIndex(int out_dim_index, int left_pad, int in_dim, int offset) {
-  if (out_dim_index < left_pad) {
-    // left pad
-    const int index_sum = left_pad + offset - 1;
-    int in_index = MSMAX(index_sum - out_dim_index, offset);
-    return MSMIN(in_index, in_dim - 1);
+  int in_dim_index = out_dim_index - left_pad;
+  if (in_dim_index >= 0 && in_dim_index < in_dim) {
+    return in_dim_index;
   }
-  out_dim_index -= left_pad;
-  if (out_dim_index < in_dim) {
-    return out_dim_index;
+  // mirror padding by repeated reflection (np.pad semantics, exact for any pad width);
+  // a size-1 dim degenerates to repeating its only element
+  if (in_dim == 1) {
+    return 0;
   }
-  // right pad
-  out_dim_index -= in_dim;
-  const int index_sum = in_dim - 1 - offset;
-  return MSMAX(index_sum - out_dim_index, 0);
+  while (in_dim_index < 0 || in_dim_index >= in_dim) {
+    if (in_dim_index < 0) {
+      in_dim_index = offset - 1 - in_dim_index;
+    } else {
+      in_dim_index = 2 * in_dim - 1 - offset - in_dim_index;
+    }
+  }
+  return in_dim_index;
 }
 
 int GetInputFlattenIndex(int out_flatten_index, const int32_t *input_shape, const int *in_strides,

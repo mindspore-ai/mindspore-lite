@@ -21,6 +21,9 @@
 
 typedef struct Conv3DParameter {
   OpParameter op_parameter_;
+  int strides[3];  // D, H, W
+  int pads[6];     // d_begin, h_begin, w_begin, d_end, h_end, w_end
+  int format;      // 0: NCDHW (ONNX), 1: NDHWC (TFLite)
 } Conv3DParameter;
 
 #endif  // NNACL_CONV3D_PARAMETER_H_

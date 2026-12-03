@@ -58,7 +58,9 @@ TEST_F(SoftmaxInt8Test, Testcase01) {
   std::vector<int8_t> benchmark_data = {58, 70, 70, 58};
   std::vector<int8_t> outputs(input_size, 0);
   int m0_thread_num = 1;
-  SoftmaxQuantArg quant_params = {{0.0, -8}, {0.0, -128}, 0, 127, 1700000000, 23, 17};
+  // The output quantization must be a valid scale, since the kernel requantizes
+  // probabilities with out_quant_arg_.scale_ instead of assuming 1/256.
+  SoftmaxQuantArg quant_params = {{0.1, -8}, {0.00390625, 0}, 0, 127, 1700000000, 23, 17};
   const SoftmaxParameter softmax_parameter = {{"", 138, m0_thread_num, 0}, 1};
   SoftmaxInt8(input_data.data(), outputs.data(), count, exp_data.data(), sum_data.data(), input_shape.data(), n_dim,
               softmax_parameter.axis_, &quant_params);

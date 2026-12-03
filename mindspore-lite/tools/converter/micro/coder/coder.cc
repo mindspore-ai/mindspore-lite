@@ -242,13 +242,14 @@ void Coder::SetConfigFromParam(const MicroParam &param) const {
   auto print_parameter = [](auto name, auto value) {
     MS_LOG(INFO) << std::setw(20) << std::left << name << "= " << value;
   };
-  print_parameter("projectName", config->proj_dir());
+  print_parameter("project_name", config->proj_dir());
   print_parameter("target", config->target());
-  print_parameter("codePath", config->code_path());
-  print_parameter("codeMode", config->code_mode());
-  print_parameter("debugMode", config->debug_mode());
-  print_parameter("allocateMemoryType", config->allocate_memory_type());
-  print_parameter("trainMode", config->train_param().train_mode);
+  print_parameter("code_path", config->code_path());
+  print_parameter("code_mode", config->code_mode());
+  print_parameter("debug_mode", config->debug_mode());
+  print_parameter("allocate_memory_type", config->allocate_memory_type());
+  print_parameter("train_mode", static_cast<int>(config->train_param().train_mode));
+  print_parameter("dump_training_graph", config->train_param().dump_training_graph);
 }
 
 int Coder::Init(const MicroParam &param) const {

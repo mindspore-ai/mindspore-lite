@@ -53,11 +53,14 @@ if(Python3_FOUND)
               mindspore_core
               mindspore_ops
               mslite_converter_plugin
-              mindspore::opencv_core
-              mindspore::opencv_imgcodecs
-              mindspore::opencv_imgproc
               mindspore_converter
               )
+    if(MSLITE_DEPS_OPENCV)
+      target_link_libraries(_c_lite_wrapper PRIVATE
+              mindspore::opencv_core
+              mindspore::opencv_imgcodecs
+              mindspore::opencv_imgproc)
+    endif()
     else()
       if(MSLITE_ENABLE_CLOUD_FUSION_INFERENCE OR MSLITE_ENABLE_CLOUD_INFERENCE)
         target_link_libraries(_c_lite_wrapper PRIVATE

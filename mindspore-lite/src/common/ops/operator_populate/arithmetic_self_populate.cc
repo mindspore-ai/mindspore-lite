@@ -37,6 +37,7 @@ using mindspore::schema::PrimitiveType_NegGrad;
 using mindspore::schema::PrimitiveType_Reciprocal;
 using mindspore::schema::PrimitiveType_Round;
 using mindspore::schema::PrimitiveType_Rsqrt;
+using mindspore::schema::PrimitiveType_Sign;
 using mindspore::schema::PrimitiveType_Sin;
 using mindspore::schema::PrimitiveType_Sqrt;
 using mindspore::schema::PrimitiveType_Square;
@@ -53,6 +54,7 @@ using mindspore::ops::kNameNegGrad;
 using mindspore::ops::kNameReciprocal;
 using mindspore::ops::kNameRound;
 using mindspore::ops::kNameRsqrt;
+using mindspore::ops::kNameSign;
 using mindspore::ops::kNameSin;
 using mindspore::ops::kNameSqrt;
 using mindspore::ops::kNameSquare;
@@ -81,6 +83,7 @@ REG_OPERATOR_POPULATE(kNameReciprocal, PrimitiveType_Reciprocal, PopulateArithme
 REG_OPERATOR_POPULATE(kNameRound, PrimitiveType_Round, PopulateArithmeticSelfOpParameter)
 REG_OPERATOR_POPULATE(kNameRsqrt, PrimitiveType_Rsqrt, PopulateArithmeticSelfOpParameter)
 REG_OPERATOR_POPULATE(kNameSin, PrimitiveType_Sin, PopulateArithmeticSelfOpParameter)
+REG_OPERATOR_POPULATE(kNameSign, PrimitiveType_Sign, PopulateArithmeticSelfOpParameter)
 REG_OPERATOR_POPULATE(kNameSqrt, PrimitiveType_Sqrt, PopulateArithmeticSelfOpParameter)
 REG_OPERATOR_POPULATE(kNameSquare, PrimitiveType_Square, PopulateArithmeticSelfOpParameter)
 }  // namespace lite

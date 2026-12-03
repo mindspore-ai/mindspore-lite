@@ -1,7 +1,9 @@
 set(3RD_DIR ../../../third_party)
 include_directories(${3RD_DIR}/protobuf/build/include)
 include_directories(${3RD_DIR}/flatbuffers/include)
-include_directories(${3RD_DIR}/opencv/build/include/opencv4)
+if(MSLITE_DEPS_OPENCV)
+  include_directories(${3RD_DIR}/opencv/build/include/opencv4)
+endif()
 
 file(GLOB QUANTIZER
         ${CMAKE_CURRENT_SOURCE_DIR}/quant_helper/*

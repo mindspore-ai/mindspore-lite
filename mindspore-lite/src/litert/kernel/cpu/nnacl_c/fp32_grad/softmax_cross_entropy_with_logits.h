@@ -18,6 +18,7 @@
 #define NNACL_FP32_GRAD_SOFTMAX_CROSS_ENTROPY_WITH_LOGITS_H_
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +26,8 @@ extern "C" {
 
 void ForwardPostExecute(const float *labels, const float *logits, float *grads, float *output2,
                         size_t number_of_classes, int batch_size);
+void SparseSoftmaxCrossEntropyWithLogitsFp32(const float *logits, const int32_t *labels, float *loss, float *grads,
+                                             int batch_size, int number_of_classes);
 
 #ifdef __cplusplus
 }

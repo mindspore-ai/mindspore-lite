@@ -44,8 +44,10 @@ TEST_F(TestTfliteParserDeConv, AttrValue) {
   ASSERT_EQ(val->kernel_size, (std::vector<int64_t>{3, 3}));
   ASSERT_EQ(val->stride, (std::vector<int64_t>{1, 1}));
   ASSERT_EQ(val->dilation, (std::vector<int64_t>{1, 1}));
-  ASSERT_EQ(val->pad_mode, schema::PadMode_SAME);
-  ASSERT_EQ(val->pad_list, (std::vector<int64_t>{1, 1, 1, 1}));
+  // Deconv pads are solved from the declared output shape, not the forward SAME formula:
+  // in 10x10, out 7x7, kernel 3, stride 1 -> (10 - 1) + 3 - 7 = 5 -> {up, down, left, right}.
+  ASSERT_EQ(val->pad_mode, schema::PadMode_PAD);
+  ASSERT_EQ(val->pad_list, (std::vector<int64_t>{2, 3, 2, 3}));
 }
 
 }  // namespace mindspore

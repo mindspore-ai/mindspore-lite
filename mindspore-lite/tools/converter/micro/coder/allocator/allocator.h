@@ -24,6 +24,8 @@
 #include "tools/converter/micro/coder/allocator/memory_manager.h"
 #include "tools/converter/micro/coder/config.h"
 #include "tools/converter/micro/coder/log.h"
+#include "tools/converter/micro/coder/train/training_graph_memory_plan.h"
+#include "tools/converter/micro/coder/train/train_weight_utils.h"
 #include "tools/converter/micro/coder/utils/type_cast.h"
 #include "src/tensor.h"
 #include "src/common/log_adapter.h"
@@ -41,6 +43,9 @@ inline std::string wrap(const std::string &a) { return "(" + a + ")"; }
  *  it just need a size, so we set kOnlineSize to avoid magic number.
  */
 const int kOnlineSize = 4;
+// Workspace requests are derived from model tensors; a malformed model must not be able to
+// steer the code generator into an absurd host allocation.
+constexpr size_t kMaxWorkspaceBytes = 2ULL * 1024 * 1024 * 1024;
 
 class OperatorCoder;
 class MemoryAllocator {
@@ -59,6 +64,8 @@ class MemoryAllocator {
   int Assign(const std::vector<Tensor *> &inputs, const std::vector<Tensor *> &outputs,
              const std::vector<std::unique_ptr<OperatorCoder>> &nodes, const std::vector<Tensor *> &all_tensors,
              const std::string &changeable_weights_name = {});
+  int AssignTraining(const std::vector<Tensor *> &inputs, const std::vector<Tensor *> &all_tensors,
+                     const TrainingGraphMemoryPlan &memory_plan, const std::string &changeable_weights_name = {});
 
   // allocator holds the space malloced by opcoders, will free before session coder destroy
   void Free();
@@ -71,7 +78,8 @@ class MemoryAllocator {
     if (type != kWorkspace) {
       return MallocWeightTensor(type_id, size, type, tensor_name);
     }
-    if (size == 0 || size >= UINT_MAX) {
+    if (size == 0 || size > kMaxWorkspaceBytes) {
+      MS_LOG(ERROR) << "invalid workspace allocation size: " << size;
       return nullptr;
     }
     void *buffer = malloc(size);
@@ -148,6 +156,8 @@ class MemoryAllocator {
    */
   std::map<std::string, Tensor *> saved_weights() const { return saved_weights_addr_; }
   size_t total_buffer_size() const { return tensors_size_ + workspace_size_; }
+  size_t workspace_size() const { return workspace_size_; }
+  void AppendPersistentTrainingMemory(size_t bytes) { workspace_size_ += bytes; }
   void enable_is_next() { is_next_ = true; }
   void *MallocWeightTensor(TypeId type_id, size_t size, MallocType type, const std::string &tensor_name = "");
   void MarkSharedWeight(const Tensor *src, void *pack_weight);

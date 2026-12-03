@@ -26,6 +26,9 @@
 
 namespace mindspore {
 namespace lite {
+namespace {
+constexpr int kPadSplitDivisor = 2;
+}  // namespace
 std::map<tflite::ActivationFunctionType, mindspore::ActivationType> tfMsActivationFunctionMap{
   {tflite::ActivationFunctionType_NONE, mindspore::ActivationType::NO_ACTIVATION},
   {tflite::ActivationFunctionType_RELU, mindspore::ActivationType::RELU},
@@ -142,6 +145,63 @@ STATUS getPaddingParam(const std::unique_ptr<tflite::TensorT> &tensor, mindspore
   params->emplace_back(padDown);
   params->emplace_back(padLeft);
   params->emplace_back(padRight);
+  return RET_OK;
+}
+
+STATUS getDeconvPaddingParam(const std::vector<int32_t> &in_shape, const std::vector<int32_t> &out_shape, int strideH,
+                             int strideW, int windowH, int windowW, std::vector<int64_t> *pads,
+                             std::vector<int64_t> *holes) {
+  MSLITE_CHECK_PTR(pads);
+  MSLITE_CHECK_PTR(holes);
+  if (in_shape.size() != DIMENSION_4D || out_shape.size() != DIMENSION_4D) {
+    MS_LOG(ERROR) << "deconv pad param requires 4D NHWC shapes, in: " << in_shape.size()
+                  << " out: " << out_shape.size();
+    return RET_ERROR;
+  }
+  if (strideH <= 0 || strideW <= 0 || windowH <= 0 || windowW <= 0) {
+    MS_LOG(ERROR) << "invalid deconv params, strideH: " << strideH << " strideW: " << strideW << " windowH: " << windowH
+                  << " windowW: " << windowW;
+    return RET_ERROR;
+  }
+  const int inH = in_shape.at(kNHWC_H);
+  const int inW = in_shape.at(kNHWC_W);
+  const int outH = out_shape.at(kNHWC_H);
+  const int outW = out_shape.at(kNHWC_W);
+  if (inH <= 0 || inW <= 0 || outH <= 0 || outW <= 0) {
+    MS_LOG(DEBUG) << "deconv shape is dynamic, skip pad solving.";
+    return RET_NO_CHANGE;
+  }
+
+  int padUp = 0;
+  int padDown = 0;
+  int holeH = 0;
+  int padNeededH = (inH - 1) * strideH + windowH - outH;
+  if (padNeededH < 0) {
+    holeH = -padNeededH;
+  } else {
+    padUp = padNeededH / kPadSplitDivisor;
+    padDown = padNeededH - padUp;
+  }
+
+  int padLeft = 0;
+  int padRight = 0;
+  int holeW = 0;
+  int padNeededW = (inW - 1) * strideW + windowW - outW;
+  if (padNeededW < 0) {
+    holeW = -padNeededW;
+  } else {
+    padLeft = padNeededW / kPadSplitDivisor;
+    padRight = padNeededW - padLeft;
+  }
+
+  pads->clear();
+  pads->emplace_back(padUp);
+  pads->emplace_back(padDown);
+  pads->emplace_back(padLeft);
+  pads->emplace_back(padRight);
+  holes->clear();
+  holes->emplace_back(holeH);
+  holes->emplace_back(holeW);
   return RET_OK;
 }
 }  // namespace lite

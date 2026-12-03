@@ -41,6 +41,7 @@ constexpr auto kCustomOppPath = "custom_opp_path";
 constexpr auto kTransformQuantParam = "transform_quant_param";
 constexpr auto kDynamicQuantParam = "dynamic_quant_param";
 constexpr auto kGraphKernelParam = "graph_kernel_param";
+constexpr auto kTrainParam = "train";
 constexpr int kNumSize3 = 3;
 constexpr int kNumSize2 = 2;
 constexpr size_t kNumIndex0 = 0;
@@ -608,6 +609,12 @@ int ConfigFileParser::ParseConfigParam(std::map<std::string, std::map<std::strin
     MS_LOG(ERROR) << "ParseMicroParamString failed.";
     return ret;
   }
+  ret = ParseTrainParamString(*maps);
+  (void)maps->erase(kTrainParam);
+  if (ret != RET_OK) {
+    MS_LOG(ERROR) << "ParseTrainParamString failed.";
+    return ret;
+  }
   ret = ParseWeightQuantString(*maps);
   (void)maps->erase(kWeightQuantParam);
   if (ret != RET_OK) {
@@ -834,6 +841,25 @@ int ConfigFileParser::ParseMicroParamString(const std::map<std::string, std::map
     {"inputs_shape", micro_param_string_.inputs_shape},
     {"dynamic_dim_params", micro_param_string_.dynamic_dim_params}};
   return SetMapData(map, parse_map, kMicroParam);
+}
+
+int ConfigFileParser::ParseTrainParamString(const std::map<std::string, std::map<std::string, std::string>> &maps) {
+  if (maps.find(kTrainParam) == maps.end()) {
+    return RET_OK;
+  }
+  const auto &map = maps.at(kTrainParam);
+  std::map<std::string, std::string &> parse_map{{"train_mode", train_param_string_.train_mode},
+                                                 {"dump_training_graph", train_param_string_.dump_training_graph},
+                                                 {"loss", train_param_string_.loss},
+                                                 {"label_tensor_name", train_param_string_.label_tensor_name},
+                                                 {"optimizer", train_param_string_.optimizer},
+                                                 {"learning_rate", train_param_string_.learning_rate},
+                                                 {"momentum", train_param_string_.momentum},
+                                                 {"beta1", train_param_string_.beta1},
+                                                 {"beta2", train_param_string_.beta2},
+                                                 {"epsilon", train_param_string_.epsilon},
+                                                 {"batch_size", train_param_string_.batch_size}};
+  return SetMapData(map, parse_map, kTrainParam);
 }
 
 int ConfigFileParser::ParseWeightQuantString(const std::map<std::string, std::map<std::string, std::string>> &maps) {

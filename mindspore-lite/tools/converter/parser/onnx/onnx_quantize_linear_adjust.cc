@@ -15,9 +15,11 @@
  */
 
 #include "tools/converter/parser/onnx/onnx_quantize_linear_adjust.h"
+#include <cmath>
 #include <memory>
 #include <utility>
 #include <set>
+#include "infer/quant_dtype_cast.h"
 #include "ops/primitive_c.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
 #include "src/common/ops/primitive/scale_fusion.h"
@@ -30,12 +32,118 @@
 #include "tools/common/tensor_util.h"
 #include "mindspore/ops/op_def/array_ops.h"
 #include "tools/converter/ms_depend/utils.h"
+#include "tools/optimizer/common/gllo_utils.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_o.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_t.h"
 
 namespace mindspore::lite {
 namespace {
 const std::set<PrimitivePtr> kSelfInferOperator = {prim::kPrimTranspose};
+constexpr size_t kQdqDataInputIndex = 1;
+constexpr size_t kQdqScaleInputIndex = 2;
+constexpr size_t kQdqZeroPointInputIndex = 3;
+constexpr size_t kQdqCNodeInputSize = 4;
+constexpr int kInt8QuantBits = 8;
+
+tensor::TensorPtr GetConstTensor(const AnfNodePtr &node) {
+  if (node == nullptr || !node->isa<Parameter>()) {
+    return nullptr;
+  }
+  auto parameter = node->cast<ParameterPtr>();
+  if (parameter == nullptr || !parameter->has_default()) {
+    return nullptr;
+  }
+  return parameter->default_param()->cast<tensor::TensorPtr>();
+}
+
+bool GetQdqQuantParam(const CNodePtr &cnode, schema::QuantParamT *quant_param) {
+  MS_CHECK_TRUE_RET(cnode != nullptr && quant_param != nullptr, false);
+  if (cnode->size() != kQdqCNodeInputSize) {
+    MS_LOG(ERROR) << cnode->fullname_with_scope()
+                  << " only supports static per-tensor ONNX Q/DQ with data, scale and zero_point.";
+    return false;
+  }
+  auto scale_tensor = GetConstTensor(cnode->input(kQdqScaleInputIndex));
+  auto zero_point_tensor = GetConstTensor(cnode->input(kQdqZeroPointInputIndex));
+  if (scale_tensor == nullptr || zero_point_tensor == nullptr || scale_tensor->data_c() == nullptr ||
+      zero_point_tensor->data_c() == nullptr) {
+    MS_LOG(ERROR) << cnode->fullname_with_scope() << " requires constant scale and zero_point.";
+    return false;
+  }
+  if (scale_tensor->data_type() != kNumberTypeFloat32 || scale_tensor->ElementsNum() != 1 ||
+      zero_point_tensor->data_type() != kNumberTypeInt8 || zero_point_tensor->ElementsNum() != 1) {
+    MS_LOG(ERROR) << cnode->fullname_with_scope()
+                  << " RISC-V executable ONNX Q/DQ lowering only supports scalar float32 scale and scalar int8 "
+                     "zero_point.";
+    return false;
+  }
+
+  quant_param->scale = *static_cast<const float *>(scale_tensor->data_c());
+  quant_param->zeroPoint = static_cast<int>(*static_cast<const int8_t *>(zero_point_tensor->data_c()));
+  quant_param->numBits = kInt8QuantBits;
+  quant_param->inited = true;
+  if (!std::isfinite(quant_param->scale) || quant_param->scale <= 0.0f) {
+    MS_LOG(ERROR) << cnode->fullname_with_scope() << " scale must be finite and positive.";
+    return false;
+  }
+  return true;
+}
+
+bool NormalizeQdqNode(const CNodePtr &cnode, bool is_quantize) {
+  schema::QuantParamT quant_param;
+  if (!GetQdqQuantParam(cnode, &quant_param)) {
+    return false;
+  }
+
+  auto quant_cast = std::make_shared<ops::QuantDTypeCast>();
+  MS_CHECK_TRUE_RET(quant_cast != nullptr, false);
+  quant_cast->set_src_t(is_quantize ? kNumberTypeFloat32 : kNumberTypeInt8);
+  quant_cast->set_dst_t(is_quantize ? kNumberTypeInt8 : kNumberTypeFloat32);
+  quant_cast->set_axis(0);
+  auto quant_cast_prim = quant_cast->GetPrim();
+  MS_CHECK_TRUE_RET(quant_cast_prim != nullptr, false);
+  auto quant_param_holder = std::make_shared<QuantParamHolder>(1, 1);
+  MS_CHECK_TRUE_RET(quant_param_holder != nullptr, false);
+  std::vector<schema::QuantParamT> quant_params{quant_param};
+  if (is_quantize) {
+    quant_param_holder->set_output_quant_param(0, quant_params);
+  } else {
+    quant_param_holder->set_input_quant_param(0, quant_params);
+  }
+  quant_cast_prim->AddAttr("quant_params", quant_param_holder);
+
+  auto primitive_node = NewValueNode(quant_cast_prim);
+  MS_CHECK_TRUE_RET(primitive_node != nullptr, false);
+  cnode->set_inputs({primitive_node, cnode->input(kQdqDataInputIndex)});
+  auto output_shape = opt::GetAnfNodeOutputShape(cnode, 0);
+  auto output_abstract = CreateTensorAbstract(output_shape, is_quantize ? kNumberTypeInt8 : kNumberTypeFloat32);
+  MS_CHECK_TRUE_RET(output_abstract != nullptr, false);
+  cnode->set_abstract(output_abstract);
+  return true;
+}
+}  // namespace
+
+bool OnnxQuantizeLinearAdjust::LowerToQuantDTypeCast(const FuncGraphPtr &func_graph) {
+  MS_CHECK_TRUE_RET(func_graph != nullptr, false);
+  bool changed = false;
+  for (auto &cnode : func_graph->GetOrderedCnodes()) {
+    if (opt::CheckPrimitiveType(cnode, std::make_shared<Primitive>(lite::kNameQuantizeLinear))) {
+      if (!NormalizeQdqNode(cnode, true)) {
+        return false;
+      }
+      changed = true;
+    } else if (opt::CheckPrimitiveType(cnode, std::make_shared<Primitive>(lite::kNameDequantizeLinear))) {
+      if (!NormalizeQdqNode(cnode, false)) {
+        return false;
+      }
+      changed = true;
+    }
+  }
+  if (changed && func_graph->manager() != nullptr) {
+    // Q/DQ lowering removes scale and zero_point inputs, so refresh manager users after the input list rewrite.
+    opt::UpdateManager(func_graph);
+  }
+  return true;
 }
 
 void OnnxQuantizeLinearAdjust::RemoveDequantizeLinear(const FuncGraphPtr &func_graph, const CNodePtr &cnode) {

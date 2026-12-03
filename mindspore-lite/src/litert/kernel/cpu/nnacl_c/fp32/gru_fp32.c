@@ -152,3 +152,154 @@ void Gru(float *output, const float *input, const float *weight_g, const float *
     }
   }
 }
+
+static void GruStepUnitLowMemory(float *output, float *update_gate, float *reset_gate, float *hidden_buffer,
+                                 float *tmp_buffer, const float *weight_r, const float *state_bias, float *hidden_state,
+                                 const GruParameter *gru_param) {
+  int batch = gru_param->batch_;
+  int hidden_size = gru_param->hidden_size_;
+  int total = batch * hidden_size;
+
+  // ONNX R layout: [3*hidden_size, hidden_size] row-major
+  // gate i weight starts at weight_r + i * hidden_size * hidden_size
+  const float *state_update_weight = weight_r;
+  const float *state_reset_weight = weight_r + hidden_size * hidden_size;
+  const float *state_hidden_weight = weight_r + hidden_size * hidden_size * 2;
+
+  const float *state_update_bias = state_bias;
+  const float *state_reset_bias = state_bias + hidden_size;
+  const float *state_hidden_bias = state_bias + hidden_size * 2;
+
+  // tmp_buffer layout: [3 * total] for state_update, state_reset, state_hidden
+  float *state_update_out = tmp_buffer;
+  float *state_reset_out = tmp_buffer + total;
+  float *state_hidden_out = tmp_buffer + total * 2;
+
+  // state * weight for update and reset gates
+  // ONNX R layout is [hidden_size, hidden_size] (transB=true)
+  // deep=hidden_size, row=batch, col=hidden_size
+  MatmulLowMemory(hidden_state, state_update_weight, state_update_out, state_update_bias, ActType_No, hidden_size,
+                  batch, hidden_size, false, true);
+  MatmulLowMemory(hidden_state, state_reset_weight, state_reset_out, state_reset_bias, ActType_No, hidden_size, batch,
+                  hidden_size, false, true);
+
+  // update_gate = input_update_gate + state_update_gate
+  ElementAdd(update_gate, state_update_out, update_gate, total);
+  // reset_gate = input_reset_gate + state_reset_gate
+  ElementAdd(reset_gate, state_reset_out, reset_gate, total);
+
+  // Apply activation f (Sigmoid) to reset and update gates
+  Sigmoid(reset_gate, total, reset_gate);
+  Sigmoid(update_gate, total, update_gate);
+
+  if (gru_param->linear_before_reset_) {
+    // ONNX linear_before_reset:
+    // ht = g(Xt * Wh^T + Wbh + rt ⊙ (Ht-1 * Rh^T + Rbh))
+    MatmulLowMemory(hidden_state, state_hidden_weight, state_hidden_out, state_hidden_bias, ActType_No, hidden_size,
+                    batch, hidden_size, false, true);
+    ElementMul(reset_gate, state_hidden_out, state_hidden_out, total);
+  } else {
+    // ONNX default:
+    // ht = g(Xt * Wh^T + Wbh + (rt ⊙ Ht-1) * Rh^T + Rbh)
+    float *resetted_state = state_update_out;  // reuse temp area
+    ElementMul(hidden_state, reset_gate, resetted_state, total);
+
+    MatmulLowMemory(resetted_state, state_hidden_weight, state_hidden_out, state_hidden_bias, ActType_No, hidden_size,
+                    batch, hidden_size, false, true);
+  }
+  ElementAdd(hidden_buffer, state_hidden_out, hidden_buffer, total);
+
+  // Apply activation g (Tanh) to hidden
+  Tanh(hidden_buffer, total, hidden_buffer);
+
+  // output = (1 - update) * hidden + update * old_hidden_state
+  // hidden_state = update * hidden_state
+  ElementMul(update_gate, hidden_state, hidden_state, total);
+
+  // update_gate = 1 - update
+  const float one = 1.0f;
+  ElementOptSub(&one, update_gate, update_gate, total, true);
+
+  // hidden_state += (1 - update) * hidden_buffer
+  ElementMulAcc(update_gate, hidden_buffer, hidden_state, total);
+
+  memcpy(output, hidden_state, total * sizeof(float));
+}
+
+static void GruLowMemoryUnidirectional(float *output, const float *input, const float *weight_g, const float *weight_r,
+                                       const float *input_bias, const float *state_bias, float *hidden_state,
+                                       float *gate, float *tmp_buffer, int check_seq_len, const GruParameter *gru_param,
+                                       bool is_backward) {
+  int batch = gru_param->batch_;
+  int hidden_size = gru_param->hidden_size_;
+  int input_size = gru_param->input_size_;
+  int seq_len = gru_param->seq_len_;
+  int total = batch * hidden_size;
+
+  float *update_gate = gate;
+  float *reset_gate = gate + total;
+  float *hidden_buffer = gate + total * 2;
+
+  const float *weight_update = weight_g;
+  const float *weight_reset = weight_g + hidden_size * input_size;
+  const float *weight_hidden = weight_g + hidden_size * input_size * 2;
+
+  const float *bias_update = input_bias;
+  const float *bias_reset = input_bias + hidden_size;
+  const float *bias_hidden = input_bias + hidden_size * 2;
+
+  for (int t = 0; t < seq_len; t++) {
+    int real_t = is_backward ? seq_len - t - 1 : t;
+    const float *input_t = input + real_t * batch * input_size;
+
+    MatmulLowMemory(input_t, weight_update, update_gate, bias_update, ActType_No, input_size, batch, hidden_size, false,
+                    true);
+    MatmulLowMemory(input_t, weight_reset, reset_gate, bias_reset, ActType_No, input_size, batch, hidden_size, false,
+                    true);
+    MatmulLowMemory(input_t, weight_hidden, hidden_buffer, bias_hidden, ActType_No, input_size, batch, hidden_size,
+                    false, true);
+
+    float *output_ptr = output + real_t * gru_param->output_step_;
+    GruStepUnitLowMemory(output_ptr, update_gate, reset_gate, hidden_buffer, tmp_buffer, weight_r, state_bias,
+                         hidden_state, gru_param);
+  }
+
+  if (is_backward) {
+    for (int t = seq_len - 1; t >= check_seq_len; t--) {
+      float *output_ptr = output + t * gru_param->output_step_;
+      memset(output_ptr, 0, total * sizeof(float));
+    }
+  } else {
+    for (int t = check_seq_len; t < seq_len; t++) {
+      float *output_ptr = output + t * gru_param->output_step_;
+      memset(output_ptr, 0, total * sizeof(float));
+    }
+  }
+}
+
+void GruLowMemory(float *output, const float *input, const float *weight_g, const float *weight_r,
+                  const float *input_bias, const float *state_bias, float *hidden_state, float *buffer[4],
+                  int check_seq_len, const GruParameter *gru_param) {
+  NNACL_CHECK_NULL_RETURN_VOID(gru_param);
+  int batch = gru_param->batch_;
+  int hidden_size = gru_param->hidden_size_;
+  float *gate = buffer[1];
+  float *tmp_buffer = buffer[3];
+  GruLowMemoryUnidirectional(output, input, weight_g, weight_r, input_bias, state_bias, hidden_state, gate, tmp_buffer,
+                             check_seq_len, gru_param, gru_param->reverse_);
+
+  // Backward pass
+  if (gru_param->bidirectional_) {
+    // ONNX bidirectional: backward weights follow forward weights
+    // W layout: [3*hidden_size*2, input_size] -> backward starts at offset 3*hidden_size*input_size
+    const float *backward_weight_g = weight_g + 3 * hidden_size * gru_param->input_size_;
+    const float *backward_weight_r = weight_r + 3 * hidden_size * hidden_size;
+    const float *backward_input_bias = input_bias + 6 * hidden_size;
+    const float *backward_state_bias = state_bias + 6 * hidden_size;
+    float *backward_output = output + batch * hidden_size;
+    float *backward_hidden_state = hidden_state + batch * hidden_size;
+    GruLowMemoryUnidirectional(backward_output, input, backward_weight_g, backward_weight_r, backward_input_bias,
+                               backward_state_bias, backward_hidden_state, gate, tmp_buffer, check_seq_len, gru_param,
+                               true);
+  }
+}

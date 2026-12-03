@@ -15,6 +15,9 @@
  */
 
 #include "tools/converter/micro/coder/allocator/memory_manager.h"
+#include <algorithm>
+#include <limits>
+#include <map>
 #include <vector>
 #include "nnacl_c/op_base.h"
 #include "tools/converter/micro/coder/opcoders/op_coder.h"
@@ -41,10 +44,89 @@ int MemoryManager::AssignMemory(const std::vector<std::unique_ptr<OperatorCoder>
   return RET_OK;
 }
 
+int MemoryManager::AssignMemory(std::vector<TrainingMemoryObject> *objects, size_t *reusable_bytes,
+                                size_t *persistent_bytes) {
+  MS_CHECK_TRUE_MSG(objects != nullptr, RET_NULL_PTR, "training memory objects are nullptr.");
+  MS_CHECK_TRUE_MSG(reusable_bytes != nullptr, RET_NULL_PTR, "reusable training memory bytes are nullptr.");
+  MS_CHECK_TRUE_MSG(persistent_bytes != nullptr, RET_NULL_PTR, "persistent training memory bytes are nullptr.");
+  membuf_list_.clear();
+  all_membuf_list_info_.clear();
+  variables_offset_.clear();
+  *reusable_bytes = 0;
+  *persistent_bytes = 0;
+
+  std::vector<TrainingMemoryObjectId> reusable_object_ids;
+  for (size_t object_index = 0; object_index < objects->size(); ++object_index) {
+    const auto &object = objects->at(object_index);
+    MS_CHECK_TRUE_MSG(object.id == object_index, RET_ERROR,
+                      "training memory object id does not match its stable index.");
+    if (object.lifetime == TrainingMemoryLifetimeKind::kTemporary ||
+        object.lifetime == TrainingMemoryLifetimeKind::kStepPersistent) {
+      reusable_object_ids.emplace_back(object.id);
+    } else if (object.lifetime == TrainingMemoryLifetimeKind::kModelPersistent) {
+      *persistent_bytes = AlignMemorySize(*persistent_bytes);
+      MS_CHECK_TRUE_MSG(object.bytes <= std::numeric_limits<size_t>::max() - *persistent_bytes, RET_ERROR,
+                        "persistent training memory size overflows.");
+      *persistent_bytes += AlignMemorySize(object.bytes);
+    }
+  }
+  std::sort(reusable_object_ids.begin(), reusable_object_ids.end(), [objects](auto lhs, auto rhs) {
+    const auto &lhs_object = objects->at(lhs);
+    const auto &rhs_object = objects->at(rhs);
+    return lhs_object.first_use == rhs_object.first_use ? lhs_object.id < rhs_object.id
+                                                        : lhs_object.first_use < rhs_object.first_use;
+  });
+
+  const auto invalid_object_id = static_cast<TrainingMemoryObjectId>(-1);
+  for (auto object_id : reusable_object_ids) {
+    MS_CHECK_TRUE_MSG(object_id < objects->size(), RET_ERROR, "training memory object id is out of range.");
+    auto &object = objects->at(object_id);
+    MS_CHECK_TRUE_MSG(object.last_use >= object.first_use, RET_ERROR,
+                      "training memory lifetime is invalid: " << object.name);
+    for (auto &membuf : membuf_list_) {
+      if (membuf->status_ != kReused || membuf->training_object_id_ == invalid_object_id) {
+        continue;
+      }
+      MS_CHECK_TRUE_MSG(membuf->training_object_id_ < objects->size(), RET_ERROR,
+                        "active training memory object id is out of range.");
+      const auto &active_object = objects->at(membuf->training_object_id_);
+      if (active_object.last_use < object.first_use) {
+        membuf->status_ = kUnused;
+        membuf->training_object_id_ = invalid_object_id;
+      }
+    }
+    MergeMembuf();
+
+    const size_t aligned_size = AlignMemorySize(object.bytes);
+    auto reusable_map = GetReusableMembufMap(aligned_size);
+    if (reusable_map.empty()) {
+      const size_t offset = GetAllocatedSize();
+      auto membuf = std::make_shared<Membuf>(kReused, aligned_size, offset);
+      MS_CHECK_PTR(membuf);
+      membuf->training_object_id_ = object.id;
+      membuf_list_.emplace_back(std::move(membuf));
+      object.offset = offset;
+    } else {
+      const size_t membuf_index = reusable_map.begin()->second;
+      auto membuf = membuf_list_.at(membuf_index);
+      membuf->status_ = kReused;
+      membuf->key_ = nullptr;
+      membuf->training_object_id_ = object.id;
+      object.offset = membuf->offset_;
+      if (membuf->size_ > aligned_size) {
+        SplitMembuf(membuf_index, aligned_size);
+      }
+    }
+  }
+  *reusable_bytes = GetAllocatedSize();
+  return RET_OK;
+}
+
 void MemoryManager::StoreMembufListInfo(const std::unique_ptr<OperatorCoder> &node) {
   std::vector<MembufPtr> temp;
   for (const auto &membuf : membuf_list_) {
     auto buf = std::make_shared<Membuf>(membuf->key_, membuf->status_, membuf->size_, membuf->offset_);
+    buf->training_object_id_ = membuf->training_object_id_;
     temp.emplace_back(buf);
   }
   auto info = std::make_pair(node->node_index(), temp);

@@ -74,7 +74,7 @@ kernel::KernelCreator KernelRegistry::GetCreator(const KernelKey &desc) {
 
   if (desc.provider == kBuiltin) {
     int index = GetCreatorFuncIndex(desc);
-    if (desc.type >= PrimType_MIN && desc.type < PrimType_MAX) {
+    if (desc.type >= PrimType_MIN && desc.type < PRIM_TYPE_REGISTRY_MAX) {
       if (index >= array_size_ || index < 0) {
         MS_LOG(ERROR) << "invalid kernel key, arch " << desc.arch << ", data_type " << desc.data_type << ",op type "
                       << desc.type;
@@ -110,7 +110,7 @@ int KernelRegistry::GetCreatorFuncIndex(const kernel::KernelKey desc) {
 void KernelRegistry::RegKernel(const KernelKey desc, const kernel::KernelCreator creator) {
   CreatorArraysInit();
   int index = GetCreatorFuncIndex(desc);
-  if (desc.type >= PrimType_MIN && desc.type < PrimType_MAX) {
+  if (desc.type >= PrimType_MIN && desc.type < PRIM_TYPE_REGISTRY_MAX) {
     if (index >= array_size_ || index < 0) {
       MS_LOG(ERROR) << "invalid kernel key, arch " << desc.arch << ", data_type" << desc.data_type << ",op type "
                     << desc.type;
@@ -131,7 +131,7 @@ void KernelRegistry::RegKernel(KERNEL_ARCH arch, TypeId data_type, int op_type, 
   CreatorArraysInit();
   KernelKey desc = {arch, data_type, NHWC, op_type};
   int index = GetCreatorFuncIndex(desc);
-  if (desc.type >= PrimType_MIN && desc.type < PrimType_MAX) {
+  if (desc.type >= PrimType_MIN && desc.type < PRIM_TYPE_REGISTRY_MAX) {
     if (index >= array_size_ || index < 0) {
       MS_LOG(ERROR) << "invalid kernel key, arch " << desc.arch << ", data_type" << desc.data_type << ",op type "
                     << desc.type;

@@ -85,7 +85,7 @@ int TopKInt8Coder::DoCode(CoderContext *const context) {
   code << "  topk_param.inner_loop_num_ = " << inner_loop << ";\n";
   if (k_tensor->data() != nullptr) {
     MS_CHECK_TRUE_MSG(k_tensor->data_type() == kNumberTypeInt32, RET_ERROR, "TopK K must be int32");
-    int32_t k = reinterpret_cast<const int32_t *>(k_tensor->data())[0];
+    int32_t k = static_cast<const int32_t *>(k_tensor->data())[0];
     MS_CHECK_TRUE_MSG(k >= 0 && k <= dim_size, RET_ERROR, "TopK K is out of range");
     code << "  topk_param.k_ = " << k << ";\n";
   } else {

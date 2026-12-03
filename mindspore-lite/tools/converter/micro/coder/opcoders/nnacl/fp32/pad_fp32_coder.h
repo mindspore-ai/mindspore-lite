@@ -39,6 +39,7 @@ class PadFP32Coder final : public OperatorCoder {
  private:
   int ExtendShape(int *shape, int length, const int *ori_shape, int rank);
   int ExtendPaddings(int *paddings, int length, const int *ori_paddings, int ori_length);
+  int CheckPaddings(const int *paddings, int length, const int *input_shape, int mode);
   int PadCalculateStrides(int *in_shape, int *out_shape, int *in_strides, int *out_strides);
 
  protected:

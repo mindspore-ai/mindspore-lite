@@ -22,6 +22,7 @@
 #include <memory>
 #include <utility>
 #include "src/tensor.h"
+#include "tools/converter/micro/coder/train/training_memory_object.h"
 
 namespace mindspore::lite::micro {
 class OperatorCoder;
@@ -35,6 +36,7 @@ class Membuf {
       : key_(key), status_(status), size_(size), offset_(offset) {}
   ~Membuf() = default;
   Tensor *key_ = nullptr;
+  TrainingMemoryObjectId training_object_id_{static_cast<TrainingMemoryObjectId>(-1)};
   Status status_;
   size_t size_;
   size_t offset_;
@@ -47,6 +49,9 @@ class MemoryManager {
   ~MemoryManager() = default;
 
   int AssignMemory(const std::vector<std::unique_ptr<OperatorCoder>> &nodes, const std::vector<Tensor *> &outputs);
+  // Training entry based on explicit TrainingGraph lifetimes. It does not use or mutate Tensor::ref_count, so the
+  // existing inference allocation path remains unchanged.
+  int AssignMemory(std::vector<TrainingMemoryObject> *objects, size_t *reusable_bytes, size_t *persistent_bytes);
   size_t GetAllocatedSize() const;
   std::map<Tensor *, size_t> variables_offset() { return variables_offset_; }
 

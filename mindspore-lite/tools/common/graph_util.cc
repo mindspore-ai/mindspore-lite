@@ -146,7 +146,9 @@ STATUS GetShapeVectorAndIdxFromCNode(const CNodePtr &cnode, std::vector<int64_t>
   auto shape_ptr = utils::cast<mindspore::abstract::ShapePtr>(cnode_abstract_tensor->BuildShape());
   CHECK_NULL_RETURN(shape_ptr);
   if (shape_ptr->shape().empty()) {
-    MS_LOG(WARNING) << "Shape is empty " << cnode->fullname_with_scope();
+    MS_LOG(WARNING) << "Shape is empty (scalar), treating as {1}: " << cnode->fullname_with_scope();
+    *shape_vector = {1};
+    return lite::RET_OK;
   }
   *shape_vector = shape_ptr->shape();
   return lite::RET_OK;

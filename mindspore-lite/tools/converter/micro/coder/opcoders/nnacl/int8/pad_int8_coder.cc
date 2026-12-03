@@ -131,6 +131,8 @@ int PadInt8Coder::ExtendPaddings(int *paddings, int length, const int *ori_paddi
   if (paddings == nullptr || ori_paddings == nullptr) {
     return RET_NULL_PTR;
   }
+  MS_CHECK_TRUE_MSG(length >= 0 && ori_length >= 0 && ori_length <= length && length <= MAX_PAD_SIZE, RET_ERROR,
+                    "invalid paddings length");
   for (auto i = 0; i < length - ori_length; ++i) {
     paddings[i] = 0;
   }
@@ -170,22 +172,21 @@ int PadInt8Coder::CheckPaddings(const int *paddings, int length, const int *inpu
     return RET_NULL_PTR;
   }
   std::string prefix;
-  int offset;
   if (mode == static_cast<int>(schema::PaddingMode_SYMMETRIC)) {
     prefix = "For Pad SYMMETRIC ";
-    offset = 0;
-  } else {
+  } else if (mode == static_cast<int>(schema::PaddingMode_REFLECT)) {
     prefix = "For Pad REFLECT ";
-    offset = 1;
+  } else {
+    return RET_OK;
   }
+  // padding width is unbounded: mirror indexing folds out-of-range positions by repeated
+  // reflection (np.pad semantics, exact for any width, incl. pad >= dim and size-1 dims);
+  // negative widths and empty input dims cannot be mirrored
   for (auto i = 0; i < length; ++i) {
-    int max_valid = input_shape[i] - offset;
-    if (paddings[i * kDouble] > max_valid) {
-      MS_LOG(WARNING) << prefix << "paddings " << paddings[i * kDouble] << "should be more than " << (max_valid + 1);
-    }
-    if (paddings[i * kDouble + 1] > max_valid) {
-      MS_LOG(WARNING) << prefix << "paddings " << paddings[i * kDouble + 1] << "should be less than "
-                      << (max_valid + 1);
+    if (paddings[i * kDouble] < 0 || paddings[i * kDouble + 1] < 0 || input_shape[i] < 1) {
+      MS_LOG(ERROR) << prefix << "paddings are invalid at dimension " << i << ": " << paddings[i * kDouble] << ", "
+                    << paddings[i * kDouble + 1] << ", input dimension " << input_shape[i];
+      return RET_ERROR;
     }
   }
   return RET_OK;

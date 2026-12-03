@@ -311,7 +311,9 @@ int QuantizationOptimizer::DoSingleGraphQuantize(const FuncGraphPtr &func_graph,
     }
   }
 
-  if (param->fullQuantParam.target_device != ASCEND) {
+  if (param->fullQuantParam.target_device != ASCEND && !param->microParam.enable_micro) {
+    // a fp32->int8->fp32 QuantDTypeCast pair is a lossy fake-quant roundtrip, not a no-op;
+    // micro codegen computes it for real, so the fold must not run there
     auto optimizer = std::make_shared<opt::GraphOptimizer>();
     CHECK_NULL_RETURN(optimizer);
     auto fusion_pm = std::make_shared<opt::LitePassManager>("fusion pass manager after quant", false);

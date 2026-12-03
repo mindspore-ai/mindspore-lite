@@ -23,6 +23,11 @@ extern "C" {
 void Gru(float *output, const float *input, const float *weight_g, const float *weight_r, const float *input_bias,
          const float *state_bias, float *hidden_state, float *buffer[4], int check_seq_len,
          const GruParameter *gru_parm);
+
+// LowMemory GRU: uses MatmulLowMemory directly, no weight packing
+void GruLowMemory(float *output, const float *input, const float *weight_g, const float *weight_r,
+                  const float *input_bias, const float *state_bias, float *hidden_state, float *buffer[4],
+                  int check_seq_len, const GruParameter *gru_param);
 #ifdef __cplusplus
 }
 #endif

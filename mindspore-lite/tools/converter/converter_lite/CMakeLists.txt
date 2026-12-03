@@ -1,6 +1,8 @@
 remove_definitions(-DUSE_GLOG)
 
-link_directories(${opencv_INC}/../lib)
+if(MSLITE_DEPS_OPENCV)
+  link_directories(${opencv_INC}/../lib)
+endif()
 
 add_executable(converter_lite main.cc converter_flags.cc
               ${TOP_DIR}/mindspore-lite/src/common/log.cc

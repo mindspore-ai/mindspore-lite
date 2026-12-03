@@ -158,11 +158,15 @@ int ProcessDependencyWithTwoNodes(const FuncGraphPtr &func_graph, const CNodePtr
     post_node = cnode->input(1);
   }
   if (CheckPrimitiveType(pre_node, prim::kPrimTranspose)) {
-    pre_node = cnode->input(1)->cast<CNodePtr>()->input(1);
+    auto pre_node_cnode = pre_node->cast<CNodePtr>();
+    MS_CHECK_TRUE_MSG(pre_node_cnode != nullptr, RET_ERROR, "pre_node is not cnode!");
+    pre_node = pre_node_cnode->input(kInputIndexOne);
     MS_CHECK_TRUE_MSG(pre_node != nullptr, RET_ERROR, "pre_node is nullptr");
   }
   if (CheckPrimitiveType(post_node, prim::kPrimTranspose)) {
-    post_node = cnode->input(kInputIndexTwo)->cast<CNodePtr>()->input(1);
+    auto post_node_cnode = post_node->cast<CNodePtr>();
+    MS_CHECK_TRUE_MSG(post_node_cnode != nullptr, RET_ERROR, "post_node is not cnode!");
+    post_node = post_node_cnode->input(kInputIndexOne);
     MS_CHECK_TRUE_MSG(post_node != nullptr, RET_ERROR, "post_node is nullptr");
   }
   auto manager = func_graph->manager();

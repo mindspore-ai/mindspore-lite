@@ -21,12 +21,18 @@
 #include "include/errorcode.h"
 #include "schema/inner/model_generated.h"
 #include "tools/converter/micro/coder/config.h"
+#include "tools/converter/micro/coder/opcoders/synthetic/mean_squared_error_synthetic_loss_coder.h"
 #include "tools/converter/micro/coder/opcoders/synthetic/softmax_cross_entropy_synthetic_loss_coder.h"
 
 namespace mindspore::lite::micro {
 namespace {
 constexpr size_t kLossInputIndex = 0;
 constexpr size_t kLabelIndex = 1;
+constexpr int kSyntheticNodeIndex = 0;
+constexpr int kSupportedBatchSize = 1;
+constexpr int kLossElementCount = 1;
+constexpr size_t kLossInputCount = 2;
+constexpr size_t kLossOutputCount = 1;
 
 /*
  * Synthetic loss node is not created from the source model or the exported IR.
@@ -41,29 +47,44 @@ Tensor *FindTensorByName(const std::vector<Tensor *> &tensors, const std::string
   return iter == tensors.end() ? nullptr : *iter;
 }
 
-Tensor *CreateLabelInput(CoderGraph *coder_graph, const MicroTrainParam &train_param) {
+Tensor *CreateLabelInput(CoderGraph *coder_graph, const MicroTrainParam &train_param, const Tensor *loss_input) {
   // Training label is a synthetic graph input owned by micro codegen,
   // an existing input with the same name is a conflict.
   if (FindTensorByName(coder_graph->input_tensors(), train_param.label_tensor_name) != nullptr) {
     MS_LOG(ERROR) << "train label tensor already exists in graph inputs: " << train_param.label_tensor_name;
     return nullptr;
   }
-  auto *label =
-    new (std::nothrow) Tensor(kNumberTypeInt32, {train_param.batch_size}, mindspore::NHWC, Category::GRAPH_INPUT);
+  MS_CHECK_TRUE_MSG(loss_input != nullptr, nullptr, "loss input tensor is nullptr.");
+  TypeId label_type = kTypeUnknown;
+  std::vector<int> label_shape;
+  switch (train_param.loss) {
+    case LossType::kSoftmaxCrossEntropy:
+      label_type = kNumberTypeInt32;
+      label_shape = {train_param.batch_size};
+      break;
+    case LossType::kMeanSquaredError:
+      label_type = kNumberTypeFloat32;
+      label_shape = loss_input->shape();
+      break;
+    default:
+      MS_LOG(ERROR) << "unsupported train loss for label creation: " << static_cast<int>(train_param.loss);
+      return nullptr;
+  }
+  auto *label = new (std::nothrow) Tensor(label_type, label_shape, mindspore::NHWC, Category::GRAPH_INPUT);
   MS_CHECK_TRUE_MSG(label != nullptr, nullptr, "new train label tensor failed.");
   label->set_tensor_name(train_param.label_tensor_name);
   coder_graph->AddLabelTensor(label);
   return label;
 }
 
-Tensor *CreateLossOutput(CoderGraph *coder_graph, const MicroTrainParam &train_param) {
+Tensor *CreateLossOutput(CoderGraph *coder_graph) {
   constexpr auto kLossTensorName = "loss";
   // Loss is a synthetic train/eval output. It is not part of the source graph, so micro codegen owns it.
   if (FindTensorByName(coder_graph->all_tensors(), kLossTensorName) != nullptr) {
     MS_LOG(ERROR) << "train loss tensor already exists in graph tensors: " << kLossTensorName;
     return nullptr;
   }
-  auto *loss = new (std::nothrow) Tensor(kNumberTypeFloat32, {train_param.batch_size}, mindspore::NHWC, Category::VAR);
+  auto *loss = new (std::nothrow) Tensor(kNumberTypeFloat32, {kLossElementCount}, mindspore::NHWC, Category::VAR);
   MS_CHECK_TRUE_MSG(loss != nullptr, nullptr, "new train loss tensor failed.");
   loss->set_tensor_name(kLossTensorName);
   coder_graph->SetAllTensors({loss});
@@ -72,19 +93,12 @@ Tensor *CreateLossOutput(CoderGraph *coder_graph, const MicroTrainParam &train_p
 
 std::string LossTypeName(LossType loss) {
   switch (loss) {
-    case LossType_SoftmaxCrossEntropy:
+    case LossType::kSoftmaxCrossEntropy:
       return "SoftmaxCrossEntropy";
+    case LossType::kMeanSquaredError:
+      return "MeanSquaredError";
     default:
       return "Unknown";
-  }
-}
-
-schema::PrimitiveType LossPrimitiveType(LossType loss) {
-  switch (loss) {
-    case LossType_SoftmaxCrossEntropy:
-      return schema::PrimitiveType_SoftmaxCrossEntropyWithLogits;
-    default:
-      return schema::PrimitiveType_NONE;
   }
 }
 
@@ -93,8 +107,11 @@ std::unique_ptr<OperatorCoder> CreateSyntheticLossCoder(const MicroTrainParam &t
                                                         const std::vector<Tensor *> &outputs,
                                                         const LiteGraph::Node *node, Target target) {
   switch (train_param.loss) {
-    case LossType_SoftmaxCrossEntropy:
-      return std::make_unique<SoftmaxCrossEntropySyntheticLossCoder>(inputs, outputs, node, 0, target);
+    case LossType::kSoftmaxCrossEntropy:
+      return std::make_unique<SoftmaxCrossEntropySyntheticLossCoder>(inputs, outputs, node, kSyntheticNodeIndex,
+                                                                     target);
+    case LossType::kMeanSquaredError:
+      return std::make_unique<MeanSquaredErrorSyntheticLossCoder>(inputs, outputs, node, kSyntheticNodeIndex, target);
     default:
       MS_LOG(ERROR) << "unsupported train loss: " << static_cast<int>(train_param.loss);
       return nullptr;
@@ -112,11 +129,13 @@ int SyntheticLossBaseCoder::DoCode(CoderContext *const context) {
   return RET_OK;
 }
 
-int SyntheticLossBaseCoder::PrepareLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const {
+int SyntheticLossBaseCoder::PrepareCommonLossCodegenInfo(const MicroTrainParam &train_param,
+                                                         LossCodegenInfo *info) const {
   MS_CHECK_TRUE_MSG(info != nullptr, RET_NULL_PTR, "loss codegen info is nullptr.");
-  MS_CHECK_TRUE_MSG(train_param.batch_size == 1, RET_NOT_SUPPORT, "only batchSize=1 is supported now.");
-  MS_CHECK_TRUE_MSG(input_tensors_.size() > kLabelIndex, RET_ERROR, "loss input tensors are invalid.");
-  MS_CHECK_TRUE_MSG(!output_tensors_.empty(), RET_ERROR, "loss output tensors are invalid.");
+  MS_CHECK_TRUE_MSG(train_param.batch_size == kSupportedBatchSize, RET_NOT_SUPPORT,
+                    "only batch_size=1 is supported now.");
+  MS_CHECK_TRUE_MSG(input_tensors_.size() == kLossInputCount, RET_ERROR, "loss requires prediction and label inputs.");
+  MS_CHECK_TRUE_MSG(output_tensors_.size() == kLossOutputCount, RET_ERROR, "loss requires exactly one output.");
 
   info->loss_input = input_tensors_.at(kLossInputIndex);
   info->label = input_tensors_.at(kLabelIndex);
@@ -124,28 +143,53 @@ int SyntheticLossBaseCoder::PrepareLossCodegenInfo(const MicroTrainParam &train_
   MS_CHECK_TRUE_MSG(info->loss_input != nullptr, RET_NULL_PTR, "loss input tensor is nullptr.");
   MS_CHECK_TRUE_MSG(info->label != nullptr, RET_NULL_PTR, "label tensor is nullptr.");
   MS_CHECK_TRUE_MSG(info->loss_output != nullptr, RET_NULL_PTR, "loss output tensor is nullptr.");
-  MS_CHECK_TRUE_MSG(info->label->data_type() == kNumberTypeInt32, RET_NOT_SUPPORT,
-                    "only int32 sparse label is supported now.");
+  MS_CHECK_TRUE_MSG(info->loss_input->data_type() == kNumberTypeFloat32, RET_NOT_SUPPORT,
+                    "loss only supports FP32 prediction.");
   MS_CHECK_TRUE_MSG(info->loss_output->data_type() == kNumberTypeFloat32, RET_NOT_SUPPORT,
                     "only fp32 loss output is supported now.");
+  MS_CHECK_TRUE_MSG(info->loss_output->ElementsNum() == kLossElementCount, RET_ERROR,
+                    "loss output must contain one FP32 element.");
+  info->element_num = info->loss_input->ElementsNum();
+  MS_CHECK_TRUE_MSG(info->element_num > 0, RET_NOT_SUPPORT, "loss requires a static non-empty prediction.");
+  return RET_OK;
+}
 
+int SyntheticLossBaseCoder::PrepareSoftmaxLossCodegenInfo(const MicroTrainParam &train_param,
+                                                          LossCodegenInfo *info) const {
+  MS_CHECK_RET_CODE(PrepareCommonLossCodegenInfo(train_param, info), "prepare common loss codegen info failed.");
+  MS_CHECK_TRUE_MSG(info->label->data_type() == kNumberTypeInt32, RET_NOT_SUPPORT,
+                    "SoftmaxCrossEntropy requires an INT32 sparse label.");
   auto loss_input_shape = info->loss_input->shape();
   MS_CHECK_TRUE_MSG(!loss_input_shape.empty() && loss_input_shape.size() <= kInputShapeSize, RET_NOT_SUPPORT,
-                    "loss expects input rank in [1, 5].");
+                    "SoftmaxCrossEntropy expects prediction rank in [1, 5].");
   info->n_dim = static_cast<int>(loss_input_shape.size());
   info->axis = info->n_dim - 1;
   info->class_num = loss_input_shape.back();
-  info->element_num = info->loss_input->ElementsNum();
   MS_CHECK_TRUE_MSG(info->class_num > 0 && info->element_num > 0 && info->element_num % info->class_num == 0, RET_ERROR,
-                    "invalid loss input shape.");
+                    "invalid SoftmaxCrossEntropy prediction shape.");
   info->batch_size = info->element_num / info->class_num;
   MS_CHECK_TRUE_MSG(info->batch_size == train_param.batch_size, RET_ERROR,
-                    "batchSize does not match loss input shape.");
-  MS_CHECK_TRUE_MSG(info->loss_output->ElementsNum() == info->batch_size, RET_ERROR,
-                    "loss output size does not match batch size.");
+                    "batch_size does not match SoftmaxCrossEntropy prediction shape.");
+  MS_CHECK_TRUE_MSG(info->label->ElementsNum() == info->batch_size, RET_ERROR,
+                    "SoftmaxCrossEntropy label size does not match batch size.");
 
   for (size_t i = 0; i < loss_input_shape.size(); ++i) {
     info->input_shape[i] = loss_input_shape[i];
+  }
+  return RET_OK;
+}
+
+int SyntheticLossBaseCoder::PrepareMseLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const {
+  MS_CHECK_RET_CODE(PrepareCommonLossCodegenInfo(train_param, info), "prepare common loss codegen info failed.");
+  MS_CHECK_TRUE_MSG(info->label->data_type() == kNumberTypeFloat32, RET_NOT_SUPPORT,
+                    "MeanSquaredError requires an FP32 target.");
+  const auto &prediction_shape = info->loss_input->shape();
+  MS_CHECK_TRUE_MSG(prediction_shape.size() <= kInputShapeSize, RET_NOT_SUPPORT,
+                    "MeanSquaredError only supports prediction rank in [0, 5].");
+  MS_CHECK_TRUE_MSG(prediction_shape == info->label->shape(), RET_NOT_SUPPORT,
+                    "MeanSquaredError requires prediction and target with the same shape.");
+  for (auto dimension : prediction_shape) {
+    MS_CHECK_TRUE_MSG(dimension > 0, RET_NOT_SUPPORT, "MeanSquaredError requires a static non-empty prediction shape.");
   }
   return RET_OK;
 }
@@ -158,21 +202,22 @@ int CreateSyntheticLossNode(CoderGraph *coder_graph, OperatorCoder *loss_input_c
 
   const auto &train_param = Configurator::GetInstance()->train_param();
   auto graph_outputs = coder_graph->output_tensors();
-  MS_CHECK_TRUE_MSG(graph_outputs.size() == 1, RET_NOT_SUPPORT, "only single-output model is supported now.");
+  if (!(graph_outputs.size() == kLossOutputCount)) {
+    MS_LOG(ERROR) << "FP32 training requires exactly one graph output, but got " << graph_outputs.size() << ".";
+    return RET_NOT_SUPPORT;
+  }
   Tensor *loss_input = graph_outputs.front();
   MS_CHECK_TRUE_MSG(loss_input != nullptr, RET_NULL_PTR, "loss input tensor is nullptr.");
-  Tensor *label = CreateLabelInput(coder_graph, train_param);
+  Tensor *label = CreateLabelInput(coder_graph, train_param, loss_input);
   MS_CHECK_TRUE_MSG(label != nullptr, RET_ERROR, "can't create label tensor.");
-  Tensor *loss_output = CreateLossOutput(coder_graph, train_param);
+  Tensor *loss_output = CreateLossOutput(coder_graph);
   MS_CHECK_TRUE_MSG(loss_output != nullptr, RET_ERROR, "can't create loss output tensor.");
 
   loss_node->node = std::make_unique<LiteGraph::Node>();
   MS_CHECK_TRUE_MSG(loss_node->node != nullptr, RET_NULL_PTR, "new loss node failed.");
   loss_node->node->name_ = "loss_fct";
   loss_node->node->op_type_ = LossTypeName(train_param.loss);
-  loss_node->node->node_type_ = LossPrimitiveType(train_param.loss);
-  MS_CHECK_TRUE_MSG(loss_node->node->node_type_ != schema::PrimitiveType_NONE, RET_NOT_SUPPORT,
-                    "unsupported train loss primitive.");
+  loss_node->node->node_type_ = schema::PrimitiveType_NONE;
   loss_node->node->quant_type_ = schema::QuantType_QUANT_NONE;
 
   std::vector<Tensor *> inputs = {loss_input, label};

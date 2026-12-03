@@ -142,8 +142,10 @@ int ElementMaximumInt8(int8_t *input0, int8_t *input1, int8_t *output, int eleme
                        ArithmeticQuantArg *quant_arg) {
   float in0_bias = -quant_arg->in0_args_.zp_ * quant_arg->in0_args_.scale_;
   float in1_bias = -quant_arg->in1_args_.zp_ * quant_arg->in1_args_.scale_;
-  float out_scale = quant_arg->out_args_.scale_;
-  int out_zp = quant_arg->out_args_.zp_;
+  // The output is quantized independently of the inputs (e.g. asymmetric calibration), so
+  // requantize with out_args_; fall back to in0 args only for callers that never set out_args_.
+  float out_scale = (quant_arg->out_args_.scale_ > 0.0f) ? quant_arg->out_args_.scale_ : quant_arg->in0_args_.scale_;
+  int out_zp = (quant_arg->out_args_.scale_ > 0.0f) ? quant_arg->out_args_.zp_ : quant_arg->in0_args_.zp_;
   for (int index = 0; index < element_size; ++index) {
     float in0_real = input0[index] * quant_arg->in0_args_.scale_ + in0_bias;
     float in1_real = input1[index] * quant_arg->in1_args_.scale_ + in1_bias;
@@ -158,8 +160,10 @@ int ElementMinimumInt8(int8_t *input0, int8_t *input1, int8_t *output, int eleme
                        ArithmeticQuantArg *quant_arg) {
   float in0_bias = -quant_arg->in0_args_.zp_ * quant_arg->in0_args_.scale_;
   float in1_bias = -quant_arg->in1_args_.zp_ * quant_arg->in1_args_.scale_;
-  float out_scale = quant_arg->out_args_.scale_;
-  int out_zp = quant_arg->out_args_.zp_;
+  // The output is quantized independently of the inputs (e.g. asymmetric calibration), so
+  // requantize with out_args_; fall back to in0 args only for callers that never set out_args_.
+  float out_scale = (quant_arg->out_args_.scale_ > 0.0f) ? quant_arg->out_args_.scale_ : quant_arg->in0_args_.scale_;
+  int out_zp = (quant_arg->out_args_.scale_ > 0.0f) ? quant_arg->out_args_.zp_ : quant_arg->in0_args_.zp_;
   for (int index = 0; index < element_size; ++index) {
     float in0_real = input0[index] * quant_arg->in0_args_.scale_ + in0_bias;
     float in1_real = input1[index] * quant_arg->in1_args_.scale_ + in1_bias;

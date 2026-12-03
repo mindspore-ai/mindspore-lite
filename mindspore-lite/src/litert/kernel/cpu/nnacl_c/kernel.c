@@ -19,7 +19,7 @@
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/kernel/init_exec_env.h"
 
-static KernelCreator g_kernelCreatorRegistry[PrimType_MAX][16];
+static KernelCreator g_kernelCreatorRegistry[PRIM_TYPE_REGISTRY_MAX][16];
 
 void RegKernelCreator(int opType, int dataType, KernelCreator creator) {
   g_kernelCreatorRegistry[opType][REGIST_DT(dataType)] = creator;
@@ -39,7 +39,7 @@ void Init_MSC_VER_kernels(void) {
 }
 
 bool checkOpValid(int opType) {
-  if (opType < PrimType_MIN || opType >= PrimType_MAX) {
+  if (opType < PrimType_MIN || opType >= PRIM_TYPE_REGISTRY_MAX) {
     return false;
   }
   return true;

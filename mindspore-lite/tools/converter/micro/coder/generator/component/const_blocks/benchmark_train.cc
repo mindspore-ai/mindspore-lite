@@ -61,7 +61,13 @@ void usage() {
     "args[5]: runtime thread bind mode, 0: No bind, 1: Bind high cpu, 2: Bind mid cpu, default is 1\n"
     "args[6]: comma separated eval input binary files, optional\n"
     "args[7]: calibration file for eval output, optional\n"
-    "args[8]: cosine distance threshold, default is 0.9999\n\n");
+    "args[8]: cosine distance threshold, default is 0.9999\n"
+    "args[9]: export weight directory after training, optional\n"
+    "args[10]: export weight directory before training, optional\n"
+    "args[11]: train sequence manifest, one comma-separated sample per line, optional\n"
+    "args[12]: comma-separated numerical checkpoint steps, optional\n"
+    "args[13]: checkpoint dump directory, optional\n"
+    "args[14]: predict output dump directory, optional\n\n");
 }
 
 uint64_t GetTimeUs() {
@@ -164,21 +170,6 @@ int LoadInputFiles(MSTensorHandleArray inputs_handle, const char *input_files) {
   return kMSStatusSuccess;
 }
 
-char *FirstInputFile(const char *input_files) {
-  if (input_files == NULL) {
-    return NULL;
-  }
-  char *first_input = strdup(input_files);
-  if (first_input == NULL) {
-    return NULL;
-  }
-  char *comma = strchr(first_input, ',');
-  if (comma != NULL) {
-    *comma = '\0';
-  }
-  return first_input;
-}
-
 char *InputFilesSegment(const char *input_files, size_t start, size_t count) {
   if (input_files == NULL) {
     return NULL;
@@ -238,6 +229,105 @@ int LoadTrainInputAndLabelFiles(MSTensorHandleArray inputs_handle, MSTensorHandl
   return ret;
 }
 
+char *TrimLine(char *line) {
+  if (line == NULL) {
+    return NULL;
+  }
+  while (*line == ' ' || *line == '\t') {
+    ++line;
+  }
+  size_t length = strlen(line);
+  while (length > 0 &&
+         (line[length - 1] == '\n' || line[length - 1] == '\r' || line[length - 1] == ' ' ||
+          line[length - 1] == '\t')) {
+    line[--length] = '\0';
+  }
+  return line;
+}
+
+int IsCheckpointStep(int step, const char *checkpoint_steps) {
+  if (checkpoint_steps == NULL || checkpoint_steps[0] == '\0') {
+    return 0;
+  }
+  char *steps = strdup(checkpoint_steps);
+  if (steps == NULL) {
+    return 0;
+  }
+  int found = 0;
+  char *save_ptr = NULL;
+  char *token = strtok_r(steps, ",", &save_ptr);
+  while (token != NULL) {
+    char *end = NULL;
+    long value = strtol(token, &end, 10);
+    if (end != token && *end == '\0' && value == step) {
+      found = 1;
+      break;
+    }
+    token = strtok_r(NULL, ",", &save_ptr);
+  }
+  free(steps);
+  return found;
+}
+
+int DumpCheckpointOutputs(MSTensorHandleArray outputs_handle, const char *dump_dir, int step) {
+  if (outputs_handle.handle_list == NULL || dump_dir == NULL) {
+    return kMSStatusLiteParamInvalid;
+  }
+  for (size_t i = 0; i < outputs_handle.handle_num; ++i) {
+    char path[1024];
+    int written = snprintf(path, sizeof(path), "%s/step_%04d_output_%zu.bin", dump_dir, step, i);
+    if (written < 0 || (size_t)written >= sizeof(path)) {
+      return kMSStatusLiteError;
+    }
+    MSTensorHandle output = outputs_handle.handle_list[i];
+    void *data = MSTensorGetMutableData(output);
+    size_t bytes = MSTensorGetDataSize(output);
+    if (data == NULL || bytes == 0) {
+      return kMSStatusLiteError;
+    }
+    FILE *file = fopen(path, "wb");
+    if (file == NULL) {
+      return kMSStatusLiteError;
+    }
+    size_t output_size = fwrite(data, 1, bytes, file);
+    fclose(file);
+    if (output_size != bytes) {
+      return kMSStatusLiteError;
+    }
+  }
+  return kMSStatusSuccess;
+}
+
+int CaptureCheckpoint(MSModelHandle model_handle, MSTensorHandleArray inputs_handle,
+                      MSTensorHandleArray labels_handle, MSTensorHandleArray outputs_handle,
+                      const char *eval_files, const char *dump_dir, int step) {
+  if (eval_files == NULL || eval_files[0] == '\0' || dump_dir == NULL || dump_dir[0] == '\0') {
+    return kMSStatusLiteParamInvalid;
+  }
+  int ret = MSModelSetTrainMode(model_handle, false);
+  if (ret != kMSStatusSuccess) {
+    return ret;
+  }
+  ret = LoadTrainInputAndLabelFiles(inputs_handle, labels_handle, eval_files);
+  if (ret == kMSStatusSuccess) {
+    ret = MSModelRunStep(model_handle, NULL, NULL);
+  }
+  if (ret == kMSStatusSuccess) {
+    ret = DumpCheckpointOutputs(outputs_handle, dump_dir, step);
+  }
+  if (ret == kMSStatusSuccess) {
+    char weight_dir[1024];
+    int written = snprintf(weight_dir, sizeof(weight_dir), "%s/step_%04d_weights", dump_dir, step);
+    if (written < 0 || (size_t)written >= sizeof(weight_dir)) {
+      ret = kMSStatusLiteError;
+    } else {
+      ret = MSModelExportWeight(model_handle, weight_dir);
+    }
+  }
+  int mode_ret = MSModelSetTrainMode(model_handle, true);
+  return ret == kMSStatusSuccess ? mode_ret : ret;
+}
+
 int main(int argc, const char **argv) {
   if (argc < 2) {
     printf("input command is invalid\n");
@@ -286,6 +376,15 @@ int main(int argc, const char **argv) {
     printf("MSModelLoadWeight failed, ret: %d\n", ret);
     return ret;
   }
+  if (argc >= 11) {
+    ret = MSModelExportWeight(model_handle, argv[10]);
+    if (ret != kMSStatusSuccess) {
+      MSModelDestroy(&model_handle);
+      printf("MSModelExportWeight before training failed, ret: %d\n", ret);
+      return ret;
+    }
+    printf("========export initial weight success=======\n");
+  }
   // set model inputs tensor data
   MSTensorHandleArray inputs_handle = MSModelGetInputs(model_handle);
   if (inputs_handle.handle_list == NULL) {
@@ -304,7 +403,7 @@ int main(int argc, const char **argv) {
     return ret;
   }
 
-  MSTensorHandleArray predict_inputs_handle = {1, inputs_handle.handle_list};
+  MSTensorHandleArray predict_inputs_handle = {inputs_handle.handle_num, inputs_handle.handle_list};
   if (outputs_handle.handle_num < 2) {
     MSModelDestroy(&model_handle);
     printf("train outputs should contain graph outputs and one trailing loss tensor\n");
@@ -312,7 +411,7 @@ int main(int argc, const char **argv) {
   }
   // Predict is pure inference, so it uses only graph outputs and hides the trailing loss tensor.
   MSTensorHandleArray predict_outputs_handle = {outputs_handle.handle_num - 1, outputs_handle.handle_list};
-  char *predict_input_files = FirstInputFile(argv[1]);
+  char *predict_input_files = InputFilesSegment(argv[1], 0, inputs_handle.handle_num);
   if (predict_input_files == NULL) {
     MSModelDestroy(&model_handle);
     printf("get predict input file failed\n");
@@ -338,6 +437,25 @@ int main(int argc, const char **argv) {
     PrintTensorHandle(output);
   }
 
+  const int numerical_mode = argc >= 15 && argv[11][0] != '\0' && argv[12][0] != '\0' && argv[13][0] != '\0' &&
+                             argv[14][0] != '\0';
+  if (numerical_mode) {
+    ret = DumpCheckpointOutputs(predict_outputs_handle, argv[14], -1);
+    if (ret != kMSStatusSuccess) {
+      MSModelDestroy(&model_handle);
+      printf("dump predict outputs failed, ret: %d\n", ret);
+      return ret;
+    }
+  }
+  if (numerical_mode && IsCheckpointStep(0, argv[12])) {
+    ret = CaptureCheckpoint(model_handle, inputs_handle, labels_handle, outputs_handle, argv[6], argv[13], 0);
+    if (ret != kMSStatusSuccess) {
+      MSModelDestroy(&model_handle);
+      printf("capture checkpoint 0 failed, ret: %d\n", ret);
+      return ret;
+    }
+  }
+
   ret = LoadTrainInputAndLabelFiles(inputs_handle, labels_handle, argv[1]);
   if (ret != kMSStatusSuccess) {
     MSModelDestroy(&model_handle);
@@ -359,6 +477,11 @@ int main(int argc, const char **argv) {
       return kMSStatusLiteParamInvalid;
     }
   }
+  if (numerical_mode && warm_up_loop_count != 0) {
+    MSModelDestroy(&model_handle);
+    printf("warm up must be zero when a train sequence manifest is used\n");
+    return kMSStatusLiteParamInvalid;
+  }
   printf("Running warm up loops...\n");
   for (int i = 0; i < warm_up_loop_count; ++i) {
     ret = MSModelRunStep(model_handle, NULL, NULL);
@@ -378,14 +501,70 @@ int main(int argc, const char **argv) {
     }
   }
   printf("\ntrain loop count: %d\n", loop_count);
+  FILE *train_sequence = NULL;
+  if (numerical_mode) {
+    train_sequence = fopen(argv[11], "r");
+    if (train_sequence == NULL) {
+      MSModelDestroy(&model_handle);
+      printf("open train sequence manifest failed: %s\n", argv[11]);
+      return kMSStatusLiteError;
+    }
+  }
   uint64_t start_time = GetTimeUs();
   for (int i = 0; i < loop_count; ++i) {
+    if (train_sequence != NULL) {
+      char sample_files[4096];
+      if (fgets(sample_files, sizeof(sample_files), train_sequence) == NULL) {
+        fclose(train_sequence);
+        MSModelDestroy(&model_handle);
+        printf("train sequence manifest has fewer than %d samples\n", loop_count);
+        return kMSStatusLiteParamInvalid;
+      }
+      char *sample = TrimLine(sample_files);
+      if (sample == NULL || sample[0] == '\0') {
+        fclose(train_sequence);
+        MSModelDestroy(&model_handle);
+        printf("train sequence manifest contains an empty sample at step %d\n", i + 1);
+        return kMSStatusLiteParamInvalid;
+      }
+      ret = LoadTrainInputAndLabelFiles(inputs_handle, labels_handle, sample);
+      if (ret != kMSStatusSuccess) {
+        fclose(train_sequence);
+        MSModelDestroy(&model_handle);
+        printf("load train sequence sample failed at step %d, ret: %d\n", i + 1, ret);
+        return ret;
+      }
+    }
     ret = MSModelRunStep(model_handle, NULL, NULL);
     if (ret != kMSStatusSuccess) {
+      if (train_sequence != NULL) {
+        fclose(train_sequence);
+      }
       MSModelDestroy(&model_handle);
       printf("MSModelRunStep failed, ret: %d", ret);
       return ret;
     }
+    if (numerical_mode && IsCheckpointStep(i + 1, argv[12])) {
+      ret = CaptureCheckpoint(model_handle, inputs_handle, labels_handle, outputs_handle, argv[6], argv[13], i + 1);
+      if (ret != kMSStatusSuccess) {
+        fclose(train_sequence);
+        MSModelDestroy(&model_handle);
+        printf("capture checkpoint %d failed, ret: %d\n", i + 1, ret);
+        return ret;
+      }
+    }
+  }
+  if (train_sequence != NULL) {
+    char extra_sample[4096];
+    while (fgets(extra_sample, sizeof(extra_sample), train_sequence) != NULL) {
+      if (TrimLine(extra_sample)[0] != '\0') {
+        fclose(train_sequence);
+        MSModelDestroy(&model_handle);
+        printf("train sequence manifest contains more than %d samples\n", loop_count);
+        return kMSStatusLiteParamInvalid;
+      }
+    }
+    fclose(train_sequence);
   }
   uint64_t end_time = GetTimeUs();
   float total_time = (float)(end_time - start_time) / 1000.0f;
@@ -403,7 +582,7 @@ int main(int argc, const char **argv) {
     printf("MSModelSetTrainMode failed, ret: %d", ret);
     return ret;
   }
-  if (argc >= 7) {
+  if (argc >= 7 && argv[6][0] != '\0') {
     // Eval can use a separate test sample after the train step updates weights.
     ret = LoadTrainInputAndLabelFiles(inputs_handle, labels_handle, argv[6]);
     if (ret != kMSStatusSuccess) {
@@ -424,7 +603,7 @@ int main(int argc, const char **argv) {
     PrintTensorHandle(output);
   }
 
-  if (argc >= 8) {
+  if (argc >= 8 && argv[7][0] != '\0') {
     CalibTensor *calib_tensors;
     int calib_num = 0;
     ret = ReadCalibData(argv[7], &calib_tensors, &calib_num);
@@ -444,13 +623,15 @@ int main(int argc, const char **argv) {
     FreeCalibTensors(&calib_tensors, calib_num);
   }
 
-  ret = MSModelExportWeight(model_handle, "./export.bin");
-  if (ret != kMSStatusSuccess) {
-    MSModelDestroy(&model_handle);
-    printf("MSModelExportWeight failed, ret: %d", ret);
-    return ret;
+  if (argc >= 10) {
+    ret = MSModelExportWeight(model_handle, argv[9]);
+    if (ret != kMSStatusSuccess) {
+      MSModelDestroy(&model_handle);
+      printf("MSModelExportWeight failed, ret: %d", ret);
+      return ret;
+    }
+    printf("========export weight success=======\n");
   }
-  printf("========export weight success=======\n");
 
   printf("========run success=======\n");
   MSModelDestroy(&model_handle);

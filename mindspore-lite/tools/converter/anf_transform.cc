@@ -131,6 +131,7 @@
 #include "tools/converter/adapter/acl/plugin/acl_pass_plugin.h"
 #include "tools/converter/quantizer/quant_helper/qat_transform.h"
 #include "tools/converter/parser/conv2d_transpose_input_adjust.h"
+#include "tools/converter/parser/deconv_hole_split_pass.h"
 #include "tools/converter/parser/parser_utils.h"
 #include "tools/converter/parser/unify_format.h"
 #include "tools/converter/ms_depend/graph_optimizer.h"
@@ -636,6 +637,16 @@ int AnfTransform::RunConvertPass(const FuncGraphPtr &old_graph, const std::share
         MS_LOG(ERROR) << "adjust conv2d_transpose failed";
         return RET_ERROR;
       }
+    }
+  }
+  // rewrite tflite deconv with holes (declared output beyond deconv extent) into deconv + Pad.
+  // 必须在 InferShapePass 之前执行, 保证后续按新图(收缩后的 deconv + Pad)统一推导形状。
+  {
+    auto deconv_hole_split_pass = std::make_shared<DeconvHoleSplitPass>();
+    MS_CHECK_TRUE_MSG(deconv_hole_split_pass != nullptr, RET_NULL_PTR, "deconv_hole_split_pass is nullptr.");
+    if (!deconv_hole_split_pass->Run(old_graph)) {
+      MS_LOG(ERROR) << "deconv hole split failed";
+      return RET_ERROR;
     }
   }
   auto optimizer = std::make_shared<opt::GraphOptimizer>();

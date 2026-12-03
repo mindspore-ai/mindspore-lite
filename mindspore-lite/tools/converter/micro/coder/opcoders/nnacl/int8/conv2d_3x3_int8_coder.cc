@@ -15,15 +15,17 @@
  */
 
 #include "coder/opcoders/nnacl/int8/conv2d_3x3_int8_coder.h"
-#include <vector>
-#include <string>
+
 #include <regex>
-#include "include/securec.h"
-#include "nnacl_c/int8/conv3x3_int8.h"
-#include "coder/opcoders/file_collector.h"
+#include <string>
+#include <vector>
+
 #include "coder/log.h"
+#include "coder/opcoders/file_collector.h"
 #include "coder/opcoders/parallel.h"
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_int8_serializer.h"
+#include "include/securec.h"
+#include "nnacl_c/int8/conv3x3_int8.h"
 namespace mindspore::lite::micro::nnacl {
 const int kNumber1 = 1;
 const int kNumber3 = 3;
@@ -55,6 +57,18 @@ void ProcessFilterUint8(int8_t *origin_weight, int16_t *dst_weight, ConvParamete
   free(tmp_addr);
 }
 
+void PackFilterOhwiToOihw(const int8_t *source, int8_t *destination, int output_channel, int input_channel) {
+  constexpr int kKernelPlane = kNumber3 * kNumber3;
+  for (int out = 0; out < output_channel; ++out) {
+    for (int hw = 0; hw < kKernelPlane; ++hw) {
+      for (int in = 0; in < input_channel; ++in) {
+        destination[out * kKernelPlane * input_channel + in * kKernelPlane + hw] =
+          source[out * kKernelPlane * input_channel + hw * input_channel + in];
+      }
+    }
+  }
+}
+
 int Conv2D3x3Int8Coder::HandleNormalCase() {
   int input_channel = conv_param_->input_channel_;
   int output_channel = conv_param_->output_channel_;
@@ -69,7 +83,7 @@ int Conv2D3x3Int8Coder::HandleNormalCase() {
   MS_CHECK_PTR(transformed_filter_addr_);
   MS_CHECK_RET_CODE(memset_s(transformed_filter_addr_, transformed_size, 0, transformed_size),
                     "memset_s transformed_filter_addr_ failed.");
-  auto *original_weight_addr = reinterpret_cast<int8_t *>(filter_tensor_->data());
+  auto *original_weight_addr = static_cast<int8_t *>(filter_tensor_->data());
   ProcessFilterUint8(original_weight_addr, transformed_filter_addr_, conv_param_);
 
   // init bias
@@ -91,30 +105,26 @@ int Conv2D3x3Int8Coder::HandleRiscvLowMemCase() {
   CHECK_LESS_RETURN(input_tensors_.size(), THREE_TENSOR);
   Tensor *filter = input_tensors_.at(1);
   Tensor *bias = input_tensors_.at(2);
-  filter_addr_ =
-    reinterpret_cast<int8_t *>(allocator_->Malloc(kNumberTypeInt8, filter->ElementsNum(), kOfflinePackWeight));
+  const bool qas_training = Configurator::GetInstance()->train_param().train_mode == TrainMode::kQasInt8;
+  filter_addr_ = static_cast<int8_t *>(
+    allocator_->Malloc(kNumberTypeInt8, filter->ElementsNum(), qas_training ? kWorkspace : kOfflinePackWeight));
   MS_CHECK_TRUE_RET(filter_addr_ != nullptr, RET_ERROR);
   int input_channel = conv_param_->input_channel_;
   int output_channel = conv_param_->output_channel_;
-  int8_t *filter_mutable_data = (int8_t *)filter->MutableData();
-  /* Copy filter [o, h, w, i] to [o, i, h, w] format, */
-  /*     to enhance cache hit consistency (first hit addr is 0 in cache line) and hit rate */
-  for (int out = 0; out < output_channel; out++) {
-    for (int hw = 0; hw < kNumber3 * kNumber3; hw++) {
-      for (int in = 0; in < input_channel; in++) {
-        filter_addr_[out * kNumber3 * kNumber3 * input_channel + in * kNumber3 * kNumber3 + hw] =
-          filter_mutable_data[out * kNumber3 * kNumber3 * input_channel + hw * input_channel + in];
-      }
-    }
+  if (!qas_training) {
+    const auto *filter_data = static_cast<const int8_t *>(filter->MutableData());
+    PackFilterOhwiToOihw(filter_data, filter_addr_, output_channel, input_channel);
   }
-  bias_addr_ = reinterpret_cast<int32_t *>(
-    allocator_->Malloc(kNumberTypeInt32, bias->ElementsNum() * sizeof(int32_t), kOfflinePackWeight));
+  bias_addr_ = static_cast<int32_t *>(allocator_->Malloc(kNumberTypeInt32, bias->ElementsNum() * sizeof(int32_t),
+                                                         qas_training ? kWorkspace : kOfflinePackWeight));
   MS_CHECK_PTR(bias_addr_);
-  auto ret_mcpy = memcpy_s(bias_addr_, bias->ElementsNum() * sizeof(int32_t), bias->MutableData(),
-                           bias->ElementsNum() * sizeof(int32_t));
-  if (ret_mcpy != EOK) {
-    MS_LOG(ERROR) << "memcpy error: " << ret_mcpy;
-    return RET_ERROR;
+  if (!qas_training) {
+    auto ret_mcpy = memcpy_s(bias_addr_, bias->ElementsNum() * sizeof(int32_t), bias->MutableData(),
+                             bias->ElementsNum() * sizeof(int32_t));
+    if (ret_mcpy != EOK) {
+      MS_LOG(ERROR) << "memcpy error: " << ret_mcpy;
+      return RET_ERROR;
+    }
   }
   return RET_OK;
 }
@@ -289,6 +299,12 @@ int Conv2D3x3Int8Coder::DoCode(CoderContext *const context) {
     code.CodeFunction("PackNC4HW4ToNHWCInt8", tmp_out_, output_tensor_, conv_param_->output_batch_,
                       conv_param_->output_h_ * conv_param_->output_w_, conv_param_->output_channel_);
   } else {
+    if (Configurator::GetInstance()->train_param().train_mode == TrainMode::kQasInt8) {
+      Collect(context, {"nnacl_c/int8_grad/convolution_grad_int8.h"}, {"convolution_grad_int8.c"});
+      code.CodeFunction("PackConvWeightOhwiToOihwInt8", filter_tensor_, filter_addr_, conv_param_->output_channel_,
+                        conv_param_->kernel_h_, conv_param_->kernel_w_, conv_param_->input_channel_);
+      code.CodeFunction("memcpy", bias_addr_, bias_tensor_, bias_tensor_->ElementsNum() * sizeof(int32_t));
+    }
     const uint32_t quant_num = conv_param_->conv_quant_arg_.filter_arg_num_;
     const ConvQuantArg &conv_quant_args = conv_param_->conv_quant_arg_;
     const int8_t input_zp = conv_quant_args.input_quant_args_[0].zp_;

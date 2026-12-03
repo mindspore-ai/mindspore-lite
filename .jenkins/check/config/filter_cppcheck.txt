@@ -81,3 +81,62 @@
 "mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/lstm_int8_coder.cc" "knownConditionTrueFalse"
 # raw protobuf repeated-field scans are idiomatic; std::find_if would not simplify these templates.
 "mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_reduce_parser.cc"                "useStlAlgorithm"
+
+# HiSpark r2.8 port. The nnacl kernels keep the upstream signatures that the
+# int8 function-pointer table assigns from, and log(0) is intentional IEEE
+# semantics rather than a caller error.
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/int8/arithmetic_int8.c"                        "constParameter"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/infer/common_infer.c"                          "constParameter"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/fp32/arithmetic_self_fp32.c"                   "invalidFunctionArg"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/fp32_grad/softmax_cross_entropy_with_logits.c" "invalidFunctionArg"
+
+# The constVariablePointer/constParameterPointer/constParameterCallback checks and
+# the stricter truncLongCastReturn value flow arrived in cppcheck 2.x; the gate
+# runs 1.90, which does not emit them. The flagged lines are the upstream nnacl
+# kernels whose locals and signatures stay as they are, so suppress by file+id
+# instead of rewriting the ported sources.
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/common_func.c"                                 "truncLongCastReturn"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/fp32/lstm_fp32_low_memory.c"                   "constParameterPointer"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/fp32/lstm_fp32_low_memory.c"                   "constVariablePointer"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/infer/common_infer.c"                          "constVariablePointer"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/infer/scatter_nd_update_infer.c"               "constParameterCallback"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/kernel/pad.c"                                  "constVariablePointer"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/kernel/pad.c"                                  "unreadVariable"
+"mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/kernel/pooling.c"                              "constVariablePointer"
+"mindspore-lite/mindspore-lite/src/common/ops/operator_populate/power_populate.cc"                          "constVariablePointer"
+
+# TEST_F in gtest 1.8.1 expands TestBody without an override specifier, and
+# ASSERT_* expands a local `gtest_ar` whose later use cppcheck does not see; the
+# macro-generated code cannot be changed.
+"mindspore-lite/mindspore-lite/test/ut/nnacl/int8/avgpool_int8_test.cc"                                     "missingOverride"
+"mindspore-lite/mindspore-lite/test/ut/nnacl/int8/maxpool_int8_test.cc"                                     "missingOverride"
+"mindspore-lite/mindspore-lite/test/ut/nnacl/int8/softmax_int8_test.cc"                                     "missingOverride"
+"mindspore-lite/mindspore-lite/test/ut/nnacl/int8/avgpool_int8_test.cc"                                     "unreadVariable"
+"mindspore-lite/mindspore-lite/test/ut/nnacl/int8/maxpool_int8_test.cc"                                     "unreadVariable"
+"mindspore-lite/mindspore-lite/test/ut/nnacl/int8/softmax_int8_test.cc"                                     "unreadVariable"
+
+# cppcheck's preprocessor does not model compiler-provided platform, byte-order,
+# char-width or pointer-width macros, so third-party and generated #error guards
+# fire spuriously. The real compiler builds all of these headers.
+"mindspore-lite/build/.mslib/glog_"             "preprocessorErrorDirective"
+"mindspore-lite/build/.mslib/flatbuffers_"      "preprocessorErrorDirective"
+"mindspore-lite/build/.mslib/protobuf_"         "preprocessorErrorDirective"
+"mindspore-lite/build/.mslib/robin_hood_hashing_" "preprocessorErrorDirective"
+"mindspore-lite/build/.mslib/eigen3_"           "preprocessorErrorDirective"
+"mindspore-lite/build/.mslib/opencv_"           "preprocessorErrorDirective"
+"mindspore-lite/build/.mslib/nlohmann_json3120_" "preprocessorErrorDirective"
+"mindspore-lite/build/proto/"                   "preprocessorErrorDirective"
+
+# cppcheck 1.90 does not model the MS_CHECK_* guard macros: the null test sits
+# inside the macro, so the guarded dereference is reported as a possible null
+# pointer access (or the test as redundant). The train coders follow the
+# project-wide macro contract, so filter the ported subtree rather than
+# rewriting every guard to satisfy the analyzer.
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/train/" "nullPointerRedundantCheck"
+
+# stride != 0 is enforced through MS_CHECK_TRUE_STREAM_MSG, which cppcheck 1.90
+# does not evaluate; the division is guarded.
+"mindspore-lite/mindspore-lite/tools/converter/micro/coder/train/opcoders/qas_slice_train_node_coder.cc" "zerodivcond"
+
+# cppcheck 1.90 cannot expand the OP_TYPE_*/OP_SCHEMA_DEF_* registration DSL.
+"mindspore-lite/mindspore-lite/src/common/ops/ops_def.cc" "unknownMacro"

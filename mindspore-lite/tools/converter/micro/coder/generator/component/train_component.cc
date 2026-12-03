@@ -15,13 +15,80 @@
  */
 
 #include "coder/generator/component/train_component.h"
+#include <cctype>
+#include <iomanip>
+#include <sstream>
 #include <string>
 #include "coder/utils/coder_utils.h"
 #include "nnacl_c/op_base.h"
 #include "coder/utils/type_cast.h"
-#include "tools/converter/micro/coder/train/training_memory_plan.h"
+#include "tools/converter/micro/coder/train/train_weight_utils.h"
 
 namespace mindspore::lite::micro {
+namespace {
+constexpr size_t kTrainWeightExportMaxRank = 8;
+constexpr int kTrainWeightIndexWidth = 3;
+
+std::string EscapeCString(const std::string &value) {
+  std::string escaped;
+  for (const auto ch : value) {
+    if (ch == '\\' || ch == '"') {
+      escaped += '\\';
+    }
+    escaped += ch;
+  }
+  return escaped;
+}
+
+std::string SafeWeightFileName(const std::string &name) {
+  std::string safe_name;
+  for (const auto ch : name) {
+    safe_name += std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' ? ch : '_';
+  }
+  return safe_name.empty() ? "weight" : safe_name;
+}
+
+std::string TrainWeightDataType(TypeId type) {
+  switch (type) {
+    case kNumberTypeInt8:
+      return "kMSDataTypeNumberTypeInt8";
+    case kNumberTypeInt16:
+      return "kMSDataTypeNumberTypeInt16";
+    case kNumberTypeInt32:
+      return "kMSDataTypeNumberTypeInt32";
+    case kNumberTypeInt64:
+      return "kMSDataTypeNumberTypeInt64";
+    case kNumberTypeUInt8:
+      return "kMSDataTypeNumberTypeUInt8";
+    case kNumberTypeUInt16:
+      return "kMSDataTypeNumberTypeUInt16";
+    case kNumberTypeUInt32:
+      return "kMSDataTypeNumberTypeUInt32";
+    case kNumberTypeUInt64:
+      return "kMSDataTypeNumberTypeUInt64";
+    case kNumberTypeFloat16:
+      return "kMSDataTypeNumberTypeFloat16";
+    case kNumberTypeFloat32:
+      return "kMSDataTypeNumberTypeFloat32";
+    case kNumberTypeFloat64:
+      return "kMSDataTypeNumberTypeFloat64";
+    case kNumberTypeBool:
+      return "kMSDataTypeNumberTypeBool";
+    default:
+      return "kMSDataTypeUnknown";
+  }
+}
+
+std::string TrainWeightShape(const Tensor *tensor) {
+  std::ostringstream shape;
+  const auto &dims = tensor->shape();
+  for (size_t i = 0; i < kTrainWeightExportMaxRank; ++i) {
+    shape << (i < dims.size() ? dims[i] : 0) << ", ";
+  }
+  return shape.str();
+}
+}  // namespace
+
 const char micro_model_run_step_state[] = R"RAW(
 typedef MSStatus (*ModelRunStep)(MSModelHandle model,
                                  const MSKernelCallBackC before,
@@ -147,9 +214,13 @@ void CodeMSModelRunStep(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
       << "  }\n"
       << "  SetInputs" << ctx->GetCurModelIndex() << "(inputs_data_array, " << run_inputs_size << ");\n"
       << "\n"
-      << "  Execute" << ctx->GetCurModelIndex() << "(true);\n"
+      << "  if (Execute" << ctx->GetCurModelIndex() << "(true) != RET_OK) {\n"
+      << "    return kMSStatusLiteError;\n"
+      << "  }\n"
       << "  if (train_mode) {\n"
-      << "    Backward" << ctx->GetCurModelIndex() << "();\n"
+      << "    if (Backward" << ctx->GetCurModelIndex() << "() != RET_OK) {\n"
+      << "      return kMSStatusLiteError;\n"
+      << "    }\n"
       << "  }\n\n"
       << "  // Eval and train expose the same outputs: original graph outputs followed by loss.\n"
       << "  if (micro_model->outputs.handle_num != " << train_outputs_size << ") {\n"
@@ -254,7 +325,9 @@ void CodeLoadTrainWeightState(std::ofstream &ofs, const int model_index) {
   ofs << "/// \\brief Copy train weights into runtime RAM.\n\n"
       << "/// \\param[in] weight_buffer Start address of external weights. NULL loads built-in default weights.\n\n"
       << "/// \\return 0 on success or -1 in case of error.\n"
-      << "int LoadWeight" << model_index << "(const void *weight_buffer);\n\n";
+      << "int LoadWeight" << model_index << "(const void *weight_buffer);\n\n"
+      << "/// \\brief Rebuild packed/auxiliary forward weights after optimizer updates.\n"
+      << "int RepackTrainWeight" << model_index << "(void);\n\n";
 }
 
 void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
@@ -285,30 +358,38 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
   size_t params_num = 0;
   size_t offset = 0;
   std::string origins;
+  std::string export_items;
   for (const auto &item : ctx->saved_weights()) {
     std::string name = item.first;
     Tensor *tensor = item.second;
-    if (!CheckConstantTensor(tensor)) {
+    if (!IsTrainWeightTensor(name, tensor, tensors_map)) {
       continue;
     }
     auto tensor_iter = tensors_map.find(tensor);
-    if (tensor_iter == tensors_map.end()) {
-      continue;
-    }
     const auto &runtime_name = tensor_iter->second;
-    if (name != runtime_name + kWeightSuffixName) {
-      continue;
-    }
     offset = TrainWeightAlignedOffset(offset);
     origins += "  {(void **)&" + runtime_name + ", " + name + ", " + std::to_string(tensor->Size()) + ", " +
                std::to_string(offset) + "},\n";
+    MS_CHECK_TRUE_WITHOUT_RET(tensor->shape().size() <= kTrainWeightExportMaxRank,
+                              "train weight export only supports rank <= 8.");
+    std::ostringstream file_name;
+    file_name << std::setfill('0') << std::setw(kTrainWeightIndexWidth) << params_num << "_"
+              << SafeWeightFileName(tensor->tensor_name()) << ".bin";
+    export_items += "  {\"" + EscapeCString(tensor->tensor_name()) + "\", \"" + file_name.str() + "\", " +
+                    std::to_string(offset) + ", " + std::to_string(tensor->Size()) + ", " +
+                    TrainWeightDataType(tensor->data_type()) + ", " + std::to_string(tensor->shape().size()) + ", {" +
+                    TrainWeightShape(tensor) + "}},\n";
     params_num++;
     offset += tensor->Size();
   }
-  ofs << "struct ModelParameter model_params[] = {\n" << origins << "  };\n";
-  ofs << "\n";
+  ofs << "struct ModelParameter model_params[] = {\n" << origins << "  };\n\n";
   ofs << "static const size_t train_weight_size = " << TrainWeightBufferSize(ctx->saved_weights(), tensors_map)
       << ";\n\n";
+  ofs << "#ifdef MSLITE_TRAIN_BENCHMARK\n"
+      << "static const TrainWeightExportItem train_weight_export_items[] = {\n"
+      << export_items << "};\n"
+      << "static const size_t train_weight_export_item_count = " << params_num << ";\n"
+      << "#endif\n\n";
 
   ofs << "static int PackTrainWeight" << ctx->GetCurModelIndex() << "() {\n"
       << "  if (" << ctx->weight_name() << " == NULL) {\n"
@@ -323,6 +404,10 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
   ofs << "  if (" << ctx->weight_size_name() << " < " << ctx->weight_offset_name()
       << ") {\n    return RET_ERROR;\n  }\n";
   ofs << "  return RET_OK;\n"
+      << "}\n\n";
+
+  ofs << "int RepackTrainWeight" << ctx->GetCurModelIndex() << "(void) {\n"
+      << "  return PackTrainWeight" << ctx->GetCurModelIndex() << "();\n"
       << "}\n\n";
 
   ofs << "/* Copy train weights into the RAM area used by forward/backward kernels. */\n";
@@ -341,8 +426,14 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
       << "    }\n"
       << "    memcpy(addr, src, model_params[i].size);\n"
       << "    *model_params[i].addr = addr;\n"
-      << "  }\n"
-      << "  /* Repack auxiliary weights after every load so Flash-provided weights affect forward kernels too. */\n"
+      << "  }\n";
+  if (ctx->train_optimizer_state_size() > 0) {
+    MS_CHECK_TRUE_WITHOUT_RET(!ctx->train_optimizer_state_addr().empty(), "train optimizer state address is empty.");
+    ofs << "  /* Loading new weights starts a new optimizer session. */\n"
+        << "  memset((void *)(" << ctx->train_optimizer_state_addr() << "), 0, " << ctx->train_optimizer_state_size()
+        << ");\n";
+  }
+  ofs << "  /* Repack auxiliary weights after every load so Flash-provided weights affect forward kernels too. */\n"
       << "  return PackTrainWeight" << ctx->GetCurModelIndex() << "();\n"
       << "}\n\n";
 
@@ -370,8 +461,7 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
   ofs << "  }\n";
   if (ctx->train_optimizer_state_size() > 0) {
     MS_CHECK_TRUE_WITHOUT_RET(!ctx->train_optimizer_state_addr().empty(), "train optimizer state address is empty.");
-    ofs << "  /* Clear optimizer state once after weight initialization. Momentum must persist across RunStep calls. "
-           "*/\n"
+    ofs << "  /* Optimizer state persists across RunStep calls until new weights are loaded. */\n"
         << "  memset((void *)(" << ctx->train_optimizer_state_addr() << "), 0, " << ctx->train_optimizer_state_size()
         << ");\n";
   }

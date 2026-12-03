@@ -22,10 +22,13 @@ static inline int32_t SoftmaxInt8ScaleDiff(int32_t input_diff, int32_t input_mul
   return SaturatingRoundingDoublingHighMul(input_diff * input_multiplier, quant_param->output_multiplier_);
 }
 
-static inline int8_t SoftmaxInt8ToOutput(int shifted_scale, int exp_value, int output_shift,
-                                         const SoftmaxQuantArg *quant_param) {
-  int unsat_output = RoundingDivideByPOT(SaturatingRoundingDoublingHighMul(shifted_scale, exp_value), output_shift);
-  int raw_output = unsat_output + quant_param->output_activation_min_;
+static inline int8_t SoftmaxInt8ToOutput(int exp_value, int exp_sum, const SoftmaxQuantArg *quant_param) {
+  // exp_value and exp_sum are both represented with 12 fractional bits. Use
+  // the actual output scale here instead of assuming the TFLite 1/256 scale;
+  // otherwise every probability below 1/512 is forced to zero.
+  const float probability = exp_sum > 0 ? (float)Rescale(exp_value, 0, 12) / (float)exp_sum : 0.0f;
+  const int output_zero_point = -quant_param->out_quant_arg_.zp_;
+  const int raw_output = (int)roundf(probability / quant_param->out_quant_arg_.scale_) + output_zero_point;
   return (int8_t)MSMAX(quant_param->output_activation_min_, MSMIN(raw_output, quant_param->output_activation_max_));
 }
 
@@ -77,10 +80,8 @@ int SoftmaxInt8(const int8_t *input_ptr, int8_t *output_ptr, int count, int32_t 
     for (int i = 0; i < axis_shape_size; ++i) {
       int axis_offset = outter_offset + i * inner_size;
       for (int c = 0; c < inner_size; ++c) {
-        int num_bits_over_unit;
-        int shifted_scale = ComputerReciprocal(sum_data[o * inner_size + c], 12, &num_bits_over_unit);
         output_ptr[axis_offset + c] =
-          SoftmaxInt8ToOutput(shifted_scale, exp_data[axis_offset + c], num_bits_over_unit + 31 - 8, quant_param);
+          SoftmaxInt8ToOutput(exp_data[axis_offset + c], sum_data[o * inner_size + c], quant_param);
       }
     }
   }
