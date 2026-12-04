@@ -22,6 +22,9 @@ Shared by all model exporters:
 * ``validate_contract`` — verify the ONNX matches ``single_graph_decoder.cc``
   ``ValidateModelContract`` (7 non-KV inputs in fixed order + interleaved
   past_key_i/past_val_i per layer; outputs logits + out_key_i/out_val_i).
+* ``append_sample_node`` — append the fused ``custom::MsSample`` node to the
+  graph tail (backend sampling): logits feeds MsSample together with the
+  runtime sampling knobs, the graph gains ``token_id`` as a trailing output.
 """
 
 import copy
@@ -232,3 +235,115 @@ def validate_contract(model_path: str, num_layers: int,
     logger.info("NNRT generation contract OK: %d inputs / %d outputs (embedding_weight %s)",
                 len(expected_inputs), len(expected_outputs), embedding_dtype)
     return True
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Backend sampling (fused MsSample at the graph tail)
+# ─────────────────────────────────────────────────────────────────────────────
+
+SAMPLE_BIAS_MAX = 64
+
+# Sampling knob inputs appended by ``append_sample_node``; the order must
+# match the MsSample OpDef declaration order in the operator repository.
+SAMPLE_KNOB_INPUTS = [
+    ("sample_do_sample", "INT32", [1]),
+    ("sample_temperature", "FLOAT16", [1]),
+    ("sample_top_k", "INT32", [1]),
+    ("sample_top_p", "FLOAT16", [1]),
+    ("sample_repetition_penalty", "FLOAT16", [1]),
+    ("sample_presence_penalty", "FLOAT16", [1]),
+    ("sample_frequency_penalty", "FLOAT16", [1]),
+    ("sample_generated_tokens", "INT32", None),  # [max_new_tokens], set at call
+    ("sample_valid_len", "INT32", [1]),
+    ("sample_bias_tokens", "INT32", [SAMPLE_BIAS_MAX]),
+    ("sample_bias_values", "FLOAT16", [SAMPLE_BIAS_MAX]),
+    ("sample_bias_len", "INT32", [1]),
+    ("sample_random", "FLOAT16", [1]),
+]
+
+SAMPLE_LOGITS_INPUT = "sample_logits"
+SAMPLE_TOKEN_OUTPUT = "token_id"
+
+
+def sample_input_names():
+    """Graph input names of the sampling knob bundle (without logits)."""
+    return [name for name, _, _ in SAMPLE_KNOB_INPUTS]
+
+
+def resolved_sample_knob_shapes(max_new_tokens):
+    """Knob (name, dtype, shape) list with the generated_tokens length resolved.
+
+    Single source for the generated_tokens buffer length, shared by
+    append_sample_node (graph input declarations) and
+    omc_compiler._generation_input_shapes (--input_shape), so the ONNX and the
+    omg command can never disagree on it.
+    """
+    return [(name, dtype, shape if shape is not None else [max_new_tokens])
+            for name, dtype, shape in SAMPLE_KNOB_INPUTS]
+
+
+def append_sample_node(model_path, output_path=None, max_new_tokens=1024):
+    """Append the fused ``custom::MsSample`` node to the graph tail.
+
+    Pure in-graph form: the graph's boundary output becomes ``token_id``
+    (int32 [1]) alone. ``logits`` (fp32) is demoted to an internal tensor
+    feeding an explicit fp16 Cast — every Ms* operator is FP16, and omg
+    normalizes internal float edges to FP16 anyway. The upcast is monotone, so
+    argmax order survives; two distinct fp32 logits can still collapse to the
+    same fp16 value, and that near-tie is then broken by the first-index rule —
+    the in-graph argmax can differ from the host fp32 argmax only inside that
+    fp16-resolution window. The runtime sampling knobs are appended as dynamic
+    graph inputs (never initializers), so generation-config changes never need
+    a re-export.
+
+    ``logits`` must NOT stay a graph output: the DDK omg enum_shape pass
+    materializes boundary outputs per shape variant and cannot represent the
+    same tensor also being consumed in-graph — the compiled omc comes out
+    corrupt (graph_modifier AddEdge FAIL swallowed at compile time, RunSync
+    fails on device). Verified model-independent (qwen2.5/qwen3); see the
+    m3_evidence package, appendix 3. Runs after the exporter's
+    ``validate_contract``, so the base contract check stays untouched.
+    """
+    from onnx import TensorProto
+
+    model = onnx.load(model_path)
+    if not model.graph.output or model.graph.output[0].name != "logits":
+        raise ValueError(
+            f"backend sampling expects 'logits' as the first graph output, "
+            f"got {[out.name for out in model.graph.output]}"
+        )
+    logits_info = model.graph.output[0]
+    model.graph.value_info.append(logits_info)
+    model.graph.output.remove(logits_info)
+
+    dtype_map = {"INT32": TensorProto.INT32, "FLOAT16": TensorProto.FLOAT16}
+    for name, dtype, shape in resolved_sample_knob_shapes(max_new_tokens):
+        model.graph.input.append(
+            helper.make_tensor_value_info(name, dtype_map[dtype], shape)
+        )
+    model.graph.node.append(
+        helper.make_node(
+            "Cast",
+            name="ms_sample_logits_cast",
+            inputs=["logits"],
+            outputs=[SAMPLE_LOGITS_INPUT],
+            to=TensorProto.FLOAT16,
+        )
+    )
+    model.graph.node.append(
+        helper.make_node(
+            "MsSample",
+            name="ms_sample",
+            inputs=[SAMPLE_LOGITS_INPUT] + sample_input_names(),
+            outputs=[SAMPLE_TOKEN_OUTPUT],
+            domain="custom",
+        )
+    )
+    model.graph.output.append(
+        helper.make_tensor_value_info(SAMPLE_TOKEN_OUTPUT, TensorProto.INT32, [1])
+    )
+
+    _save_onnx(model, output_path if output_path is not None else model_path)
+    logger.info("backend sampling: appended custom::MsSample (token_id sole output, "
+                "logits internal, generated_tokens buffer %d)", max_new_tokens)
+    return model

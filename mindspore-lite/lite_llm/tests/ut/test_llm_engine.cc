@@ -494,6 +494,206 @@ TEST(BuildModel, TwoHandlesConcurrentBuildUseOwnTokenizers) {
   mslite_llm::SetBackendFactory(nullptr);
 }
 
+TEST(BackendSampling, UsesInGraphTokenId) {
+  // The manifest carries npu.backend_sampling=true and the scripted outputs
+  // carry next_token_id directly: the generation loop must consume the
+  // in-graph token instead of host argmax over the logits (which point at a
+  // different token).
+  mslite_llm_test::FakeBackend *raw = nullptr;
+  mslite_llm::SetBackendFactory([&raw] {
+    auto *b = new mslite_llm_test::FakeBackend();
+    raw = b;
+    return std::unique_ptr<mslite_llm::Backend>(b);
+  });
+
+  auto fixture = mslite_llm_test::WriteMinimalModelDir(64, /*backend_sampling=*/true);
+  ASSERT_FALSE(fixture.dir.empty());
+
+  auto *h = MSLLMCreateModel();
+  ASSERT_NE(h, nullptr);
+  ASSERT_EQ(MSLLMBuildModel(h, fixture.dir.c_str()), kMSLLM_SUCCESS);
+
+  SetConfig(h, 4);
+  raw->QueueNextToken(LogitsFor(5), kNonEosTokenId);
+  raw->QueueNextToken(LogitsFor(5), mslite_llm_test::kEosTokenId);
+  char buf[4096] = {};
+  EXPECT_EQ(MSLLMGenerate(h, "a", buf, sizeof(buf)), kMSLLM_SUCCESS);
+  EXPECT_STREQ(buf, "a");
+  MSLLMDestroyModel(&h);
+
+  mslite_llm::SetBackendFactory(nullptr);
+}
+
+TEST(BackendSampling, GatesFilterKnobsByHostStrategy) {
+  // The in-graph sampler picks its filter by value (top_k > 0 first), so the
+  // pipeline must zero the knob the host strategy did not select — otherwise
+  // a TEMPERATURE/TOP_P config carrying a leftover top_k would run topK
+  // in-graph while the CPU path runs nucleus.
+  mslite_llm_test::FakeBackend *raw = nullptr;
+  mslite_llm::SetBackendFactory([&raw] {
+    auto *b = new mslite_llm_test::FakeBackend();
+    raw = b;
+    return std::unique_ptr<mslite_llm::Backend>(b);
+  });
+
+  auto fixture = mslite_llm_test::WriteMinimalModelDir(64, /*backend_sampling=*/true);
+  ASSERT_FALSE(fixture.dir.empty());
+
+  auto *h = MSLLMCreateModel();
+  ASSERT_NE(h, nullptr);
+  ASSERT_EQ(MSLLMBuildModel(h, fixture.dir.c_str()), kMSLLM_SUCCESS);
+
+  auto set_sampling_config = [h](float temperature, int32_t top_k, float top_p) {
+    MSLLMGenerationConfig cfg = {};
+    cfg.max_new_tokens = 2;
+    cfg.do_sample = true;
+    cfg.temperature = temperature;
+    cfg.top_k = top_k;
+    cfg.top_p = top_p;
+    cfg.repetition_penalty = 1.0f;
+    ASSERT_EQ(MSLLMSetGenerationConfig(h, cfg), kMSLLM_SUCCESS);
+  };
+
+  // TOP_P strategy (top_k=0): top_p passes through, top_k stays 0.
+  set_sampling_config(0.8f, 0, 0.9f);
+  raw->QueueNextToken(LogitsFor(5), mslite_llm_test::kEosTokenId);
+  char buf[256] = {};
+  ASSERT_EQ(MSLLMGenerate(h, "a", buf, sizeof(buf)), kMSLLM_SUCCESS);
+  EXPECT_EQ(raw->last_sampling().do_sample, 1);
+  EXPECT_EQ(raw->last_sampling().top_k, 0);
+  EXPECT_FLOAT_EQ(raw->last_sampling().top_p, 0.9f);
+  EXPECT_GT(raw->last_sampling().random, 0.0f);
+  EXPECT_LT(raw->last_sampling().random, 1.0f);
+
+  // top_p = 1.0 is "disabled" per the API contract: the strategy stays
+  // TEMPERATURE and the graph must receive 0.0, or the kernel would run the
+  // nucleus branch (full-vocab sort) with no filtering effect.
+  set_sampling_config(0.8f, 0, 1.0f);
+  raw->QueueNextToken(LogitsFor(5), mslite_llm_test::kEosTokenId);
+  ASSERT_EQ(MSLLMGenerate(h, "a", buf, sizeof(buf)), kMSLLM_SUCCESS);
+  EXPECT_FLOAT_EQ(raw->last_sampling().top_p, 0.0f);
+
+  // TOP_K strategy (both knobs set, top_k wins): top_p must be zeroed.
+  set_sampling_config(0.8f, 5, 0.8f);
+  raw->QueueNextToken(LogitsFor(5), mslite_llm_test::kEosTokenId);
+  ASSERT_EQ(MSLLMGenerate(h, "a", buf, sizeof(buf)), kMSLLM_SUCCESS);
+  EXPECT_EQ(raw->last_sampling().top_k, 5);
+  EXPECT_FLOAT_EQ(raw->last_sampling().top_p, 0.0f);
+
+  // Greedy (do_sample=false forces temperature 0): the knob transport stays
+  // consistent (do_sample=0, no random consumed beyond this check).
+  MSLLMGenerationConfig cfg = {};
+  cfg.max_new_tokens = 2;
+  cfg.do_sample = false;
+  cfg.temperature = 1.0f;
+  cfg.top_k = 1;
+  cfg.top_p = 1.0f;
+  cfg.repetition_penalty = 1.0f;
+  ASSERT_EQ(MSLLMSetGenerationConfig(h, cfg), kMSLLM_SUCCESS);
+  raw->QueueNextToken(LogitsFor(5), mslite_llm_test::kEosTokenId);
+  ASSERT_EQ(MSLLMGenerate(h, "a", buf, sizeof(buf)), kMSLLM_SUCCESS);
+  EXPECT_EQ(raw->last_sampling().do_sample, 0);
+
+  MSLLMDestroyModel(&h);
+  mslite_llm::SetBackendFactory(nullptr);
+}
+
+TEST(Generate, SameSeedReproducesStochasticTokens) {
+  // Host-side stochastic path: re-setting the same seed before each
+  // generation reseeds the shared mt19937, so two runs over the same
+  // scripted logits must produce identical token sequences.
+  auto tm = BuildTestModel();
+  ASSERT_NE(tm.handle, nullptr);
+
+  auto run = [&tm](int32_t seed, char *buf, size_t len) {
+    MSLLMGenerationConfig cfg = {};
+    cfg.max_new_tokens = 6;
+    cfg.do_sample = true;
+    cfg.temperature = 1.0f;
+    cfg.top_k = 0;
+    cfg.top_p = 0.0f;
+    cfg.repetition_penalty = 1.0f;
+    cfg.seed = seed;
+    ASSERT_EQ(MSLLMSetGenerationConfig(tm.handle, cfg), kMSLLM_SUCCESS);
+    // Wide, nearly flat distribution: the tempered draw genuinely depends on
+    // the random value (argmax alone would not exercise the stream). EOS (2)
+    // is suppressed so the seeded draw cannot end the generation at once.
+    std::vector<float> logits(8, 0.0f);
+    logits[2] = -10.0f;
+    logits[3] = 0.6f;
+    logits[4] = 0.55f;
+    logits[5] = 0.5f;
+    tm.backend->QueueLogits(logits);
+    tm.backend->QueueLogits(logits);
+    ASSERT_EQ(MSLLMGenerate(tm.handle, "a", buf, static_cast<uint32_t>(len)), kMSLLM_SUCCESS);
+  };
+
+  char first[256] = {};
+  char second[256] = {};
+  run(7, first, sizeof(first));
+  run(7, second, sizeof(second));
+  EXPECT_STRNE(first, "");  // sanity: something was generated
+  EXPECT_STREQ(first, second);
+}
+
+TEST(GenerateConfig, RejectsNegativeSeed) {
+  auto tm = BuildTestModel();
+  ASSERT_NE(tm.handle, nullptr);
+  MSLLMGenerationConfig cfg = {};
+  cfg.max_new_tokens = 2;
+  cfg.do_sample = true;
+  cfg.temperature = 1.0f;
+  cfg.seed = -1;
+  EXPECT_EQ(MSLLMSetGenerationConfig(tm.handle, cfg), kMSLLM_ERROR_INVALID_ARGS);
+}
+
+TEST(GenerateConfig, RejectsOutOfRangeSamplingParams) {
+  auto tm = BuildTestModel();
+  ASSERT_NE(tm.handle, nullptr);
+  const auto reject = [&tm](float temperature, int32_t top_k, float top_p) {
+    MSLLMGenerationConfig cfg = {};
+    cfg.max_new_tokens = 2;
+    cfg.do_sample = true;
+    cfg.temperature = temperature;
+    cfg.top_k = top_k;
+    cfg.top_p = top_p;
+    EXPECT_EQ(MSLLMSetGenerationConfig(tm.handle, cfg), kMSLLM_ERROR_INVALID_ARGS);
+  };
+  reject(2.5f, 1, 1.0f);   // temperature above [0, 2]
+  reject(-0.5f, 1, 1.0f);  // negative temperature
+  reject(1.0f, -1, 1.0f);  // top_k < 0
+  reject(1.0f, 1, 1.5f);   // top_p above [0, 1]
+  reject(1.0f, 1, -0.1f);  // top_p < 0
+  // Greedy (do_sample=false) never consumes these knobs, so out-of-range
+  // values are not validated then (whitelist principle).
+  MSLLMGenerationConfig greedy = {};
+  greedy.max_new_tokens = 2;
+  greedy.do_sample = false;
+  greedy.temperature = 99.0f;
+  greedy.top_k = -5;
+  greedy.top_p = 7.0f;
+  EXPECT_EQ(MSLLMSetGenerationConfig(tm.handle, greedy), kMSLLM_SUCCESS);
+}
+
+TEST(GenerateConfig, RejectsNegativeRepetitionPenalty) {
+  // repetition_penalty applies to greedy AND sampling, so negatives are
+  // rejected in both modes; 0 stays valid (falls back to the 1.0 default).
+  auto tm = BuildTestModel();
+  ASSERT_NE(tm.handle, nullptr);
+  for (bool do_sample : {false, true}) {
+    MSLLMGenerationConfig cfg = {};
+    cfg.max_new_tokens = 2;
+    cfg.do_sample = do_sample;
+    cfg.temperature = 1.0f;
+    cfg.repetition_penalty = -0.5f;
+    EXPECT_EQ(MSLLMSetGenerationConfig(tm.handle, cfg), kMSLLM_ERROR_INVALID_ARGS);
+  }
+  MSLLMGenerationConfig zero = {};
+  zero.max_new_tokens = 2;
+  zero.repetition_penalty = 0.0f;
+  EXPECT_EQ(MSLLMSetGenerationConfig(tm.handle, zero), kMSLLM_SUCCESS);
+}
+
 TEST(Generate, EmptyPromptStartsFromBos) {
   auto tm = BuildTestModel();
   ASSERT_NE(tm.handle, nullptr);

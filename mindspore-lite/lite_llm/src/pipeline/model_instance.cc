@@ -133,7 +133,7 @@ MSLlmStatus ModelInstance::Unload() {
 }
 
 MSLlmStatus ModelInstance::Execute(const std::vector<int32_t> &input_ids, const std::vector<int32_t> &position_ids,
-                                   BackendExecutionPhase phase, BackendOutput *output) {
+                                   BackendExecutionPhase phase, BackendOutput *output, const SamplingParams *sampling) {
   if (!loaded_ || output == nullptr || input_ids.empty()) {
     return MSLLM_ERROR_INVALID_ARGS;
   }
@@ -147,6 +147,9 @@ MSLlmStatus ModelInstance::Execute(const std::vector<int32_t> &input_ids, const 
     input.input_ids = input_ids;
     input.valid_seq_len = static_cast<int32_t>(input_ids.size());
     input.is_prefill = (phase == BackendExecutionPhase::kPrefill);
+    if (sampling != nullptr) {
+      input.sampling = *sampling;
+    }
     if (input.is_prefill) {
       return backend_->Prefill(input, output);
     }

@@ -40,6 +40,37 @@ struct BackendConfig {
   int32_t npu_device_id = 0;
 };
 
+// Per-step sampling knobs for the in-graph fused sampler (npu.backend_sampling
+// exports). The backend copies them into the graph's sample_* input tensors.
+struct SamplingParams {
+  bool present = false;  // set by the pipeline when the engine runs backend sampling
+  int32_t do_sample = 0;
+  float temperature = 1.0f;
+  int32_t top_k = 0;
+  float top_p = 0.0f;
+  float repetition_penalty = 1.0f;
+  float presence_penalty = 0.0f;
+  float frequency_penalty = 0.0f;
+  float random = 0.5f;  // host-generated uniform in [0,1)
+  // Decode-step history for the penalty inputs; only the first valid_len
+  // entries are written into the graph's generated_tokens buffer.
+  const int32_t *generated_tokens = nullptr;
+  int32_t valid_len = 0;
+  // Sparse logit-bias table (token id -> additive bias), bias_len entries.
+  const int32_t *bias_tokens = nullptr;
+  const float *bias_values = nullptr;
+  int32_t bias_len = 0;
+};
+
+// Fixed capacity of the in-graph sparse logit-bias tables.
+inline constexpr int32_t kSampleBiasMax = 64;
+
+// History entries the in-graph penalty stages cache (kernel-side kHistCache).
+inline constexpr int32_t kSampleHistoryMax = 256;
+
+// Largest fp16 value strictly below 1.0 (1 - 2^-11).
+inline constexpr float kSampleRandomFp16Max = 0.99951171875f;
+
 /// One image region inside BackendInput::input_ids for multimodal embedding.
 struct EmbedImageSpan {
   int32_t start = 0;  // first image token index in input_ids
@@ -50,6 +81,7 @@ struct BackendInput {
   std::vector<int32_t> input_ids;
   int32_t valid_seq_len = 0;  // length of valid input (excludes padding)
   bool is_prefill = false;
+  SamplingParams sampling;
   // Multimodal embedding: image token spans (into input_ids) and the
   // preprocessed pixel_values to run through the vision graph (IEEE fp16
   // bits, [patch_rows, in_dim] row-major, e.g. [784,1536] for 448×448).
@@ -63,7 +95,7 @@ struct BackendOutput {
   // generation loop must consume them before issuing another forward step.
   const float *logits_view = nullptr;
   size_t logits_view_size = 0;
-  int32_t next_token_id = -1;  // argmax of logits, set by caller or backend
+  int32_t next_token_id = -1;
   // Embedding-task output: the pooled (not yet L2-normalized) hidden row.
   std::vector<float> embedding;
 };

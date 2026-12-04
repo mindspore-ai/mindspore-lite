@@ -64,7 +64,7 @@ class ModelInstance {
   /// backend logits view. position_ids is reserved for future positional
   /// backends (NNRT ignores it).
   MSLlmStatus Execute(const std::vector<int32_t> &input_ids, const std::vector<int32_t> &position_ids,
-                      BackendExecutionPhase phase, BackendOutput *output);
+                      BackendExecutionPhase phase, BackendOutput *output, const SamplingParams *sampling = nullptr);
 
   MSLlmStatus ExecuteTensor(const std::vector<float> &input_tensor, const std::vector<int64_t> &input_shape,
                             std::vector<float> &output_tensor, std::vector<int64_t> &output_shape);

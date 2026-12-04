@@ -24,6 +24,8 @@
 
 namespace mslite_llm {
 
+struct BackendOutput;
+
 class Sampler {
  public:
   explicit Sampler(const MSLlmGenerateConfig &config);
@@ -31,7 +33,28 @@ class Sampler {
 
   int32_t Sample(const std::vector<float> &logits);
   int32_t Sample(const float *logits, size_t size);
+  int32_t Sample(const BackendOutput &output);
   void Reset();
+
+  /// Draw one canonical double in [0,1) from the shared mt19937 stream,
+  /// mirroring libc++/libstdc++ generate_canonical<double, 53> over a 32-bit
+  /// engine (two draws, same op order: (w1 + w2*2^32)/2^64). The
+  /// backend-sampling path sends it to the in-graph MsSample kernel, so the
+  /// on-path consumes the stream at the same 2-words-per-step phase as the
+  /// CPU-side discrete_distribution draw and both paths stay value-aligned
+  /// per seed.
+  double NextCanonical01();
+
+  /// Read-only accessors for the backend-sampling path (the knobs are copied
+  /// into the graph's sample_* input tensors each step).
+  float temperature() const { return temperature_; }
+  int32_t top_k() const { return top_k_; }
+  float top_p() const { return top_p_; }
+  float repetition_penalty() const { return repetition_penalty_; }
+  float presence_penalty() const { return presence_penalty_; }
+  float frequency_penalty() const { return frequency_penalty_; }
+  const std::unordered_map<int32_t, float> &logit_bias() const { return logit_bias_; }
+  MSLlmSamplerStrategy strategy() const { return strategy_; }
 
   void SetStrategy(MSLlmSamplerStrategy strategy);
   void SetTemperature(float temperature);

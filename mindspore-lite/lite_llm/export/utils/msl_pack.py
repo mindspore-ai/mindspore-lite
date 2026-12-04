@@ -446,6 +446,7 @@ NPU_U32_KEYS = {
 NPU_BOOL_KEYS = {
     "embedding_quant": "npu.embedding_quant",
     "skip_lmhead": "npu.skip_lmhead",
+    "backend_sampling": "npu.backend_sampling",
 }
 NPU_STRING_KEYS = {
     "q4_0_weight_layout": "npu.q4_0_weight_layout",
@@ -692,6 +693,9 @@ def build_manifest(package_name, architecture, npu_config, generation_policy, om
         manifest["npu"]["skip_lmhead"] = True
     if npu_config.get("om_weight_dir"):
         manifest["npu"]["om_weight_dir"] = npu_config["om_weight_dir"]
+    if npu_config.get("backend_sampling"):
+        # Off exports omit the key entirely; readers default to off.
+        manifest["npu"]["backend_sampling"] = True
     return manifest
 
 

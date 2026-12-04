@@ -198,6 +198,7 @@ MSLLMStatus BuildEngine(InternalEngine *e, const char *model_path, EngineTask ta
   if (status != kMSLLM_SUCCESS) {
     return status;
   }
+  e->backend_sampling = e->manifest.npu.present && e->manifest.npu.backend_sampling;
   status = ValidateEngineTask(e, task, truncate_dim);
   if (status != kMSLLM_SUCCESS) {
     return status;

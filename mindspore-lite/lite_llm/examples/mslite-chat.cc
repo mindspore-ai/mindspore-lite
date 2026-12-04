@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cinttypes>
 #include <condition_variable>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -57,13 +58,16 @@ bool ParsePositiveInt(const std::string &value, int32_t *out) {
 }
 
 void PrintUsage(const char *program) {
-  std::cerr << "Usage: " << program << " MODEL_PACKAGE PROMPT [MAX_TOKENS=64] [--verbose] [--profiling DIR]\n"
+  std::cerr << "Usage: " << program << " MODEL_PACKAGE [PROMPT] [MAX_TOKENS=64] [--verbose] [--profiling DIR]\n"
             << "  PROMPT is rendered as a user message with the model chat template by default.\n"
-            << "  --verbose bypasses chat-template rendering and uses PROMPT verbatim.\n";
+            << "  --verbose bypasses chat-template rendering and uses PROMPT verbatim.\n"
+            << "  PROMPT may be omitted when --prompt-file supplies the prompt text instead.\n"
+            << "  Sampling (default greedy): --do-sample [--temperature F] [--top-k N] [--top-p F]\n"
+            << "                            [--repetition-penalty F] [--seed N] [--prompt-file PATH]\n";
 }
 
 constexpr int kUsageExitCode = 2;  // conventional CLI usage-error exit (see PrintUsage)
-constexpr int kMinArgc = 3;        // program + MODEL_PACKAGE + PROMPT
+constexpr int kMinArgc = 2;        // program + MODEL_PACKAGE (PROMPT is optional with --prompt-file)
 
 // Double the render buffer on MSLLM_ERROR_BUFFER_TOO_SMALL.
 constexpr size_t kBufferGrowthFactor = 2;
@@ -119,7 +123,7 @@ void PrintSamplingConfig(const MSLLMGenerationConfig &cfg) {
   std::cout << "[info] sampling: max_new_tokens=" << cfg.max_new_tokens
             << " do_sample=" << (cfg.do_sample ? "true" : "false") << " temperature=" << cfg.temperature
             << " top_k=" << cfg.top_k << " top_p=" << cfg.top_p << " repetition_penalty=" << cfg.repetition_penalty
-            << "\n"
+            << " seed=" << cfg.seed << "\n"
             << std::flush;
 }
 
@@ -176,17 +180,91 @@ int main(int argc, char **argv) {
   bool use_chat_template = true;
   bool max_tokens_set = false;
   const char *profiling_dir = nullptr;
-  for (int i = kMinArgc; i < argc; ++i) {
-    if (std::string(argv[i]) == "--verbose") {
+  // Sampling knobs: defaults stay the greedy baseline; the flags exist so the
+  // same binary drives both sides of the backend-sampling comparison without a
+  // re-export (knobs are runtime graph inputs).
+  bool do_sample = false;
+  float temperature = 1.0f;
+  int32_t top_k = 1;
+  float top_p = 1.0f;
+  float repetition_penalty = 1.0f;
+  int32_t seed = 0;
+  const char *prompt_file = nullptr;
+  const char *prompt_arg = nullptr;  // first free positional = PROMPT
+  auto parse_float = [](const char *s, float *out) {
+    if (s == nullptr) {  // value-taking flag as the last argv entry
+      return false;
+    }
+    char *end = nullptr;
+    const float v = std::strtof(s, &end);
+    // isfinite: strtof happily parses "inf"/"nan", and NaN slips through every
+    // range comparison downstream.
+    if (end == s || *end != '\0' || !std::isfinite(v)) {
+      return false;
+    }
+    *out = v;
+    return true;
+  };
+  // top_k/seed accept 0 (disabled / non-deterministic per the API contract).
+  auto parse_non_negative = [](const char *s, int32_t *out) {
+    if (s == nullptr) {  // value-taking flag as the last argv entry
+      return false;
+    }
+    char *end = nullptr;
+    errno = 0;
+    const int64_t v = std::strtol(s, &end, 10);
+    // ERANGE: on 32-bit-long targets LONG_MAX == INT32_MAX, so an out-of-range
+    // value saturates to a number the bound check below would accept.
+    if (errno == ERANGE || end == s || *end != '\0' || v < 0 || v > std::numeric_limits<int32_t>::max()) {
+      return false;
+    }
+    *out = static_cast<int32_t>(v);
+    return true;
+  };
+  int i = kMinArgc;
+  // Value-taking flag helper: consumes the value, reports a usage error when
+  // the flag is malformed (explicit failure instead of a hidden empty body).
+  auto next_value = [argc, argv, &i]() -> const char * {
+    if (i + 1 >= argc) {
+      return nullptr;
+    }
+    return argv[++i];
+  };
+  auto usage_exit = [argv]() {
+    PrintUsage(argv[0]);
+    return kUsageExitCode;
+  };
+  for (; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--verbose") {
       use_chat_template = false;
-    } else if (std::string(argv[i]) == "--profiling" && profiling_dir == nullptr && i + 1 < argc &&
-               argv[i + 1][0] != '\0' && argv[i + 1][0] != '-') {
-      profiling_dir = argv[++i];
+    } else if (arg == "--do-sample") {
+      do_sample = true;
+    } else if (arg == "--temperature") {
+      if (!parse_float(next_value(), &temperature)) return usage_exit();
+    } else if (arg == "--top-p") {
+      if (!parse_float(next_value(), &top_p)) return usage_exit();
+    } else if (arg == "--repetition-penalty") {
+      // 0 falls back to the 1.0 default per the API contract; negatives are invalid.
+      if (!parse_float(next_value(), &repetition_penalty) || repetition_penalty < 0.0f) return usage_exit();
+    } else if (arg == "--top-k") {
+      if (!parse_non_negative(next_value(), &top_k)) return usage_exit();
+    } else if (arg == "--seed") {
+      if (!parse_non_negative(next_value(), &seed)) return usage_exit();
+    } else if (arg == "--prompt-file" && prompt_file == nullptr) {
+      const char *v = next_value();
+      if (v == nullptr || v[0] == '\0' || v[0] == '-') return usage_exit();
+      prompt_file = v;  // long prompts travel as a pushed file, not argv
+    } else if (arg == "--profiling" && profiling_dir == nullptr) {
+      const char *v = next_value();
+      if (v == nullptr || v[0] == '\0' || v[0] == '-') return usage_exit();
+      profiling_dir = v;
+    } else if (prompt_arg == nullptr) {
+      prompt_arg = argv[i];  // first free positional: the PROMPT
     } else if (!max_tokens_set && ParsePositiveInt(argv[i], &max_tokens)) {
       max_tokens_set = true;
     } else {
-      PrintUsage(argv[0]);
-      return kUsageExitCode;
+      return usage_exit();
     }
   }
 
@@ -198,7 +276,37 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
-  const char *prompt = argv[2];
+  if (prompt_arg == nullptr && prompt_file == nullptr) {
+    return usage_exit();  // neither a positional PROMPT nor --prompt-file
+  }
+  const char *prompt = prompt_arg;  // superseded by the --prompt-file content below
+  std::string prompt_from_file;
+  if (prompt_file != nullptr) {
+    std::FILE *f = std::fopen(prompt_file, "rb");
+    if (f == nullptr) {
+      std::cerr << "[error] cannot open prompt file: " << prompt_file << " (errno " << errno << ")\n";
+      return 1;
+    }
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+      prompt_from_file.append(buf, n);
+    }
+    const bool read_failed = std::ferror(f) != 0;
+    std::fclose(f);
+    if (read_failed) {
+      std::cerr << "[error] failed reading prompt file: " << prompt_file << '\n';
+      return 1;
+    }
+    while (!prompt_from_file.empty() && (prompt_from_file.back() == '\n' || prompt_from_file.back() == '\r')) {
+      prompt_from_file.pop_back();
+    }
+    if (prompt_from_file.empty()) {
+      std::cerr << "[error] prompt file is empty or contains only newlines: " << prompt_file << '\n';
+      return 1;
+    }
+    prompt = prompt_from_file.c_str();
+  }
 
   if (!PrintModelInfo(model_path)) {
     return 1;
@@ -220,11 +328,12 @@ int main(int argc, char **argv) {
 
   MSLLMGenerationConfig config = {};
   config.max_new_tokens = max_tokens;
-  config.do_sample = false;  // greedy (argmax)
-  config.temperature = 1.0f;
-  config.top_k = 1;
-  config.top_p = 1.0f;
-  config.repetition_penalty = 1.0f;
+  config.do_sample = do_sample;
+  config.temperature = temperature;
+  config.top_k = top_k;
+  config.top_p = top_p;
+  config.repetition_penalty = repetition_penalty;
+  config.seed = seed;
   config.add_generation_prompt = true;
   PrintSamplingConfig(config);
   status = MSLLMSetGenerationConfig(model, config);

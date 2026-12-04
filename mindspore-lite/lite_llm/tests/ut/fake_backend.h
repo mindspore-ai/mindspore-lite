@@ -45,6 +45,12 @@ class FakeBackend : public mslite_llm::Backend {
 
   void QueueLogitsView(std::vector<float> logits) { script_.push_back({std::move(logits), true}); }
 
+  /// Script an in-graph sampler result: this step's output carries next_token_id
+  /// directly (>= 0). The scripted logits still land in logits_view for parity.
+  void QueueNextToken(std::vector<float> logits, int32_t token_id) {
+    script_.push_back({std::move(logits), true, token_id});
+  }
+
   void QueueEmbedding(std::vector<float> embedding) { embedding_ = std::move(embedding); }
 
   void QueueError(MSLlmStatus status, int at_call) { error_script_[at_call] = status; }
@@ -62,6 +68,10 @@ class FakeBackend : public mslite_llm::Backend {
   }
 
   int execute_calls() const { return execute_calls_; }
+
+  /// Last SamplingParams handed to the backend, with the history/bias arrays
+  /// copied (the caller's vectors die with the generation context).
+  const mslite_llm::SamplingParams &last_sampling() const { return last_sampling_; }
 
   int embed_calls() const { return embed_calls_; }
 
@@ -105,12 +115,27 @@ class FakeBackend : public mslite_llm::Backend {
   MSLlmStatus Reset() override { return MSLLM_SUCCESS; }
 
  private:
+  void CaptureSampling(const mslite_llm::SamplingParams &sampling) {
+    last_sampling_ = sampling;
+    if (sampling.valid_len > 0 && sampling.generated_tokens != nullptr) {
+      last_gen_tokens_.assign(sampling.generated_tokens, sampling.generated_tokens + sampling.valid_len);
+      last_sampling_.generated_tokens = last_gen_tokens_.data();
+    }
+    if (sampling.bias_len > 0 && sampling.bias_tokens != nullptr && sampling.bias_values != nullptr) {
+      last_bias_tokens_.assign(sampling.bias_tokens, sampling.bias_tokens + sampling.bias_len);
+      last_bias_values_.assign(sampling.bias_values, sampling.bias_values + sampling.bias_len);
+      last_sampling_.bias_tokens = last_bias_tokens_.data();
+      last_sampling_.bias_values = last_bias_values_.data();
+    }
+  }
+
   MSLlmStatus RunForward(const mslite_llm::BackendInput &input, mslite_llm::BackendOutput *output) {
     {
       std::unique_lock<std::mutex> lk(block_mu_);
       block_cv_.wait(lk, [this] { return !block_; });
     }
     ++execute_calls_;
+    CaptureSampling(input.sampling);
     auto it = error_script_.find(execute_calls_);
     if (it != error_script_.end()) {
       return it->second;
@@ -135,12 +160,14 @@ class FakeBackend : public mslite_llm::Backend {
       output->logits_view = nullptr;
       output->logits_view_size = 0;
     }
+    output->next_token_id = scripted.next_token_id;
     return MSLLM_SUCCESS;
   }
 
   struct ScriptedLogits {
     std::vector<float> logits;
     bool use_view = false;
+    int32_t next_token_id = -1;  // >= 0 emulates the fused in-graph sampler
   };
 
   std::vector<ScriptedLogits> script_;
@@ -148,6 +175,10 @@ class FakeBackend : public mslite_llm::Backend {
   std::map<int, MSLlmStatus> error_script_;
   MSLlmStatus init_status_ = MSLLM_SUCCESS;
   int execute_calls_ = 0;
+  mslite_llm::SamplingParams last_sampling_;
+  std::vector<int32_t> last_gen_tokens_;
+  std::vector<int32_t> last_bias_tokens_;
+  std::vector<float> last_bias_values_;
   int embed_calls_ = 0;
   std::vector<mslite_llm::EmbedImageSpan> last_image_spans_;
   size_t last_pixel_count_ = 0;

@@ -190,7 +190,7 @@ MSLLMStatus MSLLMBuildModel(MSLLMModelHandle llm_model, const char *model_path);
 
 ##### LLM文本生成配置
 
-可选。未显式设置的字段使用运行时默认值：`MSLLMCreateModel` 初始化为 `max_new_tokens=256`（0 = 不设输出上限）、`do_sample=false`（greedy）、`temperature=1.0`、`top_k=1`、`top_p=1.0`、`repetition_penalty=1.0`、`add_generation_prompt=false`。
+可选。未显式设置的字段使用运行时默认值：`MSLLMCreateModel` 初始化为 `max_new_tokens=256`（0 = 不设输出上限）、`do_sample=false`（greedy）、`temperature=1.0`、`top_k=1`、`top_p=1.0`、`repetition_penalty=1.0`、`add_generation_prompt=false`、`seed=0`。
 
 ```C
 
@@ -203,9 +203,15 @@ typedef struct {
     float temperature;       // 合法区间 [0, 2]，越界 → INVALID_ARGS
     int top_k;               // 合法区间 >= 0（0 = 禁用），越界 → INVALID_ARGS
     float top_p;             // 合法区间 [0, 1]（0 或 1 = 禁用），越界 → INVALID_ARGS
-    float repetition_penalty;  // greedy/sampling 均生效；0 回退为默认值 1.0
+    float repetition_penalty;  // greedy/sampling 均生效；0 回退为默认值 1.0；负值 → INVALID_ARGS
+
     bool add_generation_prompt;  // 控制 MSLLMApplyChatTemplate 是否追加尾部 assistant 起始符；默认 false
-    uint8_t reserved[39];        // 预留扩展字节（结构体总大小固定 64B），需零初始化
+
+    // 随机采样种子：0 = 非确定性（构造时随机播种，生成间不重置）；> 0 = 确定性
+    // （每次生成开始以该种子重置随机流，同模型 + 同 prompt + 同配置逐次复现）。
+    // do_sample=false 时无效果。
+    int seed;
+    uint8_t reserved[32];        // 预留扩展字节（结构体总大小固定 64B），需零初始化
 } MSLLMGenerationConfig;
 
 ```
@@ -218,8 +224,10 @@ typedef struct {
  * @brief Set the generation configuration for LLM model.
  *
  * 结构体（非 JSON）。边界校验（#3/#4/#6）：max_new_tokens < 0、temperature
- * 不在 [0,2]、top_k < 0、top_p 不在 [0,1] → kMSLLM_ERROR_INVALID_ARGS 且保留
- * 旧配置不变。生成进行中 → kMSLLM_ERROR_BUSY。
+ * 不在 [0,2]、top_k < 0、top_p 不在 [0,1]、seed < 0、repetition_penalty < 0
+ * → kMSLLM_ERROR_INVALID_ARGS 且保留旧配置不变。生成进行中 → kMSLLM_ERROR_BUSY。
+ * seed 生效时机：seed > 0 时每次生成开始以该固定种子重置随机流（同 prompt
+ * 同配置逐次复现）；seed = 0 不重置（构造时随机播种，非确定性）。
  *
  * @param llm_model LLM model object handle.
  * @param config Generation configuration (struct, not JSON).

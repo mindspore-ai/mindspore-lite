@@ -19,6 +19,7 @@
 #include <cmath>
 #include <numeric>
 
+#include "backend/common/backend.h"
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -91,6 +92,27 @@ int32_t GreedyArgMax(const float *logits, size_t size) {
 #endif
 }
 
+// Single source of truth for the sampler strategy, shared by the constructor
+// and ApplyConfigOverrides. Priority: greedy (temperature <= 0) > top_k >
+// top_p > pure temperature — the API contract ignores top_k/top_p once greedy
+// is selected (llm_types.h), and a knob value of 0 means "disabled" and never
+// claims the strategy. top_p == 1.0 is disabled too (API contract "0 or 1"):
+// claiming TOP_P would route the in-graph kernel through the nucleus branch
+// (full-vocab sort + renormalize) for no filtering effect, while the CPU path
+// skips the filter outright (top_p_ < 1.0f guard in Sample).
+MSLlmSamplerStrategy DeriveStrategy(float temperature, int32_t top_k, float top_p) {
+  if (temperature <= 0.0f) {
+    return MSLLM_SAMPLER_GREEDY;
+  }
+  if (top_k > 0) {
+    return MSLLM_SAMPLER_TOP_K;
+  }
+  if (top_p > 0.0f && top_p < 1.0f) {
+    return MSLLM_SAMPLER_TOP_P;
+  }
+  return MSLLM_SAMPLER_TEMPERATURE;
+}
+
 }  // namespace
 
 Sampler::Sampler(const MSLlmGenerateConfig &config)
@@ -107,21 +129,12 @@ Sampler::Sampler(const MSLlmGenerateConfig &config)
   // mid-generation ApplyConfigOverrides calls.
   if (config.temperature >= 0.0f) {
     temperature_ = config.temperature;
-    if (config.temperature <= 0.0f) {
-      strategy_ = MSLLM_SAMPLER_GREEDY;
-    } else {
-      strategy_ = MSLLM_SAMPLER_TEMPERATURE;
-    }
   }
   if (config.top_k > 0) {
     top_k_ = config.top_k;
-    strategy_ = MSLLM_SAMPLER_TOP_K;
   }
   if (config.top_p > 0.0f) {
     top_p_ = config.top_p;
-    if (strategy_ != MSLLM_SAMPLER_TOP_K) {
-      strategy_ = MSLLM_SAMPLER_TOP_P;
-    }
   }
   if (config.repetition_penalty > 0.0f) {
     repetition_penalty_ = config.repetition_penalty;
@@ -141,6 +154,7 @@ Sampler::Sampler(const MSLlmGenerateConfig &config)
       logit_bias_[config.logit_bias_tokens[i]] = config.logit_bias_values[i];
     }
   }
+  strategy_ = DeriveStrategy(temperature_, config.top_k, config.top_p);
 }
 
 Sampler::~Sampler() = default;
@@ -148,6 +162,13 @@ Sampler::~Sampler() = default;
 void Sampler::Reset() { generated_tokens_.clear(); }
 
 int32_t Sampler::Sample(const std::vector<float> &logits) { return Sample(logits.data(), logits.size()); }
+
+int32_t Sampler::Sample(const BackendOutput &output) {
+  if (output.logits_view != nullptr) {
+    return Sample(output.logits_view, output.logits_view_size);
+  }
+  return Sample(output.logits);
+}
 
 int32_t Sampler::Sample(const float *logits, size_t size) {
   if (logits == nullptr || size == 0) {
@@ -306,26 +327,34 @@ void Sampler::SetSeed(int32_t seed) {
   }
 }
 
+double Sampler::NextCanonical01() {
+  // Mirrors libc++/libstdc++ generate_canonical<double, 53> over a 32-bit
+  // engine with the same op order: Sp = w1 + w2*2^32; return Sp / 2^64.
+  // Two draws per call keep the on-path stream phase-aligned with the CPU
+  // path's discrete_distribution (also 2 draws/step), so a shared seed
+  // produces value-identical draws on both paths.
+  // The [0,1) contract is preserved down the fp16 graph channel by the
+  // kSampleRandomFp16Max clamp in BuildSamplingParams / WriteSampleInputs —
+  // this method itself can return values arbitrarily close to (but below) 1.
+  const double base = 4294967296.0;  // 2^32
+  double sp = static_cast<double>(rng_());
+  sp += static_cast<double>(rng_()) * base;
+  return sp / (base * base);
+}
+
 void Sampler::ApplyConfigOverrides(const MSLlmGenerateConfig &config) {
   if (!config.override_sampler) {
     return;
   }
   if (config.temperature >= 0.0f) {
     temperature_ = config.temperature;
-    if (config.temperature <= 0.0f) {
-      strategy_ = MSLLM_SAMPLER_GREEDY;
-    }
   }
-  if (config.top_k > 0) {
-    top_k_ = config.top_k;
-    strategy_ = MSLLM_SAMPLER_TOP_K;
-  }
-  if (config.top_p > 0.0f) {
-    top_p_ = config.top_p;
-    if (strategy_ != MSLLM_SAMPLER_TOP_K) {
-      strategy_ = MSLLM_SAMPLER_TOP_P;
-    }
-  }
+  // top_k/top_p latch-or-reset: the strategy is re-derived from the config
+  // below, so the members must not keep a stale value from an earlier
+  // generation when this config disables the knob (0 = disabled). The
+  // constructor needs no reset — its defaults are already 0.
+  top_k_ = config.top_k > 0 ? config.top_k : 0;
+  top_p_ = config.top_p > 0.0f ? config.top_p : 0.0f;
   if (config.repetition_penalty > 0.0f) {
     repetition_penalty_ = config.repetition_penalty;
   }
@@ -338,6 +367,14 @@ void Sampler::ApplyConfigOverrides(const MSLlmGenerateConfig &config) {
   if (config.seed > 0) {
     SetSeed(config.seed);
   }
+
+  // Re-derive the strategy from the incoming config instead of mutating it
+  // field-by-field: the only caller (pipeline PrepareGeneration) always sends
+  // a full snapshot where top_k=0 / top_p=0 mean "disabled", so a strategy
+  // latched by an earlier config must be released (0 would otherwise keep a
+  // stale TOP_K from the constructor default and silently degrade nucleus /
+  // temperature runs to k=1).
+  strategy_ = DeriveStrategy(temperature_, config.top_k, config.top_p);
 
   // Rebuild logit bias map
   logit_bias_.clear();

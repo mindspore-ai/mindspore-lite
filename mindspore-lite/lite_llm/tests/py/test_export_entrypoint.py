@@ -491,6 +491,7 @@ def test_parser_interface(export_module,  # pylint: disable=redefined-outer-name
         ["--model", str(gguf), "--output", "out.msl"]
     )
     assert args.target == "kirin9020"
+    assert args.backend_sampling is False
 
     args = export_module.build_parser().parse_args(
         [
@@ -510,6 +511,10 @@ def test_parser_interface(export_module,  # pylint: disable=redefined-outer-name
         ["--target", "kirin9030", "--model", str(gguf), "--output", "out.msl"]
     )
     assert args.target == "kirin9030"
+    args = export_module.build_parser().parse_args(
+        ["--target", "kirin9030", "--model", str(gguf), "--output", "out.msl", "--backend-sampling"]
+    )
+    assert args.backend_sampling
 
 
 def test_unsupported_target_rejected(export_module,  # pylint: disable=redefined-outer-name

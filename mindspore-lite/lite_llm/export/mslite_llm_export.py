@@ -88,6 +88,7 @@ from models.qwen3_vl_embedding.export_helpers import (  # noqa: E402
 )
 from utils.omc_compiler import EXTERNAL_WEIGHT_FILE, compile_omc, resolve_omg  # noqa: E402
 from utils.msl_pack import SingleFileMslRequest, build_single_file_msl  # noqa: E402
+from utils.onnx_postprocess import append_sample_node  # noqa: E402
 from utils.quantization import EXPORT_QUANT_TYPES, EmbeddingFormat, QuantType, get_quant_preset, quant_support_skip_lmhead  # noqa: E402
 from utils.export_tokenizer import export_tokenizer  # noqa: E402
 from utils.gguf_mapping import detect_gguf_quantization, open_gguf_reader  # noqa: E402
@@ -327,6 +328,9 @@ def run_pipeline(args, work_dir):
     use_external_weights = bool(mt.get("external_weights", False))
 
     if mt.get("task") == "embedding":
+        if getattr(args, "backend_sampling", False):
+            raise RuntimeError("--backend-sampling applies to generation models only; "
+                               "embedding models have no sampling stage")
         return run_embedding_pipeline(args, work_dir, mt, model_kind)
 
     # ── Step 1: skeleton export (HF/GGUF -> ONNX + assets) ────────────────
@@ -380,6 +384,11 @@ def run_pipeline(args, work_dir):
             decoder_quantize_config=quant_type,
         )
 
+    # ── Step 1b: backend sampling (optional, default off) ─────────────────
+    backend_sampling = bool(getattr(args, "backend_sampling", False))
+    if backend_sampling:
+        append_sample_node(onnx_path, max_new_tokens=args.max_length)
+
     # ── Step 2: omg compile (ONNX -> .omc, unconditional) ─────────────────
     arch_path = os.path.join(work_dir, "architecture.json")
     with open(arch_path, encoding="utf-8") as f:
@@ -394,6 +403,7 @@ def run_pipeline(args, work_dir):
         omc_path=os.path.join(work_dir, "model"),
         platform=args.target,
         save_external_weights=use_external_weights,
+        backend_sampling=backend_sampling,
     )
 
     # ── Step 3: tokenizer -> vocab.bin ────────────────────────────────────
@@ -428,6 +438,9 @@ def run_pipeline(args, work_dir):
         npu_config["skip_lmhead"] = True
     if embedding_quant == QuantType.Q4_0:
         npu_config["q4_0_weight_layout"] = embedding_preset.packing_layout.value
+    if backend_sampling:
+        # Off exports omit the key entirely (manifest readers default off).
+        npu_config["backend_sampling"] = True
     external_weight_path = None
     if use_external_weights:
         external_weight_path = os.path.join(os.path.dirname(omc_path), EXTERNAL_WEIGHT_FILE)
@@ -487,6 +500,10 @@ def build_parser():
                         help="mmproj (vision-tower) GGUF for "
                              "GGUF export; auto-detected as a sibling mmproj*.gguf when omitted")
     parser.add_argument("--keep-artifacts", action="store_true", help="Retain ONNX and OMC for verification")
+    parser.add_argument("--backend-sampling", "--backend_sampling", dest="backend_sampling",
+                        action="store_true",
+                        help="Append the fused in-graph MsSample node so decode returns token_id "
+                             "directly (default: off, host sampling)")
     parser.add_argument("--verbose", action="store_true", help="Verbose logging")
     return parser
 

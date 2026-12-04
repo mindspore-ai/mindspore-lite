@@ -393,6 +393,40 @@ def test_validate_contract_rejects_bad_order():
         os.remove(path)
 
 
+def test_backend_sampling_append_node(tmp_path):
+    """append_sample_node wires the fused sampler behind the base contract."""
+    from utils.onnx_postprocess import SAMPLE_LOGITS_INPUT, append_sample_node, sample_input_names
+
+    model, input_names = _make_contract_model(num_layers=2)
+    path = tmp_path / "contract.onnx"
+    onnx.save(model, str(path))
+
+    append_sample_node(str(path), max_new_tokens=77)
+
+    got = onnx.load(str(path))
+    # 13 static sample_* knob inputs are appended behind the KV inputs; the
+    # fused node taps logits through an explicit fp16 cast tensor. Pure
+    # in-graph form: token_id is the sole boundary output (a logits boundary
+    # output consumed in-graph corrupts the omg enum_shape compile).
+    assert [vi.name for vi in got.graph.input] == input_names + sample_input_names()
+    outputs = [o.name for o in got.graph.output]
+    assert "logits" not in outputs and outputs[-1] == "token_id"
+
+    cast = [n for n in got.graph.node if n.op_type == "Cast"]
+    assert len(cast) == 1 and list(cast[0].output) == [SAMPLE_LOGITS_INPUT]
+    assert cast[0].attribute[0].i == TensorProto.FLOAT16
+
+    ms_sample = [n for n in got.graph.node if n.op_type == "MsSample"]
+    assert len(ms_sample) == 1
+    assert ms_sample[0].input[0] == SAMPLE_LOGITS_INPUT
+    assert list(ms_sample[0].input[1:]) == sample_input_names()
+
+    by_name = {vi.name: vi for vi in got.graph.input}
+    assert by_name["sample_generated_tokens"].type.tensor_type.shape.dim[0].dim_value == 77
+    assert by_name["sample_random"].type.tensor_type.elem_type == TensorProto.FLOAT16
+    assert by_name["sample_do_sample"].type.tensor_type.elem_type == TensorProto.INT32
+
+
 @pytest.mark.parametrize("hidden_size", [896, 1024])
 def test_gguf_skeleton_uses_own_metadata_without_loading_weights(monkeypatch, tmp_path, hidden_size):
     """Q3 needs neither HF weights nor a second, potentially mismatched config."""

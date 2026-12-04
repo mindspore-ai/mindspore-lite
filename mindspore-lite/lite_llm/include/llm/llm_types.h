@@ -115,9 +115,11 @@ typedef struct {
    *  (trailing assistant-start marker) when defined by the chat template.
    *  Defaults to false. */
   bool add_generation_prompt;
+  /** Random seed for the sampling stream; 0 = non-deterministic. */
+  int32_t seed;
   /** Reserved for future fields to preserve ABI size (64 bytes total).
    *  Must be zero-initialized. */
-  uint8_t reserved[39];
+  uint8_t reserved[32];
 } MSLLMGenerationConfig;
 
 /**
