@@ -132,6 +132,7 @@ class ModelProcess {
   Status AllocDataBufferMem(void **data_mem_buffer, size_t buffer_size);
   bool AllocAndMapPhysicalMemory(size_t alloc_size);
   Status LoadModelByMode(const void *om_data, size_t om_data_size);
+  Status LoadModelWithPriority(const void *om_data, size_t om_data_size);
   void ReleaseModelResources();
   Status SetDynamicBatchConfig(size_t index);
   Status SetDynamicImageConfig(size_t index);

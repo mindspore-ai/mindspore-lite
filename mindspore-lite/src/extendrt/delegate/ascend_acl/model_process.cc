@@ -775,6 +775,52 @@ Status ModelProcess::LoadModelForUpdateWeight(const void *om_data, size_t om_dat
   return kSuccess;
 }
 
+Status ModelProcess::LoadModelWithPriority(const void *om_data, size_t om_data_size) {
+  auto start_time = lite::GetTimeUs();
+  aclmdlConfigHandle *config_handle = CALL_ASCEND_API(aclmdlCreateConfigHandle);
+  if (config_handle == nullptr) {
+    MS_LOG(ERROR) << "Create config handle failed.";
+    return Status(kLiteAclInitFailed, "Create config handle failed.");
+  }
+  auto &priority = options_->model_exec_config.priority;
+  MS_LOG(INFO) << "current model priority:" << priority.Value();
+  aclError acl_ret =
+    CALL_ASCEND_API(aclmdlSetConfigOpt, config_handle, ACL_MDL_PRIORITY_INT32, &priority.Value(), priority.Size());
+  if (acl_ret != ACL_SUCCESS) {
+    MS_LOG(ERROR) << "Set model priority failed, ret = " << acl_ret;
+    CALL_ASCEND_API(aclmdlDestroyConfigHandle, config_handle);
+    return Status(kLiteAclInitFailed, "Set model priority failed.");
+  }
+  size_t load_type = ACL_MDL_LOAD_FROM_MEM;
+  acl_ret = CALL_ASCEND_API(aclmdlSetConfigOpt, config_handle, ACL_MDL_LOAD_TYPE_SIZET, &load_type, sizeof(load_type));
+  if (acl_ret != ACL_SUCCESS) {
+    MS_LOG(ERROR) << "Set load type failed, ret = " << acl_ret;
+    CALL_ASCEND_API(aclmdlDestroyConfigHandle, config_handle);
+    return Status(kLiteAclInitFailed, "Set load type failed.");
+  }
+  acl_ret = CALL_ASCEND_API(aclmdlSetConfigOpt, config_handle, ACL_MDL_MEM_ADDR_PTR, &om_data, sizeof(om_data));
+  if (acl_ret != ACL_SUCCESS) {
+    MS_LOG(ERROR) << "Set mem addr failed, ret = " << acl_ret;
+    CALL_ASCEND_API(aclmdlDestroyConfigHandle, config_handle);
+    return Status(kLiteAclInitFailed, "Set mem addr failed.");
+  }
+  acl_ret = CALL_ASCEND_API(aclmdlSetConfigOpt, config_handle, ACL_MDL_MEM_SIZET, &om_data_size, sizeof(om_data_size));
+  if (acl_ret != ACL_SUCCESS) {
+    MS_LOG(ERROR) << "Set mem size failed, ret = " << acl_ret;
+    CALL_ASCEND_API(aclmdlDestroyConfigHandle, config_handle);
+    return Status(kLiteAclInitFailed, "Set mem size failed.");
+  }
+  acl_ret = CALL_ASCEND_API(aclmdlLoadWithConfig, config_handle, &model_id_);
+  CALL_ASCEND_API(aclmdlDestroyConfigHandle, config_handle);
+  auto end_time = lite::GetTimeUs();
+  MS_LOG(INFO) << "[init time] call aclmdlLoadWithConfig cost " << (end_time - start_time) << " us";
+  if (acl_ret != ACL_SUCCESS) {
+    MS_LOG(ERROR) << "Call aclmdlLoadWithConfig failed, ret = " << acl_ret;
+    return Status(kLiteAclInitFailed, "Call aclmdlLoadWithConfig failed.");
+  }
+  return kSuccess;
+}
+
 Status ModelProcess::LoadModelByMode(const void *om_data, size_t om_data_size) {
   MS_LOG(INFO) << "options->pids:" << options_->pids << ",options_->sharable_handle:" << options_->sharable_handle;
   if (options_->is_bundle_model) {
@@ -798,13 +844,20 @@ Status ModelProcess::LoadModelByMode(const void *om_data, size_t om_data_size) {
     }
     return kSuccess;
   }
-  auto start_time = lite::GetTimeUs();
-  auto acl_ret = CALL_ASCEND_API(aclmdlLoadFromMem, om_data, om_data_size, &model_id_);
-  auto end_time = lite::GetTimeUs();
-  MS_LOG(INFO) << "[init time] call aclmdlLoadFromMem cost " << (end_time - start_time) << " us";
-  if (acl_ret != ACL_SUCCESS) {
-    MS_LOG(ERROR) << "Call aclmdlLoadFromMem failed, ret = " << acl_ret;
-    return Status(kLiteAclInitFailed, "Call aclmdlLoadFromMem failed.");
+  if (options_->model_exec_config.has_priority) {
+    auto status = LoadModelWithPriority(om_data, om_data_size);
+    if (status != kSuccess) {
+      return status;
+    }
+  } else {
+    auto start_time = lite::GetTimeUs();
+    aclError acl_ret = CALL_ASCEND_API(aclmdlLoadFromMem, om_data, om_data_size, &model_id_);
+    auto end_time = lite::GetTimeUs();
+    MS_LOG(INFO) << "[init time] call aclmdlLoadFromMem cost " << (end_time - start_time) << " us";
+    if (acl_ret != ACL_SUCCESS) {
+      MS_LOG(ERROR) << "Call aclmdlLoadFromMem failed, ret = " << acl_ret;
+      return Status(kLiteAclInitFailed, "Call aclmdlLoadFromMem failed.");
+    }
   }
   infer_id_ = model_id_;
   return kSuccess;
@@ -813,6 +866,17 @@ Status ModelProcess::LoadModelByMode(const void *om_data, size_t om_data_size) {
 Status ModelProcess::Load(const void *om_data, size_t om_data_size) {
   if (loaded_) {
     return kSuccess;
+  }
+  // The priority can only be applied through aclmdlLoadWithConfig, so reject the load paths that bypass it
+  // instead of silently ignoring the user configuration.
+  if (options_->model_exec_config.has_priority &&
+      (options_->is_bundle_model || options_->pids != "" || options_->sharable_handle != 0 ||
+       options_->multi_model_sharing_mem || options_->multi_model_sharing_mem_prepare)) {
+    MS_LOG(ERROR) << "The model priority is not supported on the bundle model, multi-process weight sharing "
+                     "or shared memory load path.";
+    return Status(kLiteInputParamInvalid,
+                  "The model priority is not supported on the bundle model, multi-process weight sharing or "
+                  "shared memory load path.");
   }
   MS_LOG(INFO) << "multi_model_sharing_mem_prepare: " << options_->multi_model_sharing_mem_prepare
                << ", multi_model_sharing_mem: " << options_->multi_model_sharing_mem;
