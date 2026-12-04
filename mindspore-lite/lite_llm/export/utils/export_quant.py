@@ -598,6 +598,19 @@ class EmbeddingAsset:
                 buffer.tofile(stream)
 
 
+def _apply_skip_lmhead_shell_op(node, shell_op):
+    """Swap the tied lm_head to its skip shell and append the trailing skip edge.
+
+    The shell inherits the base operator signature verbatim and appends
+    ``skip_flag`` at the tail; prefill non-final chunks feed skip=1 so the
+    kernel returns without computing or streaming the shared embedding weight.
+    Returns the skip scalar's value_info for the caller to place in graph.input.
+    """
+    node.op_type = shell_op
+    node.input.append("skip_lmhead")
+    return helper.make_tensor_value_info("skip_lmhead", TensorProto.INT32, [1])
+
+
 def _apply_shared_s16s4_weight(model):
     """Move packed head weights/scales from constants to two runtime inputs."""
     heads = [node for node in model.graph.node if node.op_type == "MsMatmulS16S4" and "lm_head" in node.name]
@@ -618,6 +631,9 @@ def _apply_shared_s16s4_weight(model):
         inputs.append(helper.make_tensor_value_info(name, value.data_type, list(value.dims)))
         removed.add(value.name)
         head.input[index] = name
+    # Shell signature: (x, x_scale, w, bias, w_scale, skip_flag); the skip
+    # scalar lands at index 8, right after the two embedding inputs.
+    inputs.append(_apply_skip_lmhead_shell_op(head, "MsLMHeadS16S4"))
     # Sharing a constant with a different consumer would need a separate binding.
     if any(name in removed for node in model.graph.node for name in node.input):
         raise ValueError("Head parameters unexpectedly used by another node")
@@ -638,8 +654,10 @@ def apply_shared_weight(model):
     Inserts the input at index 6 so the final input order is the NNRT contract:
     [valid_seq_len, lmhead_idx, rope_cos, rope_sin, inputs_embeds, attention_mask,
     embedding_weight] + past_key_i/past_val_i.
-    S16S4 also inserts embedding_scale at index 7. Returns an EmbeddingAsset
-    containing the removed weights/scales in embedding file layout.
+    S16S4 also inserts embedding_scale at index 7. S16S4 and Q4_0 swap the head
+    node to their MsLMHeadS16S4 / MsLMHeadQ4N0 shell op and append a skip_lmhead
+    INT32[1] input right after the embedding inputs (index 8 / 7). Returns an
+    EmbeddingAsset containing the removed weights/scales in embedding file layout.
     """
     graph = model.graph
     node = _find_lmhead_matmul(graph)
@@ -691,6 +709,10 @@ def apply_shared_weight(model):
         node.input[1] = node_input
         graph.input.insert(6, embedding_input)
         graph.initializer.remove(init)
+        if quant_type == QuantType.Q4_0:
+            # Shell signature: (x, w, skip_flag), all REQUIRED, so no filler
+            # edges are needed; the skip scalar lands at index 7.
+            graph.input.insert(7, _apply_skip_lmhead_shell_op(node, "MsLMHeadQ4N0"))
         return asset
     raise ValueError(f"lm_head weight initializer '{weight_name}' not found")
 

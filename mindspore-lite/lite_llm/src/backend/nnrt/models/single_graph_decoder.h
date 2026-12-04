@@ -104,6 +104,9 @@ class SingleGraphDecoder {
   // the write exceeds the recorded capacity, or when the data buffer is
   // unavailable.
   bool WriteTensor(NN_Tensor *tensor, const void *data, size_t size);
+  // Write the LM head shell's skip scalar (1 = skip y, 0 = compute). No-op and
+  // returns true when the graph has no skip_lmhead input.
+  bool WriteSkipLmhead(const std::vector<NN_Tensor *> &inputs, int32_t skip, const char *phase);
   // Publish the final ION-backed logits buffer as a step-scoped read-only view.
   bool ReadLogits(mslite_llm::BackendOutput *output) const;
 
@@ -134,6 +137,8 @@ class SingleGraphDecoder {
   size_t device_id_{0};
   size_t non_kv_inputs_{0};    // six dynamic inputs plus the shared embedding inputs
   bool has_kv_outputs_{true};  // false for operators that mutate persistent input caches
+  bool skip_lmhead_{false};    // graph carries the skip_lmhead scalar
+  size_t skip_idx_{0};         // its input index: 6 + embedding input count (7 for Q4_0, 8 for S16S4)
   NnrtEmbedding embedding_;
   bool is_embedding_{false};  // NnrtConfig.task == "embedding": pooled-hidden output, no decode gear
   std::vector<std::string> auxiliary_input_names_;
@@ -148,10 +153,11 @@ class SingleGraphDecoder {
 
   // ION tensors — created once in Build, reused every step.
   // input index order: 0 valid_seq_len, 1 lmhead_idx, 2 rope_cos, 3 rope_sin,
-  //                    4 input_embeds, 5 attn_mask, 6 embedding_weight, optional 7 embedding_scale, then K/V
+  //                    4 input_embeds, 5 attn_mask, 6 embedding_weight, optional 7 embedding_scale
+  //                    (S16S4), optional 8 skip_lmhead (S16S4 skip head), then K/V
   //                    (pooled-output graph: auxiliary inputs follow the mask)
-  std::vector<NN_Tensor *> prefill_inputs_;  // 7 or 8 non-KV (chunk_size shape)
-  std::vector<NN_Tensor *> decode_inputs_;   // 7 or 8 non-KV (1 shape)
+  std::vector<NN_Tensor *> prefill_inputs_;  // 7-9 non-KV (chunk_size shape)
+  std::vector<NN_Tensor *> decode_inputs_;   // 7-9 non-KV (1 shape)
   NN_Tensor *logits_tensor_{nullptr};        // output [1,1,1,model_vocab] fp32
   // Embedding task: output 0 is the pooled hidden row instead of logits.
   NN_Tensor *embedding_tensor_{nullptr};

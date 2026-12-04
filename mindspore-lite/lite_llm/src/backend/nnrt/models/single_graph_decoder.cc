@@ -42,7 +42,9 @@ namespace {
 
 // .omc model input contract: input index order, see single_graph_decoder.h —
 // 0 valid_seq_len, 1 lmhead_idx, 2 rope_cos, 3 rope_sin, 4 inputs_embeds,
-// 5 attention_mask, 6 embedding_weight, then interleaved per-layer K/V caches.
+// 5 attention_mask, 6 embedding_weight, optional 7 embedding_scale (S16S4),
+// optional skip_lmhead right after the embedding inputs (index 8 for S16S4,
+// 7 for Q4_0), then interleaved per-layer K/V caches.
 constexpr size_t kIdxValidSeqLen = 0;
 constexpr size_t kIdxLmhead = 1;
 constexpr size_t kIdxRopeCos = 2;
@@ -78,6 +80,7 @@ bool SingleGraphDecoder::InitConfig(const NnrtConfig &config) {
   num_layers_ = config.num_layers;
   is_embedding_ = config.task == "embedding";
   auxiliary_input_names_ = config.auxiliary_input_names;
+  skip_lmhead_ = config.skip_lmhead;
   if (!embedding_.Configure(config)) {
     return false;
   }
@@ -193,13 +196,15 @@ bool SingleGraphDecoder::BuildModel() {
 
 bool SingleGraphDecoder::ValidateModelContract() {
   const auto &api = NNRTWrapper::GetApi();
-  // Expected contract, derived from config.num_layers: 7 or 8 non-KV inputs + interleaved
+  // Expected contract, derived from config.num_layers: 7-9 non-KV inputs + interleaved
   // past_key_i/past_val_i per layer; logits, with optional interleaved cache outputs.
   // Deriving from num_layers_ (rather than a fixed model) also catches config/model mismatch.
   // Embedding task: no in-graph lm_head → no embedding_weight input; instead
   // Pooled-output graphs place their declared auxiliary inputs after the mask.
-  const size_t kNonKvInputs = is_embedding_ ? 6 + auxiliary_input_names_.size() : 6 + embedding_.InputCount();
+  const size_t kNonKvInputs =
+    is_embedding_ ? 6 + auxiliary_input_names_.size() : 6 + embedding_.InputCount() + (skip_lmhead_ ? 1 : 0);
   non_kv_inputs_ = kNonKvInputs;
+  skip_idx_ = kIdxEmbeddingWeight + embedding_.InputCount();
   const size_t kv_layers = static_cast<size_t>(num_layers_);
   constexpr size_t kKvTensorsPerLayer = 2;  // past_key_i + past_val_i per layer
   const size_t expected_input_count = kNonKvInputs + kKvTensorsPerLayer * kv_layers;
@@ -243,9 +248,25 @@ bool SingleGraphDecoder::ValidateInputNames(const NNRTFunctions &api) {
   };
   // Inputs keep their semantic names on device, so they are checked by name.
   // Embedding task: no in-graph lm_head → no embedding_weight input; instead
-  // Auxiliary input names are supplied by the embedding model.
-  std::vector<std::string> base_names(kBaseNames, kBaseNames + (is_embedding_ ? kIdxEmbeddingWeight : non_kv_inputs_));
+  // Auxiliary input names are supplied by the embedding model. Generation task:
+  // embedding_scale exists only for S16S4, and skip_lmhead (when present) sits
+  // right after the embedding inputs — a plain count slice cannot express both.
+  std::vector<std::string> base_names(kBaseNames,
+                                      kBaseNames + (is_embedding_ ? kIdxEmbeddingWeight : kIdxEmbeddingWeight + 1));
+  if (!is_embedding_) {
+    if (embedding_.InputCount() > 1) {
+      base_names.push_back(kBaseNames[kIdxEmbeddingWeight + 1]);  // embedding_scale
+    }
+    if (skip_lmhead_) {
+      base_names.push_back("skip_lmhead");
+    }
+  }
   base_names.insert(base_names.end(), auxiliary_input_names_.begin(), auxiliary_input_names_.end());
+  if (base_names.size() != non_kv_inputs_) {
+    MS_LOG(ERROR) << "Contract check failed: derived " << base_names.size() << " non-KV names but expected "
+                  << non_kv_inputs_;
+    return false;
+  }
   for (size_t i = 0; i < non_kv_inputs_; ++i) {
     if (!check_name(api.Executor_CreateInputTensorDesc(nn_executor_, i), base_names[i], "input", i)) {
       return false;
@@ -521,6 +542,12 @@ bool SingleGraphDecoder::CreateGenerationInputs() {
   if (!embedding_.CreateInputs(create_embedding_input, get_embedding_buffer, &prefill_inputs_)) {
     return false;
   }
+  if (skip_lmhead_) {
+    prefill_inputs_[skip_idx_] = CreateInputTensor(skip_idx_, s1, 1, kOhNnInt32);
+    if (prefill_inputs_[skip_idx_] == nullptr) {
+      return false;
+    }
+  }
   // Decode group (seq = 1 gear). input_embeds fp16.
   decode_inputs_.resize(non_kv_inputs_);
   const int32_t s_rope_d[kTensorRank3] = {1, 1, hd};
@@ -588,6 +615,17 @@ bool SingleGraphDecoder::CreateTensors() {
 
 bool SingleGraphDecoder::WriteTensor(NN_Tensor *tensor, const void *data, size_t size) {
   return graph_.WriteTensor(tensor, data, size);
+}
+
+bool SingleGraphDecoder::WriteSkipLmhead(const std::vector<NN_Tensor *> &inputs, int32_t skip, const char *phase) {
+  if (!skip_lmhead_) {
+    return true;
+  }
+  if (!WriteTensor(inputs[skip_idx_], &skip, sizeof(int32_t))) {
+    MS_LOG(ERROR) << phase << ": failed to write skip_lmhead";
+    return false;
+  }
+  return true;
 }
 
 bool SingleGraphDecoder::Reset() {
@@ -763,6 +801,11 @@ bool SingleGraphDecoder::RunChunks(const std::vector<int> &input_ids, const Nnrt
     if (!WriteChunkInputs(start, valid, input_ids, &embed_buf, &cos_buf, &sin_buf, plan)) {
       return false;
     }
+    // Only the final chunk's logits are consumed; earlier chunks tell the
+    // LM head shell kernel to skip y without streaming the weight.
+    if (!WriteSkipLmhead(prefill_inputs_, (chunk_id == num_chunks - 1) ? 0 : 1, "Prefill")) {
+      return false;
+    }
     if (!graph_.Run(prefill_in_, prefill_out_)) {
       MS_LOG(ERROR) << "RunSync failed chunk " << chunk_id;
       return false;
@@ -801,6 +844,9 @@ bool SingleGraphDecoder::WriteDecodeInputs(int history, int last) {
   if (!WriteTensor(decode_inputs_[kIdxValidSeqLen], &vsl, sizeof(int32_t)) ||
       !WriteTensor(decode_inputs_[kIdxLmhead], &lmh, sizeof(int32_t))) {
     MS_LOG(ERROR) << "Decode: failed to write scalar inputs";
+    return false;
+  }
+  if (!WriteSkipLmhead(decode_inputs_, 0, "Decode")) {  // decode always needs logits
     return false;
   }
 

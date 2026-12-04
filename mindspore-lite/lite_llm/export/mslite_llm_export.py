@@ -88,7 +88,7 @@ from models.qwen3_vl_embedding.export_helpers import (  # noqa: E402
 )
 from utils.omc_compiler import EXTERNAL_WEIGHT_FILE, compile_omc, resolve_omg  # noqa: E402
 from utils.msl_pack import SingleFileMslRequest, build_single_file_msl  # noqa: E402
-from utils.quantization import EXPORT_QUANT_TYPES, EmbeddingFormat, QuantType, get_quant_preset  # noqa: E402
+from utils.quantization import EXPORT_QUANT_TYPES, EmbeddingFormat, QuantType, get_quant_preset, quant_support_skip_lmhead  # noqa: E402
 from utils.export_tokenizer import export_tokenizer  # noqa: E402
 from utils.gguf_mapping import detect_gguf_quantization, open_gguf_reader  # noqa: E402
 
@@ -423,6 +423,9 @@ def run_pipeline(args, work_dir):
         "embedding_format": (export_config["npu"].get("embedding_format", embedding_preset.embedding_format)
                              if embedding_quant is not None else EmbeddingFormat.FP16),
     }
+    if quant_support_skip_lmhead(embedding_quant):
+        # S16S4/Q4_0 graphs swap the tied lm_head to their LM head shell op.
+        npu_config["skip_lmhead"] = True
     if embedding_quant == QuantType.Q4_0:
         npu_config["q4_0_weight_layout"] = embedding_preset.packing_layout.value
     external_weight_path = None

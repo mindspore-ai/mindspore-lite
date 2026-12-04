@@ -166,6 +166,8 @@ inline constexpr const char kNpuMaxLength[] = "npu.max_length";
 inline constexpr const char kNpuChunkSize[] = "npu.chunk_size";
 inline constexpr const char kNpuEmbeddingQuant[] = "npu.embedding_quant";
 inline constexpr const char kNpuScaleGpSize[] = "npu.scale_gp_size";
+// Only the tail prefill chunk computes lm_head (requires S16S4/W4A16 embedding).
+inline constexpr const char kNpuSkipLmhead[] = "npu.skip_lmhead";
 inline constexpr const char kNpuQ4_0WeightLayout[] = "npu.q4_0_weight_layout";
 inline constexpr const char kNpuOmWeightDir[] = "npu.om_weight_dir";
 

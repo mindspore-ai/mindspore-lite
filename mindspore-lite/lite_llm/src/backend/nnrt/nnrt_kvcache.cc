@@ -57,9 +57,10 @@ NN_Tensor *CreateKvTensor(size_t device_id, OH_NNExecutor *executor, size_t inpu
 
 bool KVCacheManager::Alloc(int num_layers, int kv_heads, int max_len, int head_dim, size_t device_id,
                            OH_NNExecutor *executor, size_t fixed_inputs) {
-  // Generation graphs carry 7/8 fixed inputs (6 base + embedding_weight
-  // [+embedding_scale]); the embedding task has 6 base + K deepstack inputs
-  // instead. Any offset >= 6 lays out the interleaved KV tail identically.
+  // Generation graphs carry 7/8/9 fixed inputs (6 base + embedding_weight
+  // [+embedding_scale] [+skip_lmhead]); the embedding task has 6 base + K
+  // deepstack inputs instead. Any offset >= 6 lays out the interleaved KV tail
+  // identically.
   if (num_layers <= 0 || kv_heads <= 0 || max_len <= 0 || head_dim <= 0 || executor == nullptr || fixed_inputs < 6) {
     MS_LOG(ERROR) << "KVCacheManager::Alloc invalid params";
     return false;
@@ -70,7 +71,7 @@ bool KVCacheManager::Alloc(int num_layers, int kv_heads, int max_len, int head_d
   key_tensors_.resize(num_layers, nullptr);
   value_tensors_.resize(num_layers, nullptr);
 
-  // KV input index layout: after 7 or 8 fixed inputs, key/value caches are interleaved
+  // KV input index layout: after the fixed non-KV inputs, key/value caches are interleaved
   // (key_cache_0, value_cache_0, key_cache_1, value_cache_1, ...).
   const size_t kFixedInputs = fixed_inputs;
   for (int i = 0; i < num_layers; ++i) {

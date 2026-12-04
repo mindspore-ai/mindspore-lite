@@ -35,6 +35,7 @@ import pytest
 # models imports must stay below the importorskips (models.minicpm needs torch).
 from utils.onnx_postprocess import _save_onnx, validate_contract  # pylint: disable=wrong-import-position
 from utils.export_quant import ModelConfig, QuantizationConfig, apply_quant, apply_shared_weight  # pylint: disable=wrong-import-position
+from utils.quantization import QuantType  # pylint: disable=wrong-import-position
 
 onnx = pytest.importorskip("onnx")
 torch = pytest.importorskip("torch")
@@ -166,7 +167,7 @@ def test_minicpm_export_traces_ms_ops_with_scope(llama_ref, tmp_path, cache_leng
     apply_shared_weight(model_onnx)
     fp16_path = str(tmp_path / "minicpm_fp16.onnx")
     _save_onnx(model_onnx, fp16_path)
-    validate_contract(fp16_path, NUM_LAYERS, embedding_quant=False)
+    validate_contract(fp16_path, NUM_LAYERS)
 
 
 def test_minicpm_quant_chain_resolves_gguf_map(llama_ref, tmp_path):
@@ -203,4 +204,4 @@ def test_minicpm_quant_chain_resolves_gguf_map(llama_ref, tmp_path):
     gguf_keys = {key.format(i) for i in range(NUM_LAYERS) for key in QUANT_MATMUL_MAP}
     missing = gguf_keys - node_names
     assert not missing, f"GGUF map keys unresolved: {sorted(missing)[:3]}"
-    validate_contract(quant_path, NUM_LAYERS, embedding_quant=True)
+    validate_contract(quant_path, NUM_LAYERS, embedding_quant_method=QuantType.Q4_0)

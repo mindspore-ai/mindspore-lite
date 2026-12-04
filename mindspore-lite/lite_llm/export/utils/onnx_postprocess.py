@@ -27,11 +27,12 @@ Shared by all model exporters:
 import copy
 import logging
 import os
+from typing import Optional
 
 import onnx
 from onnx import helper
 
-from utils.quantization import EmbeddingFormat
+from utils.quantization import EmbeddingFormat, QuantType, quant_support_skip_lmhead
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +182,8 @@ def _validate_embedding_weight_dtype(model, embedding_quant, embedding_format):
 
     expected_dtype = TensorProto.UINT8 if embedding_quant else TensorProto.FLOAT16
     if embedding_format == EmbeddingFormat.S16S4:
+        # The S16S4 packed weight (int4 pairs) is an INT8 view; the shell
+        # and base operators both declare it that way.
         expected_dtype = TensorProto.INT8
         if model.graph.input[7].type.tensor_type.elem_type != TensorProto.INT8:
             raise ValueError("embedding_scale must be INT8")
@@ -193,19 +196,39 @@ def _validate_embedding_weight_dtype(model, embedding_quant, embedding_format):
     return TensorProto.DataType.Name(expected_dtype)
 
 
-def validate_contract(model_path: str, num_layers: int, embedding_quant: bool = False,
+def _validate_skip_lmhead(model):
+    """Check the shell-op skip switch: INT32[1] right after the embedding inputs."""
+    from onnx import TensorProto
+
+    names = [vi.name for vi in model.graph.input]
+    tensor_type = model.graph.input[names.index("skip_lmhead")].type.tensor_type
+    if tensor_type.elem_type != TensorProto.INT32:
+        raise ValueError("skip_lmhead must be INT32")
+    dims = [d.dim_value for d in tensor_type.shape.dim]
+    if dims != [1]:
+        raise ValueError(f"skip_lmhead must be shape [1], got {dims}")
+
+
+def validate_contract(model_path: str, num_layers: int,
+                      embedding_quant_method: Optional[QuantType] = None,
                       embedding_format: str = EmbeddingFormat.W4A16, inplace_cache: bool = False):
     """Verify generation graph I/O order and tied embedding/LM-head weight types."""
+    embedding_quant = embedding_quant_method is not None
+    skip_lmhead = quant_support_skip_lmhead(embedding_quant_method)
     model = onnx.load(model_path)
     expected_inputs = list(NNRT_NON_KV_INPUTS)
     if embedding_format == EmbeddingFormat.S16S4:
         expected_inputs.append("embedding_scale")
+    if skip_lmhead:
+        expected_inputs.append("skip_lmhead")
     expected_inputs += [f"past_{kind}_{i}" for i in range(num_layers) for kind in ("key", "val")]
     expected_outputs = ["logits"]
     if not inplace_cache:
         expected_outputs += [f"out_{kind}_{i}" for i in range(num_layers) for kind in ("key", "val")]
     validate_io_names(model, expected_inputs, expected_outputs)
     embedding_dtype = _validate_embedding_weight_dtype(model, embedding_quant, embedding_format)
+    if skip_lmhead:
+        _validate_skip_lmhead(model)
     logger.info("NNRT generation contract OK: %d inputs / %d outputs (embedding_weight %s)",
                 len(expected_inputs), len(expected_outputs), embedding_dtype)
     return True

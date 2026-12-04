@@ -581,7 +581,7 @@ def export_qwen2_5(
     validate_contract(
         onnx_path,
         exporter.num_layers,
-        embedding_quant=embedding_quant_config.is_quant,
+        embedding_quant_method=embedding_quant_config.quant_method,
         embedding_format=embedding_quant_config.embedding_format,
         inplace_cache=True,
     )

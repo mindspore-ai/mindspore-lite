@@ -92,9 +92,11 @@ def test_omg_contract_shared_weight():
         "in.onnx", "out", config, 1024, (1, 64), "W4A16", omg="/omg"
     )
     shapes = next((arg.split("=", 1)[1] for arg in cmd if arg.startswith("--input_shape="))).split(";")
-    assert len(shapes) == 72 + 7
-    assert shapes[7].startswith("past_key_0:")
-    assert any(s.startswith("embedding_weight:") for s in shapes)
+    # Q4_0 heads swap to the unified MsLMHead op, so its skip scalar is declared too.
+    assert len(shapes) == 72 + 8
+    assert shapes[6].startswith("embedding_weight:")
+    assert shapes[7] == "skip_lmhead:1"
+    assert shapes[8].startswith("past_key_0:")
 
 
 @pytest.mark.parametrize("embedding_format", ["FP16", "W4A16", "S16S4"])
@@ -110,6 +112,8 @@ def test_graph_contract_shared_embedding_and_kv_order(tmp_path, embedding_format
     inputs.append(helper.make_tensor_value_info("embedding_weight", dtype, [128]))
     if is_s16s4:
         inputs.append(helper.make_tensor_value_info("embedding_scale", TensorProto.INT8, [128]))
+    if embedding_format != "FP16":
+        inputs.append(helper.make_tensor_value_info("skip_lmhead", TensorProto.INT32, [1]))
     fixed_inputs = len(inputs)
     for name in ["past_key_0", "past_val_0"]:
         inputs.append(helper.make_tensor_value_info(name, TensorProto.FLOAT16, [1, 2, 64, 128]))
@@ -122,7 +126,7 @@ def test_graph_contract_shared_embedding_and_kv_order(tmp_path, embedding_format
     path = tmp_path / "contract.onnx"
     onnx.save(model, path)
     args = {
-        "embedding_quant": embedding_format != "FP16",
+        "embedding_quant_method": {"FP16": None, "W4A16": QuantType.Q4_0, "S16S4": QuantType.S16S4}[embedding_format],
         "embedding_format": embedding_format,
     }
     assert validate_contract(str(path), 1, **args)
@@ -166,32 +170,102 @@ def test_shared_s16s4_asset_matches_head(tmp_path, hidden, vocab, activation_sca
     embedding_asset.save(asset)
     onnx.checker.check_model(model)
     assert asset.read_bytes() == expected
-    assert [value.name for value in model.graph.input[6:]] == ["embedding_weight", "embedding_scale"]
-    head = next(node for node in model.graph.node if node.op_type == "MsMatmulS16S4")
+    assert [value.name for value in model.graph.input[6:]] == [
+        "embedding_weight", "embedding_scale", "skip_lmhead"]
+    skip_input = model.graph.input[8]
+    assert skip_input.type.tensor_type.elem_type == TensorProto.INT32
+    assert [d.dim_value for d in skip_input.type.tensor_type.shape.dim] == [1]
+    head = next(node for node in model.graph.node if node.op_type == "MsLMHeadS16S4")
+    assert head.input[2] == "embedding_weight"
+    assert head.input[4] == "embedding_scale"
+    assert head.input[5] == "skip_lmhead"
     remaining = {value.name for value in model.graph.initializer}
     assert head.input[1] in remaining and head.input[3] in remaining
     assert head.input[2] not in remaining and head.input[4] not in remaining
     manifest = build_manifest("test", {"vocab_size": vocab, "hidden_size": hidden}, {"max_length": 64, "chunk_size": 1,
-        "embedding_quant": True, "scale_gp_size": 128,
+        "embedding_quant": True, "scale_gp_size": 128, "skip_lmhead": True,
         "embedding_format": QuantizationConfig("s16s4", activation_scale).embedding_format}, {}, "model.omc")
     assert manifest_to_kv(manifest)["npu.embedding_format"] == "S16S4"
+    assert manifest_to_kv(manifest)["npu.skip_lmhead"] is True
     assert "npu.activation_scale" not in manifest_to_kv(manifest)
     from utils.msl_pack import pack, unpack
     package = tmp_path / "scale.msl"
     pack(str(package), manifest_to_kv(manifest), [])
     metadata = unpack(str(package), str(tmp_path / "unpacked"))
     assert metadata["npu.embedding_format"] == "S16S4"
+    assert metadata["npu.skip_lmhead"] is True
     assert "npu.activation_scale" not in metadata
 
 
 def test_shared_s16s4_compiler_shapes():
-    """The shared head adds two ranked inputs before the KV caches."""
+    """The shared head adds two ranked inputs and the skip scalar before the KV caches."""
     config = {"vocab_size": 151936, "num_layers": 36, "hidden_size": 2560,
               "num_kv_heads": 8, "num_heads": 32, "head_dim": 128}
     cmd = build_omg_command("in", "out", config, 1024, (1, 64), "S16S4",
                             platform="kirin9030", omg="/omg")
     shapes = next(arg for arg in cmd if arg.startswith("--input_shape="))
-    assert "embedding_weight:151936,1280;embedding_scale:1187,20,128,2;past_key_0" in shapes
+    assert "embedding_weight:151936,1280;embedding_scale:1187,20,128,2;skip_lmhead:1;past_key_0" in shapes
+
+
+def test_graph_contract_skip_lmhead_input(tmp_path):
+    """skip_lmhead graphs validate an INT32[1] scalar at input 8."""
+    from utils.onnx_postprocess import validate_contract
+
+    def build(skip_dtype, skip_shape):
+        names = ["valid_seq_len", "lmhead_idx", "rope_cos", "rope_sin", "inputs_embeds", "attention_mask"]
+        inputs = [helper.make_tensor_value_info(name, TensorProto.FLOAT16, [1]) for name in names]
+        inputs.append(helper.make_tensor_value_info("embedding_weight", TensorProto.INT8, [128]))
+        inputs.append(helper.make_tensor_value_info("embedding_scale", TensorProto.INT8, [128]))
+        inputs.append(helper.make_tensor_value_info("skip_lmhead", skip_dtype, skip_shape))
+        for name in ["past_key_0", "past_val_0"]:
+            inputs.append(helper.make_tensor_value_info(name, TensorProto.FLOAT16, [1, 2, 64, 128]))
+        outputs = [helper.make_tensor_value_info("logits", TensorProto.FLOAT16, [1, 1, 256])]
+        model = helper.make_model(helper.make_graph([], "contract", inputs, outputs))
+        path = tmp_path / f"contract_{skip_dtype}_{skip_shape}.onnx"
+        onnx.save(model, path)
+        return path
+
+    args = {"embedding_quant_method": QuantType.S16S4, "embedding_format": "S16S4",
+            "inplace_cache": True}
+    assert validate_contract(str(build(TensorProto.INT32, [1])), 1, **args)
+
+    with pytest.raises(ValueError, match="INT32"):
+        validate_contract(str(build(TensorProto.INT64, [1])), 1, **args)
+    with pytest.raises(ValueError, match=r"shape \[1\]"):
+        validate_contract(str(build(TensorProto.INT32, [2])), 1, **args)
+
+
+def test_graph_contract_skip_lmhead_q4_input(tmp_path):
+    """Q4_0 skip_lmhead graphs validate an INT32[1] scalar at input 7 (no scale input)."""
+    from utils.onnx_postprocess import validate_contract
+
+    names = ["valid_seq_len", "lmhead_idx", "rope_cos", "rope_sin", "inputs_embeds", "attention_mask"]
+    inputs = [helper.make_tensor_value_info(name, TensorProto.FLOAT16, [1]) for name in names]
+    inputs.append(helper.make_tensor_value_info("embedding_weight", TensorProto.UINT8, [18]))
+    inputs.append(helper.make_tensor_value_info("skip_lmhead", TensorProto.INT32, [1]))
+    for name in ["past_key_0", "past_val_0"]:
+        inputs.append(helper.make_tensor_value_info(name, TensorProto.FLOAT16, [1, 2, 64, 128]))
+    outputs = [helper.make_tensor_value_info("logits", TensorProto.FLOAT16, [1, 1, 256])]
+    model = helper.make_model(helper.make_graph([], "contract_q4", inputs, outputs))
+    path = tmp_path / "contract_q4.onnx"
+    onnx.save(model, path)
+
+    args = {"embedding_quant_method": QuantType.Q4_0, "embedding_format": "W4A16",
+            "inplace_cache": True}
+    assert validate_contract(str(path), 1, **args)
+
+
+def test_q4_compiler_shapes_skip_lmhead():
+    """Q4_0 graphs also declare the skip scalar between embedding_weight and the KV caches."""
+    from utils.omc_compiler import embedding_weight_elems
+
+    config = {"vocab_size": 151936, "num_layers": 24, "hidden_size": 896,
+              "num_kv_heads": 2, "num_heads": 14, "head_dim": 64}
+    cmd = build_omg_command("in", "out", config, 2048, (1, 64), "Q4_0",
+                            platform="kirin9030", omg="/omg")
+    shapes = next(arg for arg in cmd if arg.startswith("--input_shape="))
+    elems = embedding_weight_elems(151936, 896, QuantType.Q4_0)
+    assert f"embedding_weight:{elems};skip_lmhead:1;past_key_0" in shapes
 
 
 def test_compiler_rejects_unsupported_quant_target():
