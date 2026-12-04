@@ -116,9 +116,13 @@
 "mindspore-lite/mindspore-lite/test/ut/nnacl/int8/avgpool_int8_test.cc"                                     "missingOverride"
 "mindspore-lite/mindspore-lite/test/ut/nnacl/int8/maxpool_int8_test.cc"                                     "missingOverride"
 "mindspore-lite/mindspore-lite/test/ut/nnacl/int8/softmax_int8_test.cc"                                     "missingOverride"
+"mindspore-lite/mindspore-lite/test/ut/nnacl/int8/conv_int8_low_memory_test.cc"                             "missingOverride"
+"mindspore-lite/mindspore-lite/test/ut/nnacl/fp32/conv_low_memory_fp32_test.cc"                             "missingOverride"
 "mindspore-lite/mindspore-lite/test/ut/nnacl/int8/avgpool_int8_test.cc"                                     "unreadVariable"
 "mindspore-lite/mindspore-lite/test/ut/nnacl/int8/maxpool_int8_test.cc"                                     "unreadVariable"
 "mindspore-lite/mindspore-lite/test/ut/nnacl/int8/softmax_int8_test.cc"                                     "unreadVariable"
+"mindspore-lite/mindspore-lite/test/ut/nnacl/int8/conv_int8_low_memory_test.cc"                             "unreadVariable"
+"mindspore-lite/mindspore-lite/test/ut/nnacl/fp32/conv_low_memory_fp32_test.cc"                             "unreadVariable"
 
 # cppcheck's preprocessor does not model compiler-provided platform, byte-order,
 # char-width or pointer-width macros, so third-party and generated #error guards

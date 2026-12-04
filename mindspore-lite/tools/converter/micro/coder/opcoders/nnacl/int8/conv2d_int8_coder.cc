@@ -184,10 +184,15 @@ int Conv2DINT8Coder::InitWeightBias(CoderContext *const context) {
 
 int Conv2DINT8Coder::Prepare(CoderContext *const context) {
   MS_CHECK_RET_CODE(Conv2DBaseCoder::Init(), "Conv2d base init failed.");
+  round_to_nearest_even_ = Conv2DInt8RoundToNearestEven(output_tensor_);
   CheckSupportOptimize();
   MS_CHECK_RET_CODE(SetQuantParam(), "Set quant param failed!");
-  MS_CHECK_RET_CODE(InitWeightBias(context), "Init weight bias failed.");
   MS_CHECK_RET_CODE(Resize(), "Resize failed.");
+  // the low-memory kernel reads the model filter and needs no packed weight or scratch buffer
+  if (UseLowMemoryKernel()) {
+    return RET_OK;
+  }
+  MS_CHECK_RET_CODE(InitWeightBias(context), "Init weight bias failed.");
   MS_CHECK_RET_CODE(InitTmpBuffer(context), "InitTmpBuffer failed.");
   return RET_OK;
 }
@@ -198,7 +203,35 @@ int Conv2DINT8Coder::Resize() {
   return RET_OK;
 }
 
+bool Conv2DINT8Coder::Conv1DJudgement() const {
+  return conv_param_->input_h_ == 1 && conv_param_->output_h_ == 1 && conv_param_->kernel_h_ == 1 &&
+         conv_param_->pad_u_ == 0 && conv_param_->stride_h_ == 1;
+}
+
+int Conv2DINT8Coder::CodeLowMemoryConv(CoderContext *const context) {
+  Collect(context, {"nnacl_c/int8/conv_int8_low_memory.h"}, {"fixed_point.c", "conv_int8_low_memory.c"});
+  std::vector<int> input_shape = input_tensor_->shape();
+  std::vector<int> output_shape = output_tensor_->shape();
+  // the batch is static in the generated code, so the single-batch 1D kernel needs no runtime check
+  const char *func = "ConvInt8LowMemory";
+  if (Conv1DJudgement()) {
+    func = input_shape[kNHWC_N] == 1 ? "Conv1DInt8LowMemorySingleBatch" : "Conv1DInt8LowMemory";
+  }
+  nnacl::NNaclInt8Serializer code;
+  code.precision(kPrecision);
+  code.CodeStruct("conv_param", *conv_param_);
+  code.CodeArray<int>("input_shape", input_shape.data(), static_cast<int>(input_shape.size()));
+  code.CodeArray<int>("output_shape", output_shape.data(), static_cast<int>(output_shape.size()));
+  code.CodeFunction(func, input_tensor_, output_tensor_, filter_tensor_, bias_tensor_, "input_shape", "output_shape",
+                    "&conv_param", round_to_nearest_even_);
+  context->AppendCode(code.str());
+  return RET_OK;
+}
+
 int Conv2DINT8Coder::DoCode(CoderContext *const context) {
+  if (UseLowMemoryKernel()) {
+    return CodeLowMemoryConv(context);
+  }
   if (target_ == kARM32) {
     Collect(context, {}, {},
             {
@@ -286,18 +319,14 @@ std::unique_ptr<OperatorCoder> CPUConv2DINT8CoderCreator(const std::vector<Tenso
   int dilation_w = conv_param->dilation_w_;
   MSLiteFree(conv_param);
   std::unique_ptr<OperatorCoder> coder;
+  const bool low_memory = Conv2DInt8UseLowMemoryKernel(target, out_tensors.empty() ? nullptr : out_tensors.front());
   if (kernel_h == kThree && kernel_w == kThree && stride_h == 1 && stride_w == 1 && dilation_h == 1 &&
       dilation_w == 1) {
     coder = CPUOpCoderCreator<Conv2D3x3Int8Coder>(in_tensors, out_tensors, node, node_index, target, schema_version);
-  } else if (kernel_h == 1 && kernel_w == 1) {
-    // RISCV int8 codegen covers the generic and 3x3 conv kernels only: the 1x1 coder emits the
-    // packed-weight layout RISCV does not implement, so refuse it instead of generating broken code.
-    if (target == kRiscV) {
-      MS_LOG(ERROR) << "RISCV int8 conv2d codegen does not support the 1x1 kernel";
-      return nullptr;
-    }
+  } else if (kernel_h == 1 && kernel_w == 1 && !low_memory) {
     coder = CPUOpCoderCreator<Conv2D1x1Int8Coder>(in_tensors, out_tensors, node, node_index, target, schema_version);
   } else {
+    // the generic coder runs the low-memory kernel, the only one the low-memory targets implement
     coder = CPUOpCoderCreator<Conv2DINT8Coder>(in_tensors, out_tensors, node, node_index, target, schema_version);
   }
   if (coder == nullptr) {

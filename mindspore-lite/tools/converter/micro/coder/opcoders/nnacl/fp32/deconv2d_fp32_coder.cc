@@ -64,6 +64,11 @@ int DeConvolutionFP32Coder::InitParam() {
 
 int DeConvolutionFP32Coder::Prepare(CoderContext *const context) {
   MS_CHECK_RET_CODE(Conv2DBaseCoder::Init(), "Conv2DBaseCoder::Init() failed.");
+  if (conv_param_->group_ != 1) {
+    // DeConvFp32 and its wrapper only implement the dense group == 1 weight layout.
+    MS_LOG(ERROR) << "Micro deconv only supports group = 1, got group = " << conv_param_->group_;
+    return RET_NOT_SUPPORT;
+  }
   MS_CHECK_RET_CODE(InitWeightBias(context), "Init weight bias failed.");
   return Resize();
 }

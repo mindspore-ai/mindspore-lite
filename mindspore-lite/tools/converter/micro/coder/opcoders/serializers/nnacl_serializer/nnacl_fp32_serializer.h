@@ -86,6 +86,8 @@ class NNaclFp32Serializer : public Serializer {
   void CodeStruct(const std::string &name, const L2NormParameter &param);
   void CodeStruct(const std::string &name, const ArithmeticParameter &arithmetic_parameter);
   void CodeStruct(const std::string &name, const ConvParameter &conv_parameter);
+  void CodeStruct(const std::string &name, const Conv1DInferParameter &param);
+  void CodeStruct(const std::string &name, const Conv1DInferParameter32 &param);
   void CodeStruct(const std::string &name, const MatMulParameter &mat_mul_parameter);
   void CodeStruct(const std::string &name, const MicroMatmulParameter &micro_matmul_parameter);
   void CodeStruct(const std::string &name, const LstmParameter &lstm_parameter);

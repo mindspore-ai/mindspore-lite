@@ -24,6 +24,22 @@
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_int8_serializer.h"
 
 namespace mindspore::lite::micro::nnacl {
+// roundType 3 of a quant parameter asks for the nearest-even requantize. RoundingMode has no enumerator for it in
+// the framework op_base.h that non-micro builds include, so the value is spelled out like kRoundUp.
+constexpr int kRoundToNearestEven = 3;
+
+// The output quant parameter declares the rounding the requantize step has to use.
+inline bool Conv2DInt8RoundToNearestEven(const Tensor *output_tensor) {
+  return output_tensor != nullptr && !output_tensor->quant_params().empty() &&
+         output_tensor->quant_params().front().roundType == kRoundToNearestEven;
+}
+
+// The packed int8 conv kernels requantize away from zero only, so a nearest-even model runs the low-memory kernels
+// on x86 as well; RISCV has no packed int8 kernels and always runs them.
+inline bool Conv2DInt8UseLowMemoryKernel(Target target, const Tensor *output_tensor) {
+  return target == kRiscV || (target == kX86 && Conv2DInt8RoundToNearestEven(output_tensor));
+}
+
 class Conv2DINT8Coder final : public Conv2DBaseCoder {
  public:
   explicit Conv2DINT8Coder(const std::vector<Tensor *> &in_tensors, const std::vector<Tensor *> &out_tensors,
@@ -47,8 +63,11 @@ class Conv2DINT8Coder final : public Conv2DBaseCoder {
   void CheckSupportOptimize();
   int InitWeightBias(CoderContext *ctx);
   int InitTmpBuffer(CoderContext *ctx);
+  int CodeLowMemoryConv(CoderContext *ctx);
 
   int Resize();
+  bool Conv1DJudgement() const;
+  bool UseLowMemoryKernel() const { return Conv2DInt8UseLowMemoryKernel(target_, output_tensor_); }
 
   int8_t *packed_weight_{nullptr};
   int32_t *bias_data_{nullptr};
@@ -59,6 +78,7 @@ class Conv2DINT8Coder final : public Conv2DBaseCoder {
 
   bool support_optimize_{true};
   bool filter_peroc_{false};
+  bool round_to_nearest_even_{false};
 
   size_t packed_input_size_{0};
   size_t input_sum_size_{0};

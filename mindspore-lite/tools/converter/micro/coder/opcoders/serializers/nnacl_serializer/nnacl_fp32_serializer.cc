@@ -82,6 +82,16 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const int *list, i
   code << list[size - 1] << "};\n";
 }
 
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const Conv1DInferParameter &param) {
+  CodeBaseStruct<false>("Conv1DInferParameter", name, param.kernel_w_, param.stride_w_, param.dilation_w_, param.pad_l_,
+                        param.act_type_, param.leaky_alpha_);
+}
+
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const Conv1DInferParameter32 &param) {
+  CodeBaseStruct<false>("Conv1DInferParameter32", name, param.kernel_w_, param.stride_w_, param.dilation_w_,
+                        param.pad_l_, param.act_type_, param.leaky_alpha_);
+}
+
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const ConvParameter &conv_parameter) {
   code << "    int thread_num = MSMIN(" << gThreadNum << ", " << conv_parameter.output_h_ << ");\n";
   CodeBaseStruct<false>(
@@ -93,6 +103,7 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const ConvParamete
     conv_parameter.output_channel_, "thread_num", conv_parameter.input_unit_, conv_parameter.output_unit_,
     conv_parameter.pad_mode_, conv_parameter.act_type_, conv_parameter.channel_multiplie_,
     conv_parameter.output_padding_w_, conv_parameter.output_padding_h_);
+  code << "    " << name << ".leaky_alpha_ = " << conv_parameter.leaky_alpha_ << ";\n";
 }
 
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const ConvParameter &conv_parameter,
@@ -106,6 +117,7 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const ConvParamete
     conv_parameter.output_channel_, conv_parameter.thread_num_, conv_parameter.input_unit_, conv_parameter.output_unit_,
     conv_parameter.pad_mode_, conv_parameter.act_type_, conv_parameter.channel_multiplie_,
     conv_parameter.output_padding_w_, conv_parameter.output_padding_h_);
+  code << "    " << name << ".leaky_alpha_ = " << conv_parameter.leaky_alpha_ << ";\n";
 }
 
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const MatMulParameter &mat_mul_parameter) {

@@ -76,6 +76,45 @@ int MultiplyByQuantizedMultiplier(int32_t value, int32_t multiplier, int32_t lef
   return RoundingDivideByPOT(SaturatingRoundingDoublingHighMul(value * (1 << left_shift), multiplier), -right_shift);
 }
 
+// value * (multiplier / 2^31) * 2^(left_shift + right_shift) rounded to nearest, ties to even.
+// right_shift is stored non-positive (QuantizeRoundParameterWithSinglePrecision negates it).
+// Both operands are int32, so the int64 product is at most 2^62 in magnitude; each shift below is range checked.
+int MultiplyByQuantizedMultiplierToNearestEven(int32_t value, int32_t multiplier, int32_t left_shift,
+                                               int32_t right_shift) {
+  int exponent = C31NUM - left_shift - right_shift;
+  int64_t product = (int64_t)value * (int64_t)multiplier;
+  if (exponent <= 0) {
+    int shift = -exponent;
+    if (product == 0) {
+      return 0;
+    }
+    if (shift >= C31NUM) {
+      return product > 0 ? INT_MAX : INT_MIN;
+    }
+    if (product > ((int64_t)INT_MAX >> shift)) {
+      return INT_MAX;
+    }
+    if (product < ((int64_t)INT_MIN >> shift)) {
+      return INT_MIN;
+    }
+    return (int32_t)(product * (1ll << shift));
+  }
+  if (exponent >= 63) {
+    return 0;
+  }
+  uint64_t magnitude = product < 0 ? (uint64_t)(-product) : (uint64_t)product;
+  uint64_t quotient = magnitude >> exponent;
+  uint64_t remainder = magnitude & ((1ull << exponent) - 1);
+  uint64_t half = 1ull << (exponent - 1);
+  if (remainder > half || (remainder == half && (quotient & 1ull) != 0)) {
+    quotient++;
+  }
+  if (product < 0) {
+    return quotient > (uint64_t)INT_MAX + 1 ? INT_MIN : (int32_t)(-(int64_t)quotient);
+  }
+  return quotient > INT_MAX ? INT_MAX : (int32_t)quotient;
+}
+
 int MultiplyByQuantizedMultiplierWithUpwardRounding(int32_t value, int32_t multiplier, int32_t left_shift,
                                                     int32_t right_shift) {
   return UpwardRounding(SaturatingRoundingDoublingHighMul(value * (1 << left_shift), multiplier), -right_shift);

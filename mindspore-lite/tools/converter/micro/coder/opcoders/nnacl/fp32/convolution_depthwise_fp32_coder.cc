@@ -23,6 +23,19 @@
 #include "src/common/utils.h"
 
 namespace mindspore::lite::micro::nnacl {
+int CheckDepthwiseValid(ConvParameter *conv_param) {
+  int group = conv_param->group_;
+  int input_channel = conv_param->input_channel_;
+  int output_channel = conv_param->output_channel_;
+  MS_CHECK_TRUE_MSG(group == input_channel, RET_ERROR, "DepthwiseConv2D group should be equal to in channel.");
+  MS_CHECK_TRUE_MSG(input_channel > 0, RET_ERROR, "DepthwiseConv2D input_channel <= 0.");
+  MS_CHECK_TRUE_MSG(output_channel % input_channel == 0, RET_ERROR,
+                    "DepthwiseConv2D output_channel should be divided by input_channel.");
+  int depth_multiplier = output_channel / input_channel;
+  MS_CHECK_TRUE_MSG(depth_multiplier > 0, RET_ERROR, "DepthwiseConv2D depth_multiplier <= 0.");
+  return RET_OK;
+}
+
 int ConvolutionDepthwiseFP32Coder::Prepare(CoderContext *const context) {
   MS_CHECK_RET_CODE(Conv2DBaseCoder::Init(), "Conv2DBaseCoder::Init() failed!");
   MS_CHECK_RET_CODE(InitParameter(), "dwconvolution do InitParamter failed");
@@ -128,8 +141,7 @@ void ConvolutionDepthwiseFP32Coder::CollectFilesForFunc(CoderContext *const cont
 }
 
 int ConvolutionDepthwiseFP32Coder::DoCode(CoderContext *const context) {
-  MS_CHECK_TRUE(conv_param_->input_channel_ == conv_param_->output_channel_,
-                "Only support input channel equals output channel.");
+  MS_CHECK_RET_CODE(CheckDepthwiseValid(conv_param_), "DepthwiseConv2D parameters check failed.");
   // generate code .h .c
   CollectFilesForFunc(context);
   InitCodeOnline(context);
@@ -143,8 +155,18 @@ int ConvolutionDepthwiseFP32Coder::DoCode(CoderContext *const context) {
   }
   auto packed_weight_str = "(float *)" + MemoryAllocator::GetInstance()->GetRuntimeAddr(packed_weight_);
   auto bias_str = "(float *)" + MemoryAllocator::GetInstance()->GetRuntimeAddr(bias_);
-  code.CodeFunction("ConvDw", output_tensor_, input_tensor_, packed_weight_str, bias_str, "&" + param_name,
-                    kDefaultTaskId);
+  int depth_multiplier = conv_param_->output_channel_ / conv_param_->input_channel_;
+  if (depth_multiplier == 1) {
+    code.CodeFunction("ConvDw", output_tensor_, input_tensor_, packed_weight_str, bias_str, "&" + param_name,
+                      kDefaultTaskId);
+  } else {
+    // DepthwiseConvFp32 runs the fused activation over the whole output once per output row, so the
+    // rows not written yet must start from zero.
+    code.CodeFunction("memset", output_tensor_, "0",
+                      static_cast<size_t>(output_tensor_->ElementsNum()) * DataTypeSize(data_type_));
+    code.CodeFunction("DepthwiseConvFp32", output_tensor_, input_tensor_, packed_weight_str, bias_str,
+                      "&" + param_name);
+  }
   context->AppendCode(code.str());
   return RET_OK;
 }

@@ -44,6 +44,10 @@ int UpwardRounding(int x, int exponent);
 
 int MultiplyByQuantizedMultiplier(int32_t value, int32_t multiplier, int32_t left_shift, int32_t right_shift);
 
+// value * (multiplier / 2^31) * 2^(left_shift + right_shift) rounded to nearest, ties to even.
+int MultiplyByQuantizedMultiplierToNearestEven(int32_t value, int32_t multiplier, int32_t left_shift,
+                                               int32_t right_shift);
+
 int MultiplyByQuantizedMultiplierWithUpwardRounding(int32_t value, int32_t multiplier, int32_t left_shift,
                                                     int32_t right_shift);
 

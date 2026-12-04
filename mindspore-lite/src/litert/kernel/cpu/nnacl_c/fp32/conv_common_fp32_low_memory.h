@@ -26,6 +26,12 @@ extern "C" {
 void ConvFp32LowMemory(const float *input_data, float *row2col_input, const float *weight, const float *bias_data,
                        float *output_data, const ConvParameter *conv_param);
 
+// NHWC conv whose H == 1 and batch == 1: the shapes are baked into uint8 (int32) arrays.
+void Conv1DFp32LowMemory(const float *input, const float *filter, const float *bias, float *output,
+                         const uint8_t *input_shape, const uint8_t *out_shape, Conv1DInferParameter conv_param);
+void Conv1DFp32LowMemory32(const float *input, const float *filter, const float *bias, float *output,
+                           const int32_t *input_shape, const int32_t *out_shape, Conv1DInferParameter32 conv_param);
+
 #ifdef __cplusplus
 }
 #endif

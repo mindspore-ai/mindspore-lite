@@ -86,7 +86,8 @@ std::unique_ptr<OperatorCoder> CPUConvolutionFP32CoderSelect(const std::vector<T
   conv_param->output_channel_ = out_tensors.at(kOutputIndex)->Channel();
   conv_param->op_parameter_.thread_num_ = 1;
   int out_unit = 0;
-  bool use_winograd = CheckIfUseWinograd(&out_unit, conv_param);
+  // RISCV and ARM32 run the low-memory conv instead of the packed kernels, so Winograd is not an option there.
+  bool use_winograd = target != kRiscV && target != kARM32 && CheckIfUseWinograd(&out_unit, conv_param);
   MSLiteFree(conv_param);
   std::unique_ptr<OperatorCoder> coder;
   if (kernel_h == 1 && kernel_w == 1) {
@@ -137,10 +138,11 @@ std::unique_ptr<OperatorCoder> CPUConv2DFusionFP32CoderCreator(const std::vector
   std::unique_ptr<OperatorCoder> coder;
   if (conv_param->group_ == 1) {
     coder = CreateDelegateConv(in_tensors, out_tensors, node, node_index, target, schema_version);
-  } else if (conv_param->group_ == conv_param->input_channel_ && conv_param->group_ == conv_param->output_channel_) {
+  } else if (CheckDepthwiseValid(conv_param) == RET_OK) {
+    // depthwise conv, the channel multiplier may be greater than 1
     coder = CPUConvDwFp32CoderCreator(in_tensors, out_tensors, node, node_index, target, schema_version);
   } else {
-    // GroupConv
+    MS_LOG(ERROR) << "Not support group convolution now.";
     MSLiteFree(conv_param);
     return nullptr;
   }
