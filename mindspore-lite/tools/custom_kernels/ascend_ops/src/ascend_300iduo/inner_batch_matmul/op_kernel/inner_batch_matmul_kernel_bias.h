@@ -220,6 +220,28 @@ __aicore__ inline void InnerBatchMatMulKernel::Nz2NdByVec(LocalTensor<half> dst,
   }
 }
 
+// 2x2 deferred write-back, step 1: L0C -> UB(fp32) drain of one row quadrant (MTE2).
+__aicore__ inline void InnerBatchMatMulKernel::DrainQuad(const QuadDesc &q, LocalTensor<float> &c1) {
+  DataCopyParams cp;
+  cp.blockCount = static_cast<uint16_t>(q.n1);
+  cp.blockLen = static_cast<uint16_t>(q.m1);
+  cp.srcStride = 0;
+  cp.dstStride = 0;
+  DataCopyEnhancedParams ep;
+  ep.blockMode = BlockMode::BLOCK_MODE_MATRIX;
+  DataCopy(ubFp32_.Get<float>(), c1[q.l0cOff], cp, ep);
+}
+
+// 2x2 deferred write-back, last step: UB(ND fp16) -> GM store of one row quadrant (MTE3).
+__aicore__ inline void InnerBatchMatMulKernel::StoreQuadNd(const QuadDesc &q) {
+  DataCopyParams gout;
+  gout.blockCount = static_cast<uint16_t>(q.m1 * kFractalDim);
+  gout.blockLen = static_cast<uint16_t>(q.n1);
+  gout.srcStride = 0;
+  gout.dstStride = static_cast<uint16_t>((p_->n - q.n1 * kFractalDim) / kFractalDim);
+  DataCopy(cGm_[q.cOff + static_cast<uint64_t>(q.mRowOff) * p_->n + q.nColOff], ubNd_.Get<half>(), gout);
+}
+
 // 2x2 write-back of one quadrant: L0C->UB(fp32) -> Cast(fp16) -> NZ2ND -> GM
 // (bias was already written into L0C by the bias Mmad at the start of the tile).
 __aicore__ inline void InnerBatchMatMulKernel::WriteBackQuad(const QuadDesc &q) {

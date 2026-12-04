@@ -139,6 +139,10 @@ class InnerBatchMatMulKernel {
   __aicore__ inline void ProcessTileSmall(uint32_t tileIdx);
   __aicore__ inline void ProcessTile1(uint32_t tileIdx);
   __aicore__ inline void ProcessTile2(uint32_t tileIdx, uint32_t nextTileIdx, bool hasNext);
+  __aicore__ inline void ProcessTile2Slab(uint32_t tileIdx, uint32_t nextTileIdx, bool hasNext);
+  __aicore__ inline void Tile2SlabLoad(uint32_t s, uint32_t slot, const Tile2Tile &t);
+  __aicore__ inline void Tile2SlabLoadNextTile(uint32_t nextTileIdx, uint32_t slot);
+  __aicore__ inline void Tile2LoadL0Slab(uint32_t inSlab, uint32_t slot, uint32_t p, const Tile2Tile &t);
   __aicore__ inline void Tile2Prepare(const Tile2Tile &t, uint64_t biasOff, uint32_t batchIdx, uint32_t ni);
   __aicore__ inline void Tile2PrefetchChunk(const Tile2Chunk &ck, const Tile2Tile &t);
   __aicore__ inline void Tile2LoadL0(const Tile2Chunk &ck, uint32_t p, const Tile2Tile &t);
@@ -147,6 +151,7 @@ class InnerBatchMatMulKernel {
   __aicore__ inline void Tile2FirstChunk(const Tile2Tile &t);
   __aicore__ inline void Tile2PrefetchNextBias(uint32_t nextTileIdx, bool hasNext);
   __aicore__ inline void Tile2WriteBack(LocalTensor<float> &c1, const Tile2Tile &t);
+  __aicore__ inline void Tile2WriteBackDeferred(LocalTensor<float> &c1, const Tile2Tile &t);
   __aicore__ inline void FlushPending();
   __aicore__ inline void InitSmallMBuffers(const Params *p);
   __aicore__ inline void InitMainBuffers(const Params *p, uint64_t bFullBytes);
@@ -154,6 +159,9 @@ class InnerBatchMatMulKernel {
   __aicore__ inline void InitTile1Buffers(const Params *p);
   __aicore__ inline void AllocFullBiasStaging(const Params *p);
   __aicore__ inline void RunGrpSched(uint32_t blockIdx);
+  __aicore__ inline void RunGrpSched2(uint32_t blockIdx);
+  __aicore__ inline bool IsGrpSched2Valid() const;
+  __aicore__ inline void GrpSched2Step(uint32_t st, uint32_t blockIdx, uint32_t &mi, uint32_t &ni) const;
   __aicore__ inline void RunStrideSchedule(uint32_t blockIdx);
   __aicore__ inline bool RunContiguousSchedule(uint32_t blockIdx);
   __aicore__ inline void ComputeOffsets(uint32_t batchIdx, uint64_t &offA, uint64_t &offB, uint64_t &offC) const;
@@ -161,6 +169,7 @@ class InnerBatchMatMulKernel {
   __aicore__ inline void LoadChunkA(uint32_t ci, uint64_t offA, uint32_t mLo, uint32_t m1);
   __aicore__ inline void LoadChunkB(uint32_t ci, uint64_t offB, uint32_t nLo, uint32_t nCols);
   __aicore__ inline void LoadBFull(uint64_t offB, uint32_t nLo, uint32_t nCols);
+  __aicore__ inline void LoadChunkBResident(uint32_t ci, uint64_t offB, uint32_t nLo, uint32_t nCols);
   __aicore__ inline void LoadL0(uint32_t ci, uint32_t buf, uint32_t m1, uint32_t n1, uint32_t kf);
   __aicore__ inline void LoadL0Small(uint32_t ci, uint32_t m1, uint32_t n1, uint32_t kf);
   __aicore__ inline void LoadL02(uint32_t ci, uint32_t buf, uint32_t m1, uint32_t n1, uint32_t kf);
@@ -170,6 +179,8 @@ class InnerBatchMatMulKernel {
   __aicore__ inline void BuildBiasIdentL1();
   __aicore__ inline void IssueBiasMmadFull(LocalTensor<float> &c1, uint32_t m1, uint32_t n1, uint32_t qm, uint32_t qn);
   __aicore__ inline void WriteBackQuad(const QuadDesc &q);
+  __aicore__ inline void DrainQuad(const QuadDesc &q, LocalTensor<float> &c1);
+  __aicore__ inline void StoreQuadNd(const QuadDesc &q);
   __aicore__ inline void Nz2NdByVec(LocalTensor<half> dst, LocalTensor<half> src, uint32_t m1, uint32_t n1);
   __aicore__ inline LocalTensor<half> L0A(uint32_t buf);
   __aicore__ inline LocalTensor<half> L0B(uint32_t buf);
@@ -200,6 +211,8 @@ class InnerBatchMatMulKernel {
   uint32_t tileMul_ = 1;  // 1 = single tile; 2 = 2x2 output blocking
   uint32_t tileM_ = 128;  // super-tile rows (= tileMul * baseM)
   uint32_t tileN_ = 128;  // super-tile columns (= tileMul * baseN)
+  bool wbFused_ = false;  // 2x2 no-bias: write back a whole 128 x tileN row quadrant per step
+  bool dwbTail_ = false;  // a previous tile left its deferred cast/NZ2ND/GM-store tail in flight
 
   TBuf<TPosition::A1> a1Buf_;
   TBuf<TPosition::A1> a1Buf2_;
@@ -239,6 +252,21 @@ class InnerBatchMatMulKernel {
   uint32_t bGrp_ = 1;                  // n-fractals staged per bias copy/add
   uint32_t curBiasSlot_ = 0;           // L1 slot of the full-size bias (0/1)
   bool hasPrefetch_ = false;           // this tile's bias was prefetched by the previous tile
+  // 2x2 deep L1 slab prefetch: A and B of bSlabChunks_ K chunks land in one ping-pong L1 slot per
+  // slab (4x longer GM->L1 bursts); the L0 fill / Mmad cadence stays at kL1_.
+  bool bSlab_ = false;
+  uint32_t bSlabK_ = 0;       // K elements per slab
+  uint32_t bSlabChunks_ = 1;  // kL1 chunks per slab
+  uint32_t bSlabKf_ = 0;      // k-fractals per slab (= bSlabK_ / 16)
+  uint32_t nSlab_ = 0;        // slab count of this problem (= k / bSlabK_)
+  event_t evInS_[2]{};        // MTE2->MTE1: per-slab-slot "slab has landed"
+  // Cross-tile slab prefetch: the deep slab 0 of the NEXT tile is issued right after this tile's K
+  // loop, so its 256-384KB GM->L1 copy overlaps the write-back and the next tile's K loop starts
+  // with its data already in L1 instead of serializing a prologue copy. slabPre_ says whose slot
+  // holds it (slabBaseSlot_) and that its evInS_ token was already set by this tile. The token is
+  // published after the write-back so it never interleaves with the L0C->UB reads.
+  bool slabPre_ = false;
+  uint32_t slabBaseSlot_ = 0;  // slot offset of slab 0 of the next tile (0/1)
 };
 
 __aicore__ inline LocalTensor<half> InnerBatchMatMulKernel::L0A(uint32_t buf) {
@@ -295,6 +323,12 @@ __aicore__ inline void InnerBatchMatMulKernel::Init(GmAddrs addrs, const Params 
   }
   tileM_ = p->baseM * tileMul_;
   tileN_ = p->baseN * tileMul_;
+  // Deep L1 slab prefetch (2x2 path only). The host guarantees bSlabK is a multiple of the kernel
+  // kL1 and divides K exactly; re-check on the device because both assumptions are load-bearing
+  // (a tail slab would need a third slot and the slab would no longer end on a chunk boundary).
+  // "Divides K" is checked here; "multiple of kL1" is checked in InitMainBuffers, the first place
+  // where the real kL1_ is known.
+  bSlab_ = (tileMul_ > 1U && p->bSlabK >= InnerBatchMatMul::kIbmmKL1Wide && (p->k % p->bSlabK) == 0U);
   const uint64_t bFullBytes = static_cast<uint64_t>(p->k) * tileN_ * sizeof(half);
   bResident_ = bFullBytes <= kBFullLimit;
   kfAll_ = (p->k + kFractalDim - 1) / kFractalDim;
@@ -375,20 +409,39 @@ __aicore__ inline void InnerBatchMatMulKernel::InitMainBuffers(const Params *p, 
   evIn_[1] = static_cast<event_t>(pipe_->AllocEventID<HardEvent::MTE2_MTE1>());
   // L0B capacity: tileN * kL1 <= 32768 elements (64KB); L0A: tileM * kL1 <= 32768 elements (64KB).
   // Single tile: kL1 = 128 for baseN <= 128, otherwise 64; 2x2: tileM = tileN = 256 -> kL1 = 64
-  // so that both ping-pong pairs still fit.
-  kL1_ = (tileMul_ > 1U || p->baseN > 128U) ? 64U : 128U;
+  // so that both ping-pong pairs still fit. Both values come from the host/device contract header,
+  // which the host tiling also uses for tileK and for the slab alignment.
+  kL1_ = (tileMul_ > 1U || p->baseN > 128U) ? InnerBatchMatMul::kIbmmKL1Wide : InnerBatchMatMul::kIbmmKL1Narrow;
   if (kL1_ > p->k) {
     kL1_ = p->k;
   }
+  if (bSlab_) {
+    // InitMainBuffers is the first place where the real kL1_ is known, so the "multiple of kL1"
+    // half of the slab contract is re-checked here: bSlabChunks_ truncates otherwise and
+    // nSlab_ * bSlabChunks_ would no longer cover nChunk (slab token / K coverage mismatch).
+    if ((p->bSlabK % kL1_) != 0U) {
+      Trap();
+      return;
+    }
+    bSlabK_ = p->bSlabK;
+    bSlabChunks_ = bSlabK_ / kL1_;
+    bSlabKf_ = bSlabK_ / kFractalDim;
+    nSlab_ = p->k / bSlabK_;
+    evInS_[0] = static_cast<event_t>(pipe_->AllocEventID<HardEvent::MTE2_MTE1>());
+    evInS_[1] = static_cast<event_t>(pipe_->AllocEventID<HardEvent::MTE2_MTE1>());
+  }
   const uint32_t aElems = tileM_ * kL1_;
-  pipe_->InitBuffer(a1Buf_, aElems * sizeof(half));
-  pipe_->InitBuffer(a1Buf2_, aElems * sizeof(half));
+  // L1 A/B slots hold a whole slab when the deep prefetch is on; L0 stays at one kL1 chunk.
+  const uint32_t aL1Elems = bSlab_ ? tileM_ * bSlabK_ : aElems;
+  pipe_->InitBuffer(a1Buf_, aL1Elems * sizeof(half));
+  pipe_->InitBuffer(a1Buf2_, aL1Elems * sizeof(half));
   if (bResident_) {
     pipe_->InitBuffer(b1Buf_, static_cast<uint32_t>(bFullBytes));
     pipe_->InitBuffer(b1Buf2_, kDummyL1Bytes);
   } else {
-    pipe_->InitBuffer(b1Buf_, kL1_ * tileN_ * sizeof(half));
-    pipe_->InitBuffer(b1Buf2_, kL1_ * tileN_ * sizeof(half));
+    const uint32_t bL1Elems = bSlab_ ? bSlabK_ * tileN_ : kL1_ * tileN_;
+    pipe_->InitBuffer(b1Buf_, bL1Elems * sizeof(half));
+    pipe_->InitBuffer(b1Buf2_, bL1Elems * sizeof(half));
   }
   pipe_->InitBuffer(a2Buf_, aElems * sizeof(half));
   pipe_->InitBuffer(b2Buf_, kL1_ * tileN_ * sizeof(half));
@@ -402,9 +455,19 @@ __aicore__ inline void InnerBatchMatMulKernel::InitMainBuffers(const Params *p, 
 // 2x2 path: four accumulators fill the whole L0C; the write-back walks the quadrants serially.
 __aicore__ inline void InnerBatchMatMulKernel::InitTile2Buffers(const Params *p) {
   pipe_->InitBuffer(c1Buf_, tileM_ * tileN_ * sizeof(float));
-  pipe_->InitBuffer(ubFp32_, p->baseM * p->baseN * sizeof(float));
-  pipe_->InitBuffer(ubFp16_, p->baseM * p->baseN * sizeof(half));
-  pipe_->InitBuffer(ubNd_, p->baseM * p->baseN * sizeof(half));
+  // No-bias path: one UB staging set wide enough for a whole 128x256 row quadrant, so the write-back
+  // is two fused 128x256 steps instead of four 128x128 ones (same bytes, half the instruction and
+  // barrier count, doubled bursts). Bias paths need their own UB and keep the quadrant walk.
+  wbFused_ = (p->biasMode == 0U);  // biasMode 0 = no bias (kBiasModeRow/Full are 1/2)
+  if (wbFused_) {
+    pipe_->InitBuffer(ubFp32_, p->baseM * tileN_ * sizeof(float));  // m1sub x tileN_ first-half
+    pipe_->InitBuffer(ubFp16_, p->baseM * tileN_ * sizeof(half));
+    pipe_->InitBuffer(ubNd_, p->baseM * tileN_ * sizeof(half));
+  } else {
+    pipe_->InitBuffer(ubFp32_, p->baseM * p->baseN * sizeof(float));
+    pipe_->InitBuffer(ubFp16_, p->baseM * p->baseN * sizeof(half));
+    pipe_->InitBuffer(ubNd_, p->baseM * p->baseN * sizeof(half));
+  }
   if (p->biasMode == kBiasModeFull) {
     // Full-size bias uses the rank-16 decomposition: the whole-tile bias is prefetched to L1
     // as the B' source, then an extra "identity x bias" Mmad writes bias into L0C in exact fp32,
@@ -510,6 +573,7 @@ __aicore__ inline void InnerBatchMatMulKernel::ComputeOffsets(uint32_t batchIdx,
 #include "inner_batch_matmul_kernel_load.h"   // NOLINT(build/include_subdir)
 #include "inner_batch_matmul_kernel_bias.h"   // NOLINT(build/include_subdir)
 #include "inner_batch_matmul_kernel_tile2.h"  // NOLINT(build/include_subdir)
+#include "inner_batch_matmul_kernel_slab.h"   // NOLINT(build/include_subdir)
 #include "inner_batch_matmul_kernel_tile1.h"  // NOLINT(build/include_subdir)
 
 #endif  // INNER_BATCH_MATMUL_KERNEL_H_

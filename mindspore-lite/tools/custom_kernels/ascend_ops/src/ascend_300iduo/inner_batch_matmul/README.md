@@ -36,23 +36,26 @@ FP32 累加在 Cube 内部完成，结果一次 `Cast` 回 FP16（与内置 `Bat
 - **2×2 输出分块（大 K）**：`K > 1536` 且核间均衡时，一个超大瓦片覆盖 `2*baseM × 2*baseN`（256×256），
   L0C 用 4 个累加器（合计 256KB），A/B 各被复用 2 次 → GM 重读各减半。代价是 L0C 无乒乓，写回在瓦片末尾串行；
   只在「大 K + 每核瓦片数不增加」时启用，写回占比很小。
+  **中 M 均衡门控（2026-12-02）**：超瓦片数不能整除核数、而单瓦片数能整除时，回退单瓦片——
+  否则最后一波只有部分核在工作（M=1280/K=3072：20 个超瓦片 / 8 核 = 2.5，实测单瓦片快 15%）；
+  2×2 在可整除的形状（如 QwenImage 的 M=1152/4224/16512）保持启用，输出逐位不变。
 - **延迟写回（tileMul=1 / 小 M）**：L0C 分两块半区并逐 tile 翻转，瓦片 t 的 `L0C→UB(fp32)→Cast(fp16)→NZ2ND→GM`
   推迟到瓦片 t+1 开头，与下一瓦片计算重叠。
 - **写回向量链**：`Nz2NdByVec` 用带 dst 步长的 `Muls` 一趟完成 NZ→ND 摊平（每 repeat 8 行），再一次 2D `DataCopy` 写 GM。
 - **bias 的实现与按 shape 的门控**：
-  - **行广播 `[batch..., 1, N]`（2×2，以及面积 ≥2048 且 N≥32 的 1×1/small-M 瓦片）**：用一次 `K=16`
-    的附加 `Mmad`（`A'≡1`、`B'` 第 0 行 = bias）把 bias 累加进 L0C 的 fp32 累加器；`A'/B'` 按
-    (batch, n 列) 缓存，1×1 下 B 整列常驻时只构造一次。
-  - **行广播（小瓦片：`baseM*baseN < 2048` 或 `baseN < 32`）**：走写回段的 fp32 广播 Add
-    （GM→UB 一次取 n1 个 512B 行块 + 逐 n 分形 `Cast` + `Add`，src1RepStride=0 行广播）。门控变量
-    `rowBiasMmad` 由 host tiling 计算并随 tiling data 下发，两路数值等价（都在 fp32 上相加）。
-    依据：msprof 内核时间实测，`K=16` `Mmad` 在 16×128/64×128/256×256/1024×1024 上分别快
-    0.4/1.1/2.6/10.3us；而 16×16、32×32、64×16、16×64、128×16 等小/窄瓦片上，合成 `A'/B'` 的
-    构造与附加 `Mmad` 固定开销比向量加更贵 0.15~0.4us。
-  - **全尺寸 `[batch..., M, N]`**：2×2 用 `A'=块对角单位阵`、`B'=bias` 的 `Mmad`
-    （`cmatrixInitVal=true` 首块清零）直接写进 L0C；1×1/small-M 仍走写回段 staging
-    （GM→UB 分组 + Cast + fp32 Add）—— 因为 1×1 的 `baseM` 最大 256，块对角 `A'` 需要
-    128KB L1 + 128KB UB，与"B 整 K 常驻 L1"叠加会超出预算。该路径情况见 §3.3 的性能注记。
+    - **行广播 `[batch..., 1, N]`（2×2，以及面积 ≥2048 且 N≥32 的 1×1/small-M 瓦片）**：用一次 `K=16`
+      的附加 `Mmad`（`A'≡1`、`B'` 第 0 行 = bias）把 bias 累加进 L0C 的 fp32 累加器；`A'/B'` 按
+      (batch, n 列) 缓存，1×1 下 B 整列常驻时只构造一次。
+    - **行广播（小瓦片：`baseM*baseN < 2048` 或 `baseN < 32`）**：走写回段的 fp32 广播 Add
+      （GM→UB 一次取 n1 个 512B 行块 + 逐 n 分形 `Cast` + `Add`，src1RepStride=0 行广播）。门控变量
+      `rowBiasMmad` 由 host tiling 计算并随 tiling data 下发，两路数值等价（都在 fp32 上相加）。
+      依据：msprof 内核时间实测，`K=16` `Mmad` 在 16×128/64×128/256×256/1024×1024 上分别快
+      0.4/1.1/2.6/10.3us；而 16×16、32×32、64×16、16×64、128×16 等小/窄瓦片上，合成 `A'/B'` 的
+      构造与附加 `Mmad` 固定开销比向量加更贵 0.15~0.4us。
+    - **全尺寸 `[batch..., M, N]`**：2×2 用 `A'=块对角单位阵`、`B'=bias` 的 `Mmad`
+      （`cmatrixInitVal=true` 首块清零）直接写进 L0C；1×1/small-M 仍走写回段 staging
+      （GM→UB 分组 + Cast + fp32 Add）—— 因为 1×1 的 `baseM` 最大 256，块对角 `A'` 需要
+      128KB L1 + 128KB UB，与"B 整 K 常驻 L1"叠加会超出预算。该路径情况见 §3.3 的性能注记。
 - **批量维**：6 维右对齐广播，A/B/C/bias 的 batch stride 由 tiling 预计算，kernel 只做一次下标分解；
   A-stationary（grpSched）调度按 batch 逐层展开。
 
@@ -99,11 +102,13 @@ FP32 累加在 Cube 内部完成，结果一次 `Cast` 回 FP16（与内置 `Bat
 | mTiles / nTiles / totalTiles | 瓦片数 |
 | outBatchDim[6] / x1·x2·c BatchStride[6] | 6 维右对齐 batch 与各输入的 batch 步长（广播维为 0） |
 | strideAssign | 1 = 跨核步进（同波核共享 B 列，L2 复用） |
-| grpSched | 1 = A-stationary 分相位调度（每核固定 mi 扫完所有 ni） |
+| grpSched | 0 = 默认（按 `tilePerCore` 连续分配）；1 = A-stationary 分相位调度（每核固定 mi 扫完所有 ni）；2 = N-wave A-stationary（核心按 `coreGroups` 分组，每组独占一段 N tile，见下） |
+| coreGroups | `grpSched=2` 时每组的核数（1 = 全核共享同一 N 扫描；2 = 分两组，A 的并发工作集减半、多驻留一列 B）。只在 `grpSched=2` 且 `nTiles % coreGroups == 0` 时生效 |
 | biasMode | 0 = 无；1 = 行广播；2 = 全尺寸 |
 | biasBatchStride[6] | bias 各 batch 维的元素步长（NZ 存储口径） |
 | smallM | 1 = 小 M（M≤64）专用路径 |
 | rowBiasMmad | 行广播 bias 实现（1×1/small-M）：1 = `K=16` 附加 `Mmad` 进 L0C；0 = 写回段 fp32 广播 Add（追加字段；2×2 恒为 1） |
+| bSlabK | 仅 2×2 路径：一次 GM→L1 预取的 K 深度（0 = 关闭，保留逐 chunk 的 kL1 预取）。须整除 K 且为 kernel kL1 的倍数，使 K 循环无尾块；把 B 的突发从 2 KB 提到 8~12 KB |
 | useCube | 保留字段（恒为 1） |
 
 ## 3 约束说明
@@ -151,3 +156,11 @@ M/K/N 必须都是 16 的倍数（`ParseDims` 的 16 对齐门禁）。kernel �
 - **CANN 算子开发**：Ascend C 算子开发指南（Cube/Vector 流水、`Mmad`/`LoadData`/`DataCopy` 等原语），
   <https://www.hiascend.com/document/detail/zh/CANNCommunityEdition>
 - **数据布局**：FRACTAL_NZ 格式与 `TransData` 转换规则，参见 CANN 文档"数据排布格式"章节。
+
+## 5 当前状态与性能摘要（2026-11-29）
+
+- **bias 数据类型**：仅支持 FP16；非 FP16 的 optional bias 会被 tiling 拒绝（避免按 half 重解释产生静默错值）。
+- **调度**：2x2 路径含 slab 深预取（`bSlabK`）、跨 tile 预取、写回象限融合与延迟写回；
+  `grpSched = 0/1/2`（2 = N 波/分组 A-stationary），`coreGroups` 与 `bSlabK` 见 §2.4。
+- **性能**：相对原始基线 1024/1536/2048 为 1.5~1.7×，512 各 GEMM 1.02~1.18×；
+  所有改动 bit-exact：106/106 输出 sha 一致、`--stress 5` 结果确定。

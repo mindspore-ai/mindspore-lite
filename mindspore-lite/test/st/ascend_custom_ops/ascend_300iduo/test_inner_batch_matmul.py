@@ -18,7 +18,7 @@
 Semantics: y = x1 @ x2 [+ bias], with x1/x2/bias in FRACTAL_NZ and y in ND.
 
 ``cases()`` is parameterised as a "shape x bias form x batch broadcast x
-base_m/base_n x data pattern" matrix (64 cases), covering every supported form
+base_m/base_n x data pattern" matrix (65 cases), covering every supported form
 of the operator and stressing the boundaries:
 
   A. Shape/alignment boundaries (14): minimal legal edges 16 (M=N=K=16),
@@ -36,10 +36,12 @@ of the operator and stressing the boundaries:
      (row magnitudes spanning ~1e5) / negative / ones, including near-fp16
      saturation inputs (huge x tiny pairs whose products stay representable),
      the all-zero output path and the bias-only output path.
-  F. Real-deployment projection shapes (5): large-M, long-K k/v
+  F. Real-deployment projection shapes (6): large-M, long-K k/v
      projection forms taken from real inference deployments; a shape class
      that once exposed an accuracy regression, kept under permanent
-     regression coverage.
+     regression coverage; plus a grpSched = 2 remainder-block shape
+     (mTiles % cpg != 0) so the tiles that do not fill a whole A phase stay
+     covered.
 
 Inputs follow ``test_utils.gen``; **the golden and the device copy share one
 and the same array** (generated once as fp16, then packed for the device and
@@ -388,6 +390,13 @@ def _specs():
         {"name": "f04_rank3_batch1", "x1": (1, 512, 2560), "x2": (2560, 1024), "amp1": 0.25, "amp2": 0.15},
         # Balanced form: exactly one super tile per core under 2x2
         {"name": "f05_2x2_one_tile_per_core", "x1": (512, 2048), "x2": (2048, 512), "amp1": 0.25, "amp2": 0.25},
+        # grpSched = 2 with a non-zero remainder block (mTiles % cpg != 0): the A tiles left over
+        # after the whole phases are flattened over ni and dealt out evenly, so every core still
+        # ends with the same tile count and no tile is dropped. Expected tiling on an 8-AIC device:
+        # 2x2 super tiles, mTiles=10, nTiles=4, usedCoreNum=8, coreGroups=1, cpg=8, rem=2 ->
+        # 5 steps per core covering 40 = mTiles*nTiles tiles. A skipped or duplicated tile shows up
+        # directly in the accuracy check (its output rows stay at the fresh-buffer value).
+        {"name": "f06_grp2_remainder", "x1": (2560, 1552), "x2": (1552, 1024), "amp1": 0.2, "amp2": 0.2},
     ]
 
 

@@ -50,9 +50,12 @@ constexpr int64_t kTileDimMax = 256;
 // Elements of one L0A/L0B buffer (64KB in half): the capacity one tile of A and B must fit into.
 constexpr int64_t kL0MaxElems = 32768;
 // K span of one L1 ping-pong block: 128 for narrow N tiles, 64 for wide ones so that A and B still
-// fit twice into L0.
-constexpr int64_t kKL1Narrow = 128;
-constexpr int64_t kKL1Wide = 64;
+// fit twice into L0. Taken from the host/device contract header (the kernel derives its kL1_ from the
+// same constants), so the two sides cannot drift apart.
+constexpr int64_t kKL1Narrow = InnerBatchMatMul::kIbmmKL1Narrow;
+constexpr int64_t kKL1Wide = InnerBatchMatMul::kIbmmKL1Wide;
+static_assert(kTileDimMax * kKL1Wide * 2 == kL0MaxElems,
+              "a 256-edge tile of the 2x2 path must stay double buffered in one 64KB L0A/L0B slot");
 // Upper M bound of the dedicated small-M path.
 constexpr int64_t kSmallMaxM = 64;
 // Small-M tile split: a tile count that divides the cores (or fills them many times over) is preferred.
@@ -70,6 +73,10 @@ constexpr int64_t kTile2SlackDen = 6;
 // L1 budget of a whole-K resident B, and the per-wave A resident set bound that keeps A in L2.
 constexpr uint64_t kL1BResidentBytes = 768ULL << 10;
 constexpr uint64_t kL2ABytes = 12ULL << 20;
+// Per-core A footprint accepted by the balanced A-stationary schedule (grpSched = 2): the A tile it
+// keeps re-reading has to survive in the shared L2 between two N sweeps.
+constexpr uint64_t kGrpSchedABytesPerCore = 4ULL << 20;
+constexpr uint32_t kGrpSchedMaxGroups = 2U;
 // Bias modes shared with the device (host/device contract of InnerBatchMatMulParams::biasMode).
 constexpr uint32_t kNoBias = 0;
 constexpr uint32_t kRowBias = 1;
@@ -160,6 +167,13 @@ static bool BuildBiasTiling(const gert::TilingContext *context, const MatMulDims
   const gert::StorageShape *biasShapePtr = context->GetOptionalInputShape(kInputBiasIdx);
   if (biasShapePtr == nullptr || biasShapePtr->GetOriginShape().GetDimNum() == 0) {
     return true;  // no bias: the zero-initialised strides above are the contract
+  }
+  // The device contract is fp16 only (the 310P Cube has no fp32 path). The aclnn adapter rejects a
+  // wrong dtype on the required inputs but not on this OPTIONAL one, so validate it here instead
+  // of letting the kernel reinterpret the caller's storage as half (silently wrong output).
+  const auto *biasDesc = context->GetOptionalInputDesc(kInputBiasIdx);
+  if (biasDesc == nullptr || biasDesc->GetDataType() != ge::DT_FLOAT16) {
+    return false;
   }
   int64_t biasDims[kMaxRank] = {0};
   size_t biasRank = 0;
@@ -283,6 +297,11 @@ static void SelectSmallM(const gert::RuntimeAttrs *attrs, const MatMulDims &dims
 // each reused twice. Enabled for large K (B cannot stay in L1, MTE2 dominated) only when the
 // per-core tile count does not grow.
 static void SelectTileMul(const MatMulDims &dims, int32_t coreNum, TilePlan &plan) {
+  // Every per-core figure below divides by coreNum, so the guard has to come first: a zero or
+  // negative count keeps the single-tile plan instead of dividing by it.
+  if (coreNum <= 0) {
+    return;
+  }
   const int64_t superM = plan.tileM * kTileMul2x2;
   const int64_t superN = plan.tileN * kTileMul2x2;
   const int64_t mT2 = (dims.m + superM - 1) / superM;
@@ -293,12 +312,54 @@ static void SelectTileMul(const MatMulDims &dims, int32_t coreNum, TilePlan &pla
   const int64_t tot1 = mT1 * nT1;
   const int64_t per2 = (tot2 + coreNum - 1) / coreNum;
   const int64_t per1 = (tot1 + coreNum - 1) / coreNum;
+  // [mid-M balance guard] The 2x2 path has no L0C ping-pong, so its win depends on every core doing
+  // the same number of super tiles. When the super-tile grid leaves a partial wave while the
+  // single-tile grid divides the cores exactly, that extra wave costs more than the halved A/B
+  // re-reads. Measured on M=1280, K=3072 (down_proj, 20 super tiles over 8 cores): the single-tile
+  // schedule is ~8% faster; K=2048 (o_proj) is ~2% faster and keeps B L1-resident.
+  const bool superBalanced = (tot2 % coreNum) == 0;
+  const bool singleBalanced = (tot1 % coreNum) == 0;
+  if (!superBalanced && singleBalanced) {
+    return;  // keep single tiles
+  }
   // The per-core work (in baseM x baseN units) stays within 1.2x of the single-tile schedule and all
   // cores stay busy.
   if (plan.smallM == 0 && plan.tileM == kBaseM && plan.tileN == kBaseN && dims.k > kLargeKFor2x2 && dims.m >= superM &&
       dims.n >= superN && tot2 >= coreNum && per2 * kTile2QuadCount * kTile2SlackNum <= per1 * kTile2SlackDen) {
     plan.tileMul = kTileMul2x2;
   }
+}
+
+// 2x2 path: L1 slab (deep K prefetch) of A and B. Two slabs are resident at a time (ping-pong);
+// one slab pair costs 2 * slabK * (tileM + tileN) * 2 bytes, and the budget below leaves room in the
+// 1 MB L1 for the full-size-bias staging. A slab must be a multiple of the kernel kL1 (64 on the 2x2
+// path) and must divide K exactly, otherwise the per-chunk prefetch is kept (0 = disabled).
+constexpr int64_t kSlabL1BudgetBytes = 512 << 10;
+// Budget when no full-size bias is staged. The full-size bias reserves b1Bias_ (4*baseM*tileN half
+// = 256 KB at baseM=128, tileN=256) + b1Ident_ (32 KB) in L1, so it must keep the 512 KB slab
+// budget; the no-bias / row-bias routes only add the tiny synthetic A'/B' aux (16 KB) and can use
+// a deeper slab (up to 768 KB of L1 at slabK=384, tile 256x256), which lengthens the B GM->L1
+// bursts from 8 KB to 12 KB on the K%384==0 shapes (K=6144 -> mlp_out).
+constexpr int64_t kSlabL1BudgetNoBiasBytes = 800 << 10;
+// Alignment and lower bound of the slab depth: the kernel slices every slab into chunks of its kL1_,
+// which is the wide value because the slab path only runs on the 2x2 route.
+constexpr int64_t kSlabKL1 = kKL1Wide;
+
+static uint32_t SelectSlabK(const MatMulDims &dims, const TilePlan &plan, int64_t budgetBytes) {
+  if (plan.tileMul <= 1) {
+    return 0;
+  }
+  const int64_t tileMAll = plan.tileM * plan.tileMul;
+  const int64_t tileNAll = plan.tileN * plan.tileMul;
+  int64_t cap = budgetBytes / (2 * (tileMAll + tileNAll) * static_cast<int64_t>(sizeof(uint16_t)));
+  cap = cap / kSlabKL1 * kSlabKL1;
+  // Largest multiple of kL1 <= cap that divides K (K % slab == 0 keeps every K chunk full).
+  for (int64_t slab = cap; slab >= kSlabKL1; slab -= kSlabKL1) {
+    if (dims.k % slab == 0) {
+      return static_cast<uint32_t>(slab);
+    }
+  }
+  return 0;
 }
 
 // Row-bias implementation of the 1x1 / small-M paths (the Atlas 300I Duo A/B measurements are
@@ -322,6 +383,11 @@ static void SelectRowBiasImpl(const TilePlan &plan, InnerBatchMatMulParams &cp) 
 // Tile counts, core split and the small-M stride assignment.
 static bool FillTileGeometry(InnerBatchMatMulParams &cp, int64_t smallM) {
   cp.tileMul = static_cast<uint32_t>(smallM == 0 ? cp.tileMul : 1);
+  // Explicit default: SelectSchedules only writes strideAssign for the non-small-M shapes and the
+  // small-M branch below only when totalTiles >= coreNum, so the remaining shapes would otherwise
+  // read an unwritten field. (Both schedules assign exactly one tile per core in that case, so the
+  // value cannot change the result, but the read must not depend on the caller's buffer.)
+  cp.strideAssign = 0U;
   cp.mTiles = (cp.m + cp.baseM * cp.tileMul - 1) / (cp.baseM * cp.tileMul);
   cp.nTiles = (cp.n + cp.baseN * cp.tileMul - 1) / (cp.baseN * cp.tileMul);
   // Compute the tile count in 64 bits first: a 32-bit product would wrap and silently leave a
@@ -363,28 +429,149 @@ static void FillBatchStrides(const MatMulDims &dims, const BatchSplit &split, In
   }
 }
 
-// Cross-core stride assignment and the A-stationary phased schedule.
+// Common precondition of the grouped A-stationary plans (grpSched = 2): the 2x2 route with the
+// cross-core stride assignment on a single batch, and no schedule selected yet.
+static bool CanGroupSchedule(const InnerBatchMatMulParams &cp) {
+  return cp.grpSched == 0U && cp.tileMul > 1U && cp.strideAssign != 0U && cp.batchCount == 1U;
+}
+
+// A-stationary phased schedule (grpSched=1): core c finishes all ni of mi = c before moving to
+// mi = c + usedCoreNum. The stride loop varies mi fastest, so the same-wave A resident set spans many
+// A tiles and A is re-read from DRAM whenever ni changes; after phasing each core pins one A tile and
+// the A DRAM traffic drops from mTiles*nTiles*A_tile to mTiles*A_tile.
+// The batch dim is the outermost loop (the kernel's grpSched branch runs the whole phase sequence per batch).
+static void SelectPhasedSched(InnerBatchMatMulParams &cp, uint32_t tileMAll) {
+  const uint64_t aBytes = static_cast<uint64_t>(cp.usedCoreNum) * tileMAll * cp.k * sizeof(uint16_t);
+  if (cp.tileMul > 1U && cp.strideAssign != 0U && cp.mTiles % cp.usedCoreNum == 0U && cp.nTiles >= 2U &&
+      aBytes <= kL2ABytes) {
+    cp.grpSched = 1U;
+  }
+}
+
+// Split of a grpSched = 2 plan into g core groups: g > 1 additionally needs the whole A wave to
+// overflow L2 and both the cores and the N tiles to divide into whole groups, and the remainder block
+// of the A tiles has to divide over the cores of a group (remG * nig % cpg == 0).
+static bool GroupSplitFits(const InnerBatchMatMulParams &cp, uint32_t g, bool waveOverflows) {
+  if (g > 1U && (!waveOverflows || cp.usedCoreNum % g != 0U || cp.nTiles % g != 0U)) {
+    return false;
+  }
+  const uint32_t cpg = cp.usedCoreNum / g;  // cores per group
+  const uint32_t nig = cp.nTiles / g;       // N tiles per group
+  if (cp.mTiles < cpg) {
+    return false;
+  }
+  const uint32_t remG = cp.mTiles % cpg;
+  return (static_cast<uint64_t>(remG) * nig) % cpg == 0U;
+}
+
+// Balanced A-stationary with a remainder block (grpSched = 2): every core sweeps all ni of the
+// A tiles it owns, which turns the A re-reads into L2 hits; the tiles that do not fill a whole
+// phase (mTiles % usedCoreNum) are distributed over ni so the per-core tile count stays equal.
+// Requirement: the remainder block splits evenly over the cores (rem * nTiles % usedCoreNum).
+// coreGroups: split the cores so that one wave keeps fewer A tiles (and coreGroups B columns)
+// resident in L2. The split is accepted only when every core stays busy and the tile counts
+// stay even (the remainder block has to divide over the cores of a group).
+// Restricted to the 2x2 route: the 1x1 / small-M routes keep their existing schedules untouched.
+// Keep mTiles >= usedCoreNum: shapes with cpg <= mTiles < usedCoreNum (e.g. M=1152 -> mTiles=5
+// at 512x512) were measured to regress on the 2-group split for the K=4096/2048 GEMMs (gate
+// 0.83x, qkv 0.89x), whose A already fits in L2; the K=6144 mlp_out of that shape, whose A does
+// not fit, takes the N-wave branch below instead.
+static void SelectGroupedSched(InnerBatchMatMulParams &cp, uint32_t tileMAll) {
+  const uint64_t aTileBytes = static_cast<uint64_t>(tileMAll) * cp.k * sizeof(uint16_t);
+  if (!CanGroupSchedule(cp) || cp.nTiles < 2U || cp.mTiles < cp.usedCoreNum || aTileBytes > kGrpSchedABytesPerCore) {
+    return;
+  }
+  // Only split when the whole A wave really overflows the shared L2 headroom; otherwise the
+  // single-group sweep (one B column resident) is better.
+  const bool waveOverflows = static_cast<uint64_t>(cp.usedCoreNum) * aTileBytes > kL2ABytes;
+  for (uint32_t g = 1U; g <= kGrpSchedMaxGroups; ++g) {
+    if (!GroupSplitFits(cp, g, waveOverflows)) {
+      continue;
+    }
+    cp.coreGroups = g;
+    cp.grpSched = 2U;
+  }
+}
+
+// N-wave A-stationary for M-light shapes (mTiles < usedCoreNum) whose whole A does not fit in
+// L2. The cross-core stride order spreads the 8 in-flight tiles over all mTiles A tiles (5 at
+// M=1152) and the matrix column sectors straddling a wave, so each 8-tile wave drags ~5 A
+// tiles + ~2 B columns (20.8MB) through the shared L2. 512x512 mlp_out (K=6144, A=14.2MB) is
+// the only such GEMM and runs at ~350GB/s / memory_bound 1.55, below its 426-460GB/s siblings.
+// Pinning one A tile per core and splitting the cores into two groups gives the smallest
+// concurrent footprint reachable with 256x256 tiles and 8 cores: 4 pinned A tiles + 2 B
+// columns (18.9MB) - any 8 distinct tiles share at least (a+b) = 6 slab-sized units. The A
+// matrix itself still exceeds the budget, so the win is the smaller per-wave stream (the B
+// sector is read once per wave) rather than full A residency. Per-core tile counts stay even
+// (the mTiles % cpg remainder block is distributed over ni); only the tile order changes, so
+// the arithmetic and the output are bit-identical. Measured +2%~3% on 512 mlp_out
+// (two-chip same-round paired, 20 rounds, 17 rounds > 1x), canaries unchanged.
+static void SelectNwaveSched(InnerBatchMatMulParams &cp) {
+  const uint64_t aBytes = static_cast<uint64_t>(cp.m) * cp.k * sizeof(uint16_t);
+  // M-light 2x2 shape without bias whose whole A does not fit in L2.
+  if (!CanGroupSchedule(cp) || cp.biasMode != kNoBias || cp.mTiles >= cp.usedCoreNum || aBytes <= kL2ABytes) {
+    return;
+  }
+  // The two-group split needs both the cores and the N tiles to divide in half.
+  if (cp.usedCoreNum % 2U != 0U || cp.nTiles % 2U != 0U) {
+    return;
+  }
+  const uint32_t cpg = cp.usedCoreNum / 2U;  // cores per group
+  const uint32_t nig = cp.nTiles / 2U;       // N tiles per group
+  const uint32_t remG = cp.mTiles % cpg;
+  if (cpg >= 2U && (static_cast<uint64_t>(remG) * nig) % cpg == 0U) {
+    cp.coreGroups = 2U;
+    cp.grpSched = 2U;
+  }
+}
+
+// Cross-core stride assignment and the A-stationary phased / grouped schedules.
 static void SelectSchedules(InnerBatchMatMulParams &cp, int64_t smallM) {
+  cp.grpSched = 0U;
+  cp.coreGroups = 1U;
+  if (smallM != 0) {
+    return;  // the small-M strideAssign was decided separately (all cores + even split)
+  }
   // When the whole-K B does not fit in L1, switch to cross-core stride assignment: the cores work on
   // the same B column at the same time (shared through L2), cutting the B DRAM re-reads from mTiles to ~1.
-  if (smallM == 0) {  // the small-M strideAssign was decided separately (all cores + even split)
-    cp.strideAssign =
-      (static_cast<uint64_t>(cp.k) * cp.baseN * cp.tileMul * sizeof(uint16_t) > kL1BResidentBytes) ? 1U : 0U;
+  cp.strideAssign =
+    (static_cast<uint64_t>(cp.k) * cp.baseN * cp.tileMul * sizeof(uint16_t) > kL1BResidentBytes) ? 1U : 0U;
+  const uint32_t tileMAll = cp.baseM * cp.tileMul;
+  SelectPhasedSched(cp, tileMAll);
+  SelectGroupedSched(cp, tileMAll);
+  SelectNwaveSched(cp);
+}
+
+// Tile / schedule selection for the parsed problem: writes every kernel param that only depends on
+// the shapes, the attributes and the core count.
+static bool PlanTiling(const gert::RuntimeAttrs *attrs, const MatMulDims &dims, int32_t coreNum,
+                       InnerBatchMatMulParams &cp) {
+  TilePlan plan;
+  SelectTileShape(attrs, dims, coreNum, plan);
+  SelectSmallM(attrs, dims, coreNum, plan);
+  SelectTileMul(dims, coreNum, plan);
+  cp.tileMul = static_cast<uint32_t>(plan.tileMul);
+  cp.baseM = static_cast<uint32_t>(plan.tileM);
+  cp.baseN = static_cast<uint32_t>(plan.tileN);
+  cp.smallM = static_cast<uint32_t>(plan.smallM);
+  SelectRowBiasImpl(plan, cp);
+  cp.bSlabK = SelectSlabK(dims, plan, cp.biasMode == kFullBias ? kSlabL1BudgetBytes : kSlabL1BudgetNoBiasBytes);
+  return FillTileGeometry(cp, plan.smallM);
+}
+
+// Publishes the finished plan: block dim, the (empty) workspace and the tiling header fields that the
+// kernel side reads back at runtime.
+static uint32_t PublishTiling(gert::TilingContext *context, InnerBatchMatMulParams &cp,
+                              InnerBatchMatMulTilingData *tiling) {
+  cp.batchDimNum = InnerBatchMatMul::kIbmmMaxBatchDim;
+  tiling->useCube = 1;
+  context->SetBlockDim(cp.usedCoreNum);
+  size_t *workspace = context->GetWorkspaceSizes(1);
+  if (workspace == nullptr) {
+    return ge::GRAPH_FAILED;
   }
-  // A-stationary phased schedule (grpSched=1): core c finishes all ni of mi = c before moving to
-  // mi = c + usedCoreNum. The stride loop varies mi fastest, so the same-wave A resident set spans many
-  // A tiles and A is re-read from DRAM whenever ni changes; after phasing each core pins one A tile and
-  // the A DRAM traffic drops from mTiles*nTiles*A_tile to mTiles*A_tile.
-  // The batch dim is the outermost loop (the kernel's grpSched branch runs the whole phase sequence per batch).
-  cp.grpSched = 0;
-  if (smallM == 0) {
-    const uint32_t tileMAll = cp.baseM * cp.tileMul;
-    const uint64_t aBytes = static_cast<uint64_t>(cp.usedCoreNum) * tileMAll * cp.k * sizeof(uint16_t);
-    if (cp.tileMul > 1U && cp.strideAssign != 0U && cp.mTiles % cp.usedCoreNum == 0U && cp.nTiles >= 2U &&
-        aBytes <= kL2ABytes) {
-      cp.grpSched = 1U;
-    }
-  }
+  workspace[0] = 0;
+  return ge::GRAPH_SUCCESS;
 }
 
 static uint32_t InnerBatchMatMulTilingFunc(gert::TilingContext *context) {
@@ -425,30 +612,12 @@ static uint32_t InnerBatchMatMulTilingFunc(gert::TilingContext *context) {
   cp.batchCount = static_cast<uint32_t>(cBatchAll);
   cp.coreNum = static_cast<uint32_t>(coreNum);
 
-  TilePlan plan;
-  SelectTileShape(attrs, dims, coreNum, plan);
-  SelectSmallM(attrs, dims, coreNum, plan);
-  SelectTileMul(dims, coreNum, plan);
-  cp.tileMul = static_cast<uint32_t>(plan.tileMul);
-  cp.baseM = static_cast<uint32_t>(plan.tileM);
-  cp.baseN = static_cast<uint32_t>(plan.tileN);
-  cp.smallM = static_cast<uint32_t>(plan.smallM);
-  SelectRowBiasImpl(plan, cp);
-  if (!FillTileGeometry(cp, plan.smallM)) {
+  if (!PlanTiling(attrs, dims, coreNum, cp)) {
     return ge::GRAPH_FAILED;
   }
   FillBatchStrides(dims, split, cp);
-  SelectSchedules(cp, plan.smallM);
-
-  cp.batchDimNum = InnerBatchMatMul::kIbmmMaxBatchDim;
-  tiling->useCube = 1;
-  context->SetBlockDim(cp.usedCoreNum);
-  size_t *workspace = context->GetWorkspaceSizes(1);
-  if (workspace == nullptr) {
-    return ge::GRAPH_FAILED;
-  }
-  workspace[0] = 0;
-  return ge::GRAPH_SUCCESS;
+  SelectSchedules(cp, static_cast<int64_t>(cp.smallM));
+  return PublishTiling(context, cp, tiling);
 }
 }  // namespace
 
