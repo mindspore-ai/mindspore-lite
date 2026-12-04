@@ -26,6 +26,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <limits>
@@ -43,6 +44,7 @@
 #include "llm/llm.h"
 #include "llm/embed.h"
 #include "llm/llm_types.h"
+#include "pipeline/engine_internal.h"
 #include "tokenizer/tokenizer.h"
 
 #include "ut/fake_backend.h"
@@ -337,7 +339,9 @@ TEST(BuildModel, CorruptVocabFailsBuild) {
   auto fixture = mslite_llm_test::WriteMinimalModelDir();
   ASSERT_FALSE(fixture.dir.empty());
   auto corrupt = mslite_llm_test::BuildMinimalVocabBin();
-  for (size_t i = 0; i < 4; ++i) corrupt[i] = 0xff;  // break the magic
+  for (size_t i = 0; i < 4; ++i) {
+    corrupt[i] = 0xff;  // break the magic
+  }
   ASSERT_TRUE(mslite_llm_test::WriteFile(fixture.dir + "/vocab.bin", corrupt.data(), corrupt.size()));
 
   auto *h = MSLLMCreateModel();
@@ -395,7 +399,9 @@ TEST(BuildModel, RetryAfterFailedBuildSucceeds) {
   ASSERT_FALSE(fixture.dir.empty());
 
   auto corrupt = mslite_llm_test::BuildMinimalVocabBin();
-  for (size_t i = 0; i < 4; ++i) corrupt[i] = 0xff;
+  for (size_t i = 0; i < 4; ++i) {
+    corrupt[i] = 0xff;
+  }
   ASSERT_TRUE(mslite_llm_test::WriteFile(fixture.dir + "/vocab.bin", corrupt.data(), corrupt.size()));
 
   auto *h = MSLLMCreateModel();
@@ -723,6 +729,158 @@ TEST(StreamGenerate, NpuContextLimitStopsDecodeBeforeLargeOutputCap) {
   EXPECT_EQ(tm.backend->execute_calls(), 8);
 }
 
+TEST(Generate, AbortReturnsPartialTextAndAllowsNextGeneration) {
+  auto tm = BuildTestModel();
+  ASSERT_NE(tm.handle, nullptr);
+  SetConfig(tm.handle, 3);
+  tm.backend->QueueLogits(LogitsFor(3));  // Repeat 'a'.
+  tm.backend->BlockExecute();
+
+  char partial[16];
+  std::fill_n(partial, sizeof(partial), 'Z');
+  MSLLMStatus status = kMSLLM_SUCCESS;
+  std::thread worker([&tm, &partial, &status] { status = MSLLMGenerate(tm.handle, "a", partial, sizeof(partial)); });
+  const bool started = tm.backend->WaitForFirstExecute();
+  if (started) {
+    EXPECT_EQ(MSLLMAbort(tm.handle), kMSLLM_SUCCESS);
+    char competing[16] = {};
+    EXPECT_EQ(MSLLMGenerate(tm.handle, "a", competing, sizeof(competing)), kMSLLM_ERROR_BUSY);
+  }
+  tm.backend->UnblockExecute();
+  worker.join();
+
+  ASSERT_TRUE(started);
+  EXPECT_EQ(status, kMSLLM_ERROR_ABORTED);
+  ASSERT_EQ(partial[1], '\0');
+  EXPECT_STREQ(partial, "a");
+  EXPECT_EQ(tm.backend->execute_calls(), 1);
+
+  char complete[16] = {};
+  EXPECT_EQ(MSLLMGenerate(tm.handle, "a", complete, sizeof(complete)), kMSLLM_SUCCESS);
+  EXPECT_STREQ(complete, "aaa");
+}
+
+TEST(Generate, AbortBeforePrefillReturnsEmptyCancelledWithoutBackendExecute) {
+  auto tm = BuildTestModel();
+  ASSERT_NE(tm.handle, nullptr);
+  SetConfig(tm.handle, 3);
+  tm.backend->QueueLogits(LogitsFor(3));  // Repeat 'a'.
+  tm.backend->BlockReset();
+
+  char partial[16];
+  std::fill_n(partial, sizeof(partial), 'Z');
+  MSLLMStatus status = kMSLLM_SUCCESS;
+  std::thread worker([&tm, &partial, &status] { status = MSLLMGenerate(tm.handle, "a", partial, sizeof(partial)); });
+  const bool reset_started = tm.backend->WaitForReset();
+  if (reset_started) {
+    EXPECT_EQ(MSLLMAbort(tm.handle), kMSLLM_SUCCESS);
+  }
+  tm.backend->UnblockReset();
+  worker.join();
+
+  ASSERT_TRUE(reset_started);
+  EXPECT_EQ(status, kMSLLM_ERROR_ABORTED);
+  ASSERT_EQ(partial[0], '\0');
+  EXPECT_STREQ(partial, "");
+  EXPECT_EQ(tm.backend->execute_calls(), 0);
+
+  char complete[16] = {};
+  EXPECT_EQ(MSLLMGenerate(tm.handle, "a", complete, sizeof(complete)), kMSLLM_SUCCESS);
+  EXPECT_STREQ(complete, "aaa");
+}
+
+TEST(Generate, AbortWithSmallBufferReturnsBufferTooSmallAndAllowsNextGeneration) {
+  auto tm = BuildTestModel();
+  ASSERT_NE(tm.handle, nullptr);
+  SetConfig(tm.handle, 3);
+  tm.backend->QueueLogits(LogitsFor(3));  // Repeat 'a'.
+  tm.backend->BlockExecute();
+
+  char tiny[1] = {'X'};
+  MSLLMStatus status = kMSLLM_SUCCESS;
+  std::thread worker([&tm, &tiny, &status] { status = MSLLMGenerate(tm.handle, "a", tiny, sizeof(tiny)); });
+  const bool started = tm.backend->WaitForFirstExecute();
+  if (started) {
+    EXPECT_EQ(MSLLMAbort(tm.handle), kMSLLM_SUCCESS);
+  }
+  tm.backend->UnblockExecute();
+  worker.join();
+
+  ASSERT_TRUE(started);
+  EXPECT_EQ(status, kMSLLM_ERROR_BUFFER_TOO_SMALL);
+  EXPECT_EQ(tiny[0], 'X');
+
+  char complete[16] = {};
+  EXPECT_EQ(MSLLMGenerate(tm.handle, "a", complete, sizeof(complete)), kMSLLM_SUCCESS);
+  EXPECT_STREQ(complete, "aaa");
+}
+
+TEST(Generate, StaleAbortDoesNotCancelNextGeneration) {
+  auto tm = BuildTestModel();
+  ASSERT_NE(tm.handle, nullptr);
+  ASSERT_NE(tm.backend, nullptr);
+  SetConfig(tm.handle, 3);
+  tm.backend->QueueLogits(LogitsFor(kNonEosTokenId));
+
+  auto *engine = reinterpret_cast<mslite_llm::pipeline::InternalEngine *>(tm.handle);
+  char output[16] = {};
+  MSLLMStatus status = kMSLLM_ERROR_INTERNAL;
+  auto generate = [&tm, &output, &status] { status = MSLLMGenerate(tm.handle, "a", output, sizeof(output)); };
+
+  tm.backend->BlockExecute();
+  std::thread first(generate);
+  const bool first_started = tm.backend->WaitForFirstExecute();
+  // Pause the cancellation request after observing the first generation.
+  const auto observed_generation_id = engine->active_generation_id.load();
+  tm.backend->UnblockExecute();
+  first.join();
+  ASSERT_TRUE(first_started);
+  ASSERT_NE(observed_generation_id, 0u);
+  ASSERT_EQ(status, kMSLLM_SUCCESS);
+
+  output[0] = '\0';
+  status = kMSLLM_ERROR_INTERNAL;
+  tm.backend->BlockExecute();
+  std::thread second(generate);
+  const bool second_started = tm.backend->WaitForFirstExecute();
+  if (second_started) {
+    EXPECT_NE(engine->active_generation_id.load(), observed_generation_id);
+    // Resume the lock-protected part of MSLLMAbort while the second run is active.
+    engine->RequestGenerationAbort(observed_generation_id);
+  }
+  tm.backend->UnblockExecute();
+  second.join();
+
+  ASSERT_TRUE(second_started);
+  EXPECT_EQ(status, kMSLLM_SUCCESS);
+  EXPECT_STREQ(output, "aaa");
+}
+
+TEST(StreamGenerate, AbortBeforePrefillOnlyReportsStoppedByUser) {
+  auto tm = BuildTestModel();
+  ASSERT_NE(tm.handle, nullptr);
+  SetConfig(tm.handle, 3);
+  tm.backend->QueueLogits(LogitsFor(3));
+  tm.backend->BlockReset();
+
+  StreamResult result;
+  MSLLMStatus status = kMSLLM_ERROR_INTERNAL;
+  std::thread worker([&tm, &result, &status] { status = MSLLMStreamGenerate(tm.handle, "a", CollectTokens, &result); });
+  const bool reset_started = tm.backend->WaitForReset();
+  if (reset_started) {
+    EXPECT_EQ(MSLLMAbort(tm.handle), kMSLLM_SUCCESS);
+  }
+  tm.backend->UnblockReset();
+  worker.join();
+
+  ASSERT_TRUE(reset_started);
+  EXPECT_EQ(status, kMSLLM_SUCCESS);
+  EXPECT_EQ(result.reason, kMSLLM_STOPPED_BY_USER);
+  EXPECT_EQ(result.callback_calls, 1);
+  EXPECT_TRUE(result.tokens.empty());
+  EXPECT_EQ(tm.backend->execute_calls(), 0);
+}
+
 TEST(StreamGenerate, AbortDuringGenerationYieldsStoppedByUser) {
   auto tm = BuildTestModel();
   ASSERT_NE(tm.handle, nullptr);
@@ -744,7 +902,7 @@ TEST(StreamGenerate, AbortDuringGenerationYieldsStoppedByUser) {
   EXPECT_EQ(r.reason, kMSLLM_STOPPED_BY_USER);  // #15: terminal reason reported
 }
 
-// ─── Callback reentry matrix (#19) ────────────────────────────────────────
+// Defensive checks for callback misuse (#19). Reentry is outside the public contract.
 
 enum class ReentryOp {
   kGenerate,
@@ -852,7 +1010,9 @@ TEST(TokenizerEncode, EmptyPromptUsesConfiguredBos) {
 TEST(TokenizerEncode, EmptyPromptWithoutBosRemainsEmpty) {
   auto vocab = mslite_llm_test::BuildMinimalVocabBin();
   // Disable the configured start token in the vocabulary header.
-  for (size_t i = 16; i < 20; ++i) vocab[i] = 0xff;
+  for (size_t i = 16; i < 20; ++i) {
+    vocab[i] = 0xff;
+  }
   auto tok = mslite_llm::CreateTokenizerFromBuffer(vocab.data(), vocab.size());
   ASSERT_NE(tok, nullptr);
   EXPECT_TRUE(tok->Encode("").empty());
@@ -893,7 +1053,9 @@ TEST(TokenizerAsync, FromBufferMatchesSync) {
 
 TEST(TokenizerAsync, BadPayloadYieldsNull) {
   auto corrupt = mslite_llm_test::BuildMinimalVocabBin();
-  for (size_t i = 0; i < 4; ++i) corrupt[i] = 0xff;  // break the magic
+  for (size_t i = 0; i < 4; ++i) {
+    corrupt[i] = 0xff;  // break the magic
+  }
   auto fut = mslite_llm::CreateTokenizerFromBufferAsync(std::move(corrupt));
   EXPECT_EQ(fut.get(), nullptr);
 }
@@ -1262,7 +1424,7 @@ TEST_F(EmbedApiTest, FailureRestoresReadyAndDoesNotSilentlyChangeWidth) {
   Build();
   MSLLMEmbedInput input{&text_, 1, nullptr};
   float output[kEmbeddingDim];
-  backend_->QueueEmbedding(std::vector<float>(kEmbeddingDim / 2, 0));
+  backend_->QueueEmbedding(std::vector<float>(kEmbeddingDim - 1, 0));
   EXPECT_EQ(MSLLMEmbed(handle_, &input, 1, output, kEmbeddingDim, nullptr), kMSLLM_ERROR_INFERENCE);
   EXPECT_EQ(MSLLMSetEmbedConfig(handle_, {true, 0}), kMSLLM_SUCCESS);
   backend_->QueueEmbedding(std::vector<float>(kEmbeddingDim, 0));

@@ -64,6 +64,8 @@ typedef enum {
   /** caller-provided buffer is too small; required_size (if non-NULL)
    *  is filled with the needed byte count. Nothing was written. */
   kMSLLM_ERROR_BUFFER_TOO_SMALL = 10,
+  /** A synchronous generation stopped at the user's request. */
+  kMSLLM_ERROR_ABORTED = 11,
 } MSLLMStatus;
 
 typedef enum {
@@ -128,8 +130,8 @@ typedef struct {
  *   - MUST NOT throw: exceptions crossing the extern "C" boundary terminate.
  *   - @p token is only valid for the duration of the call; copy to retain.
  *   - MUST NOT call back into any other MSLLM* API from within the callback
- *     (including MSLLMAbort): behaviour is undefined and strongly discouraged.
- *     Request termination from the thread that invoked MSLLMStreamGenerate.
+ *     (including MSLLMAbort). To request termination, call MSLLMAbort
+ *     from a different thread.
  *
  * @param token Incremental text, NULL on the final invocation.
  * @param reason kMSLLM_RUNNING while generating, terminal value on the last

@@ -17,6 +17,7 @@
 #define MSLLM_PIPELINE_ENGINE_INTERNAL_H
 
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -36,6 +37,13 @@ enum class EngineTask { kGeneration, kEmbedding };
 
 struct InternalEngine {
   explicit InternalEngine(EngineTask task = EngineTask::kGeneration) : task(task) {}
+
+  void RequestGenerationAbort(uint64_t generation_id) {
+    std::lock_guard<std::mutex> lock(engine_mutex);
+    if (active_generation_id.load() == generation_id) {
+      abort_flag.store(true);
+    }
+  }
 
   const EngineTask task;
   // ── Lifecycle ───────────────────────────────────────────────────────
@@ -58,6 +66,9 @@ struct InternalEngine {
 
   // ── Concurrency ─────────────────────────────────────────────────────
   std::mutex engine_mutex;
+  // The counter is guarded by engine_mutex. Zero denotes an idle engine.
+  uint64_t last_generation_id{0};
+  std::atomic<uint64_t> active_generation_id{0};
   std::atomic<bool> abort_flag{false};
 
   // ── Error ───────────────────────────────────────────────────────────

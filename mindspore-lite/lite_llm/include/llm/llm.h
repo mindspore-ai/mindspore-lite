@@ -38,7 +38,7 @@ MSLLM_API MSLLMModelHandle MSLLMCreateModel(void);
  * @brief Destroy the LLM model handle and release all resources.
  *
  * Refuses (kMSLLM_ERROR_BUSY) while a generation is in-flight on this model.
- * Correct teardown sequence: Abort → wait for StreamGenerate to return →
+ * Correct teardown sequence: Abort → wait for generation to return →
  * Destroy.
  *
  * @param llm_model Pointer to the LLM model handle. The handle is set to NULL
@@ -123,7 +123,9 @@ MSLLM_API MSLLMStatus MSLLMApplyChatTemplate(MSLLMModelHandle llm_model, const M
  * Returns kMSLLM_ERROR_BUFFER_TOO_SMALL if the buffer is too small;
  * retry with a larger buffer (full re-generation).
  *
- * Non-streaming: cannot be aborted via MSLLMAbort.
+ * If MSLLMAbort stops the generation, returns kMSLLM_ERROR_ABORTED and
+ * writes the text generated so far, or an empty string if none was generated.
+ * The same buffer size requirement applies to partial text.
  *
  * @param llm_model LLM model handle.
  * @param prompt Input prompt text. Must not be null.
@@ -155,17 +157,21 @@ MSLLM_API MSLLMStatus MSLLMStreamGenerate(MSLLMModelHandle llm_model, const char
                                           void *user_data);
 
 /**
- * @brief Request early termination of an in-progress streaming generation.
+ * @brief Request early termination of an in-progress generation.
  *
- * Only affects MSLLMStreamGenerate; the flag is set only while a generation
- * is in-flight, otherwise it is a no-op that still returns kMSLLM_SUCCESS.
- * Has no effect on MSLLMGenerate (non-streaming is not abortable).
+ * Applies to MSLLMGenerate and MSLLMStreamGenerate. Returns kMSLLM_SUCCESS
+ * even when no generation is in progress. If the generation observed by
+ * this call ends before the cancellation request is applied, the request
+ * has no effect. The generation loop checks for cancellation before prefill
+ * and after processing each generated token. A backend call already in
+ * progress runs to completion.
  * Safe to call from any thread (except from inside the streaming callback
  * itself — calling back into any MSLLM* API there is undefined, see
- * MSLLMStreamCallback). Non-blocking: only sets a flag.
+ * MSLLMStreamCallback). Returns without waiting for generation to finish.
  *
- * The blocked MSLLMStreamGenerate call will return kMSLLM_SUCCESS,
- * and the final callback will have reason = kMSLLM_STOPPED_BY_USER.
+ * When cancellation takes effect, MSLLMGenerate returns
+ * kMSLLM_ERROR_ABORTED if the partial text fits. MSLLMStreamGenerate
+ * returns kMSLLM_SUCCESS after a final callback with kMSLLM_STOPPED_BY_USER.
  *
  * @param llm_model LLM model handle.
  * @return kMSLLM_SUCCESS.

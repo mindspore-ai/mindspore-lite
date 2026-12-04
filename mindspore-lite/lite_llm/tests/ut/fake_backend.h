@@ -51,7 +51,12 @@ class FakeBackend : public mslite_llm::Backend {
 
   void ScriptInit(MSLlmStatus status) { init_status_ = status; }
 
-  void BlockExecute() { block_ = true; }
+  void BlockExecute() {
+    std::lock_guard<std::mutex> lk(block_mu_);
+    block_ = true;
+    execute_started_ = false;
+    embed_started_ = false;
+  }
 
   void UnblockExecute() {
     {
@@ -61,9 +66,35 @@ class FakeBackend : public mslite_llm::Backend {
     block_cv_.notify_all();
   }
 
+  void BlockReset() {
+    std::lock_guard<std::mutex> lk(block_mu_);
+    block_reset_ = true;
+    reset_started_ = false;
+  }
+
+  void UnblockReset() {
+    {
+      std::lock_guard<std::mutex> lk(block_mu_);
+      block_reset_ = false;
+    }
+    block_cv_.notify_all();
+  }
+
   int execute_calls() const { return execute_calls_; }
 
   int embed_calls() const { return embed_calls_; }
+
+  bool WaitForFirstExecute() {
+    std::unique_lock<std::mutex> lock(block_mu_);
+    constexpr auto kExecuteStartTimeout = std::chrono::seconds(5);
+    return block_cv_.wait_for(lock, kExecuteStartTimeout, [this] { return execute_started_; });
+  }
+
+  bool WaitForReset() {
+    std::unique_lock<std::mutex> lock(block_mu_);
+    constexpr auto kResetStartTimeout = std::chrono::seconds(5);
+    return block_cv_.wait_for(lock, kResetStartTimeout, [this] { return reset_started_; });
+  }
 
   bool WaitForEmbed() {
     std::unique_lock<std::mutex> lock(block_mu_);
@@ -102,12 +133,20 @@ class FakeBackend : public mslite_llm::Backend {
     return MSLLM_SUCCESS;
   }
 
-  MSLlmStatus Reset() override { return MSLLM_SUCCESS; }
+  MSLlmStatus Reset() override {
+    std::unique_lock<std::mutex> lk(block_mu_);
+    reset_started_ = true;
+    block_cv_.notify_all();
+    block_cv_.wait(lk, [this] { return !block_reset_; });
+    return MSLLM_SUCCESS;
+  }
 
  private:
   MSLlmStatus RunForward(const mslite_llm::BackendInput &input, mslite_llm::BackendOutput *output) {
     {
       std::unique_lock<std::mutex> lk(block_mu_);
+      execute_started_ = true;
+      block_cv_.notify_all();
       block_cv_.wait(lk, [this] { return !block_; });
     }
     ++execute_calls_;
@@ -155,7 +194,10 @@ class FakeBackend : public mslite_llm::Backend {
   std::mutex block_mu_;
   std::condition_variable block_cv_;
   bool block_ = false;
+  bool execute_started_ = false;
   bool embed_started_ = false;
+  bool block_reset_ = false;
+  bool reset_started_ = false;
 };
 
 }  // namespace mslite_llm_test

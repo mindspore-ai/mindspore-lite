@@ -69,6 +69,8 @@ const char *StatusName(MSLLMStatus status) {
       return "CONTEXT_OVERFLOW";
     case kMSLLM_ERROR_BUFFER_TOO_SMALL:
       return "BUFFER_TOO_SMALL";
+    case kMSLLM_ERROR_ABORTED:
+      return "ABORTED";
     case kMSLLM_ERROR_INTERNAL:
       return "INTERNAL";
     default:
