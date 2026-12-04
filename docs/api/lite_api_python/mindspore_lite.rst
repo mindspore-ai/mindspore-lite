@@ -52,3 +52,11 @@ Lite推理
     :toctree: mindspore_lite
 
     mindspore_lite.LiteInfer
+
+Profiling
+----------
+
+.. mscnautosummary::
+    :toctree: mindspore_lite
+
+    mindspore_lite.Profiler
