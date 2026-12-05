@@ -99,7 +99,7 @@ TRITONSERVER_Error *TRITONBACKEND_ModelInitialize(TRITONBACKEND_Model *model) {
     (std::string("TRITONBACKEND_ModelInitialize: ") + name + " ( version " + std::to_string(version) + ")").c_str());
   ModelState *model_state;
   RETURN_IF_ERROR(ModelState::Create(model, &model_state));
-  RETURN_IF_ERROR(TRITONBACKEND_ModelSetState(model, reinterpret_cast<void *>(model_state)));
+  RETURN_IF_ERROR(TRITONBACKEND_ModelSetState(model, static_cast<void *>(model_state)));
 
   return nullptr;  // success
 }
@@ -111,7 +111,7 @@ TRITONSERVER_Error *TRITONBACKEND_ModelInitialize(TRITONBACKEND_Model *model) {
 TRITONSERVER_Error *TRITONBACKEND_ModelFinalize(TRITONBACKEND_Model *model) {
   void *vstate;
   RETURN_IF_ERROR(TRITONBACKEND_ModelState(model, &vstate));
-  ModelState *model_state = reinterpret_cast<ModelState *>(vstate);
+  ModelState *model_state = static_cast<ModelState *>(vstate);
 
   LOG_MESSAGE(TRITONSERVER_LOG_INFO, "TRITONBACKEND_ModelFinalize: delete model state");
 
@@ -143,10 +143,10 @@ TRITONSERVER_Error *TRITONBACKEND_ModelInstanceInitialize(TRITONBACKEND_ModelIns
 
   void *vmodel_state;
   RETURN_IF_ERROR(TRITONBACKEND_ModelState(triton_backend_model, &vmodel_state));
-  ModelState *model_state = reinterpret_cast<ModelState *>(vmodel_state);
+  ModelState *model_state = static_cast<ModelState *>(vmodel_state);
   ModelInstanceState *instance_state;
   RETURN_IF_ERROR(ModelInstanceState::Create(model_state, model_instance, &instance_state));
-  RETURN_IF_ERROR(TRITONBACKEND_ModelInstanceSetState(model_instance, reinterpret_cast<void *>(instance_state)));
+  RETURN_IF_ERROR(TRITONBACKEND_ModelInstanceSetState(model_instance, static_cast<void *>(instance_state)));
 
   LOG_MESSAGE(TRITONSERVER_LOG_VERBOSE, (std::string("TRITONBACKEND_ModelInstanceInitialize: instance "
                                                      "initialization successful ") +
@@ -164,7 +164,7 @@ TRITONSERVER_Error *TRITONBACKEND_ModelInstanceInitialize(TRITONBACKEND_ModelIns
 TRITONSERVER_Error *TRITONBACKEND_ModelInstanceFinalize(TRITONBACKEND_ModelInstance *instance) {
   void *vstate;
   RETURN_IF_ERROR(TRITONBACKEND_ModelInstanceState(instance, &vstate));
-  ModelInstanceState *instance_state = reinterpret_cast<ModelInstanceState *>(vstate);
+  ModelInstanceState *instance_state = static_cast<ModelInstanceState *>(vstate);
 
   LOG_MESSAGE(TRITONSERVER_LOG_INFO, "TRITONBACKEND_ModelInstanceFinalize: delete instance state");
 
@@ -176,9 +176,10 @@ TRITONSERVER_Error *TRITONBACKEND_ModelInstanceFinalize(TRITONBACKEND_ModelInsta
 // Implementing TRITONBACKEND_ModelInstanceExecute is required.
 TRITONSERVER_Error *TRITONBACKEND_ModelInstanceExecute(TRITONBACKEND_ModelInstance *instance,
                                                        TRITONBACKEND_Request **requests, const uint32_t request_count) {
-  ModelInstanceState *model_instance_state;
-  RETURN_IF_ERROR(TRITONBACKEND_ModelInstanceState(instance, reinterpret_cast<void **>(&model_instance_state)));
-  ModelState *model_state = reinterpret_cast<ModelState *>(model_instance_state->Model());
+  void *vinstance_state = nullptr;
+  RETURN_IF_ERROR(TRITONBACKEND_ModelInstanceState(instance, &vinstance_state));
+  auto *model_instance_state = static_cast<ModelInstanceState *>(vinstance_state);
+  ModelState *model_state = static_cast<ModelState *>(model_instance_state->Model());
 
   LOG_MESSAGE(TRITONSERVER_LOG_VERBOSE,
               (std::string("model ") + model_state->Name() + ", instance " + model_instance_state->Name() +

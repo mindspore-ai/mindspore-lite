@@ -101,6 +101,7 @@ DEFAULT_MAX_NEW_TOKENS = 32
 # testing decode.
 DECISIVE_MARGIN = 1.0
 
+
 def _positive_int(value):
     """Argparse type for counts that must be at least one."""
     number = int(value)
@@ -429,6 +430,8 @@ def _measure_fused(model, args, device):
         device=device, num_warmup=NUM_WARMUP, stop_token_ids=())
     runner.warmup(timing=timing)
     next_tok, _ = runner.prefill(input_ids, timing=timing, **extra)
+    if "real_len" not in timing:
+        raise KeyError("real_len")
     real_len = timing["real_len"]
     # Decode replays do not touch the pooled prefill output buffer, so the
     # prefill logits stay readable after the decode half runs.
@@ -479,6 +482,7 @@ def _run_fused(args):
 
 
 def main():
+    """Write the reference fixture or dump the fused logits, per ``--mode``."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     args = _parse_args()
     if args.mode == "reference":

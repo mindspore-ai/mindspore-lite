@@ -140,6 +140,10 @@ STATUS CreateInputTensors(const CNodePtr &cnode, std::vector<Tensor *> *in_tenso
   // Get tensor data and quant params from a parameter node with a default value
   auto get_param_tensor_data = [](const ParameterPtr &param_node, void **tensor_data,
                                   std::vector<lite::LiteQuantParam> *lite_quant_params) -> bool {
+    if (param_node == nullptr) {
+      MS_LOG(ERROR) << "param_node is nullptr.";
+      return false;
+    }
     auto tensor_info = std::static_pointer_cast<tensor::Tensor>(param_node->default_param());
     if (tensor_info == nullptr || tensor_info->device_address() == nullptr) {
       return false;
@@ -156,21 +160,27 @@ STATUS CreateInputTensors(const CNodePtr &cnode, std::vector<Tensor *> *in_tenso
   };
 
   for (size_t i = kPrimIndex + 1; i < cnode->size(); i++) {
-    if (opt::GetDataTypeFromAnfNode(cnode->input(i), &type_id) != RET_OK) {
-      MS_LOG(ERROR) << "Cannot get data type from " << cnode->input(i)->fullname_with_scope();
+    auto input_node = cnode->input(i);
+    MS_CHECK_TRUE_MSG(input_node != nullptr, RET_ERROR, "Input node is nullptr.");
+    if (opt::GetDataTypeFromAnfNode(input_node, &type_id) != RET_OK) {
+      MS_LOG(ERROR) << "Cannot get data type from " << input_node->fullname_with_scope();
       return RET_ERROR;
     }
     void *tensor_data = nullptr;
     std::vector<lite::LiteQuantParam> lite_quant_params;
-    Category category = cnode->input(i)->isa<Parameter>() ? lite::Category::CONST_TENSOR : lite::Category::VAR;
+    Category category = input_node->isa<Parameter>() ? lite::Category::CONST_TENSOR : lite::Category::VAR;
 
-    MS_CHECK_TRUE_MSG(GetCNodeOrParameterShapeVec(cnode->input(i), &shape) == RET_OK, RET_ERROR,
+    MS_CHECK_TRUE_MSG(GetCNodeOrParameterShapeVec(input_node, &shape) == RET_OK, RET_ERROR,
                       "Infer shape must be done when using offline packing.");
     MS_CHECK_TRUE_MSG(!shape.empty(), RET_ERROR, "Infer shape must be done when using offline packing.");
     // Get tensor data from parameter node.
-    if (cnode->input(i)->isa<Parameter>() && cnode->input(i)->cast<ParameterPtr>()->has_default()) {
-      MS_CHECK_TRUE_MSG(get_param_tensor_data(cnode->input(i)->cast<ParameterPtr>(), &tensor_data, &lite_quant_params),
-                        RET_ERROR, "Get tensor data from parameter node failed.");
+    if (input_node->isa<Parameter>()) {
+      auto param_node = input_node->cast<ParameterPtr>();
+      MS_CHECK_TRUE_MSG(param_node != nullptr, RET_ERROR, "Cast input node to ParameterPtr failed.");
+      if (param_node->has_default()) {
+        MS_CHECK_TRUE_MSG(get_param_tensor_data(param_node, &tensor_data, &lite_quant_params), RET_ERROR,
+                          "Get tensor data from parameter node failed.");
+      }
     }
     auto in_tensor = new (std::nothrow) Tensor(type_id, shape);
     MS_CHECK_TRUE_MSG(in_tensor != nullptr, RET_ERROR, "Create input tensor failed.");

@@ -127,7 +127,7 @@ int ReplaceMatMulFusionToCustom(schema::MetaGraphT *meta_graph, const std::uniqu
     auto matmul_kernel = reinterpret_cast<const mindspore::kernel::MatmulDynamicBaseInt8CPUKernel *>(lite_kernel);
     b_batch = matmul_kernel->GetBBatch();
     pack_b_size = static_cast<size_t>(b_batch * matmul_param->col_align_ * matmul_param->deep_align_) * sizeof(int8_t);
-    pack_b_ptr = reinterpret_cast<const void *>(matmul_kernel->GetPackBPtr());
+    pack_b_ptr = static_cast<const void *>(matmul_kernel->GetPackBPtr());
     auto weight_sum_size = static_cast<size_t>(b_batch * matmul_param->col_align_) * sizeof(int);
     int ret = AddWeightSumsToInputs(matmul_kernel, meta_graph, cnode, weight_sum_size);
     if (ret != RET_OK) {

@@ -67,6 +67,8 @@ import time
 
 import torch
 
+logger = logging.getLogger(__name__)
+
 # The test prompt (fixed across every case so images stay comparable).
 DEFAULT_PROMPT = (
     "生成一张街拍的照片，要有垃圾桶，红绿灯。画面中心有一个拾荒的老人，"
@@ -368,8 +370,8 @@ def merge_result(result, line):
 
 def run_worker(args):
     """One boosted case inside a torchrun worker process."""
-    load_torch_npu()
-    logging.basicConfig(level=logging.INFO)
+    _ = load_torch_npu()  # registers the NPU backend and device patches
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     rank = int(os.getenv("RANK", os.getenv("LOCAL_RANK", "0")))
     world = int(os.getenv("WORLD_SIZE", "1"))
     device = f"npu:{rank}"
@@ -386,7 +388,7 @@ def run_worker(args):
     )
     call_device = None if world > 1 else device
     for _ in range(args.warmup):
-        generate_and_save(pipe, args, args.resolution, out_path, call_device, rank)
+        _ = generate_and_save(pipe, args, args.resolution, out_path, call_device, rank)
     if rank == 0:
         torch.npu.reset_peak_memory_stats()
 
@@ -397,13 +399,12 @@ def run_worker(args):
     if rank == 0:
         mean = sum(times) / len(times)
         all_times = ",".join(f"{t:.3f}" for t in times)
-        print(
-            f"RESULT mode={args.mode} res={args.resolution} runs={len(times)} "
-            f"mean_s={mean:.3f} per_step_s={mean / args.steps:.4f} all=[{all_times}]",
-            flush=True,
+        logger.info(
+            "RESULT mode=%s res=%s runs=%d mean_s=%.3f per_step_s=%.4f all=[%s]",
+            args.mode, args.resolution, len(times), mean, mean / args.steps, all_times,
         )
         peak = torch.npu.max_memory_allocated() / 2 ** 30
-        print(f"RESULT mode={args.mode} res={args.resolution} peak_gib={peak:.2f}", flush=True)
+        logger.info("RESULT mode=%s res=%s peak_gib=%.2f", args.mode, args.resolution, peak)
 
 
 def launch_form(mode, args, stem, warmup, runs):
@@ -430,7 +431,7 @@ def launch_form(mode, args, stem, warmup, runs):
     ]
     if args.offload:
         cmd.append("--offload")
-    print(f"\n=== case {stem} ===\n{' '.join(cmd)}", flush=True)
+    logger.info("\n=== case %s ===\n%s", stem, " ".join(cmd))
 
     result = {}
     with open(log_path, "w", encoding="utf-8") as log, subprocess.Popen(
@@ -440,7 +441,7 @@ def launch_form(mode, args, stem, warmup, runs):
         for line in proc.stdout:
             log.write(line)
             if line.startswith("RESULT"):
-                print(line.rstrip(), flush=True)
+                logger.info("%s", line.rstrip())
                 merge_result(result, line)
     result.update(mode=mode, res=str(args.resolution), rc=str(proc.returncode))
     return result
@@ -460,7 +461,7 @@ def print_summary(results, args):
             f"{res.get('peak_gib', '-'):>8}  {res.get('rc', '-')}"
         )
     summary = "\n".join(lines)
-    print(f"\n{summary}", flush=True)
+    logger.info("\n%s", summary)
     with open(os.path.join(args.out_dir, "summary.txt"), "w", encoding="utf-8") as handle:
         handle.write(summary + "\n")
 
@@ -492,10 +493,8 @@ def judge_psnr(reference_png, boosted_png, label, threshold):
     """Print the PSNR verdict for one boosted image; True on pass."""
     psnr = compute_psnr(reference_png, boosted_png)
     verdict = "PASS" if psnr >= threshold else "FAIL"
-    print(
-        f"RESULT psnr {label}={psnr:.2f}dB threshold={threshold} {verdict}",
-        flush=True,
-    )
+    logger.info(
+        "RESULT psnr %s=%.2fdB threshold=%s %s", label, psnr, threshold, verdict)
     return psnr >= threshold
 
 
@@ -528,7 +527,7 @@ def run_acc_driver(args):
         for mode in acc_modes
     }
     if all(ok.values()):
-        print("RESULT accuracy ALL_PASS", flush=True)
+        logger.info("RESULT accuracy ALL_PASS")
         return 0
     logging.error(
         "accuracy gate failed (%s)",
@@ -539,6 +538,7 @@ def run_acc_driver(args):
 
 def main():
     """Entry point: performance by default, accuracy with ``--baseline``."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--resolution", type=int, default=512, help="square image resolution"

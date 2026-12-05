@@ -302,6 +302,8 @@ std::shared_ptr<mindspore::Context> ModelPool::GetDefaultContext() {
 
 Status ModelPool::CheckAffinityCoreList(const std::shared_ptr<RunnerConfig> &runner_config) {
   auto context = runner_config->GetContext();
+  MS_CHECK_TRUE_MSG(context != nullptr, Status(kLiteNullptr, "context is nullptr."),
+                    "runner config context is nullptr.");
   auto all_bind_core_list = context->GetThreadAffinityCoreList();
   auto worker_num = runner_config->GetWorkersNum();
   if (worker_num != 0 && !all_bind_core_list.empty() &&
@@ -329,6 +331,8 @@ Status ModelPool::CheckAffinityCoreList(const std::shared_ptr<RunnerConfig> &run
 
 Status ModelPool::CheckThreadNum(const std::shared_ptr<RunnerConfig> &runner_config) {
   auto context = runner_config->GetContext();
+  MS_CHECK_TRUE_MSG(context != nullptr, Status(kLiteNullptr, "context is nullptr."),
+                    "runner config context is nullptr.");
   auto thread_num = context->GetThreadNum();
   if (thread_num < 0) {
     MS_LOG(ERROR) << "Invalid thread num " << thread_num;

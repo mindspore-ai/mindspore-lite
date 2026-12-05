@@ -54,8 +54,8 @@ class TestLinearSharding:
         """Column-parallel sharding takes rows [rank*chunk, (rank+1)*chunk)."""
         for rank in range(world):
             linear = _linear(64, 32)
-            expected_w = linear.weight.detach().clone()
-            expected_b = linear.bias.detach().clone()
+            expected_w = torch.Tensor.detach(linear.weight).clone()
+            expected_b = torch.Tensor.detach(linear.bias).clone()
             chunk = 64 // world
 
             shard_colwise(linear, rank, world)
@@ -69,8 +69,8 @@ class TestLinearSharding:
         """Row-parallel sharding takes columns [rank*chunk, (rank+1)*chunk) and keeps bias."""
         for rank in range(world):
             linear = _linear(64, 32)
-            expected_w = linear.weight.detach().clone()
-            expected_b = linear.bias.detach().clone()
+            expected_w = torch.Tensor.detach(linear.weight).clone()
+            expected_b = torch.Tensor.detach(linear.bias).clone()
             chunk = 32 // world
 
             shard_rowwise(linear, rank, world)
@@ -79,7 +79,9 @@ class TestLinearSharding:
             assert torch.equal(linear.weight, expected_w[:, rank * chunk:(rank + 1) * chunk])
             assert torch.equal(linear.bias, expected_b)
 
-    def test_none_is_ignored(self):
+    @staticmethod
+    def test_none_is_ignored():
+        """Sharding ``None`` is a no-op that returns ``None``."""
         assert shard_colwise(None, 0, 2) is None
         assert shard_rowwise(None, 0, 2) is None
 
@@ -97,7 +99,7 @@ class TestLinearSharding:
             assert start + count <= num_kv_heads
 
             linear = _linear(num_kv_heads * head_dim, 16)
-            expected_w = linear.weight.detach().clone()
+            expected_w = torch.Tensor.detach(linear.weight).clone()
             shard_kv_overlap(linear, rank, world, num_kv_heads, head_dim)
             rows = slice(start * head_dim, (start + count) * head_dim)
             assert linear.out_features == count * head_dim
@@ -109,12 +111,16 @@ class TestLinearSharding:
 class TestSingleRankFallbacks:
     """Without an initialized process group the helpers must be no-ops."""
 
-    def test_gather_returns_input(self):
+    @staticmethod
+    def test_gather_returns_input():
+        """Without a process group the gather returns its input unchanged."""
         x = torch.randn(1, 4, 8, 16)
         assert all_gather_seq(x, dim=1) is x
         assert all_gather_seq(x, dim=2) is x
 
-    def test_gqa_expansion_is_repeat_interleave(self):
+    @staticmethod
+    def test_gqa_expansion_is_repeat_interleave():
+        """GQA key/value expansion repeats each KV head ``n_rep`` times."""
         key = torch.randn(1, 6, 4, 8)
         value = torch.randn(1, 6, 4, 8)
         out_k, out_v = gqa_expand_kv_overlap(key, value, 16, 4, 0, 4)

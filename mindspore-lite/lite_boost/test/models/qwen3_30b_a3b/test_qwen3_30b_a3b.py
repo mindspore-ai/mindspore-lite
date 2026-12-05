@@ -45,12 +45,16 @@ through ``QWEN3_30B_A3B_MODEL_DIR`` / ``QWEN3_30B_A3B_TP``; without them they
 skip (see ``conftest.py``).
 """
 import json
+import logging
 import os
+from typing import NamedTuple
 
 import numpy as np
 import pytest
 
 from conftest import ACCURACY_RUNNER, run_torchrun, tp_size
+
+logger = logging.getLogger(__name__)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 PERF_RUNNER = os.path.join(_HERE, "perf_runner.py")
@@ -81,17 +85,64 @@ def _cosine(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a64, b64) / denom)
 
 
+class AccuracyReference(NamedTuple):
+    """Pre-LiteBoost fixture arrays: sampled positions, logits, top-1 and margin."""
+
+    positions: np.ndarray
+    logits: np.ndarray
+    top1: np.ndarray
+    margin: np.ndarray
+
+
+def _load_accuracy_reference(path):
+    """Load the pre-LiteBoost fixture written by ``accuracy_runner.py``."""
+    with np.load(path) as ref:
+        return AccuracyReference(ref["positions"].astype(np.int64),
+                                 ref["logits"].astype(np.float32),
+                                 ref["top1"].astype(np.int64),
+                                 ref["margin"].astype(np.float32))
+
+
+def _judge_e2e(reference, fused, round_top1):
+    """Report the fused-vs-reference numbers and assert the accuracy gates."""
+    seq_len, vocab = reference.top1.shape[0], reference.logits.shape[1]
+    assert fused.shape == (seq_len, vocab), (
+        f"fused logits {fused.shape} do not match the reference layout "
+        f"({seq_len}, {vocab})")
+    assert round_top1.shape == (ACCURACY_ROUNDS, seq_len), (
+        f"round top-1 {round_top1.shape} does not match "
+        f"({ACCURACY_ROUNDS}, {seq_len})")
+
+    cosines = [_cosine(fused[pos], reference.logits[i])
+               for i, pos in enumerate(reference.positions)]
+    cos = float(np.mean(cosines))
+    fused_top1 = fused.argmax(-1)
+    agreement = float((fused_top1 == reference.top1).mean())
+    decisive = reference.margin >= DECISIVE_MARGIN
+    decisive_agreement = float((fused_top1[decisive] == reference.top1[decisive]).mean())
+    unstable = np.flatnonzero((round_top1 != round_top1[0]).any(axis=0))
+    logger.info(
+        "End-to-end logits vs pre-LiteBoost reference: cosine=%.6f "
+        "(per position %s), top-1 agreement=%.4f, decisive agreement=%.4f "
+        "(%d/%d positions with margin >= %s), unstable positions=%s",
+        cos, [round(c, 6) for c in cosines], agreement, decisive_agreement,
+        int(decisive.sum()), seq_len, DECISIVE_MARGIN, unstable.tolist())
+
+    assert cos >= E2E_COSINE_MIN
+    assert agreement >= E2E_TOP1_AGREEMENT_MIN
+    assert decisive_agreement == 1.0
+    assert unstable.size == 0, (
+        f"top-1 changed between rounds at positions {unstable.tolist()}; "
+        f"the fused path is expected to be bitwise reproducible under "
+        f"HCCL_DETERMINISTIC=true")
+
+
 @pytest.mark.L1
 @pytest.mark.ascend_a2
 @pytest.mark.accuracy
 def test_end_to_end_logits_match_reference(model_dir, parallel_size, tmp_path):
     """Boosted TP prefill logits match the pre-LiteBoost float32 baseline."""
-    with np.load(ACCURACY_REFERENCE) as ref:
-        positions = ref["positions"].astype(np.int64)
-        reference = ref["logits"].astype(np.float32)
-        reference_top1 = ref["top1"].astype(np.int64)
-        reference_margin = ref["margin"].astype(np.float32)
-
+    reference = _load_accuracy_reference(ACCURACY_REFERENCE)
     fused_path = str(tmp_path / "fused.npz")
     run_torchrun(ACCURACY_RUNNER,
                  ["--model-dir", model_dir, "--mode", "fused",
@@ -103,39 +154,11 @@ def test_end_to_end_logits_match_reference(model_dir, parallel_size, tmp_path):
         fused = out["logits"].astype(np.float32)
         round_top1 = out["round_top1"].astype(np.int64)
 
-    seq_len, vocab = reference_top1.shape[0], reference.shape[1]
-    assert fused.shape == (seq_len, vocab), (
-        f"fused logits {fused.shape} do not match the reference layout "
-        f"({seq_len}, {vocab})")
-    assert round_top1.shape == (ACCURACY_ROUNDS, seq_len), (
-        f"round top-1 {round_top1.shape} does not match "
-        f"({ACCURACY_ROUNDS}, {seq_len})")
-
-    cosines = [_cosine(fused[pos], reference[i]) for i, pos in enumerate(positions)]
-    cos = float(np.mean(cosines))
-    fused_top1 = fused.argmax(-1)
-    agreement = float((fused_top1 == reference_top1).mean())
-    decisive = reference_margin >= DECISIVE_MARGIN
-    decisive_agreement = float((fused_top1[decisive] == reference_top1[decisive]).mean())
-    unstable = np.flatnonzero((round_top1 != round_top1[0]).any(axis=0))
-    print(f"End-to-end logits vs pre-LiteBoost reference: cosine={cos:.6f} "
-          f"(per position {[round(c, 6) for c in cosines]}), "
-          f"top-1 agreement={agreement:.4f}, "
-          f"decisive agreement={decisive_agreement:.4f} "
-          f"({int(decisive.sum())}/{seq_len} positions with margin >= "
-          f"{DECISIVE_MARGIN}), unstable positions={unstable.tolist()}")
-
-    assert cos >= E2E_COSINE_MIN
-    assert agreement >= E2E_TOP1_AGREEMENT_MIN
-    assert decisive_agreement == 1.0
-    assert unstable.size == 0, (
-        f"top-1 changed between rounds at positions {unstable.tolist()}; "
-        f"the fused path is expected to be bitwise reproducible under "
-        f"HCCL_DETERMINISTIC=true")
+    _judge_e2e(reference, fused, round_top1)
 
 
-@pytest.fixture(scope="session")
-def perf_rows(model_dir, parallel_size, tmp_path_factory):
+@pytest.fixture(scope="session", name="perf_report")
+def _perf_report(model_dir, parallel_size, tmp_path_factory):
     """Run the benchmark once and return ``{prefill_tokens: row}``."""
     out = tmp_path_factory.mktemp("qwen3_30b_a3b_perf") / "perf.json"
     run_torchrun(
@@ -158,12 +181,13 @@ def perf_rows(model_dir, parallel_size, tmp_path_factory):
 @pytest.mark.ascend_a2
 @pytest.mark.perf
 @pytest.mark.parametrize("shape", SHAPES)
-def test_prefill_decode_latency(perf_rows, shape):
+def test_prefill_decode_latency(perf_report, shape):
     """Each bucket reports a positive, cap-bounded prefill and decode latency."""
-    row = perf_rows[shape]
-    print(f"prefill {shape}: {row['prefill_ms']:.2f} ms, "
-          f"decode {row['decode_ms_per_tok']:.2f} ms/tok "
-          f"(bucket {row['prefill_bucket']}, capture {row['prefill_capture_s']:.2f}s)")
+    row = perf_report[shape]
+    logger.info("prefill %d: %.2f ms, decode %.2f ms/tok "
+                "(bucket %s, capture %.2fs)",
+                shape, row['prefill_ms'], row['decode_ms_per_tok'],
+                row['prefill_bucket'], row['prefill_capture_s'])
     assert row["decode_tokens"] == MAX_NEW_TOKENS
     assert 0.0 < row["prefill_ms"] < PREFILL_CAP_MS
     assert 0.0 < row["decode_ms_per_tok"] < DECODE_CAP_MS
@@ -172,32 +196,32 @@ def test_prefill_decode_latency(perf_rows, shape):
 @pytest.mark.L1
 @pytest.mark.ascend_a2
 @pytest.mark.perf
-def test_prefill_scales_with_length(perf_rows):
+def test_prefill_scales_with_length(perf_report):
     """Prefill latency grows with the token count (graph replay of each bucket)."""
-    small, mid, large = (perf_rows[s]["prefill_ms"] for s in (128, 512, 2048))
-    print(f"prefill scaling: 128→{small:.2f} ms, 512→{mid:.2f} ms, "
-          f"2048→{large:.2f} ms")
+    small, mid, large = (perf_report[s]["prefill_ms"] for s in (128, 512, 2048))
+    logger.info("prefill scaling: 128→%.2f ms, 512→%.2f ms, 2048→%.2f ms",
+                small, mid, large)
     assert small < mid < large
 
 
 @pytest.mark.L1
 @pytest.mark.ascend_a2
 @pytest.mark.perf
-def test_decode_latency_is_stable(perf_rows):
+def test_decode_latency_is_stable(perf_report):
     """Decode latency per token does not depend on the prefill bucket."""
-    values = [row["decode_ms_per_tok"] for row in perf_rows.values()]
+    values = [row["decode_ms_per_tok"] for row in perf_report.values()]
     spread = max(values) / min(values)
-    print(f"decode spread across buckets: {spread:.3f}x "
-          f"({min(values):.2f}..{max(values):.2f} ms/tok)")
+    logger.info("decode spread across buckets: %.3fx (%.2f..%.2f ms/tok)",
+                spread, min(values), max(values))
     assert spread <= DECODE_SPREAD_MAX
 
 
 @pytest.mark.L1
 @pytest.mark.ascend_a2
 @pytest.mark.perf
-def test_graph_capture_completes(perf_rows, parallel_size):
+def test_graph_capture_completes(perf_report, parallel_size):
     """Every bucket captured its prefill graph (no silent fallback to eager)."""
-    captures = [row["prefill_capture_s"] for row in perf_rows.values()]
-    print(f"prefill graph capture: {[round(c, 2) for c in captures]} s")
+    captures = [row["prefill_capture_s"] for row in perf_report.values()]
+    logger.info("prefill graph capture: %s s", [round(c, 2) for c in captures])
     assert parallel_size == tp_size()
     assert all(c > 0.0 for c in captures)

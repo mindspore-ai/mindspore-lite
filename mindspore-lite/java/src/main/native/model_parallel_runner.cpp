@@ -119,6 +119,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_mindspore_ModelParallelRunner_init(J
   return (jlong)runner;
 }
 
+namespace {
 jobject GetParallelInOrOutTensors(JNIEnv *env, jobject thiz, jlong model_parallel_runner_ptr, bool is_input) {
   jclass array_list = env->FindClass("java/util/ArrayList");
   jmethodID array_list_construct = env->GetMethodID(array_list, "<init>", "()V");
@@ -151,6 +152,7 @@ jobject GetParallelInOrOutTensors(JNIEnv *env, jobject thiz, jlong model_paralle
   }
   return ret;
 }
+}  // namespace
 
 extern "C" JNIEXPORT jobject JNICALL Java_com_mindspore_ModelParallelRunner_getInputs(JNIEnv *env, jobject thiz,
                                                                                       jlong model_parallel_runner_ptr) {

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <string_view>
 #include "include/api/model.h"
 #include "include/api/model_group.h"
 #include "include/api/model_parallel_runner.h"
@@ -137,36 +138,41 @@ Status PyModelBuildFromBuffer(Model *model, py::bytes model_bytes, py::object we
     MS_LOG(ERROR) << "model_bytes is None.";
     return kLiteError;
   }
-  void *model_ptr = nullptr;
-  ssize_t model_size = 0;
-  PYBIND11_BYTES_AS_STRING_AND_SIZE(model_bytes.ptr(), reinterpret_cast<char **>(&model_ptr), &model_size);
-  if (model_ptr == nullptr) {
-    MS_LOG(ERROR) << "model_ptr is nullptr.";
-    return kLiteError;
+  std::string_view model_view;
+  {
+    auto model_data = PYBIND11_BYTES_AS_STRING(model_bytes.ptr());
+    if (model_data == nullptr) {
+      MS_LOG(ERROR) << "model_ptr is nullptr.";
+      return kLiteError;
+    }
+    model_view = std::string_view(model_data, static_cast<size_t>(PYBIND11_BYTES_SIZE(model_bytes.ptr())));
   }
-  if (model_size == 0) {
+  if (model_view.size() == 0) {
     MS_LOG(ERROR) << "model_size is 0.";
     return kLiteError;
   }
-  void *weight_ptr = nullptr;
-  ssize_t weight_size = 0;
+  bool has_weight = false;
+  std::string_view weight_view;
   if (!weight_bytes.is_none() && !py::isinstance<py::bytes>(weight_bytes)) {
     MS_LOG(ERROR) << "weight_bytes should be bytes or None.";
     return kLiteError;
   }
   if (!weight_bytes.is_none()) {
-    PYBIND11_BYTES_AS_STRING_AND_SIZE(weight_bytes.ptr(), reinterpret_cast<char **>(&weight_ptr), &weight_size);
-    if (weight_ptr == nullptr) {
+    auto weight_data = PYBIND11_BYTES_AS_STRING(weight_bytes.ptr());
+    if (weight_data == nullptr) {
       MS_LOG(ERROR) << "weight_ptr is nullptr.";
       return kLiteError;
     }
+    has_weight = true;
+    weight_view = std::string_view(weight_data, static_cast<size_t>(PYBIND11_BYTES_SIZE(weight_bytes.ptr())));
   }
 
   py::gil_scoped_release release;
-  if (weight_ptr == nullptr && weight_size == 0) {
-    return model->Build(model_ptr, model_size, model_type, model_context);
+  if (!has_weight) {
+    return model->Build(model_view.data(), model_view.size(), model_type, model_context);
   }
-  return model->Build(model_ptr, model_size, weight_ptr, weight_size, model_type, model_context);
+  return model->Build(model_view.data(), model_view.size(), weight_view.data(), weight_view.size(), model_type,
+                      model_context);
 }
 
 std::vector<MSTensorPtr> PyExecGetInputs(ModelExecutor *executor) {

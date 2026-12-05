@@ -103,6 +103,10 @@ int CalQuantizationParams(schema::QuantParamT *quant_param, double real_min, dou
 
 // Get the index of the bucket to which the current data belongs.
 int GetBucketIndex(const std::vector<int> &dims, int preferred_dim, int data_index) {
+  if (preferred_dim < 0 || static_cast<size_t>(preferred_dim) >= dims.size()) {
+    MS_LOG(ERROR) << "preferred_dim " << preferred_dim << " is out of range, dims size is " << dims.size();
+    return 0;
+  }
   int stride = 1;
   int bucket_count = dims[preferred_dim];
   for (size_t i = static_cast<size_t>(preferred_dim + 1); i < dims.size(); i++) {
@@ -117,8 +121,14 @@ int GetBucketIndex(const std::vector<int> &dims, int preferred_dim, int data_ind
 
 void GetAllChannelMinMax(const float *raw_datas, size_t elem_count, const std::vector<int> &dims, int preferred_dim,
                          std::map<int, MinMax> *per_channel_min_max) {
-  MS_ASSERT(raw_datas != nullptr);
-  MS_ASSERT(per_channel_min_max != nullptr);
+  if (raw_datas == nullptr || per_channel_min_max == nullptr) {
+    MS_LOG(ERROR) << "raw_datas or per_channel_min_max is nullptr.";
+    return;
+  }
+  if (preferred_dim < 0 || static_cast<size_t>(preferred_dim) >= dims.size() || dims[preferred_dim] <= 0) {
+    MS_LOG(ERROR) << "Invalid preferred_dim " << preferred_dim << ", dims size is " << dims.size();
+    return;
+  }
   // the key is bucket_index
   for (int i = 0; i < dims[preferred_dim]; ++i) {
     per_channel_min_max->insert({i, {FLT_MAX, -FLT_MAX}});
@@ -129,7 +139,10 @@ void GetAllChannelMinMax(const float *raw_datas, size_t elem_count, const std::v
     for (int i = 0; i < dims[preferred_dim]; ++i) {
       auto mim_max = GetFloatMinMaxValue(raw_datas + i * bucket_size, bucket_size);
       auto iter = per_channel_min_max->find(i);
-      MS_ASSERT(iter != per_channel_min_max->end());
+      if (iter == per_channel_min_max->end()) {
+        MS_LOG(ERROR) << "Cannot find bucket " << i << " in per channel min max.";
+        continue;
+      }
       iter->second.min = mim_max.first;
       iter->second.max = mim_max.second;
     }
@@ -137,7 +150,10 @@ void GetAllChannelMinMax(const float *raw_datas, size_t elem_count, const std::v
     for (size_t i = 0; i < elem_count; ++i) {
       auto bucket_index = GetBucketIndex(dims, preferred_dim, i);
       auto iter = per_channel_min_max->find(bucket_index);
-      MS_ASSERT(iter != per_channel_min_max->end());
+      if (iter == per_channel_min_max->end()) {
+        MS_LOG(ERROR) << "Cannot find bucket " << bucket_index << " in per channel min max.";
+        continue;
+      }
       iter->second.min = std::min(iter->second.min, raw_datas[i]);
       iter->second.max = std::max(iter->second.max, raw_datas[i]);
     }
@@ -168,6 +184,10 @@ int CalWeightQuantBias(const float *raw_datas, size_t elem_count, const std::vec
                        int preferred_dim) {
   CHECK_NULL_RETURN(raw_datas);
   CHECK_NULL_RETURN(quant_params);
+  if (preferred_dim < 0 || static_cast<size_t>(preferred_dim) >= dims.size() || dims[preferred_dim] <= 0) {
+    MS_LOG(ERROR) << "Invalid preferred_dim " << preferred_dim << ", dims size is " << dims.size();
+    return RET_ERROR;
+  }
   std::map<int, double> total_raws;
   std::map<int, double> total_dequants;
   std::map<int, double> average_raws;
