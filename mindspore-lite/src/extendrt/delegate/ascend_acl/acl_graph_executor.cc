@@ -127,20 +127,40 @@ void AclGraphExecutor::GetShareMemInfos(std::shared_ptr<AclModelOptions> acl_opt
 Status AclGraphExecutor::GetExecConfig(const std::shared_ptr<AclModelOptions> &acl_options_ptr) {
   MS_CHECK_TRUE_MSG(acl_options_ptr != nullptr, kLiteError, "Acl options ptr is nullptr.");
   std::string stream_sync_timeout_str = GetConfigOption(lite::kAscendContextSection, lite::kTimeout);
-  if (stream_sync_timeout_str.empty()) {
-    return kSuccess;
+  if (!stream_sync_timeout_str.empty()) {
+    int32_t stream_sync_timeout = INT32_MIN;
+    if (!lite::ConvertStrToInt(stream_sync_timeout_str, &stream_sync_timeout)) {
+      MS_LOG(ERROR) << "Convert stream_sync_timeout_str to int failed, got: " << stream_sync_timeout_str;
+      return kLiteInputParamInvalid;
+    }
+    if (stream_sync_timeout < lite::kModelExecStreamSyncTimeoutUnlimitedValue ||
+        stream_sync_timeout == lite::kModelExecStreamSyncTimeoutIgnoreValue) {
+      MS_LOG(ERROR) << "stream_sync_timeout should be -1 or positive integer, but got " << stream_sync_timeout;
+      return kLiteInputParamInvalid;
+    }
+    acl_options_ptr->model_exec_config.stream_sync_timeout = ModelExecConfigAttr(stream_sync_timeout);
   }
-  int32_t stream_sync_timeout = INT32_MIN;
-  if (!lite::ConvertStrToInt(stream_sync_timeout_str, &stream_sync_timeout)) {
-    MS_LOG(ERROR) << "Convert stream_sync_timeout_str to int failed, got: " << stream_sync_timeout_str;
-    return kLiteInputParamInvalid;
+  // Distinguish an absent option from an explicitly empty one: an empty priority is invalid,
+  // while an absent option means the feature is not enabled.
+  auto ascend_context_it = config_info_.find(lite::kAscendContextSection);
+  bool has_priority = ascend_context_it != config_info_.end() &&
+                      ascend_context_it->second.find(lite::kModelPriority) != ascend_context_it->second.end();
+  std::string priority_str = GetConfigOption(lite::kAscendContextSection, lite::kModelPriority);
+  if (has_priority) {
+    int32_t priority = 0;
+    if (!lite::ConvertStrToInt(priority_str, &priority)) {
+      MS_LOG(ERROR) << "Convert priority to int failed, got: " << priority_str;
+      return kLiteInputParamInvalid;
+    }
+    if (priority < lite::kModelExecPriorityMinValue || priority > lite::kModelExecPriorityMaxValue) {
+      MS_LOG(ERROR) << "priority should be in range [" << lite::kModelExecPriorityMinValue << ", "
+                    << lite::kModelExecPriorityMaxValue << "], but got " << priority;
+      return kLiteInputParamInvalid;
+    }
+    acl_options_ptr->model_exec_config.priority = ModelExecConfigAttr(priority);
+    acl_options_ptr->model_exec_config.has_priority = true;
+    MS_LOG(INFO) << "Set model priority to " << priority;
   }
-  if (stream_sync_timeout < lite::kModelExecStreamSyncTimeoutUnlimitedValue ||
-      stream_sync_timeout == lite::kModelExecStreamSyncTimeoutIgnoreValue) {
-    MS_LOG(ERROR) << "stream_sync_timeout should be -1 or positive integer, but got " << stream_sync_timeout;
-    return kLiteInputParamInvalid;
-  }
-  acl_options_ptr->model_exec_config.stream_sync_timeout = ModelExecConfigAttr(stream_sync_timeout);
   return kSuccess;
 }
 

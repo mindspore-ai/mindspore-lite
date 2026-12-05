@@ -41,6 +41,8 @@ struct ModelExecConfigAttr {
 
 struct ModelExecConfig {
   ModelExecConfigAttr<int32_t> stream_sync_timeout{0};
+  ModelExecConfigAttr<int32_t> priority{0};
+  bool has_priority = false;
 };
 
 struct AclModelOptions {

@@ -130,8 +130,12 @@ static const char *const kMaxWeightBatch = "max_weight_batch";
 static const char *const kStreamLabelFile = "stream_label_file";
 static const char *const kSplitNodeName = "split_node_name";
 static const char *const kTimeout = "timeout";
+static const char *const kModelPriority = "ge.priority";
 static constexpr int32_t kModelExecStreamSyncTimeoutIgnoreValue = 0;
 static constexpr int32_t kModelExecStreamSyncTimeoutUnlimitedValue = -1;
+// Model execution priority, a smaller value means a higher priority.
+static constexpr int32_t kModelExecPriorityMinValue = 0;
+static constexpr int32_t kModelExecPriorityMaxValue = 7;
 // ge options
 static const char *const kGeSessionOptionsSection = "ge_session_options";
 static const char *const kGeGraphOptionsSection = "ge_graph_options";
