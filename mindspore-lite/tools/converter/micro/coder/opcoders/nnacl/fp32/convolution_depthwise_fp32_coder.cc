@@ -27,7 +27,8 @@ int ConvolutionDepthwiseFP32Coder::Prepare(CoderContext *const context) {
   MS_CHECK_RET_CODE(Conv2DBaseCoder::Init(), "Conv2DBaseCoder::Init() failed!");
   MS_CHECK_RET_CODE(InitParameter(), "dwconvolution do InitParamter failed");
   if (data_type_ == kNumberTypeFloat32) {
-    is_weight_online_ = Configurator::GetInstance()->keep_original_weight();
+    const auto *config = Configurator::GetInstance();
+    is_weight_online_ = config->keep_original_weight() || config->train_param().train_mode == TrainMode::kFp32;
   }
   if (is_weight_online_) {
     MS_CHECK_RET_CODE(InitWeightBiasOnline(), "dwconvolution do InitWeightBiasOnline failed");
@@ -99,7 +100,7 @@ void ConvolutionDepthwiseFP32Coder::InitCodeOnline(CoderContext *const context) 
     auto bias_str = allocator_->GetRuntimeAddr(bias_tensor_);
     init_code.CodeFunction("memcpy", bias_, bias_str, bias_tensor_->Size());
   } else {
-    init_code.CodeFunction("memcpy", bias_, 0, packed_bias_size_);
+    init_code.CodeFunction("memset", bias_, 0, packed_bias_size_);
   }
   context->AppendInitWeightSizeCode(packed_weight_size_ + packed_bias_size_);
   context->AppendInitCode(init_code.str());

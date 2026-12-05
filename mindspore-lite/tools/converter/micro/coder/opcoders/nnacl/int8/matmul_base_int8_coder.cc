@@ -15,8 +15,10 @@
  */
 
 #include "coder/opcoders/nnacl/int8/matmul_base_int8_coder.h"
-#include <vector>
+
 #include <string>
+#include <vector>
+
 #include "coder/opcoders/file_collector.h"
 #include "coder/opcoders/parallel.h"
 #include "tools/converter/micro/coder/config.h"
@@ -117,6 +119,7 @@ int MatMulBaseInt8Coder::CalcWeightBiasSumsMatrixBOnline(std::string filter_tens
   }
   return RET_OK;
 }
+
 int *MatMulBaseInt8Coder::MallocWeightBiasSums() {
   if (UseOnlineWeightBiasSums()) {
     // Online sums must be writable workspace because generated code recomputes them before each pass.
@@ -201,7 +204,7 @@ int MatMulBaseInt8Coder::InitTmpBuffer() {
       filter_tensor_ = nullptr;
     }
   } else if (target_ == kRiscV && !param_->b_transpose_) {
-    // Online variable weight: allocate workspace for repacked weight, repack at runtime per inference.
+    // Online weight (variable or QAS-trainable): allocate workspace for the repacked weight, repack at runtime.
     repacked_b_ptr_size_ = static_cast<size_t>(param_->batch) * static_cast<size_t>(param_->deep_) *
                            static_cast<size_t>(param_->col_) * sizeof(int8_t);
     repacked_b_ptr_ = reinterpret_cast<int8_t *>(allocator_->Malloc(kNumberTypeInt8, repacked_b_ptr_size_, kWorkspace));
@@ -629,7 +632,7 @@ int MatMulBaseInt8Coder::DoCode(CoderContext *const context) {
   }
   if (UseOnlineWeightBiasSums()) {
     CalcWeightBiasSumsMatrixBOnline(filter_tensor_name, bias_ptr_str, code);
-    if (!param_->b_transpose_) {
+    if (target_ == kRiscV && !param_->b_transpose_ && repacked_b_ptr_ != nullptr) {
       // Online variable weight: repack [batch, deep, col] -> [batch, col, deep] at runtime per inference.
       code.CodeFunction("RepackWeight", filter_tensor_name, repacked_b_ptr_, param_->batch, param_->deep_,
                         param_->col_);

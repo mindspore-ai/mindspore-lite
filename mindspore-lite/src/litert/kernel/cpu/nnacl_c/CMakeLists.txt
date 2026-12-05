@@ -107,6 +107,7 @@ file(GLOB KERNEL_SRC
     ${NNACL_DIR}/infer/*.c
     ${NNACL_DIR}/base/*.c
     ${NNACL_DIR}/fp32_grad/*.c
+    ${NNACL_DIR}/int8_grad/*.c
     ${NNACL_DIR}/kernel/*.c
     ${NNACL_DIR}/experimental/*.c
     ${NNACL_DIR}/fp32/online_fusion/*.c

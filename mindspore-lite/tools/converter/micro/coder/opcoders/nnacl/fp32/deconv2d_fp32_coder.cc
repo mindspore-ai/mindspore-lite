@@ -195,12 +195,16 @@ int DeConvolutionFP32Coder::DoCode(CoderContext *const context) {
     } else {
       code.CodeFunction("RowMajor2Col12Major", input_ptr_, packed_input_str, matmul_param_.row_, matmul_param_.deep_);
     }
-    code.CodeBaseStruct("DeConvFp32Args", kRunArgs, packed_input_str, packed_weight_, packed_bias_, packed_output_str,
-                        output_ptr_, tmp_buffer_str, "&matmul_parameter", "&conv_parameter");
+    /* All iterations are emitted into the same scope of Execute*(), so the args struct needs a
+     * per-batch unique name; a fixed "args" would redeclare the same variable for batch > 1. */
+    std::string run_args_name = std::string(kRunArgs) + std::to_string(batch_index);
+    std::string run_args_addr = "(void *)&" + run_args_name;
+    code.CodeBaseStruct("DeConvFp32Args", run_args_name, packed_input_str, packed_weight_, packed_bias_,
+                        packed_output_str, output_ptr_, tmp_buffer_str, "&matmul_parameter", "&conv_parameter");
     if (!support_parallel_) {
-      code.CodeFunction("DeConvFp32Run", kRunArgsAddr, kDefaultTaskId, kLhsScale, kRhsScale);
+      code.CodeFunction("DeConvFp32Run", run_args_addr, kDefaultTaskId, kLhsScale, kRhsScale);
     } else {
-      code.CodeFunction(kParallelLaunch, "DeConvFp32Run", kRunArgsAddr, "conv_parameter.thread_num_");
+      code.CodeFunction(kParallelLaunch, "DeConvFp32Run", run_args_addr, "conv_parameter.thread_num_");
     }
   }
   context->AppendCode(code.str());

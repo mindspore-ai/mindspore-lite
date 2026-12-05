@@ -44,6 +44,11 @@ class OnnxModelParser : public converter::ModelParser {
 
   api::FuncGraphPtr Parse(const converter::ConverterParameters &flag) override;
 
+  void SetMicroParam(bool enable_micro, const std::string &micro_target) {
+    enable_micro_ = enable_micro;
+    micro_target_ = micro_target;
+  }
+
  private:
   STATUS InitOriginModel(const std::string &model_file);
   std::vector<int> SortOnnxNodeIndex(const onnx::GraphProto &onnx_graph);
@@ -87,6 +92,8 @@ class OnnxModelParser : public converter::ModelParser {
   std::unordered_map<std::string, std::string> child_root_map_{};  // for nest control flow node
   std::string model_file_{};
   bool has_subgraph_ = false;
+  bool enable_micro_ = false;
+  std::string micro_target_;
 };
 }  // namespace lite
 }  // namespace mindspore

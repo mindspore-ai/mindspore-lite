@@ -34,7 +34,6 @@ class TrainGenerator : public Generator {
   ~TrainGenerator() override = default;
 
  private:
-  void CodeTrainAndEvalFunc(std::ofstream &ofs);
   void CodeNetExecuteFunc(std::ofstream &ofs) override;
   int CodeNetHFile() override;
   int CodeNetCFile() override;

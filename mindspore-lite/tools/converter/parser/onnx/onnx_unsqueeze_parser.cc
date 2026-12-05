@@ -22,51 +22,67 @@
 
 namespace mindspore {
 namespace lite {
+namespace {
+constexpr int kUnsqueezeMaxInputSize = 2;
+
+bool ParseUnsqueezeAxes(const onnx::TensorProto &axes_proto, const onnx::NodeProto &onnx_node,
+                        std::vector<int64_t> *axes) {
+  MS_CHECK_TRUE_RET(axes != nullptr, false);
+  if (axes_proto.dims_size() != 1) {
+    MS_LOG(ERROR) << "Unsqueeze axes input must be a 1-D tensor, current node " << onnx_node.name();
+    return false;
+  }
+  auto axes_tensor = OnnxNodeParser::CopyOnnxTensorData(axes_proto);
+  if (axes_tensor == nullptr || axes_tensor->data_type() != kNumberTypeInt64) {
+    MS_LOG(ERROR) << "Unsqueeze axes input must be tensor(int64), current node " << onnx_node.name();
+    return false;
+  }
+  const auto axis_count = axes_tensor->ElementsNum();
+  axes->clear();
+  if (axis_count == 0) {
+    return true;
+  }
+  const auto *axis_data = static_cast<const int64_t *>(axes_tensor->data_c());
+  MS_CHECK_TRUE_RET(axis_data != nullptr, false);
+  axes->assign(axis_data, axis_data + axis_count);
+  return true;
+}
+}  // namespace
+
 PrimitiveCPtr OnnxUnSqueezeParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
   auto prim = std::make_unique<ops::Unsqueeze>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
+  if (onnx_node.input_size() > kUnsqueezeMaxInputSize) {
+    MS_LOG(ERROR) << "Unsqueeze supports at most two inputs, but got " << onnx_node.input_size() << ", current node "
+                  << onnx_node.name();
+    return nullptr;
+  }
+
   std::vector<int64_t> axis;
-  if (onnx_node.input_size() == 1) {
+  const bool has_axis_input =
+    onnx_node.input_size() == kUnsqueezeMaxInputSize && !onnx_node.input(kUnsqueezeMaxInputSize - 1).empty();
+  if (!has_axis_input) {
     for (const auto &onnx_node_attr : onnx_node.attribute()) {
       const auto &attribute_name = onnx_node_attr.name();
       if (attribute_name == "axes") {
-        for (int i = 0; i < onnx_node_attr.ints().size(); ++i) {
-          axis.emplace_back(onnx_node_attr.ints(i));
-        }
+        axis.assign(onnx_node_attr.ints().begin(), onnx_node_attr.ints().end());
       }
     }
   } else {
-    MS_CHECK_GE(onnx_node.input_size(), kInputSize1, nullptr);
     const auto &input_name = onnx_node.input(1);
-    auto slope_data = OnnxNodeParser::GetConstantTensorData(onnx_graph, input_name);
-    if (slope_data == nullptr) {
+    auto axis_tensor = OnnxNodeParser::GetConstantTensorData(onnx_graph, input_name);
+    if (axis_tensor == nullptr) {
       MS_LOG(ERROR) << "Failed to find const axis input, input name " << input_name << ", current node "
                     << onnx_node.name();
       return nullptr;
     }
-    const int64_t *slope_int64_data;
-    int64_t slope_size = 0;
-    if (slope_data->raw_data().size() > 0) {
-      slope_int64_data = reinterpret_cast<const int64_t *>(slope_data->raw_data().data());
-      MS_CHECK_TRUE_RET(slope_int64_data != nullptr, nullptr);
-      slope_size = static_cast<int64_t>(slope_data->raw_data().size() / sizeof(int64_t));
-    } else if (slope_data->int64_data().size() > 0) {
-      slope_int64_data = slope_data->int64_data().data();
-      MS_CHECK_TRUE_RET(slope_int64_data != nullptr, nullptr);
-      slope_size = slope_data->int64_data().size();
-    } else {
-      MS_LOG(ERROR) << "Data size is 0!";
+    if (!ParseUnsqueezeAxes(*axis_tensor, onnx_node, &axis)) {
       return nullptr;
     }
-    axis.resize(slope_size);
-    if (INT_MUL_OVERFLOW_THRESHOLD(static_cast<size_t>(slope_size), sizeof(int64_t), SIZE_MAX)) {
-      MS_LOG(ERROR) << "data_size overflow!";
-      return nullptr;
-    }
-    if (memcpy_s(axis.data(), slope_size * sizeof(int64_t), slope_int64_data, slope_size * sizeof(int64_t)) != EOK) {
-      MS_LOG(ERROR) << "memcpy_s failed!";
-      return nullptr;
-    }
+  }
+  if (axis.empty()) {
+    MS_LOG(ERROR) << "Unsqueeze requires at least one axis, current node " << onnx_node.name();
+    return nullptr;
   }
   prim->set_axis(axis);
 

@@ -20,6 +20,7 @@
 #include <utility>
 #include "coder/generator/component/component.h"
 #include "coder/generator/component/const_blocks/license.h"
+#include "tools/converter/micro/coder/train/train_weight_utils.h"
 #include "coder/utils/coder_utils.h"
 #include "coder/opcoders/parallel.h"
 
@@ -45,6 +46,54 @@ std::string GenerateArrayContent(const std::vector<size_t> &contents, const std:
   }
   lines += line + "\n";
   return lines;
+}
+
+// Emit a writable weight pointer: the declaration goes to weight0.h and a
+// NULL-initialized definition to weight0.c. Shared by VAR tensors and
+// auxiliary weights, which are rebound at runtime.
+void CodeWritableWeightPointer(std::ofstream &hofs, std::ofstream &cofs, const std::string &name, Tensor *tensor) {
+  hofs << "extern " << GetTensorDataType(tensor->data_type()) << "*" << name << ";  // " << tensor->tensor_name()
+       << std::endl;
+  cofs << GetTensorDataType(tensor->data_type()) << "*" << name << " = NULL;\n";
+}
+
+// Train mode emits two symbols for each constant weight:
+//   xxx_const: immutable default data compiled into weight0.c.
+//   xxx: writable RAM pointer used by forward/backward code and SGD updates.
+// On hosted targets the model_params copy table in weight0.c references the
+// *_const default data, and the runtime name must stay a writable pointer so
+// PackTrainWeight can rebind it into m*_weight.
+void CodeTrainWeightSymbols(std::ofstream &hofs, std::ofstream &cofs, const std::string &name, Tensor *tensor) {
+  auto data_type = GetTensorDataType(tensor->data_type());
+  hofs << "extern const " << data_type << name << kWeightSuffixName << "[];  // " << tensor->tensor_name() << std::endl
+       << "extern " << data_type << "*" << name << ";  // " << tensor->tensor_name() << std::endl;
+  cofs << data_type << "*" << name << " = NULL;\n";
+}
+
+// Hosted targets (x86 etc.), non-auxiliary constant weight: train mode emits
+// two symbols; inference mode declares a plain extern array sized by
+// ElementsNum.
+void CodeHostedConstantWeight(std::ofstream &hofs, std::ofstream &cofs, const std::string &name, Tensor *tensor,
+                              const Configurator &config) {
+  if (config.code_mode() == CodeMode::Train) {
+    CodeTrainWeightSymbols(hofs, cofs, name, tensor);
+    return;
+  }
+  hofs << "extern " << GetTensorDataType(tensor->data_type()) << name << "[];  // " << tensor->tensor_name()
+       << std::endl;
+  cofs << GetTensorDataType(tensor->data_type()) << name << "[" << tensor->ElementsNum() << "];\n";
+}
+
+// Embedded targets (Cortex-M / RISC-V / ARM32): const data is compiled into
+// weight0.c, so inference mode only emits the extern declaration.
+void CodeEmbeddedConstantWeight(std::ofstream &hofs, std::ofstream &cofs, const std::string &name, Tensor *tensor,
+                                const Configurator &config) {
+  if (config.code_mode() == CodeMode::Train) {
+    CodeTrainWeightSymbols(hofs, cofs, name, tensor);
+    return;
+  }
+  hofs << "extern const " << GetTensorDataType(tensor->data_type()) << name << "[];  // " << tensor->tensor_name()
+       << std::endl;
 }
 }  // namespace
 
@@ -104,42 +153,33 @@ void CodeModelParamsForNet(std::ofstream &hofs, std::ofstream &cofs, const std::
   for (const auto &item : ctx->tensors_map()) {
     address_map.insert(std::make_pair(item.second, item.first));
   }
+  const bool embedded_target = (config.target() == kCortex_M || config.target() == kRiscV);
+  // Embedded inference emits constant definitions from saved_weights(). Some
+  // coder-created constants do not belong to tensors_map(), so merge them here
+  // to keep weight0.h declarations consistent with weight0.c definitions.
+  if (config.code_mode() != CodeMode::Train && embedded_target) {
+    const auto saved_weights = ctx->saved_weights();
+    address_map.insert(saved_weights.begin(), saved_weights.end());
+  }
   auto &w_auxiliary = ctx->auxiliary_weights();
   for (auto &item : address_map) {
-    std::string name = item.first;
+    const std::string &name = item.first;
     Tensor *tensor = item.second;
     if (tensor->data() == nullptr) {
       continue;
     }
-    if (CheckConstantTensor(tensor)) {
-      if (config.target() != kCortex_M && config.target() != kRiscV) {
-        if (w_auxiliary.find(tensor) == w_auxiliary.end()) {
-          hofs << "extern " << GetTensorDataType(tensor->data_type()) << name << "[];  // " << tensor->tensor_name()
-               << std::endl;
-          cofs << GetTensorDataType(tensor->data_type()) << name << "[" << tensor->ElementsNum() << "];\n";
-        } else {
-          hofs << "extern " << GetTensorDataType(tensor->data_type()) << "*" << name << ";  // "
-               << tensor->tensor_name() << std::endl;
-          cofs << GetTensorDataType(tensor->data_type()) << "*" << name << " = NULL;\n";
-        }
-      } else {
-        auto data_type = GetTensorDataType(tensor->data_type());
-        if (config.code_mode() == CodeMode::Train) {
-          // Train mode emits two symbols for each constant weight:
-          //   xxx_const: immutable default data compiled into weight0.c.
-          //   xxx: writable RAM pointer used by forward/backward code and SGD updates.
-          hofs << "extern const " << data_type << name << kWeightSuffixName << "[];  // " << tensor->tensor_name()
-               << std::endl
-               << "extern " << data_type << "*" << name << ";  // " << tensor->tensor_name() << std::endl;
-          cofs << data_type << "*" << name << " = NULL;\n";
-        } else {
-          hofs << "extern const " << data_type << name << "[];  // " << tensor->tensor_name() << std::endl;
-        }
+    if (!CheckConstantTensor(tensor)) {
+      if (tensor->category() == lite::Category::VAR) {
+        CodeWritableWeightPointer(hofs, cofs, name, tensor);
       }
-    } else if (tensor->category() == lite::Category::VAR) {
-      hofs << "extern " << GetTensorDataType(tensor->data_type()) << "*" << name << ";  // " << tensor->tensor_name()
-           << std::endl;
-      cofs << GetTensorDataType(tensor->data_type()) << "*" << name << " = NULL;\n";
+      continue;
+    }
+    if (embedded_target) {
+      CodeEmbeddedConstantWeight(hofs, cofs, name, tensor, config);
+    } else if (w_auxiliary.find(tensor) != w_auxiliary.end()) {
+      CodeWritableWeightPointer(hofs, cofs, name, tensor);
+    } else {
+      CodeHostedConstantWeight(hofs, cofs, name, tensor, config);
     }
   }
   cofs << "\n";
@@ -156,7 +196,14 @@ void CodeExportWeightState(std::ofstream &ofs, const int model_index) {
   ofs << "/// \\brief Export model weight to the specified path.\n\n"
       << "/// \\param[in] output_weight_file The path of the export weight file.\n\n"
       << "/// \\return 0 on success or -1 in case of error.\n"
-      << "int Export" << model_index << "(const char* output_weight_file);\n\n";
+      << "int Export" << model_index << "(const char* output_weight_file);\n\n"
+      << "#ifdef MSLITE_TRAIN_BENCHMARK\n"
+      << "#include \"c_api/data_type_c.h\"\n"
+      << "typedef struct {\n"
+      << "  const char *raw_name;\n  const char *file_name;\n  uint32_t offset;\n  uint32_t bytes;\n"
+      << "  MSDataType dtype;\n  uint8_t rank;\n  int32_t shape[8];\n"
+      << "} TrainWeightExportItem;\n"
+      << "#endif\n\n";
 }
 
 void CodeWeightContentInit(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
@@ -410,25 +457,159 @@ void CodeWeightInitFunc(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
 }
 
 void CodeWeightExportFunc(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx, const Configurator &config) {
-  if (config.target() == kCortex_M || config.target() == kRiscV) {
-    MS_LOG(DEBUG) << "weight file is unsupported to export when in Cortex M mode.";
-    return;
+  (void)config;
+  const int model_index = ctx->GetCurModelIndex();
+  ofs << R"RAW(#ifdef MSLITE_TRAIN_BENCHMARK
+static const char *TrainWeightDataTypeName(MSDataType dtype) {
+  switch (dtype) {
+    case kMSDataTypeNumberTypeInt8:
+      return "int8";
+    case kMSDataTypeNumberTypeInt16:
+      return "int16";
+    case kMSDataTypeNumberTypeInt32:
+      return "int32";
+    case kMSDataTypeNumberTypeInt64:
+      return "int64";
+    case kMSDataTypeNumberTypeUInt8:
+      return "uint8";
+    case kMSDataTypeNumberTypeUInt16:
+      return "uint16";
+    case kMSDataTypeNumberTypeUInt32:
+      return "uint32";
+    case kMSDataTypeNumberTypeUInt64:
+      return "uint64";
+    case kMSDataTypeNumberTypeFloat16:
+      return "float16";
+    case kMSDataTypeNumberTypeFloat32:
+      return "float32";
+    case kMSDataTypeNumberTypeFloat64:
+      return "float64";
+    case kMSDataTypeNumberTypeBool:
+      return "bool";
+    default:
+      return "unknown";
   }
-  ofs << "int Export" << ctx->GetCurModelIndex() << "(const char* output_weight_file) {\n"
-      << "  if (output_weight_file == NULL) {\n"
+}
+
+static int TrainWeightWriteJsonString(FILE *fp, const char *text) {
+  if (fputc('\"', fp) == EOF) {
+    return RET_ERROR;
+  }
+  for (; *text != '\0'; ++text) {
+    switch (*text) {
+      case '\\':
+      case '\"':
+        if (fputc('\\', fp) == EOF || fputc((unsigned char)*text, fp) == EOF) {
+          return RET_ERROR;
+        }
+        break;
+      case '\n':
+        if (fputs("\\n", fp) == EOF) {
+          return RET_ERROR;
+        }
+        break;
+      case '\r':
+        if (fputs("\\r", fp) == EOF) {
+          return RET_ERROR;
+        }
+        break;
+      case '\t':
+        if (fputs("\\t", fp) == EOF) {
+          return RET_ERROR;
+        }
+        break;
+      default:
+        if (fputc((unsigned char)*text, fp) == EOF) {
+          return RET_ERROR;
+        }
+        break;
+    }
+  }
+  return fputc('\"', fp) == EOF ? RET_ERROR : RET_OK;
+}
+
+static int TrainWeightWriteManifest(FILE *manifest, size_t model_index) {
+  if (fprintf(manifest, "{\n  \"format_version\": 1,\n") < 0 ||
+      fprintf(manifest, "  \"model_index\": %zu,\n", model_index) < 0 ||
+      fprintf(manifest, "  \"weight_count\": %zu,\n  \"weights\": [\n",
+              train_weight_export_item_count) < 0) {
+    return RET_ERROR;
+  }
+
+  for (size_t i = 0; i < train_weight_export_item_count; ++i) {
+    const TrainWeightExportItem *item = &train_weight_export_items[i];
+    if (fprintf(manifest, "    {\n      \"index\": %zu,\n      \"name\": ", i) < 0 ||
+        TrainWeightWriteJsonString(manifest, item->raw_name) != RET_OK ||
+        fprintf(manifest, ",\n      \"file\": ") < 0 ||
+        TrainWeightWriteJsonString(manifest, item->file_name) != RET_OK ||
+        fprintf(manifest, ",\n      \"offset\": %u,\n", item->offset) < 0 ||
+        fprintf(manifest, "      \"bytes\": %u,\n      \"dtype\": ", item->bytes) < 0 ||
+        TrainWeightWriteJsonString(manifest, TrainWeightDataTypeName(item->dtype)) != RET_OK ||
+        fprintf(manifest, ",\n      \"shape\": [") < 0) {
+      return RET_ERROR;
+    }
+    for (uint8_t dim = 0; dim < item->rank; ++dim) {
+      if (fprintf(manifest, "%s%d", dim == 0 ? "" : ", ", item->shape[dim]) < 0) {
+        return RET_ERROR;
+      }
+    }
+    if (fprintf(manifest, "]\n    }%s\n",
+                i + 1 == train_weight_export_item_count ? "" : ",") < 0) {
+      return RET_ERROR;
+    }
+  }
+  return fprintf(manifest, "  ]\n}\n") < 0 ? RET_ERROR : RET_OK;
+}
+#endif
+
+)RAW";
+  ofs << "int Export" << model_index << "(const char *export_dir) {\n"
+      << "#ifdef MSLITE_TRAIN_BENCHMARK\n"
+      << "  struct stat dir_stat;\n"
+      << "  if (export_dir == NULL || stat(export_dir, &dir_stat) != 0 || !S_ISDIR(dir_stat.st_mode)) {\n"
+      << "    return RET_ERROR;\n"
+      << "  }\n"
+      << "  const size_t model_params_num = sizeof(model_params) / sizeof(model_params[0]);\n"
+      << "  if (train_weight_export_item_count != model_params_num) {\n"
       << "    return RET_ERROR;\n"
       << "  }\n\n"
-      << "  FILE *fp;\n"
-      << "  if((fp = fopen(output_weight_file, \"wb\")) == NULL) {\n"
-      << "    printf(\"open file failed.\");\n"
+      << "  for (size_t i = 0; i < train_weight_export_item_count; ++i) {\n"
+      << "    const TrainWeightExportItem *item = &train_weight_export_items[i];\n"
+      << "    if (i >= model_params_num || (size_t)item->offset + item->bytes > train_weight_size ||\n"
+      << "        item->bytes != model_params[i].size) {\n"
+      << "      return RET_ERROR;\n"
+      << "    }\n"
+      << "    char file_path[1024];\n"
+      << "    if (snprintf(file_path, sizeof(file_path), \"%s/%s\", export_dir, item->file_name) >=\n"
+      << "        (int)sizeof(file_path)) {\n"
+      << "      return RET_ERROR;\n"
+      << "    }\n"
+      << "    FILE *fp = fopen(file_path, \"wb\");\n"
+      << "    if (fp == NULL) {\n"
+      << "      return RET_ERROR;\n"
+      << "    }\n"
+      << "    size_t written = fwrite(*model_params[i].addr, 1, model_params[i].size, fp);\n"
+      << "    int close_ret = fclose(fp);\n"
+      << "    if (written != model_params[i].size || close_ret != 0) {\n"
+      << "      return RET_ERROR;\n"
+      << "    }\n"
+      << "  }\n\n"
+      << "  char manifest_path[1024];\n"
+      << "  if (snprintf(manifest_path, sizeof(manifest_path), \"%s/manifest.json\", export_dir) >=\n"
+      << "      (int)sizeof(manifest_path)) {\n"
       << "    return RET_ERROR;\n"
       << "  }\n"
-      << "  int params_len = sizeof(model_params) / sizeof(model_params[0]);\n"
-      << "  for (int i = 0; i < params_len; ++i) {\n"
-      << "    fwrite(model_params[i].addr, sizeof(char), model_params[i].size, fp);\n"
+      << "  FILE *manifest = fopen(manifest_path, \"wb\");\n"
+      << "  if (manifest == NULL) {\n"
+      << "    return RET_ERROR;\n"
       << "  }\n"
-      << "  fclose(fp);\n"
-      << "  return RET_OK;\n"
+      << "  int write_ret = TrainWeightWriteManifest(manifest, " << model_index << ");\n"
+      << "  int close_ret = fclose(manifest);\n"
+      << "  return write_ret == RET_OK && close_ret == 0 ? RET_OK : RET_ERROR;\n"
+      << "#else\n"
+      << "  (void)export_dir;\n"
+      << "  return RET_ERROR;\n"
+      << "#endif\n"
       << "}\n";
 }
 

@@ -253,21 +253,21 @@ int CopyTensorDataFromTensorInfo(const tensor::TensorPtr &tensor_info,
                                  bool keep_origin_dtype) {
   MS_CHECK_TRUE_RET(tensor_info != nullptr && tensor_info_dst != nullptr, RET_ERROR);
   if (tensor_info->data_type() == kNumberTypeInt64 && !keep_origin_dtype) {
-    auto *tensor_data = reinterpret_cast<int *>(tensor_info_dst->data_c());
+    auto *tensor_data = static_cast<int *>(tensor_info_dst->data_c());
     if (tensor_data == nullptr) {
       MS_LOG(ERROR) << "new data failed";
       return RET_ERROR;
     }
-    auto *origin_data = reinterpret_cast<int64_t *>(tensor_info->data_c());
+    auto *origin_data = static_cast<int64_t *>(tensor_info->data_c());
     MS_CHECK_TRUE_MSG(origin_data != nullptr, lite::RET_NULL_PTR, "origin_data is nullptr");
     CopyDataFromInt64(origin_data, tensor_data, data_count);
   } else if (tensor_info->data_type() == kNumberTypeFloat64) {
-    auto *tensor_data = reinterpret_cast<float *>(tensor_info_dst->data_c());
+    auto *tensor_data = static_cast<float *>(tensor_info_dst->data_c());
     if (tensor_data == nullptr) {
       MS_LOG(ERROR) << "new data failed";
       return RET_ERROR;
     }
-    auto *origin_data = reinterpret_cast<double_t *>(tensor_info->data_c());
+    auto *origin_data = static_cast<double_t *>(tensor_info->data_c());
     for (size_t i = 0; i < data_count; ++i) {
       if (origin_data[i] > static_cast<double_t>(FLT_MAX) || origin_data[i] < static_cast<double_t>(-FLT_MAX)) {
         MS_LOG(WARNING) << "float64 data " << origin_data[i] << " cannot fit into float32";
@@ -278,7 +278,7 @@ int CopyTensorDataFromTensorInfo(const tensor::TensorPtr &tensor_info,
     }
   } else {
     tensor_info_dst->set_data_type(tensor_info->data_type());
-    auto *tensor_data = reinterpret_cast<int8_t *>(tensor_info_dst->data_c());
+    auto *tensor_data = static_cast<int8_t *>(tensor_info_dst->data_c());
     if (tensor_data == nullptr) {
       MS_LOG(ERROR) << "new data failed";
       return RET_ERROR;

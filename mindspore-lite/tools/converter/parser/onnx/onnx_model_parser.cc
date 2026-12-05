@@ -43,6 +43,7 @@
 #include "tools/converter/parser/onnx/onnx_pad_adjust.h"
 #include "tools/converter/parser/onnx/onnx_concat_adjust.h"
 #include "tools/converter/parser/onnx/onnx_quantize_linear_adjust.h"
+#include "tools/converter/parser/onnx/onnx_qlinear_adjust.h"
 #include "tools/converter/parser/onnx/onnx_deform_conv2d_adjust.h"
 #include "tools/converter/parser/onnx/onnx_custom_op_adjust.h"
 #include "tools/converter/parser/onnx/onnx_shape_adjust.h"
@@ -66,7 +67,8 @@ constexpr int kElementShapeIndex = 1;
 constexpr int kTensorsNumIndex = 2;
 constexpr int kOnnxTensorQuantParamOpsetVersion = 19;
 
-int Onnx2AnfAdjust(const std::set<FuncGraphPtr> &all_func_graphs, const converter::ConverterParameters &flag) {
+int Onnx2AnfAdjust(const std::set<FuncGraphPtr> &all_func_graphs, const converter::ConverterParameters &flag,
+                   bool enable_micro, const std::string &micro_target) {
   for (const auto &func_graph : all_func_graphs) {
     CHECK_NULL_RETURN(func_graph);
     if (!OnnxMegatronOpAdjust::Adjust(func_graph, flag)) {
@@ -115,10 +117,30 @@ int Onnx2AnfAdjust(const std::set<FuncGraphPtr> &all_func_graphs, const converte
       MS_LOG(ERROR) << "Adjust einsum failed!";
       return RET_ERROR;
     }
-    if (!OnnxQuantizeLinearAdjust::Adjust(func_graph)) {
-      MS_LOG(ERROR) << "onnx quantize linear adjust failed.";
-      ReturnCode::GetSingleReturnCode()->UpdateReturnCode(RET_ERROR);
-      return RET_ERROR;
+    constexpr auto kRiscvTarget = "RISCV";
+    const bool is_supported_micro = enable_micro && (micro_target == kRiscvTarget || micro_target == "x86");
+    if (is_supported_micro) {
+      if (!OnnxQuantizeLinearAdjust::LowerToQuantDTypeCast(func_graph)) {
+        MS_LOG(ERROR) << "onnx Q/DQ lowering to QuantDTypeCast failed.";
+        ReturnCode::GetSingleReturnCode()->UpdateReturnCode(RET_ERROR);
+        return RET_ERROR;
+      }
+      if (!OnnxQLinearAdjust::Adjust(func_graph)) {
+        MS_LOG(ERROR) << "onnx QLinear adjust failed.";
+        ReturnCode::GetSingleReturnCode()->UpdateReturnCode(RET_ERROR);
+        return RET_ERROR;
+      }
+    } else {
+      if (OnnxQLinearAdjust::HasOp(func_graph)) {
+        MS_LOG(ERROR) << "ONNX QLinear operators are only supported for RISCV or x86 micro targets.";
+        ReturnCode::GetSingleReturnCode()->UpdateReturnCode(RET_NOT_SUPPORT);
+        return RET_NOT_SUPPORT;
+      }
+      if (!OnnxQuantizeLinearAdjust::Adjust(func_graph)) {
+        MS_LOG(ERROR) << "onnx quantize linear adjust failed.";
+        ReturnCode::GetSingleReturnCode()->UpdateReturnCode(RET_ERROR);
+        return RET_ERROR;
+      }
     }
     if (!OnnxDeformConv2dAdjust::Adjust(func_graph)) {
       MS_LOG(ERROR) << "onnx MMCVModulatedDeformConv2d adjust failed.";
@@ -785,7 +807,7 @@ api::FuncGraphPtr OnnxModelParser::Parse(const converter::ConverterParameters &f
   }
   std::set<FuncGraphPtr> all_func_graphs = {};
   GetAllFuncGraph(graph, &all_func_graphs);
-  if ((status = Onnx2AnfAdjust(all_func_graphs, flag)) != RET_OK) {
+  if ((status = Onnx2AnfAdjust(all_func_graphs, flag, enable_micro_, micro_target_)) != RET_OK) {
     MS_LOG(ERROR) << "Onnx2AnfAdjust failed.";
     ReturnCode::GetSingleReturnCode()->UpdateReturnCode(status);
     return nullptr;
@@ -808,17 +830,26 @@ STATUS OnnxModelParser::InitOriginModel(const std::string &model_file) {
     return status;
   }
   model_file_ = model_file;
-  status = ReadProtoFromBinaryFile(model_file, &onnx_model_);
+  onnx::ModelProto parsed_model;
+  status = ReadProtoFromBinaryFile(model_file, &parsed_model);
   if (status != RET_OK) {
     MS_LOG(ERROR) << "Read onnx model file failed, model path: " << model_file;
     ReturnCode::GetSingleReturnCode()->UpdateReturnCode(status);
     return status;
   }
-  if (onnx_model_.opset_import_size() == 0) {
-    MS_LOG(ERROR) << "ONNX model has no opset_import";
+  const auto &opset_imports = parsed_model.opset_import();
+  auto opset_iter = std::find_if(opset_imports.begin(), opset_imports.end(), [](const onnx::OperatorSetIdProto &opset) {
+    return opset.domain().empty() || opset.domain() == "ai.onnx";
+  });
+  const onnx::OperatorSetIdProto *default_opset = opset_iter == opset_imports.end() ? nullptr : &(*opset_iter);
+  if (default_opset == nullptr || default_opset->version() <= 0) {
+    MS_LOG(ERROR) << "ONNX model has no valid default opset import.";
+    ReturnCode::GetSingleReturnCode()->UpdateReturnCode(RET_ERROR);
     return RET_ERROR;
   }
-  OnnxNodeParser::set_opset_version(onnx_model_.opset_import().Get(0).version());
+  const auto opset_version = default_opset->version();
+  onnx_model_.Swap(&parsed_model);
+  OnnxNodeParser::set_opset_version(opset_version);
   OnnxNodeParser::SetOnnxModelFile(model_file);
   onnx_root_graph_ = onnx_model_.graph();
   auto fmk_value_node = MakeValue(static_cast<int>(converter::kFmkTypeOnnx));
@@ -981,7 +1012,10 @@ STATUS OnnxModelParser::ConvertNodes(const onnx::GraphProto &onnx_graph, const F
     ops::PrimitiveCPtr primitive_c;
     auto node_parser = registry::NodeParserRegistry::GetNodeParser(kFmkTypeOnnx, onnx_node.op_type());
     if (node_parser != nullptr) {
-      primitive_c = node_parser->Parse(onnx_graph, onnx_node)->GetPrim();
+      auto parsed_node = node_parser->Parse(onnx_graph, onnx_node);
+      if (parsed_node != nullptr) {
+        primitive_c = parsed_node->GetPrim();
+      }
     } else {
       auto node_parser_builtin = OnnxNodeParserRegistry::GetInstance().GetNodeParser(onnx_node.op_type());
       if (node_parser_builtin == nullptr) {

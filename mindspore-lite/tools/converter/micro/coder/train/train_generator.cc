@@ -19,7 +19,6 @@
 #include "coder/generator/component/train_component.h"
 #include "coder/opcoders/parallel.h"
 #include "coder/generator/component/component.h"
-#include "tools/common/string_util.h"
 
 namespace mindspore::lite::micro {
 namespace {
@@ -27,7 +26,7 @@ constexpr auto kComputeLossParamName = "compute_loss";
 }
 
 void TrainGenerator::CodeNetExecuteFunc(std::ofstream &ofs) {
-  ofs << "void Execute" << ctx_->GetCurModelIndex() << "(bool " << kComputeLossParamName << ") {\n";
+  ofs << "int Execute" << ctx_->GetCurModelIndex() << "(bool " << kComputeLossParamName << ") {\n";
   if (config_->support_parallel()) {
     ofs << "  " << gThreadNum << " = GetCurrentThreadNum();\n";
     ofs << "  SetSpinCountMaxValue();\n";
@@ -48,10 +47,11 @@ void TrainGenerator::CodeNetExecuteFunc(std::ofstream &ofs) {
     ofs << "  SetSpinCountMinValue();\n";
   }
 
+  ofs << "  return RET_OK;\n";
   ofs << "}\n\n";
 
   // backward function
-  ofs << "void Backward" << ctx_->GetCurModelIndex() << "() {\n";
+  ofs << "int Backward" << ctx_->GetCurModelIndex() << "() {\n";
   if (config_->support_parallel()) {
     ofs << "  " << gThreadNum << " = GetCurrentThreadNum();\n";
     ofs << "  SetSpinCountMaxValue();\n";
@@ -62,6 +62,7 @@ void TrainGenerator::CodeNetExecuteFunc(std::ofstream &ofs) {
   if (config_->support_parallel()) {
     ofs << "  SetSpinCountMinValue();\n";
   }
+  ofs << "  return RET_OK;\n";
   ofs << "}\n\n";
 }
 
@@ -71,7 +72,7 @@ int TrainGenerator::CodeNetHFile() {
   MS_CHECK_TRUE(!ofs.bad(), "filed to open file");
   MS_LOG(INFO) << "write " << net_include_file;
   CodeCommonNetH(ofs, kComputeLossParamName);
-  ofs << "void Backward" << ctx_->GetCurModelIndex() << "();\n";
+  ofs << "int Backward" << ctx_->GetCurModelIndex() << "();\n";
   CodeCopyTrainOutputsState(ofs, ctx_->GetCurModelIndex());
   ofs << kEndExternCpp;
   ofs.close();

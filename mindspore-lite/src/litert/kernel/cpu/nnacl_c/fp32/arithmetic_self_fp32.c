@@ -228,3 +228,11 @@ int ElementMish(const float *input, float *output, const int element_size) {
   }
   return NNACL_OK;
 }
+
+int ElementSign(const float *input, float *output, const int element_size) {
+  for (int i = 0; i < element_size; ++i) {
+    float value = input[i];
+    output[i] = value > 0.0f ? 1.0f : (value < 0.0f ? -1.0f : 0.0f);
+  }
+  return NNACL_OK;
+}

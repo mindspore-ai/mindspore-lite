@@ -61,6 +61,8 @@ int PadFP32Coder::ReSize() {
                       "ExtendShape output error");
     MS_CHECK_RET_CODE(ExtendPaddings(pad_param_->paddings_, MAX_PAD_SIZE, ori_paddings, pad_param_->padding_length),
                       "Extendpadding error");
+    MS_CHECK_RET_CODE(CheckPaddings(pad_param_->paddings_, DEFAULT_PAD_NDIMS, in_, pad_param_->pad_mode_),
+                      "Check mirror padding error");
     MS_CHECK_RET_CODE(PadCalculateStrides(in_, out_, in_strides_, out_strides_), "PadCalculateStrides error");
     pad_param_->padding_length = MAX_PAD_SIZE;
   }
@@ -111,6 +113,26 @@ int PadFP32Coder::ExtendPaddings(int *paddings, int length, const int *ori_paddi
   return RET_OK;
 }
 
+int PadFP32Coder::CheckPaddings(const int *paddings, int length, const int *input_shape, int mode) {
+  MS_CHECK_PTR(paddings);
+  MS_CHECK_PTR(input_shape);
+  if (mode != static_cast<int>(schema::PaddingMode_REFLECT) &&
+      mode != static_cast<int>(schema::PaddingMode_SYMMETRIC)) {
+    return RET_OK;
+  }
+  for (int i = 0; i < length; ++i) {
+    // padding width is unbounded: mirror indexing folds out-of-range positions by repeated
+    // reflection (np.pad semantics, exact for any width, incl. pad >= dim and size-1 dims);
+    // negative widths and empty input dims cannot be mirrored
+    if (paddings[i * Num2] < 0 || paddings[i * Num2 + 1] < 0 || input_shape[i] < 1) {
+      MS_LOG(ERROR) << "Mirror padding is invalid at dimension " << i << ": input shape " << input_shape[i]
+                    << ", paddings " << paddings[i * Num2] << ", " << paddings[i * Num2 + 1];
+      return RET_ERROR;
+    }
+  }
+  return RET_OK;
+}
+
 int PadFP32Coder::DoCode(CoderContext *const context) {
   Collect(context,
           {
@@ -124,12 +146,15 @@ int PadFP32Coder::DoCode(CoderContext *const context) {
 
   NNaclFp32Serializer code;
   code.CodeArray("in_", in_, DEFAULT_PAD_NDIMS);
-  code.CodeArray("out_", out_, DEFAULT_PAD_NDIMS);
   code.CodeArray("padding_", pad_param_->paddings_, MAX_PAD_SIZE);
 
   int output_size = output_tensor_->ElementsNum();
-  MS_CHECK_TRUE_MSG(output_size >= 0, RET_ERROR, "output size is invalid.");
+  if (output_size <= 0) {
+    MS_LOG(ERROR) << "invalid output tensor elements number: " << output_size;
+    return RET_ERROR;
+  }
   if (pad_param_->pad_mode_ == static_cast<int>(schema::PaddingMode_CONSTANT)) {
+    code.CodeArray("out_", out_, DEFAULT_PAD_NDIMS);
     if (input_tensors().size() == DIMENSION_3D) {
       pad_param_->constant_value_ = *(float *)input_tensors()[THIRD_INPUT]->data();
     }
@@ -156,7 +181,6 @@ int PadFP32Coder::DoCode(CoderContext *const context) {
     code.CodeFunction("MirrorPad", input_tensor_, output_tensor_, "in_", "in_strides", "out_strides", "padding_",
                       mirror_offset, begin, end);
   }
-  code.CodeFunction("Pad", input_tensor_, output_tensor_, "in_", "out_", "padding_", kDefaultTaskId, thread_num_);
   context->AppendCode(code.str());
   return RET_OK;
 }

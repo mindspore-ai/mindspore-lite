@@ -15,69 +15,82 @@
  */
 
 #include "tools/converter/micro/coder/train/train_session.h"
-#include <map>
-#include <utility>
-#include <string>
-#include <vector>
+
 #include <algorithm>
+#include <map>
 #include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "include/errorcode.h"
-#include "tools/converter/micro/coder/utils/train_utils.h"
+#include "tools/converter/micro/coder/allocator/memory_manager.h"
+#include "tools/converter/micro/coder/config.h"
+#include "tools/converter/micro/coder/generator/component/component.h"
 #include "tools/converter/micro/coder/train/train_generator.h"
+#include "tools/converter/micro/coder/train/train_weight_utils.h"
+#include "tools/converter/micro/coder/train/training_backend_registry.h"
+#include "tools/converter/micro/coder/train/training_graph_builder.h"
+#include "tools/converter/micro/coder/train/training_graph_dumper.h"
+#include "tools/converter/micro/coder/train/training_graph_scheduler.h"
+#include "tools/converter/micro/coder/train/training_memory_analyzer.h"
+#include "tools/converter/micro/coder/train/training_memory_dumper.h"
+#include "tools/converter/micro/coder/utils/train_utils.h"
 
 namespace mindspore::lite::micro {
-namespace {
-OperatorCoder *FindGraphOutputCoder(const std::vector<std::unique_ptr<OperatorCoder>> &op_coders,
-                                    const std::vector<Tensor *> &graph_outputs) {
-  if (graph_outputs.size() != 1 || graph_outputs.front() == nullptr) {
-    return nullptr;
-  }
-  Tensor *graph_output = graph_outputs.front();
-  auto iter = std::find_if(op_coders.begin(), op_coders.end(), [graph_output](const auto &op_coder) {
-    if (op_coder == nullptr) {
-      return false;
-    }
-    auto outputs = op_coder->output_tensors();
-    return std::find(outputs.begin(), outputs.end(), graph_output) != outputs.end();
-  });
-  return iter == op_coders.end() ? nullptr : iter->get();
-}
-}  // namespace
-
 int CoderTrainSession::Build() {
-  int ret = CoderSession::Build();
-  MS_CHECK_RET_CODE(ret, "code session build failed.");
-  MS_CHECK_RET_CODE(CompileTrainCoders(), "CompileTrainCoders failed");
-  MS_CHECK_RET_CODE(coder_graph_->CompileTrainOutputs(train_op_coders_), "CompileTrainOutputs failed!");
-  MS_CHECK_RET_CODE(coder_graph_->CompileEvalOutputs(train_op_coders_), "CompileEvalOutputs failed!");
-  MS_CHECK_RET_CODE(CompileEvalCoders(coder_graph_->GetEvalOutputsMap()), "CompileTrainCoders failed.");
+  MS_CHECK_RET_CODE(CoderSession::Build(), "code session build failed.");
+  MS_CHECK_RET_CODE(BuildTrainingGraph(), "BuildTrainingGraph failed");
+  MS_CHECK_RET_CODE(CompileOutputPlumbingCoders(), "CompileOutputPlumbingCoders failed");
+  MS_CHECK_RET_CODE(CompileTrainNodeCoders(), "CompileTrainNodeCoders failed");
+  MS_CHECK_RET_CODE(BuildTrainingMemoryPlan(), "BuildTrainingMemoryPlan failed");
   return RET_OK;
 }
 
 int CoderTrainSession::Run(const std::string &model_name) {
   MS_LOG(INFO) << "start run op coders";
-  int ret = Preprocess();
+  int ret = RET_ERROR;
+  try {
+    ret = Preprocess();
+  } catch (const std::exception &exception) {
+    MS_LOG(ERROR) << "training preprocess threw an exception: " << exception.what();
+    return RET_ERROR;
+  }
   MS_CHECK_RET_CODE(ret, "preprocess failed");
 
-  ret = AssignSyntheticLossOutputs();
-  MS_CHECK_RET_CODE(ret, "assign synthetic loss outputs failed");
+  std::string run_stage;
+  try {
+    run_stage = "assign synthetic loss outputs";
+    ret = AssignSyntheticLossOutputs();
+    MS_CHECK_RET_CODE(ret, "assign synthetic loss outputs failed");
 
-  ret = coder_graph_->CompileTrainOutputs(train_op_coders_);
-  MS_CHECK_RET_CODE(ret, "CompileTrainOutputs failed!");
+    run_stage = "compile train outputs";
+    ret = coder_graph_->CompileTrainOutputs(output_plumbing_coders_);
+    MS_CHECK_RET_CODE(ret, "CompileTrainOutputs failed!");
 
-  ret = coder_graph_->CompileEvalOutputs(train_op_coders_);
-  MS_CHECK_RET_CODE(ret, "CompileEvalOutputs failed!");
+    run_stage = "compile eval outputs";
+    ret = coder_graph_->CompileEvalOutputs(output_plumbing_coders_);
+    MS_CHECK_RET_CODE(ret, "CompileEvalOutputs failed!");
 
-  ret = CompileEvalCoders(coder_graph_->GetEvalOutputsMap());
-  MS_CHECK_RET_CODE(ret, "CompileEvalCoders failed.");
+    run_stage = "compile eval coders";
+    ret = CompileEvalCoders(coder_graph_->GetEvalOutputsMap());
+    MS_CHECK_RET_CODE(ret, "CompileEvalCoders failed.");
 
-  ret = DoCode();
-  MS_CHECK_RET_CODE(ret, "do code failed");
+    run_stage = "forward code";
+    ret = DoCode();
+    MS_CHECK_RET_CODE(ret, "do code failed");
 
-  ret = DoTrainingCode();
-  MS_CHECK_RET_CODE(ret, "do training code failed");
+    run_stage = "training code";
+    ret = EmitTrainingCode();
+    MS_CHECK_RET_CODE(ret, "do training code failed");
 
-  PassArgsToContext(model_name);
+    run_stage = "pass context arguments";
+    MS_CHECK_RET_CODE(PassArgsToContext(model_name), "pass context arguments failed.");
+  } catch (const std::exception &exception) {
+    MS_LOG(ERROR) << "training run threw an exception at " << run_stage << ": " << exception.what();
+    return RET_ERROR;
+  }
   MS_LOG(INFO) << "run op coders success";
   return RET_OK;
 }
@@ -86,8 +99,9 @@ int CoderTrainSession::AssignSyntheticLossOutputs() {
   MS_CHECK_TRUE_MSG(loss_node_.coder != nullptr, RET_NULL_PTR, "loss coder is nullptr.");
   for (auto *output : loss_node_.coder->output_tensors()) {
     MS_CHECK_TRUE_MSG(output != nullptr, RET_NULL_PTR, "loss output tensor is nullptr.");
-    // Synthetic loss is not part of the original forward op list, so the normal allocator pass cannot see its output.
-    // Allocate it after original tensors are planned to keep it as an extra stable workspace output.
+    // Synthetic loss is not part of the original forward op list, so the normal
+    // allocator pass cannot see its output. Allocate it after original tensors
+    // are planned to keep it as an extra stable workspace output.
     MS_CHECK_RET_CODE(allocator_->AssignWorkspaceTensor(output), "assign loss output workspace failed.");
   }
   return RET_OK;
@@ -123,68 +137,125 @@ int CoderTrainSession::DoCode() {
   return ret;
 }
 
-int CoderTrainSession::DoTrainingCode() {
-  MS_CHECK_TRUE_MSG(context_ != nullptr, RET_NULL_PTR, "context is nullptr.");
-  TrainingMemoryPlan training_memory_plan;
-  for (auto *train_coder : train_op_coders_) {
-    MS_CHECK_PTR(train_coder);
-    MS_LOG(DEBUG) << "collect training memory info: " << train_coder->name();
-    int ret = train_coder->CollectTrainingInfo(&training_memory_plan);
-    MS_CHECK_RET_CODE(ret, "collect training info for " << train_coder->name() << " failed");
-  }
-  // Add a model-level block for the RAM copy of generated const weights.
-  // The generated Init function uses this block as m*_weight.
-  training_memory_plan.SetTrainWeightBufferBytes(
-    TrainWeightBufferSize(allocator_->saved_weights(), allocator_->tensors_map()) + context_->weight_buffer_size());
-  int ret = training_memory_plan.Finalize();
-  MS_CHECK_RET_CODE(ret, "finalize training memory plan failed");
-  void *training_buffer = nullptr;
-  if (training_memory_plan.total_train_bytes() > 0) {
-    training_buffer = allocator_->Malloc(kNumberTypeUInt8, training_memory_plan.total_train_bytes(), kWorkspace);
-    MS_CHECK_TRUE_MSG(training_buffer != nullptr, RET_NULL_PTR, "malloc training buffer failed.");
-  }
-  training_memory_plan.SetBase(training_buffer);
-  std::string training_buffer_addr;
-  if (training_memory_plan.optimizer_state_bytes() > 0 || training_memory_plan.train_weight_buffer_bytes() > 0) {
-    training_buffer_addr = allocator_->GetRuntimeAddr(training_buffer);
-    MS_CHECK_TRUE_MSG(!training_buffer_addr.empty(), RET_ERROR, "training buffer runtime address is empty.");
-  }
-  if (training_memory_plan.optimizer_state_bytes() > 0) {
-    context_->set_train_optimizer_state_addr("((uint8_t *)(" + training_buffer_addr + ") + " +
-                                             std::to_string(training_memory_plan.optimizer_state_offset()) + ")");
-    context_->set_train_optimizer_state_size(training_memory_plan.optimizer_state_bytes());
-  }
-  if (training_memory_plan.train_weight_buffer_bytes() > 0) {
-    context_->set_train_weight_buffer_addr("((uint8_t *)(" + training_buffer_addr + ") + " +
-                                           std::to_string(training_memory_plan.train_weight_buffer_offset()) + ")");
-    context_->set_train_weight_buffer_size(training_memory_plan.train_weight_buffer_bytes());
-  }
+int CoderTrainSession::AssignMemory() {
+  MS_CHECK_TRUE_MSG(training_memory_plan_ != nullptr, RET_NULL_PTR, "training graph memory plan is nullptr.");
+  std::vector<lite::Tensor *> inputs = coder_graph_->input_tensors();
+  const auto &labels = coder_graph_->label_tensors();
+  inputs.insert(inputs.end(), labels.begin(), labels.end());
+  return allocator_->AssignTraining(inputs, coder_graph_->all_tensors(), *training_memory_plan_,
+                                    Configurator::GetInstance()->changeable_weights_name());
+}
 
+int CoderTrainSession::EmitTrainingCode() {
+  MS_CHECK_TRUE_MSG(context_ != nullptr, RET_NULL_PTR, "context is nullptr.");
+  MS_CHECK_RET_CODE(FinalizeTrainingMemoryPlan(), "finalize unified training memory plan failed.");
+  MS_CHECK_TRUE_MSG(training_graph_ != nullptr && training_memory_plan_ != nullptr, RET_NULL_PTR,
+                    "TrainingGraph codegen state is nullptr.");
+  TrainingAddressResolver addresses(*training_graph_, *training_memory_plan_, allocator_);
+  const auto mode_name = TrainModeName(Configurator::GetInstance()->train_param().train_mode);
   size_t last_idx = context_->code_blocks().size();
-  auto append_loss_code_blocks = [this, &last_idx]() {
-    auto code_blocks = context_->code_blocks();
-    for (; last_idx < code_blocks.size(); last_idx++) {
-      forward_code_blocks_.emplace_back(code_blocks.at(last_idx), true);
+  for (const auto &step : training_memory_plan_->schedule.steps) {
+    if (step.kind == TrainNodeKind::kForwardRef) {
+      continue;
     }
-  };
-  auto append_backward_code_blocks = [this, &last_idx]() {
-    auto code_blocks = context_->code_blocks();
-    for (; last_idx < code_blocks.size(); last_idx++) {
+    const auto *node = training_graph_->FindNode(step.node_id);
+    if (!(node != nullptr)) {
+      MS_LOG(ERROR) << "scheduled TrainingGraph node does not exist: " << step.node_id;
+      return RET_ERROR;
+    }
+    auto coder_iter = train_node_coders_.find(step.node_id);
+    if (!(coder_iter != train_node_coders_.end() && coder_iter->second != nullptr)) {
+      MS_LOG(ERROR) << mode_name << " TrainNodeCoder is not registered: node=" << node->name
+                    << ", kind=" << static_cast<int>(node->kind) << ", primitive_type=" << node->primitive_type;
+      return RET_NOT_SUPPORT;
+    }
+    TrainNodeCodegenContext codegen_context{*node, *training_graph_, *training_memory_plan_, addresses,
+                                            Configurator::GetInstance()->train_param()};
+    MS_CHECK_RET_CODE(coder_iter->second->Prepare(codegen_context), "prepare TrainNodeCoder failed: " << node->name);
+    MS_CHECK_RET_CODE(coder_iter->second->DoCode(codegen_context, context_.get()),
+                      "emit TrainNodeCoder failed: " << node->name);
+    const auto code_blocks = context_->code_blocks();
+    if (!(code_blocks.size() == last_idx + 1)) {
+      MS_LOG(ERROR) << "TrainNodeCoder must append exactly one code block: " << node->name;
+      return RET_ERROR;
+    }
+    if (node->kind == TrainNodeKind::kLoss) {
+      forward_code_blocks_.emplace_back(code_blocks.at(last_idx), true);
+    } else {
       backward_code_blocks_.emplace_back(code_blocks.at(last_idx));
     }
-  };
+    ++last_idx;
+  }
+  return RET_OK;
+}
 
-  for (auto *train_coder : train_op_coders_) {
-    MS_CHECK_PTR(train_coder);
-    train_coder->SetTrainingMemory(training_memory_plan.GetMemory(train_coder->name()));
-    MS_LOG(DEBUG) << "training code: " << train_coder->name();
-    ret = train_coder->DoTrainingCode(context_.get());
-    MS_CHECK_RET_CODE(ret, "do training coder " << train_coder->name() << " failed");
-    if (train_coder == loss_node_.coder.get()) {
-      append_loss_code_blocks();
-    } else {
-      append_backward_code_blocks();
+int CoderTrainSession::FinalizeTrainingMemoryPlan() {
+  MS_CHECK_TRUE_MSG(training_memory_plan_ != nullptr, RET_NULL_PTR, "training graph memory plan is nullptr.");
+  const size_t train_weight_bytes =
+    TrainWeightBufferSize(allocator_->saved_weights(), allocator_->tensors_map()) + context_->weight_buffer_size();
+  MS_CHECK_RET_CODE(training_memory_plan_->FinalizeLayout(allocator_->workspace_size(), train_weight_bytes),
+                    "finalize TrainingGraph memory layout failed.");
+  std::set<Tensor *> active_train_weights;
+  for (const auto &object : training_memory_plan_->objects) {
+    if (object.kind != TrainingMemoryObjectKind::kTrainWeight) {
+      continue;
     }
+    if (!(object.forward_tensor != nullptr)) {
+      MS_LOG(ERROR) << "train-weight object has no forward tensor: " << object.name;
+      return RET_NULL_PTR;
+    }
+    if (!(active_train_weights.emplace(object.forward_tensor).second)) {
+      MS_LOG(ERROR) << "duplicate active train-weight object: " << object.name;
+      return RET_ERROR;
+    }
+  }
+
+  std::map<Tensor *, size_t> train_weight_offsets;
+  std::set<Tensor *> canonical_train_weights;
+  size_t train_weight_cursor = 0;
+  const auto tensors_map = allocator_->tensors_map();
+  for (const auto &item : allocator_->saved_weights()) {
+    if (!IsTrainWeightTensor(item.first, item.second, tensors_map)) {
+      continue;
+    }
+    train_weight_cursor = TrainWeightAlignedOffset(train_weight_cursor);
+    if (!(canonical_train_weights.emplace(item.second).second)) {
+      MS_LOG(ERROR) << "duplicate canonical train-weight tensor: " << item.second->tensor_name();
+      return RET_ERROR;
+    }
+    if (active_train_weights.find(item.second) != active_train_weights.end()) {
+      if (!(train_weight_offsets.emplace(item.second, train_weight_cursor).second)) {
+        MS_LOG(ERROR) << "duplicate active train-weight offset: " << item.second->tensor_name();
+        return RET_ERROR;
+      }
+    }
+    // Frozen canonical weights still occupy their generated model_params[]
+    // segment even though they have no gradient or optimizer state.
+    train_weight_cursor += item.second->Size();
+  }
+  MS_CHECK_RET_CODE(training_memory_plan_->BindTrainWeightOffsets(train_weight_offsets),
+                    "bind canonical train-weight offsets failed.");
+  MS_CHECK_RET_CODE(training_memory_plan_->Validate(), "validate TrainingGraph memory layout failed.");
+  allocator_->AppendPersistentTrainingMemory(training_memory_plan_->persistent_bytes);
+  if (training_memory_plan_->optimizer_state_bytes > 0) {
+    context_->set_train_optimizer_state_addr(kBufferPrefixNameAdd +
+                                             std::to_string(training_memory_plan_->optimizer_state_offset));
+    context_->set_train_optimizer_state_size(training_memory_plan_->optimizer_state_bytes);
+  }
+  if (training_memory_plan_->train_weight_bytes > 0) {
+    context_->set_train_weight_buffer_addr(kBufferPrefixNameAdd +
+                                           std::to_string(training_memory_plan_->train_weight_offset));
+    context_->set_train_weight_buffer_size(training_memory_plan_->train_weight_bytes);
+  }
+  if (Configurator::GetInstance()->train_param().dump_training_graph) {
+    std::string json_path = Configurator::GetInstance()->code_path();
+    if (!json_path.empty() && json_path.back() != '/' && json_path.back() != '\\') {
+      json_path += "/";
+    }
+    json_path += "training_memory.json";
+    TrainingMemoryDumper dumper;
+    MS_CHECK_RET_CODE(dumper.DumpJson(*training_memory_plan_, json_path),
+                      "dump finalized training memory plan failed.");
   }
   return RET_OK;
 }
@@ -233,17 +304,125 @@ void CoderTrainSession::FindEvalCoders(OperatorCoder *coder) {
   }
 }
 
-int CoderTrainSession::CompileTrainCoders() {
-  train_op_coders_.clear();
-  OperatorCoder *loss_input_coder = FindGraphOutputCoder(op_coders_, coder_graph_->output_tensors());
-  MS_CHECK_TRUE_MSG(loss_input_coder != nullptr, RET_ERROR, "can't find graph output coder for synthetic loss input.");
+int CoderTrainSession::BuildTrainingGraph() {
+  MS_CHECK_TRUE_MSG(coder_graph_ != nullptr, RET_NULL_PTR, "coder graph is nullptr.");
+  training_graph_ = std::make_unique<TrainingGraph>();
+  MS_CHECK_PTR(training_graph_);
+
+  TrainingGraphBuilder builder;
+  int ret = builder.Build(*coder_graph_, op_coders_, training_graph_.get());
+  MS_CHECK_RET_CODE(ret, "build training graph failed.");
+
+  if (Configurator::GetInstance()->train_param().dump_training_graph) {
+    std::string dot_path = Configurator::GetInstance()->code_path();
+    if (!dot_path.empty() && dot_path.back() != '/' && dot_path.back() != '\\') {
+      dot_path += "/";
+    }
+    dot_path += "forward_graph.dot";
+    TrainingGraphDumper dumper;
+    ret = dumper.DumpForwardDot(*training_graph_, dot_path);
+    MS_CHECK_RET_CODE(ret, "dump forward training graph failed.");
+    dot_path.erase(dot_path.size() - std::string("forward_graph.dot").size());
+    dot_path += "training_graph.dot";
+    ret = dumper.DumpTrainingDot(*training_graph_, dot_path);
+    MS_CHECK_RET_CODE(ret, "dump training graph failed.");
+  }
+  return RET_OK;
+}
+
+int CoderTrainSession::BuildTrainingMemoryPlan() {
+  MS_CHECK_TRUE_MSG(training_graph_ != nullptr, RET_NULL_PTR, "training graph is nullptr.");
+  MS_CHECK_TRUE_MSG(loss_node_.coder != nullptr, RET_NULL_PTR, "synthetic loss coder is nullptr.");
+  training_memory_plan_ = std::make_unique<TrainingGraphMemoryPlan>();
+  MS_CHECK_PTR(training_memory_plan_);
+
+  TrainingGraphScheduler scheduler;
+  TrainingExecutionSchedule schedule;
+  int ret = RET_ERROR;
+  try {
+    ret = scheduler.Build(*training_graph_, &schedule);
+  } catch (const std::exception &exception) {
+    MS_LOG(ERROR) << "build training execution schedule threw an exception: " << exception.what();
+    return RET_ERROR;
+  }
+  MS_CHECK_RET_CODE(ret, "build training execution schedule failed.");
+
+  TrainingMemoryAnalyzer analyzer;
+  try {
+    ret = analyzer.Analyze(*training_graph_, schedule, loss_node_.coder->output_tensors(), training_memory_plan_.get());
+  } catch (const std::exception &exception) {
+    MS_LOG(ERROR) << "analyze training graph memory threw an exception: " << exception.what();
+    return RET_ERROR;
+  }
+  MS_CHECK_RET_CODE(ret, "analyze training graph memory failed.");
+  MemoryManager memory_manager;
+  try {
+    ret =
+      memory_manager.AssignMemory(&training_memory_plan_->objects, &training_memory_plan_->reusable_graph_arena_bytes,
+                                  &training_memory_plan_->persistent_bytes);
+  } catch (const std::exception &exception) {
+    MS_LOG(ERROR) << "assign TrainingGraph memory objects threw an exception: " << exception.what();
+    return RET_ERROR;
+  }
+  MS_CHECK_RET_CODE(ret, "assign TrainingGraph memory objects failed.");
+  training_memory_plan_->total_bytes =
+    training_memory_plan_->reusable_graph_arena_bytes + training_memory_plan_->persistent_bytes;
+  if (Configurator::GetInstance()->train_param().dump_training_graph) {
+    std::string json_path = Configurator::GetInstance()->code_path();
+    if (!json_path.empty() && json_path.back() != '/' && json_path.back() != '\\') {
+      json_path += "/";
+    }
+    json_path += "training_memory.json";
+    TrainingMemoryDumper dumper;
+    MS_CHECK_RET_CODE(dumper.DumpJson(*training_memory_plan_, json_path), "dump training memory plan failed.");
+  }
+  return RET_OK;
+}
+
+int CoderTrainSession::CompileOutputPlumbingCoders() {
+  MS_CHECK_TRUE_MSG(training_graph_ != nullptr, RET_NULL_PTR, "training graph is nullptr.");
+  output_plumbing_coders_.clear();
+  MS_CHECK_TRUE_MSG(training_graph_->loss_nodes.size() == 1, RET_ERROR,
+                    "training graph must contain exactly one loss node for the "
+                    "compatibility codegen bridge.");
+  auto &loss_train_node = training_graph_->loss_nodes.front();
+  MS_CHECK_TRUE_MSG(loss_train_node.forward_node != nullptr, RET_NULL_PTR,
+                    "loss input forward node is nullptr in training graph.");
+  OperatorCoder *loss_input_coder = loss_train_node.forward_node->op_coder;
+  MS_CHECK_TRUE_MSG(loss_input_coder != nullptr, RET_NULL_PTR, "loss input coder is nullptr in training graph.");
   MS_CHECK_RET_CODE(
     CreateSyntheticLossNode(coder_graph_.get(), loss_input_coder, Configurator::GetInstance()->target(), &loss_node_),
     "create synthetic loss node coder failed");
-  train_op_coders_.emplace_back(loss_node_.coder.get());
-  for (auto iter = op_coders_.rbegin(); iter != op_coders_.rend(); ++iter) {
-    MS_CHECK_PTR(*iter);
-    train_op_coders_.emplace_back(iter->get());
+  loss_train_node.op_coder = loss_node_.coder.get();
+  output_plumbing_coders_.emplace_back(loss_train_node.op_coder);
+  for (const auto &forward_coder : op_coders_) {
+    MS_CHECK_TRUE_MSG(forward_coder != nullptr, RET_NULL_PTR, "forward output-plumbing coder is nullptr.");
+    output_plumbing_coders_.emplace_back(forward_coder.get());
+  }
+  return RET_OK;
+}
+
+int CoderTrainSession::CompileTrainNodeCoders() {
+  MS_CHECK_TRUE_MSG(training_graph_ != nullptr, RET_NULL_PTR, "training graph is nullptr.");
+  train_node_coders_.clear();
+  const auto mode = Configurator::GetInstance()->train_param().train_mode;
+  const auto mode_name = TrainModeName(mode);
+  const std::vector<const std::vector<TrainNode> *> regions = {
+    &training_graph_->loss_nodes, &training_graph_->backward_nodes, &training_graph_->grad_accum_nodes,
+    &training_graph_->optimizer_nodes};
+  for (const auto *region : regions) {
+    for (const auto &node : *region) {
+      auto coder = CreateTrainNodeCoderForMode(mode, node);
+      if (!(coder != nullptr)) {
+        MS_LOG(ERROR) << mode_name << " TrainNodeCoder is not registered: node=" << node.name
+                      << ", kind=" << static_cast<int>(node.kind) << ", primitive_type=" << node.primitive_type;
+        return RET_NOT_SUPPORT;
+      }
+      if (!(train_node_coders_.emplace(node.id, std::move(coder)).second)) {
+        MS_LOG(ERROR) << "duplicate TrainNodeCoder node id: " << node.id;
+        return RET_ERROR;
+      }
+    }
   }
   return RET_OK;
 }
@@ -252,14 +431,14 @@ int CoderTrainSession::CompileEvalCoders(const std::map<std::string, std::vector
   eval_op_coders_.clear();
   for (const auto &item : eval_outputs_map) {
     std::string kernel_name = item.first;
-    auto iter = std::find_if(train_op_coders_.begin(), train_op_coders_.end(),
+    auto iter = std::find_if(output_plumbing_coders_.begin(), output_plumbing_coders_.end(),
                              [&kernel_name](const OperatorCoder *coder) { return (coder->name() == kernel_name); });
-    MS_CHECK_TRUE_MSG(iter != train_op_coders_.end(), RET_ERROR, "can't find output coder in Eval mode.");
+    MS_CHECK_TRUE_MSG(iter != output_plumbing_coders_.end(), RET_ERROR, "can't find output coder in Eval mode.");
     MS_CHECK_TRUE_MSG(*iter != nullptr, RET_ERROR, "find output coder in Eval mode.");
     (void)FindEvalCoders(*iter);
   }
   if (eval_op_coders_.empty()) {
-    eval_op_coders_ = train_op_coders_;
+    eval_op_coders_ = output_plumbing_coders_;
   }
   return RET_OK;
 }

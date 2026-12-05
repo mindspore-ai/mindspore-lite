@@ -17,6 +17,7 @@
 #ifndef MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_SYNTHETIC_SOFTMAX_CROSS_ENTROPY_SYNTHETIC_LOSS_CODER_H_
 #define MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_SYNTHETIC_SOFTMAX_CROSS_ENTROPY_SYNTHETIC_LOSS_CODER_H_
 
+#include <string>
 #include <vector>
 #include "tools/converter/micro/coder/opcoders/synthetic/synthetic_loss_base_coder.h"
 
@@ -29,8 +30,7 @@ class SoftmaxCrossEntropySyntheticLossCoder final : public SyntheticLossBaseCode
       : SyntheticLossBaseCoder(in_tensors, out_tensors, node, node_index, target) {}
   ~SoftmaxCrossEntropySyntheticLossCoder() override = default;
 
-  int CollectTrainingInfo(TrainingMemoryPlan *plan) override;
-  int DoTrainingCode(CoderContext *const context) override;
+  int DoCodeWithGradient(CoderContext *context, const std::string &dlogits_addr) override;
 };
 }  // namespace mindspore::lite::micro
 

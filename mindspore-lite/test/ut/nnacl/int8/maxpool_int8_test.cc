@@ -52,8 +52,6 @@ TEST_F(MaxPoolInt8Test, Testcase01) {
                                -0.0863, 0.7875, -0.1636, -0.2774, 1.5798, 0.3837, 2.0600, 0.9837, 0.7603,
                                -0.9778, 0.3408, -0.1488, -0.8994, 1.1542, 0.0830, 3.6240};
   std::vector<float> outputs(1 * 1 * 5 * 5, 0.0f);
-  std::vector<float> input_shape = {1, 5, 5, 1};
-  std::vector<float> output_shape = {1, 5, 5, 1};
   std::vector<int8_t> quant_inputs(1 * 1 * 5 * 5, 0);
   std::vector<int8_t> quant_outputs(1 * 1 * 5 * 5, 0);
   std::vector<float> golden = {0.473749, 0.473749, 0.473749, 0.819191, 0.819191, 0.473749, 0.473749, 0.746813, 0.819191,
@@ -61,12 +59,12 @@ TEST_F(MaxPoolInt8Test, Testcase01) {
                                0.259904, 0.259904, 0.371761, 0.371761, 0.312543, 0.259904, 0.259904};
   DoQuantizeFp32ToInt8(inputs.data(), quant_inputs.data(), 0.0180464033, -74, 25, -128, 127);
   const PoolingParameter pooling_parameter = {
-    {"", 17, 1, 0}, (PoolMode)(2), (RoundType)(2), (PadType)(0), (ActType)(0), 0, false, 3, 3, 1, 1, 1, 1, 1, 1};
+    {"", 17, 1, 0}, (PoolMode)(2), (RoundType)(2), (PadType)(0), (ActType)(0), 0, false, false, 3, 3, 1, 1, 1, 1, 1, 1};
   PoolingComputeParam compute = {5, 5, 1, 1, 5, 5, 1, 1, 3, 3, -128, 127};
   static QuantArg quant_in = {0.018046033037, -74};
   static QuantArg quant_out = {0.00328992424, -128};
   static QuantArg *quant[2] = {&quant_in, &quant_out};
-  static QuantArg **quant_addr = (QuantArg **)(&quant);
+  static QuantArg **quant_addr = reinterpret_cast<QuantArg **>(&quant);
   MaxPoolingInt8(quant_inputs.data(), quant_outputs.data(), &pooling_parameter, &compute, quant_addr);
   DoDequantizeInt8ToFp32(quant_outputs.data(), outputs.data(), 0.00328992424, -128, 25);
   for (auto iter = outputs.begin(); iter != outputs.end(); iter++) {
@@ -86,7 +84,7 @@ TEST_F(MaxPoolInt8Test, RequantUnderflowClampV1) {
   std::vector<int8_t> inputs = {-100, -30, -100, 50, -100, 10, -100, -5};  // NHWC [1,2,2,2]
   std::vector<int8_t> outputs(1 * 1 * 1 * 2, 0);
   const PoolingParameter pooling_parameter = {
-    {"", 17, 1, 0}, (PoolMode)(2), (RoundType)(2), (PadType)(0), (ActType)(0), 0, false, 2, 2, 2, 2, 0, 0, 0, 0};
+    {"", 17, 1, 0}, (PoolMode)(2), (RoundType)(2), (PadType)(0), (ActType)(0), 0, false, false, 2, 2, 2, 2, 0, 0, 0, 0};
   PoolingComputeParam compute = {2, 2, 1, 2, 1, 1, 1, 2, 2, 2, -128, 127};
   static QuantArg quant_in = {0.007826963, 0};
   static QuantArg quant_out = {0.006566040, -25};

@@ -44,6 +44,7 @@ class CoderSession {
 
  protected:
   int Preprocess();
+  virtual int AssignMemory();
   virtual int DoCode();
   virtual int PassArgsToContext(const std::string &model_name);
 

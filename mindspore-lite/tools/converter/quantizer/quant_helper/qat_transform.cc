@@ -86,7 +86,11 @@ STATUS QATTransform::DoSingleGraphQATTransform(const FuncGraphPtr &func_graph) {
   CHECK_NULL_RETURN(optimizer);
   auto fusion_pm = std::make_shared<opt::LitePassManager>("fusion pass manager after quant", false);
   CHECK_NULL_RETURN(fusion_pm);
-  fusion_pm->AddPass(std::make_shared<opt::QuantDtypeCastFusion>());
+  if (!param_->microParam.enable_micro) {
+    // a fp32->int8->fp32 QuantDTypeCast pair is a lossy fake-quant roundtrip, not a no-op;
+    // micro codegen computes it for real, so the fold must not run there
+    fusion_pm->AddPass(std::make_shared<opt::QuantDtypeCastFusion>());
+  }
   fusion_pm->AddPass(std::make_shared<opt::InferShapePass>(param_->fmk_type, param_->train_model));
   optimizer->AddPassManager(fusion_pm);
   if (optimizer->Optimize(func_graph) == nullptr) {

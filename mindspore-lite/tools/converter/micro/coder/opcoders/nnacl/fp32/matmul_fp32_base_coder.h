@@ -60,7 +60,7 @@ class MatMulFP32BaseCoder : public OperatorCoder {
  protected:
   Tensor *filter_tensor_{nullptr};
   Tensor *bias_tensor_{nullptr};
-  MicroMatmulParameter params_;
+  MicroMatmulParameter params_{};
   void *a_pack_ptr_ = nullptr;
   void *b_pack_ptr_ = nullptr;
   void *b_ptr = nullptr;

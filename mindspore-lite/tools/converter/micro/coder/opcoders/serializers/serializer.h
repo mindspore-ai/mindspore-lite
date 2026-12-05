@@ -93,6 +93,12 @@ class Serializer {
     code << "}\n";
   }
 
+  void CodeFunctionWithCheck(const std::string &name) {
+    code << "if(" << name << "() != RET_OK) {\n";
+    code << "  return RET_ERROR;\n";
+    code << "}\n";
+  }
+
   /*
    * Code function call to generated code with return variable
    * First parameter is the function name, the rest are the parameters of the function

@@ -34,6 +34,16 @@
 #include "mindspore/mindspore/ops/kernel/cpu/nnacl/op_base.h"
 #undef MAX_SHAPE_SIZE
 #define MAX_SHAPE_SIZE 16
+// The pinned MindSpore nnacl header predates primitives appended to schema/ops.fbs. Keep the numeric
+// values here in sync with the generated PrimitiveType enum so the runtime registry accepts them.
+// Note: PrimType_MAX must stay a distinct name; a macro with that spelling would rewrite the
+// same-named protobuf enum constant in generated IR headers.
+#define PrimType_Sign 224
+#define PRIM_TYPE_REGISTRY_MAX (PrimType_Sign + 1)
+// The pinned nnacl header also predates the nearest-even rounding mode used by the QLinear adjust passes.
+#ifndef Rounding_ToNearestEven
+#define Rounding_ToNearestEven 3
+#endif
 #else
 #include <stdarg.h>
 #include <stdint.h>
@@ -136,6 +146,7 @@
 
 #define COMM_SHAPE_SIZE 4
 #define MAX_SHAPE_SIZE 16
+#define PRIM_TYPE_REGISTRY_MAX (PrimType_MAX)
 
 #define OUTPUT_INDEX 0
 #define FIRST_INPUT 0
@@ -567,12 +578,9 @@ enum PrimType {
   PrimType_LogicalXor = 222,
   PrimType_MatMulInteger = 223,
 #endif
+  PrimType_Sign = 224,
   PrimType_MIN = PrimType_NONE,
-#ifdef MSLITE_ENABLE_MICRO
-  PrimType_MAX = PrimType_MatMulInteger + 1,
-#else
-  PrimType_MAX = PrimType_FillV2 + 1,
-#endif
+  PrimType_MAX = PrimType_Sign + 1,
 
   // inner operators.
   PrimType_Inner_ToFormat = 10000,
@@ -744,7 +752,7 @@ typedef enum ActType {
 } ActType;
 typedef enum PadType { Pad_pad, Pad_same, Pad_valid, Pad_same_lower } PadType;
 typedef enum EltwiseType { Eltwise_PROD, Eltwise_SUM, Eltwise_MAXIMUM, Eltwise_UNKNOWN } EltwiseType;
-typedef enum RoundingMode { Rounding_No, Rounding_Away_from_zero, Rounding_Up } RoundingMode;
+typedef enum RoundingMode { Rounding_No, Rounding_Away_from_zero, Rounding_Up, Rounding_ToNearestEven } RoundingMode;
 
 typedef enum PaddingModeC {
   PaddingMode_Constant,

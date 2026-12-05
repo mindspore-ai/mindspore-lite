@@ -41,6 +41,7 @@ int ScaleBaseFusion::CalNewCnodeScale(const CNodePtr &curr_cnode,
 
   auto fusion_weight_node = fusion_cnode_inputs[kInputIndexTwo];
   std::shared_ptr<tensor::Tensor> fusion_weight_tensor = GetTensorInfo(fusion_weight_node);
+  MS_CHECK_TRUE_RET(fusion_weight_tensor != nullptr, RET_ERROR);
   if (fusion_weight_tensor->data_type() != kNumberTypeFloat32) {
     MS_LOG(ERROR) << "only support float32 data type";
     return RET_ERROR;
@@ -71,6 +72,7 @@ int ScaleBaseFusion::CalNewCnodeBias(const FuncGraphPtr &func_graph, const CNode
   if (curr_cnode->size() >= kInputSizeFour) {
     auto curr_bias_node = curr_cnode->input(kInputIndexThree);
     auto curr_bias_tensor = GetTensorInfo(curr_bias_node);
+    MS_CHECK_TRUE_MSG(curr_bias_tensor != nullptr, RET_ERROR, "node's bias is invalid, please check your model file");
     if (curr_bias_tensor->data_type() != kNumberTypeFloat32) {
       MS_LOG(ERROR) << "only support float32 data type";
       return RET_ERROR;
@@ -83,6 +85,8 @@ int ScaleBaseFusion::CalNewCnodeBias(const FuncGraphPtr &func_graph, const CNode
 
   auto fusion_bias_node = fusion_cnode_inputs[kInputIndexThree];
   std::shared_ptr<tensor::Tensor> fusion_bias_tensor = GetTensorInfo(fusion_bias_node);
+  MS_CHECK_TRUE_MSG(fusion_bias_tensor != nullptr, RET_ERROR,
+                    "fusion node's bias is invalid, please check your model file");
   if (fusion_bias_tensor->data_type() != kNumberTypeFloat32) {
     MS_LOG(ERROR) << "only support float32 data type";
     return RET_ERROR;
@@ -129,6 +133,7 @@ bool ScaleBaseFusion::CheckCurrCnodeProper(const CNodePtr &scale_cnode) const {
     MS_LOG(ERROR) << "failed to create tensor";
     return false;
   }
+  MS_CHECK_TRUE_RET(tensor_info != nullptr, false);
   auto in_shape = tensor_info->shape();
   if (in_shape.size() <= 0) {
     MS_LOG(INFO) << "scale fusion not support dynamic dims";
@@ -234,11 +239,12 @@ const AnfNodePtr ScaleBaseFusion::Process(const FuncGraphPtr &func_graph, const 
   }
 
   auto fusion_cnode = func_graph->NewCNode(fusion_cnode_inputs);
+  MS_CHECK_TRUE_RET(fusion_cnode != nullptr, nullptr);
   auto manager = func_graph->manager();
+  MS_CHECK_TRUE_RET(manager != nullptr, nullptr);
   for (size_t i = 0; i < fusion_cnode->size(); ++i) {
     manager->SetEdge(fusion_cnode, i, fusion_cnode_inputs[i]);
   }
-  MS_CHECK_TRUE_RET(fusion_cnode != nullptr, nullptr);
   fusion_cnode->set_fullname_with_scope(prev_cnode->fullname_with_scope() + "scale");
   MS_CHECK_TRUE_RET(prev_cnode->abstract() != nullptr, nullptr);
   fusion_cnode->set_abstract(prev_cnode->abstract()->Clone());

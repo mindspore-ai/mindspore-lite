@@ -241,6 +241,7 @@ union PrimitiveType {
     FillV2,
     LogicalXor,
     MatMulInteger,
+    Sign,
 }
 
 table Abs {
@@ -1361,4 +1362,7 @@ table LogicalXor {
 table MatMulInteger {
     has_a_zero_point: bool = false;
     has_b_zero_point: bool = false;
+}
+
+table Sign {
 }

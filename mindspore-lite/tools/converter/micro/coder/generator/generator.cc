@@ -258,6 +258,15 @@ void Generator::SelectCMakeListsContent(bool isStaticAlloc, std::string *bench_c
     }
     *src_cmake_lists_txt = src_cmake_lists_riscv;
   }
+  if (config_->code_mode() == CodeMode::Train && config_->target() != kRiscV && config_->target() != kARM32 &&
+      config_->target() != kCortex_M) {
+    // Native-benchmark targets must compile the weight-export path; force the cache
+    // option before the template's option() call. Cross targets (RISCV/ARM32/Cortex-M)
+    // keep the option OFF: their templates select cross compilers only when it is unset,
+    // and the board sample never builds the native benchmark.
+    *bench_cmake_lists_txt =
+      "set(MSLITE_TRAIN_BENCHMARK ON CACHE BOOL \"train project\" FORCE)\n" + *bench_cmake_lists_txt;
+  }
 }
 
 void Generator::SelectContextAndTensorContent(bool isStaticAlloc, std::string *context_header_txt,
@@ -446,17 +455,21 @@ int Generator::CodeCommonModelFile() {
   hofs << calc_workspace_state;
   hofs << model_resize;
   hofs << micro_model_define_source;
+  hofs << "  MSTensorHandleArray labels;\n";
   hofs << micro_model_method_source;
   hofs << "  ModelPredict predict;\n";
   hofs << "  ModelRunStep run_step;\n";
   hofs << "  ModelSetTrainMode set_train_mode;\n";
   hofs << "  ModelExportWeight export_weight;\n";
   hofs << "  ModelLoadWeight load_weight;\n";
-  hofs << "  MSTensorHandleArray labels;\n";
   hofs << "} MicroModel;\n";
   hofs << "void MSTensorHandleArrayDestroy(MSTensorHandleArray inputs);\n";
   hofs << "MSTensorHandleArray MSModelGetLabels(const MSModelHandle model);\n";
   hofs << "bool MSModelGetTrainMode(MSModelHandle model);\n";
+  hofs << "MSStatus MSModelRunStep(MSModelHandle model, const MSKernelCallBackC before,\n"
+       << "                        const MSKernelCallBackC after);\n";
+  hofs << "MSStatus MSModelSetTrainMode(MSModelHandle model, bool train);\n";
+  hofs << "MSStatus MSModelExportWeight(MSModelHandle model, const char *export_path);\n";
   hofs << "MSStatus MSModelLoadWeight(MSModelHandle model, const void *weight_buffer);\n";
   if (isStaticAlloc) {
     hofs << "size_t MSModelCalcWorkspaceSize(MSModelHandle model);\n";
@@ -589,6 +602,8 @@ void Generator::CodeMSModelDeclarations(std::ofstream &ofs, bool isStaticAlloc) 
     ofs << "MSStatus MSModelSetTrainMode" << ctx_->GetCurModelIndex() << "(MSModelHandle model, bool train);\n";
     ofs << "MSStatus MSModelExportWeight" << ctx_->GetCurModelIndex()
         << "(MSModelHandle model, const char *export_path);\n";
+    ofs << "MSStatus MSModelLoadWeight" << ctx_->GetCurModelIndex()
+        << "(MSModelHandle model, const void *weight_buffer);\n";
   }
   if (isStaticAlloc) {
     ofs << "void Reset" << ctx_->GetCurModelIndex() << "(void);\n";
@@ -644,11 +659,14 @@ int Generator::CodeMSModelImplement() {
   ofs << "                             .labels = {" << ctx_->graph_labels().size() << ", NULL},\n";
   ofs << "                             .build = MSModelBuild" << ctx_->GetCurModelIndex() << ",\n"
       << "                             .resize = MSModelResize" << ctx_->GetCurModelIndex() << ",\n";
-  ofs << "                             .predict = MSModelPredict" << ctx_->GetCurModelIndex() << ",\n";
-  ofs << "                             .run_step = MSModelRunStep" << ctx_->GetCurModelIndex() << ",\n"
-      << "                             .set_train_mode = MSModelSetTrainMode" << ctx_->GetCurModelIndex() << ",\n"
-      << "                             .export_weight = MSModelExportWeight" << ctx_->GetCurModelIndex() << ",\n"
-      << "                             .load_weight = MSModelLoadWeight" << ctx_->GetCurModelIndex() << ",\n";
+  if (config_->code_mode() == CodeMode::Inference) {
+    ofs << "                             .predict = MSModelPredict" << ctx_->GetCurModelIndex() << ",\n";
+  } else {
+    ofs << "                             .run_step = MSModelRunStep" << ctx_->GetCurModelIndex() << ",\n"
+        << "                             .set_train_mode = MSModelSetTrainMode" << ctx_->GetCurModelIndex() << ",\n"
+        << "                             .export_weight = MSModelExportWeight" << ctx_->GetCurModelIndex() << ",\n"
+        << "                             .load_weight = MSModelLoadWeight" << ctx_->GetCurModelIndex() << ",\n";
+  }
   if (config_->target() == kCortex_M) {
     ofs << "                             .set_work_space = MSModelSetWorkspace" << ctx_->GetCurModelIndex() << ",\n"
         << "                             .calc_work_space = MSModelCalcWorkspaceSize" << ctx_->GetCurModelIndex()
@@ -712,6 +730,9 @@ int Generator::CodeWeightFile() {
     cofs << "#include \"src/model" << ctx_->GetCurModelIndex() << "/" << net_weight_hfile_ << "\"\n";
   }
   cofs << "#include <stdio.h>\n\n";
+  cofs << "#ifdef MSLITE_TRAIN_BENCHMARK\n"
+       << "#include <sys/stat.h>\n"
+       << "#endif\n\n";
   cofs << "int  " << gThreadNum << " = 1; \n";
   std::vector<Tensor *> inputs = ctx_->graph_inputs();
   for (size_t i = 0; i < inputs.size(); ++i) {
@@ -724,6 +745,11 @@ int Generator::CodeWeightFile() {
     cofs << "int *" << kOffsetPrefixName << " = 0; \n";
     std::string net_file = model_dir_ + "net" + std::to_string(ctx_->GetCurModelIndex()) + ".bin";
     SaveDataToNet(ctx_, net_file, config_->keep_original_weight(), &weight_size_);
+    if (config_->code_mode() == CodeMode::Train) {
+      // Train mode compiles the immutable *_const default weights into weight0.c;
+      // LoadWeight* copies them (or external data) into the RAM weight area.
+      CodeModelParamsData(cofs, ctx_->saved_weights());
+    }
   } else {
     if (!ctx_->weight_buffer_size_code_blocks().empty()) {
       MS_LOG(ERROR) << "Weight init code generation error ";

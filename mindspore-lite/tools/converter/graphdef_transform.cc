@@ -63,7 +63,11 @@ int QuantTransform(const std::shared_ptr<ConverterPara> &param, schema::MetaGrap
       quant_node_optimizer.AddPass(new (std::nothrow) InferShapePass(param->fmk_type));
       quant_node_optimizer.AddPass(new (std::nothrow) DTypeTransPass(static_cast<TypeId>(param->input_data_type),
                                                                      static_cast<TypeId>(param->output_data_type)));
-      quant_node_optimizer.AddPass(new (std::nothrow) QuantCastFusionPass());
+      if (!param->microParam.enable_micro) {
+        // a fp32->int8->fp32 QuantDTypeCast pair is a lossy fake-quant roundtrip, not a no-op;
+        // micro codegen computes it for real, so the fold must not run there
+        quant_node_optimizer.AddPass(new (std::nothrow) QuantCastFusionPass());
+      }
       quant_node_optimizer.AddPass(new (std::nothrow) IsolatedNodeRemovePass());
       quant_node_optimizer.AddPass(new (std::nothrow) SubgraphNodePass(old_nodes));
       auto status = quant_node_optimizer.Run(graph_defT);

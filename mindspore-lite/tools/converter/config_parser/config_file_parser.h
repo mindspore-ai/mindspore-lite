@@ -127,6 +127,20 @@ struct MicroParamString {
   std::map<std::string, std::vector<int>> dynamic_symbols_map;
 };
 
+struct TrainParamString {
+  std::string train_mode;
+  std::string dump_training_graph;
+  std::string loss;
+  std::string label_tensor_name;
+  std::string optimizer;
+  std::string learning_rate;
+  std::string momentum;
+  std::string beta1;
+  std::string beta2;
+  std::string epsilon;
+  std::string batch_size;
+};
+
 struct CpuOptionCfgString {
   std::string architecture;
   std::string instruction;
@@ -169,6 +183,7 @@ class ConfigFileParser {
   TransformQuantString GetTransformQuantString() const { return this->transform_quant_string_; }
   DynamicQuantString GetDynamicQuantString() const { return this->dynamic_quant_string_; }
   GraphKernelString GetGraphKernelString() const { return this->graph_kernel_string_; }
+  TrainParamString GetTrainParamString() const { return this->train_param_string_; }
 
  private:
   int ParseDataPreProcessString(const std::map<std::string, std::map<std::string, std::string>> &maps);
@@ -182,6 +197,7 @@ class ConfigFileParser {
                  const std::map<std::string, std::string &> &parse_map, const std::string &section,
                  const std::set<std::string> &dynamic_key = {});
   int ParseMicroParamString(const std::map<std::string, std::map<std::string, std::string>> &maps);
+  int ParseTrainParamString(const std::map<std::string, std::map<std::string, std::string>> &maps);
   int ParseCpuOptionCfgString(const std::map<std::string, std::map<std::string, std::string>> &maps);
   int ParseTransformQuantString(const std::map<std::string, std::map<std::string, std::string>> &maps);
   int ParseDynamicQuantString(const std::map<std::string, std::map<std::string, std::string>> &maps);
@@ -215,6 +231,7 @@ class ConfigFileParser {
   TransformQuantString transform_quant_string_;
   DynamicQuantString dynamic_quant_string_;
   GraphKernelString graph_kernel_string_;
+  TrainParamString train_param_string_;
   std::vector<int64_t> inputs_variable_index_;
   std::vector<int64_t> outputs_variable_index_;
   OMConverterString om_converter_string_;

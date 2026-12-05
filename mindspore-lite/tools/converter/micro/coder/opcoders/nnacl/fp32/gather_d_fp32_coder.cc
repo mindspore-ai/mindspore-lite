@@ -24,60 +24,58 @@ using mindspore::schema::PrimitiveType_GatherD;
 namespace mindspore::lite::micro::nnacl {
 
 int GatherDFp32Coder::DoCode(CoderContext *context) {
-  Tensor *input_tensor = input_tensors_.at(0);  // data
-  Tensor *axis_tensor = input_tensors_.at(1);   // axis scalar (from converter "dims" attr)
-  Tensor *index_tensor = input_tensors_.at(2);  // actual indices
+  Tensor *data_tensor = input_tensors_.at(0);
+  Tensor *axis_tensor = input_tensors_.at(1);
+  Tensor *index_tensor = input_tensors_.at(2);
   Tensor *output_tensor = output_tensors_.at(0);
 
-  auto in_shape = input_tensor->shape();
+  auto in_shape = data_tensor->shape();
   auto out_shape = output_tensor->shape();
   int ndim = static_cast<int>(in_shape.size());
 
-  // axis from the scalar input tensor
   int axis = 0;
   if (axis_tensor != nullptr && axis_tensor->data() != nullptr) {
     axis = *static_cast<const int32_t *>(axis_tensor->data());
   }
   if (axis < 0) axis += ndim;
 
-  // Compute outer/inner sizes
-  int outer = 1;
-  for (int i = 0; i < axis; i++) outer *= in_shape[i];
-  int input_axis_size = in_shape[axis];
-  int indices_size = out_shape[axis];
-  int inner = 1;
-  for (int i = axis + 1; i < ndim; i++) inner *= in_shape[i];
+  std::string in_str = allocator_->GetRuntimeAddr(data_tensor, true);
+  std::string out_str = allocator_->GetRuntimeAddr(output_tensor, true);
 
-  std::string input_str = allocator_->GetRuntimeAddr(input_tensor, true);
-  std::string output_str = allocator_->GetRuntimeAddr(output_tensor, true);
+  Collect(context, {"nnacl_c/base/gather_d_base.h"}, {"gather_d_base.c"});
+
+  // GATHER_D normalizes negative indices in place; indices live in a const weight section,
+  // so emit a writable literal copy instead of passing the const tensor directly.
+  const size_t index_count = index_tensor->ElementsNum();
+  const bool index_is_int64 = index_tensor->data_type() == kNumberTypeInt64;
+  const std::string index_type = index_is_int64 ? "int64_t" : "int32_t";
 
   NNaclFp32Serializer code;
-  code << "#define GATHERD_AXIS " << axis << "\n"
-       << "#define GATHERD_OUTER " << outer << "\n"
-       << "#define GATHERD_INNER " << inner << "\n"
-       << "#define GATHERD_AXIS_SIZE " << input_axis_size << "\n"
-       << "#define GATHERD_INDICES_SIZE " << indices_size << "\n";
-
-  // GatherD index: read from runtime addr (weight or input).
-  // If data looks corrupt (GatherD empty schema leaks axis into weight),
-  // we rely on shape inference for axis (already done above).
-  std::string index_str = allocator_->GetRuntimeAddr(index_tensor, true);
-
-  // Self-contained triple loop — no nnacl dependency
   code << "  {\n"
-       << "    const float *in = (const float *)" << input_str << ";\n"
-       << "    const int *idx = (const int *)" << index_str << ";\n"
-       << "    float *out = (float *)" << output_str << ";\n"
-       << "    for (int o = 0; o < GATHERD_OUTER; o++) {\n"
-       << "      for (int j = 0; j < GATHERD_INDICES_SIZE; j++) {\n"
-       << "        int src_idx = idx[o * GATHERD_INDICES_SIZE + j];\n"
-       << "        const float *src = in + (o * GATHERD_AXIS_SIZE + src_idx) * GATHERD_INNER;\n"
-       << "        float *dst = out + (o * GATHERD_INDICES_SIZE + j) * GATHERD_INNER;\n"
-       << "        for (int k = 0; k < GATHERD_INNER; k++) {\n"
-       << "          dst[k] = src[k];\n"
-       << "        }\n"
-       << "      }\n"
-       << "    }\n"
+       << "    " << index_type << " indices_copy[" << index_count << "] = {";
+  for (size_t i = 0; i < index_count; i++) {
+    if (i > 0) code << ", ";
+    if (index_is_int64) {
+      code << static_cast<const int64_t *>(index_tensor->data())[i];
+    } else {
+      code << static_cast<const int32_t *>(index_tensor->data())[i];
+    }
+  }
+  code << "};\n"
+       << "    size_t in_shape[] = {";
+  for (size_t i = 0; i < in_shape.size(); i++) {
+    if (i > 0) code << ", ";
+    code << "(size_t)" << in_shape[i];
+  }
+  code << "};\n"
+       << "    size_t out_shape[] = {";
+  for (size_t i = 0; i < out_shape.size(); i++) {
+    if (i > 0) code << ", ";
+    code << "(size_t)" << out_shape[i];
+  }
+  code << "};\n"
+       << "    GATHER_D(float, " << index_type << ", (float *)" << out_str << ", (const float *)" << in_str
+       << ", indices_copy, in_shape, " << ndim << ", out_shape, " << out_shape.size() << ", " << (size_t)axis << ");\n"
        << "  }\n";
   context->AppendCode(code.str());
   return RET_OK;

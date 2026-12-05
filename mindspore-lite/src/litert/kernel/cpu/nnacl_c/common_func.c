@@ -34,7 +34,16 @@ int8_t MinInt8(int8_t a, int8_t b) { return b ^ ((a ^ b) & -(a < b)); }
 
 int8_t MaxInt8(int8_t a, int8_t b) { return a ^ ((a ^ b) & -(a < b)); }
 
-int NNACLRoundFloatToInt(float value) { return (int)(value >= 0.0f ? value + 0.5f : value - 0.5f); }
+int NNACLRoundFloatToInt(float value) {
+  double rounded = (double)value >= 0.0 ? (double)value + 0.5 : (double)value - 0.5;
+  if (rounded >= (double)INT_MAX) {
+    return INT_MAX;
+  }
+  if (rounded <= (double)INT_MIN) {
+    return INT_MIN;
+  }
+  return (int)rounded;
+}
 
 int8_t NNACLRoundClampInt8(float value) {
   int rounded = NNACLRoundFloatToInt(value);

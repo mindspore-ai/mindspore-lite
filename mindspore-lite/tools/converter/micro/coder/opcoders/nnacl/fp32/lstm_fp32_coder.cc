@@ -185,6 +185,37 @@ int LstmFP32Coder::MallocRunBuffer(CoderContext *const context) {
 int LstmFP32Coder::Prepare(CoderContext *const context) {
   lstm_param_ = reinterpret_cast<LstmParameter *>(parameter_);
   MS_CHECK_RET_CODE(InitParam(), "init params of lstm coder failed");
+  if (target_ == kRiscV) {
+    // Low-memory path: no weight packing. The raw fp32 weight tensors are fed
+    // directly to LstmLowMemory at runtime. It supports any batch >= 1 but only the
+    // unidirectional / no-zoneout / no-projection form; anything else fails conversion
+    // explicitly instead of computing silently wrong results.
+    MS_CHECK_TRUE_MSG(!lstm_param_->bidirectional_, RET_NOT_SUPPORT,
+                      "RISCV low-memory LSTM does not support bidirectional.");
+    MS_CHECK_TRUE_MSG(lstm_param_->zoneout_cell_ >= -FLT_EPSILON && lstm_param_->zoneout_cell_ <= FLT_EPSILON,
+                      RET_NOT_SUPPORT, "RISCV low-memory LSTM does not support zoneout_cell.");
+    MS_CHECK_TRUE_MSG(lstm_param_->zoneout_hidden_ >= -FLT_EPSILON && lstm_param_->zoneout_hidden_ <= FLT_EPSILON,
+                      RET_NOT_SUPPORT, "RISCV low-memory LSTM does not support zoneout_hidden.");
+    MS_CHECK_TRUE_MSG(lstm_param_->project_size_ == 0, RET_NOT_SUPPORT,
+                      "RISCV low-memory LSTM does not support projection.");
+    // LstmLowMemory uses buffer[0..2], others stay nullptr:
+    //   buffer[0] gates of the one-shot input matmul  [seq * batch, 4*hidden]
+    //   buffer[1] gates of the per-step state matmul  [batch, 4*hidden]
+    //   buffer[2] per-batch cell/hidden staging temp   [2*hidden]
+    constexpr int kMultiply = 4;
+    constexpr int kThirdInput = 2;
+    buffer_[0] = reinterpret_cast<float *>(allocator_->Malloc(
+      kNumberTypeFloat32,
+      kMultiply * lstm_param_->seq_len_ * lstm_param_->batch_ * lstm_param_->hidden_size_ * sizeof(float), kWorkspace));
+    MS_CHECK_PTR(buffer_[0]);
+    buffer_[1] = reinterpret_cast<float *>(allocator_->Malloc(
+      kNumberTypeFloat32, kMultiply * lstm_param_->batch_ * lstm_param_->hidden_size_ * sizeof(float), kWorkspace));
+    MS_CHECK_PTR(buffer_[1]);
+    buffer_[kThirdInput] = reinterpret_cast<float *>(
+      allocator_->Malloc(kNumberTypeFloat32, kThirdInput * lstm_param_->hidden_size_ * sizeof(float), kWorkspace));
+    MS_CHECK_PTR(buffer_[kThirdInput]);
+    return RET_OK;
+  }
   MS_CHECK_RET_CODE(InitInputWeightBias(context), "init input weight and bias failed");
   MS_CHECK_RET_CODE(InitStateWeightBias(context), "init state weight and bias failed");
   MS_CHECK_RET_CODE(MallocRunBuffer(context), "malloc run buffer failed");
@@ -232,6 +263,36 @@ int LstmFP32Coder::DoCode(CoderContext *context) {
   code.CodeArray("buffer", buffers_addr.data(), buffers_addr.size(), false);
   code.CodeFunction("memcpy", output_hidden_state, hidden_state, hidden_state->Size());
   code.CodeFunction("memcpy", output_cell_state, cell_state, cell_state->Size());
+
+  if (target_ == kRiscV) {
+    // Low-memory path: feed raw weight tensors directly to LstmLowMemory or LstmLowMemorySingleBatch.
+    Collect(context,
+            {
+              "nnacl_c/fp32/lstm_fp32_low_memory.h",
+            },
+            {
+              "lstm_fp32_low_memory.c",
+            });
+    Tensor *weight_i_tensor = input_tensors_.at(SECOND_INPUT);
+    Tensor *weight_h_tensor = input_tensors_.at(THIRD_INPUT);
+    Tensor *bias_tensor = input_tensors_.at(FOURTH_INPUT);
+    std::string weight_i_str = allocator_->GetRuntimeAddr(weight_i_tensor, weight_i_tensor->IsConst());
+    std::string weight_h_str = allocator_->GetRuntimeAddr(weight_h_tensor, weight_h_tensor->IsConst());
+    std::string bias_base = allocator_->GetRuntimeAddr(bias_tensor, bias_tensor->IsConst());
+    std::string input_bias_str = bias_base;
+    std::string state_bias_str = bias_base + " + " + std::to_string(4 * lstm_param_->hidden_size_);
+    if (lstm_param_->batch_ == 1) {
+      code.CodeFunction("LstmLowMemorySingleBatch", output_tensor_, input_tensor_, weight_i_str, weight_h_str,
+                        input_bias_str, state_bias_str, output_hidden_state, output_cell_state, "buffer",
+                        "&lstm_param");
+    } else {
+      code.CodeFunction("LstmLowMemory", output_tensor_, input_tensor_, weight_i_str, weight_h_str, input_bias_str,
+                        state_bias_str, output_hidden_state, output_cell_state, "buffer", "&lstm_param");
+    }
+    context->AppendCode(code.str());
+    return RET_OK;
+  }
+
   auto weight_i_str = MemoryAllocator::GetInstance()->GetRuntimeAddr(static_cast<float *>(weight_i_ptr_));
   auto weight_h_str = MemoryAllocator::GetInstance()->GetRuntimeAddr(static_cast<float *>(weight_h_ptr_));
   auto input_bias_str = MemoryAllocator::GetInstance()->GetRuntimeAddr(static_cast<float *>(input_bias_));

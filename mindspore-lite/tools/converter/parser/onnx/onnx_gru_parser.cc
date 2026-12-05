@@ -35,11 +35,14 @@ constexpr auto kGruAttrActivations = "activations";
 constexpr auto kGruAttrClip = "clip";
 constexpr auto kGruAttrHiddenSize = "hidden_size";
 constexpr auto kGruAttrLinearBeforeReset = "linear_before_reset";
+constexpr auto kGruAttrReverse = "reverse";
 }  // namespace
 namespace lite {
 PrimitiveCPtr OnnxGruParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
   auto prim = std::make_unique<ops::GRU>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
+  prim->set_bidirectional(false);
+  (void)prim->AddAttr(kGruAttrReverse, api::MakeValue(false));
   (void)prim->AddAttr(kGruAttrDirection, api::MakeValue(kGruAttrDirectionValueForward));
   for (const auto &onnx_node_attr : onnx_node.attribute()) {
     if (onnx_node_attr.name() == kGruAttrDirection) {
@@ -47,10 +50,13 @@ PrimitiveCPtr OnnxGruParser::Parse(const onnx::GraphProto &onnx_graph, const onn
       bool bidirectional = direction == kGruAttrDirectionValueBidirectional;
       prim->set_bidirectional(bidirectional);
       if (direction == kGruAttrDirectionValueBidirectional) {
+        (void)prim->AddAttr(kGruAttrReverse, api::MakeValue(false));
         (void)prim->AddAttr(kGruAttrDirection, api::MakeValue(kGruAttrDirectionValueBidirectional));
       } else if (direction == kGruAttrDirectionValueReverse) {
+        (void)prim->AddAttr(kGruAttrReverse, api::MakeValue(true));
         (void)prim->AddAttr(kGruAttrDirection, api::MakeValue(kGruAttrDirectionValueReverse));
       } else if (direction == kGruAttrDirectionValueForward) {
+        (void)prim->AddAttr(kGruAttrReverse, api::MakeValue(false));
         (void)prim->AddAttr(kGruAttrDirection, api::MakeValue(kGruAttrDirectionValueForward));
       } else {
         MS_LOG(ERROR) << " not support direction value : " << direction;

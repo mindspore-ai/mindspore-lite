@@ -59,7 +59,8 @@ if("${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
 else()
     message(STATUS "build benchmark release version")
     set(CMAKE_C_FLAGS "-fPIC -fPIE -D_FORTIFY_SOURCE=2 -O3 -Wall -Werror -fstack-protector-strong -Wno-attributes \
-    -Wno-deprecated-declarations -Wno-incompatible-pointer-types -Wno-missing-braces ${CMAKE_C_FLAGS}")
+    -Wno-deprecated-declarations -Wno-incompatible-pointer-types -Wno-missing-braces -Wno-cast-align \
+    -Wno-missing-field-initializers ${CMAKE_C_FLAGS}")
     set(CMAKE_CXX_FLAGS "-fPIC -fPIE -D_FORTIFY_SOURCE=2 -O3 -Wall -Werror -fstack-protector-strong -Wno-attributes \
     -Wno-deprecated-declarations -Wno-incompatible-pointer-types -Wno-missing-braces -Wno-overloaded-virtual \
     ${CMAKE_CXX_FLAGS}")
@@ -85,6 +86,8 @@ add_library(benchmark STATIC ${SRC_FILES})
 const char *bench_cmake_lists = R"RAW(
 cmake_minimum_required(VERSION 3.14)
 project(benchmark)
+
+option(MSLITE_TRAIN_BENCHMARK "build the native Micro training benchmark with weight export" OFF)
 
 if(NOT DEFINED PKG_PATH)
     message(FATAL_ERROR "PKG_PATH not set")
@@ -128,7 +131,8 @@ if("${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
 else()
     message(STATUS "build benchmark release version")
     set(CMAKE_C_FLAGS "-fPIC -fPIE -D_FORTIFY_SOURCE=2 -O3 -Wall -Werror -fstack-protector-strong -Wno-attributes \
-    -Wno-deprecated-declarations -Wno-missing-braces ${CMAKE_C_FLAGS}")
+    -Wno-deprecated-declarations -Wno-missing-braces -Wno-cast-align -Wno-missing-field-initializers \
+    ${CMAKE_C_FLAGS}")
     set(CMAKE_CXX_FLAGS "-fPIC -fPIE -D_FORTIFY_SOURCE=2 -O3 -Wall -Werror -fstack-protector-strong -Wno-attributes \
     -Wno-deprecated-declarations -Wno-missing-braces -Wno-overloaded-virtual ${CMAKE_CXX_FLAGS}")
     string(REPLACE "-g" "" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
@@ -144,6 +148,10 @@ file(GLOB SRC_FILES
     benchmark/*.c)
 add_executable(benchmark ${SRC_FILES})
 target_link_libraries(benchmark net -lm -pthread)
+if (MSLITE_TRAIN_BENCHMARK)
+  target_compile_definitions(net PRIVATE MSLITE_TRAIN_BENCHMARK)
+  target_compile_definitions(benchmark PRIVATE MSLITE_TRAIN_BENCHMARK)
+endif()
 
 )RAW";
 
@@ -152,12 +160,15 @@ cmake_minimum_required(VERSION 3.14)
 enable_language(ASM)
 project(micro_lib)
 
+option(MSLITE_TRAIN_BENCHMARK "build the native Micro training benchmark with weight export" OFF)
+if (NOT MSLITE_TRAIN_BENCHMARK)
 set(CMAKE_ASM_COMPILER "${RISCV_TOOLCHAIN_PATH}/riscv32-linux-musl-gcc")
 set(CMAKE_C_COMPILER "${RISCV_TOOLCHAIN_PATH}/riscv32-linux-musl-gcc")
 set(CMAKE_CXX_COMPILER "${RISCV_TOOLCHAIN_PATH}/riscv32-linux-musl-g++")
 set(CMAKE_C_FLAGS "-march=rv32imafc -mabi=ilp32f ${CMAKE_C_FLAGS}")
 set(CMAKE_CXX_FLAGS "-march=rv32imafc -mabi=ilp32f ${CMAKE_CXX_FLAGS}")
 set(CMAKE_ASM_FLAGS "-march=rv32imfc -mabi=ilp32f ${CMAKE_ASM_FLAGS}")
+endif()
 message("CMAKE_C_COMPILER: ${CMAKE_C_COMPILER}, CMAKE_CXX_COMPILER: ${CMAKE_CXX_COMPILER}")
 message("OP_LIB: ${OP_LIB}")
 message("WRAPPER_LIB: ${WRAPPER_LIB}")
@@ -189,6 +200,14 @@ set(
 )
 add_library(micro_runtime STATIC ${SOURCE_FILE})
 target_link_libraries(micro_runtime net -lm -pthread)
+if (MSLITE_TRAIN_BENCHMARK)
+  target_compile_definitions(net PRIVATE MSLITE_TRAIN_BENCHMARK)
+  target_compile_definitions(micro_runtime PRIVATE MSLITE_TRAIN_BENCHMARK)
+  file(GLOB TRAIN_BENCHMARK_SRC benchmark/*.c)
+  add_executable(benchmark ${TRAIN_BENCHMARK_SRC})
+  target_compile_definitions(benchmark PRIVATE MSLITE_TRAIN_BENCHMARK)
+  target_link_libraries(benchmark PRIVATE micro_runtime)
+endif()
 )RAW";
 
 const char *bench_cmake_lists_riscv_debug = R"RAW(
@@ -202,6 +221,7 @@ set(CMAKE_CXX_COMPILER "${RISCV_TOOLCHAIN_PATH}/riscv32-linux-musl-g++")
 set(CMAKE_C_FLAGS "-march=rv32imafc -mabi=ilp32f ${CMAKE_C_FLAGS}")
 set(CMAKE_CXX_FLAGS "-march=rv32imafc -mabi=ilp32f ${CMAKE_CXX_FLAGS}")
 set(CMAKE_ASM_FLAGS "-march=rv32imfc -mabi=ilp32f ${CMAKE_ASM_FLAGS}")
+
 message("CMAKE_C_COMPILER: ${CMAKE_C_COMPILER}, CMAKE_CXX_COMPILER: ${CMAKE_CXX_COMPILER}")
 message("OP_LIB: ${OP_LIB}")
 message("WRAPPER_LIB: ${WRAPPER_LIB}")
@@ -373,7 +393,8 @@ if("${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
 else()
     message(STATUS "build net library release version")
     set(CMAKE_C_FLAGS "-fPIC -fPIE -D_FORTIFY_SOURCE=2 -O3 -Wall -Werror -fstack-protector-strong -Wno-attributes \
-    -Wno-deprecated-declarations -Wno-missing-braces ${CMAKE_C_FLAGS}")
+    -Wno-deprecated-declarations -Wno-missing-braces -Wno-cast-align -Wno-missing-field-initializers \
+    ${CMAKE_C_FLAGS}")
     set(CMAKE_CXX_FLAGS "-fPIC -fPIE -D_FORTIFY_SOURCE=2 -O3 -Wall -Werror -fstack-protector-strong -Wno-attributes \
     -Wno-deprecated-declarations -Wno-missing-braces -Wno-overloaded-virtual ${CMAKE_CXX_FLAGS}")
     string(REPLACE "-g" "" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")

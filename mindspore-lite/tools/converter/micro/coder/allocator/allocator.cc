@@ -20,6 +20,7 @@
 #include "tools/converter/micro/coder/allocator/memory_manager.h"
 #include "tools/converter/micro/coder/generator/component/component.h"
 #include "tools/converter/micro/coder/opcoders/op_coder.h"
+#include "tools/converter/micro/coder/train/training_graph_memory_plan.h"
 
 namespace mindspore::lite::micro {
 namespace {
@@ -206,6 +207,31 @@ int MemoryAllocator::Assign(const std::vector<Tensor *> &inputs, const std::vect
     return RET_ERROR;
   }
   return AssignTensors(nodes, outputs);
+}
+
+int MemoryAllocator::AssignTraining(const std::vector<Tensor *> &inputs, const std::vector<Tensor *> &all_tensors,
+                                    const TrainingGraphMemoryPlan &memory_plan,
+                                    const std::string &changeable_weights_name) {
+  AssignGraphInputs(inputs);
+  MS_CHECK_RET_CODE(RecordOriginWeightsAddr(all_tensors, changeable_weights_name),
+                    "record training origin weights failed.");
+  for (const auto &object : memory_plan.objects) {
+    if (object.lifetime == TrainingMemoryLifetimeKind::kExternal ||
+        object.lifetime == TrainingMemoryLifetimeKind::kModelPersistent ||
+        object.offset == kInvalidTrainingMemoryOffset) {
+      continue;
+    }
+    const std::string runtime_addr = kBufferPrefixNameAdd + std::to_string(object.offset);
+    if (object.has_grad_tensor_id) {
+      continue;
+    }
+    if (object.forward_tensor != nullptr) {
+      MS_CHECK_TRUE_MSG(tensors_addr_.emplace(object.forward_tensor, runtime_addr).second, RET_ERROR,
+                        "duplicate training forward tensor address: " << object.name);
+    }
+  }
+  tensors_size_ = memory_plan.reusable_graph_arena_bytes;
+  return RET_OK;
 }
 
 void MemoryAllocator::MarkSharedWeight(const Tensor *src, void *pack_weight) {

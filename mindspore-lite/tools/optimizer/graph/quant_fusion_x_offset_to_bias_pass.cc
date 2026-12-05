@@ -74,6 +74,7 @@ ParameterPtr QuantFusionXOffsetToBias::NewQuantFusionXOffsetToBiasNode(const Fun
   }
   auto bias_with_x_offset_node = opt::BuildIntVecParameterNode(
     func_graph, bias_with_x_offset, cnode->fullname_with_scope() + "_bias_with_x_offset_node");
+  MS_CHECK_TRUE_MSG(bias_with_x_offset_node != nullptr, nullptr, "create bias_with_x_offset_node failed.");
   auto bias_abstract = bias_with_x_offset_node->abstract();
   MS_EXCEPTION_IF_NULL(bias_abstract);
   std::vector<int64_t> bias_shape = {channel_out};
@@ -106,7 +107,9 @@ STATUS QuantFusionXOffsetToBias::RunQuantFusionXOffsetToBias(const FuncGraphPtr 
     }
     auto quant_primitive = GetValueNode<PrimitivePtr>(quant_cnode->input(0));
     CHECK_NULL_RETURN(quant_primitive);
-    auto x_offset = GetValue<float>(quant_primitive->GetAttr(kAttrNameOffset));
+    auto offset_value = quant_primitive->GetAttr(kAttrNameOffset);
+    CHECK_NULL_RETURN(offset_value);
+    auto x_offset = GetValue<float>(offset_value);
     auto weight_node = cnode->input(weight_index);
     ParameterPtr parameter;
     tensor::TensorPtr weight;

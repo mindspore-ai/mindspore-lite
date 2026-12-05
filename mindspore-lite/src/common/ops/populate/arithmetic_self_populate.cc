@@ -30,6 +30,7 @@ using mindspore::schema::PrimitiveType_NegGrad;
 using mindspore::schema::PrimitiveType_Reciprocal;
 using mindspore::schema::PrimitiveType_Round;
 using mindspore::schema::PrimitiveType_Rsqrt;
+using mindspore::schema::PrimitiveType_Sign;
 using mindspore::schema::PrimitiveType_Sin;
 using mindspore::schema::PrimitiveType_Sqrt;
 using mindspore::schema::PrimitiveType_Square;
@@ -67,5 +68,6 @@ REG_POPULATE(PrimitiveType_Ceil, PopulateArithmeticSelf, SCHEMA_CUR)
 REG_POPULATE(PrimitiveType_Round, PopulateArithmeticSelf, SCHEMA_CUR)
 REG_POPULATE(PrimitiveType_Reciprocal, PopulateArithmeticSelf, SCHEMA_CUR)
 REG_POPULATE(PrimitiveType_Erf, PopulateArithmeticSelf, SCHEMA_CUR)
+REG_POPULATE(PrimitiveType_Sign, PopulateArithmeticSelf, SCHEMA_CUR)
 }  // namespace lite
 }  // namespace mindspore

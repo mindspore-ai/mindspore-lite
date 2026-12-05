@@ -184,6 +184,10 @@ void CodeGlobalMemoryNonRiscV(std::ofstream &ofs, size_t size, bool isStaticAllo
       return mem_block;
     }
     mem_block = malloc(sizeof(MemBlock) + init_size);
+    if (mem_block == NULL) {
+      kLock = false;
+      return NULL;
+    }
     mem_block->occupied = false;
     mem_block->size = init_size;
     mem_block->addr = (char *)mem_block + sizeof(MemBlock);
@@ -216,6 +220,9 @@ void CodeGlobalMemoryRiscV(std::ofstream &ofs, size_t size, bool isStaticAlloc) 
     ofs << R"RAW(
     bool expected = false;
     mem_block = malloc(sizeof(MemBlock) + init_size);
+    if (mem_block == NULL) {
+      return NULL;
+    }
     mem_block->occupied = false;
     mem_block->size = init_size;
     mem_block->addr = (char *)mem_block + sizeof(MemBlock);
@@ -275,6 +282,10 @@ void CodeMemoryOccupied(std::ofstream &ofs) {
       return find;
     }
     MemBlock *block = (MemBlock *)malloc(sizeof(MemBlock) + size);
+    if (block == NULL) {
+      kLock = false;
+      return NULL;
+    }
     block->occupied = true;
     block->size = size;
     block->addr = (char *)block + sizeof(MemBlock);
@@ -288,6 +299,9 @@ void CodeMemoryOccupied(std::ofstream &ofs) {
       ofs << R"RAW(
   void *Malloc(size_t size) {
     bool expected = false;
+    if (mem_block == NULL) {
+      return NULL;
+    }
     MemBlock *pre = mem_block;
     MemBlock *cur = mem_block;
     MemBlock *find = NULL;
@@ -302,6 +316,9 @@ void CodeMemoryOccupied(std::ofstream &ofs) {
       cur = cur->next;
     }
     MemBlock *block = (MemBlock *)malloc(sizeof(MemBlock) + size);
+    if (block == NULL) {
+      return NULL;
+    }
     block->occupied = true;
     block->size = size;
     block->addr = (char *)block + sizeof(MemBlock);

@@ -166,7 +166,7 @@
 #include "nnacl_c/infer/fse_decoder_infer.h"
 #include "nnacl_c/infer/custom_gru_infer.h"
 
-InferShape g_infer_func[PrimType_MAX] = {0};
+InferShape g_infer_func[PRIM_TYPE_REGISTRY_MAX] = {0};
 InferShape g_inner_op_infer_func[PrimType_InnerOpMax - PrimType_InnerOpMin] = {0};
 void RegAllInferFunc1() {
   g_infer_func[PrimType_NONE] = NULL;
@@ -428,7 +428,7 @@ void RegAllInferFunc6() {
 #endif
 
 #else
-__attribute__((init_priority(101))) InferShape g_infer_func[PrimType_MAX] = {0};
+__attribute__((init_priority(101))) InferShape g_infer_func[PRIM_TYPE_REGISTRY_MAX] = {0};
 __attribute__((init_priority(101))) InferShape g_inner_op_infer_func[PrimType_InnerOpMax - PrimType_InnerOpMin] = {0};
 #endif  // _MSC_VER
 
@@ -445,7 +445,7 @@ InferShape GetInferFunc(int prim_type) {
 #endif
   }
 #endif
-  if (prim_type > PrimType_MIN && prim_type < PrimType_MAX) {
+  if (prim_type > PrimType_MIN && prim_type < PRIM_TYPE_REGISTRY_MAX) {
     return g_infer_func[prim_type];
   } else if (prim_type >= PrimType_InnerOpMin && prim_type < PrimType_InnerOpMax) {
     return g_inner_op_infer_func[prim_type - PrimType_InnerOpMin];
@@ -454,7 +454,7 @@ InferShape GetInferFunc(int prim_type) {
 }
 
 void RegInfer(int prim_type, InferShape func) {
-  if (prim_type > PrimType_MIN && prim_type < PrimType_MAX) {
+  if (prim_type > PrimType_MIN && prim_type < PRIM_TYPE_REGISTRY_MAX) {
     g_infer_func[prim_type] = func;
   } else if (prim_type >= PrimType_InnerOpMin && prim_type < PrimType_InnerOpMax) {
     g_inner_op_infer_func[prim_type - PrimType_InnerOpMin] = func;

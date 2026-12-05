@@ -31,7 +31,8 @@ using mindspore::schema::PrimitiveType_PadFusion;
 namespace mindspore::kernel {
 namespace {
 constexpr size_t kMirrorPadInputSize = 2;
-}
+constexpr int kPaddingsPerDim = 2;
+}  // namespace
 
 void PadInt8CPUKernel::FreeQuantParam() {
   if (pad_quant_arg_.in_quant_args_ != nullptr) {
@@ -199,6 +200,8 @@ int PadInt8CPUKernel::ExtendPaddings(int *paddings, int length, const int *ori_p
   if (paddings == nullptr || ori_paddings == nullptr) {
     return RET_NULL_PTR;
   }
+  MS_CHECK_TRUE_MSG(length >= 0 && ori_length >= 0 && ori_length <= length && length <= MAX_PAD_SIZE, RET_ERROR,
+                    "invalid paddings length");
   for (auto i = 0; i < length - ori_length; ++i) {
     paddings[i] = 0;
   }
@@ -240,21 +243,21 @@ int PadInt8CPUKernel::CheckPaddings(const int *paddings, int length, const int *
     return RET_NULL_PTR;
   }
   std::string prefix;
-  int offset;
   if (mode == static_cast<int>(schema::PaddingMode_SYMMETRIC)) {
     prefix = "For Pad SYMMETRIC ";
-    offset = 0;
-  } else {
+  } else if (mode == static_cast<int>(schema::PaddingMode_REFLECT)) {
     prefix = "For Pad REFLECT ";
-    offset = 1;
+  } else {
+    return RET_OK;
   }
+  // padding width is unbounded: mirror indexing folds out-of-range positions by repeated
+  // reflection (np.pad semantics, exact for any width, incl. pad >= dim and size-1 dims);
+  // negative widths and empty input dims cannot be mirrored
   for (auto i = 0; i < length; ++i) {
-    int max_valid = input_shape[i] - offset;
-    if (paddings[i * 2] > max_valid) {
-      MS_LOG(WARNING) << prefix << "paddings " << paddings[i * 2] << "should be more than " << max_valid + 1;
-    }
-    if (paddings[i * 2 + 1] > max_valid) {
-      MS_LOG(WARNING) << prefix << "paddings " << paddings[i * 2 + 1] << "should be less than " << max_valid + 1;
+    if (paddings[i * kPaddingsPerDim] < 0 || paddings[i * kPaddingsPerDim + 1] < 0 || input_shape[i] < 1) {
+      MS_LOG(ERROR) << prefix << "paddings are invalid at dimension " << i << ": " << paddings[i * kPaddingsPerDim]
+                    << ", " << paddings[i * kPaddingsPerDim + 1] << ", input dimension " << input_shape[i];
+      return RET_ERROR;
     }
   }
   return RET_OK;
@@ -279,11 +282,11 @@ int PadInt8CPUKernel::CopyPaddingFromInput() {
     return RET_ERROR;
   }
 
-  auto ret = ExtendPaddings(pad_param_->paddings_, MAX_SHAPE_SIZE, paddings, padding_tensor->ElementsNum());
+  auto ret = ExtendPaddings(pad_param_->paddings_, MAX_PAD_SIZE, paddings, padding_tensor->ElementsNum());
   if (ret != RET_OK) {
     return ret;
   }
-  pad_param_->padding_length = MAX_SHAPE_SIZE;
+  pad_param_->padding_length = MAX_PAD_SIZE;
   return RET_OK;
 }
 

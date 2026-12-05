@@ -84,6 +84,8 @@ using mindspore::schema::PrimitiveType_SubFusion;
 
 using mindspore::schema::PrimitiveType_Sin;
 
+using mindspore::schema::PrimitiveType_Sign;
+
 using mindspore::schema::PrimitiveType_Square;
 
 using mindspore::schema::PrimitiveType_Erf;

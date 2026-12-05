@@ -30,6 +30,7 @@ typedef struct PoolingParameter {
   ActType act_type_;
   int avg_mode_;
   bool global_;
+  bool count_include_pad;
   int window_w_;
   int window_h_;
   int stride_w_;

@@ -36,18 +36,21 @@ int ScatterNdUpdateInferShape(const TensorC *const *inputs, size_t inputs_size, 
   if (!InferFlag(inputs, inputs_size)) {
     return NNACL_INFER_INVALID;
   }
-  if (indices->shape_size_ < 2 || indices->shape_[indices->shape_size_ - 1] > input_x->shape_size_) {
+  // A rank-one indices tensor represents one coordinate tuple.
+  if (indices->shape_size_ < 1) {
     return NNACL_ERR;
   }
-  if (updates->shape_size_ !=
-      (indices->shape_size_ - 1) + input_x->shape_size_ - indices->shape_[indices->shape_size_ - 1]) {
+  const int index_depth = indices->shape_[indices->shape_size_ - 1];
+  if (index_depth < 1 || index_depth > input_x->shape_size_) {
+    return NNACL_ERR;
+  }
+  if (updates->shape_size_ != (indices->shape_size_ - 1) + input_x->shape_size_ - index_depth) {
     return NNACL_ERR;
   }
   for (int i = 0; i < updates->shape_size_; i++) {
     if ((i < indices->shape_size_ - 1 && updates->shape_[i] != indices->shape_[i]) ||
         (i >= indices->shape_size_ - 1 &&
-         updates->shape_[i] !=
-           input_x->shape_[indices->shape_[indices->shape_size_ - 1] + i - indices->shape_size_ + 1])) {
+         updates->shape_[i] != input_x->shape_[index_depth + i - indices->shape_size_ + 1])) {
       return NNACL_ERR;
     }
   }

@@ -128,7 +128,19 @@ int Cropper::GetModelOps() {
       return RET_ERROR;
     }
     auto nodes = meta_graph->nodes();
+    if (nodes == nullptr) {
+      delete[] graph_buf;
+      MS_LOG(ERROR) << "meta_graph nodes is nullptr.";
+      std::cerr << "meta_graph nodes is nullptr!" << std::endl;
+      return RET_ERROR;
+    }
     for (auto node : *nodes) {
+      if (node == nullptr) {
+        delete[] graph_buf;
+        MS_LOG(ERROR) << "node is nullptr.";
+        std::cerr << "node is nullptr." << std::endl;
+        return RET_ERROR;
+      }
       if (node->primitive() == nullptr) {
         delete[] graph_buf;
         MS_LOG(ERROR) << "node primitive is nullptr.";

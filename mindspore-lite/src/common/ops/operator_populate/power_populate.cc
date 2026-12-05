@@ -36,6 +36,9 @@ OpParameter *PopulatePowOpParameter(const BaseOperatorPtr &base_operator) {
 
   param->scale_ = op->get_scale();
   param->shift_ = op->get_shift();
+  if (param->scale_ == 0.0f) {
+    param->scale_ = 1.0f;
+  }
   return reinterpret_cast<OpParameter *>(param);
 }
 

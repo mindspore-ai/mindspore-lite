@@ -15,6 +15,8 @@
  */
 
 #include "coder/opcoders/nnacl/int8/softmax_int8_coder.h"
+#include <algorithm>
+#include <cmath>
 #include <vector>
 #include <type_traits>
 #include <limits>
@@ -29,6 +31,16 @@
 using mindspore::schema::PrimitiveType_Softmax;
 
 namespace mindspore::lite::micro::nnacl {
+namespace {
+// INT8 has 256 representable levels and 255 intervals between its endpoints.
+constexpr int kInt8QuantizationRange = std::numeric_limits<int8_t>::max() - std::numeric_limits<int8_t>::min();
+constexpr int kInt8QuantizationLevels = kInt8QuantizationRange + 1;
+// Upper limit applied to the input span when estimating the maximum probability.
+constexpr double kMaxSoftmaxInputRange = 16.0;
+// Reserve 10% headroom when deriving the output quantization scale.
+constexpr double kSoftmaxOutputScaleMargin = 1.1;
+}  // namespace
+
 int SoftMaxInt8Coder::Prepare(CoderContext *const context) {
   static_cast<void>(context);
   MS_CHECK_RET_CODE(SoftmaxBaseCoder::Init(), "Softmax base init failed.");
@@ -52,10 +64,23 @@ int SoftMaxInt8Coder::Prepare(CoderContext *const context) {
                 "n_dim should be less than the length of maximum value of input_shape");
   MS_CHECK_TRUE(softmax_param_->axis_ >= -n_dim_ && softmax_param_->axis_ < n_dim_,
                 "SoftMaxInt8Coder::Prepare failed!, Softmax axis must be in [-n_dim, n_dim-1]");
-  if (softmax_param_->axis_ < 0) {
-    softmax_param_->axis_ += n_dim_;
-  }
   MS_CHECK_RET_CODE(ReSize(), "SoftMaxInt8Coder::Prepare resize failed");
+
+  // A large softmax axis produces probabilities much smaller than the
+  // conventional 1/256 int8 step. Derive a safe finer output scale from the
+  // quantized input range so those probabilities remain representable.
+  const int axis_size = input_shape_[softmax_param_->axis_];
+  const double input_range =
+    std::max(0.0, std::min(kMaxSoftmaxInputRange, in_quant_args.at(0).max - in_quant_args.at(0).min));
+  if (axis_size > kInt8QuantizationLevels && input_range > 0.0 && quant_params_.out_quant_arg_.scale_ > 0.0) {
+    const double max_probability = 1.0 / (1.0 + static_cast<double>(axis_size - 1) * std::exp(-input_range));
+    const double finer_scale = (max_probability * kSoftmaxOutputScaleMargin) / kInt8QuantizationRange;
+    if (finer_scale < quant_params_.out_quant_arg_.scale_) {
+      out_quant_args.at(0).scale = finer_scale;
+      output_tensor_->set_quant_params(out_quant_args);
+      quant_params_.out_quant_arg_.scale_ = static_cast<float>(finer_scale);
+    }
+  }
 
   int inner_size = 1;
   for (int i = softmax_param_->axis_ + 1; i < n_dim_; i++) {

@@ -30,6 +30,7 @@ constexpr int kPrimOffset = 1;
 class OnnxQuantizeLinearAdjust {
  public:
   static bool Adjust(const FuncGraphPtr &func_graph);
+  static bool LowerToQuantDTypeCast(const FuncGraphPtr &func_graph);
 
  private:
   static void RemoveDequantizeLinear(const FuncGraphPtr &func_graph, const CNodePtr &cnode);

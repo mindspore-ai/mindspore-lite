@@ -25,6 +25,9 @@ using mindspore::schema::PrimitiveType_MatMulFusion;
 namespace mindspore::lite::micro::nnacl {
 int MatMulFP32Coder::InitShapeA() {
   std::vector<int> a_shape = input_tensor_->shape();
+  if (a_shape.size() == 1) {
+    a_shape = {1, a_shape[0]};
+  }
   int a_shape_size = static_cast<int>(a_shape.size());
   if (a_shape_size < kBiasIndex) {
     MS_LOG(ERROR) << "a_shape_size is less than two";
@@ -42,6 +45,9 @@ int MatMulFP32Coder::InitShapeA() {
 
 int MatMulFP32Coder::InitShapeB() {
   std::vector<int> b_shape = filter_tensor_->shape();
+  if (b_shape.size() == 1) {
+    b_shape = {b_shape[0], 1};
+  }
   int b_shape_size = static_cast<int>(b_shape.size());
   if (b_shape_size < kBiasIndex) {
     MS_LOG(ERROR) << "a_shape_size is less than two";

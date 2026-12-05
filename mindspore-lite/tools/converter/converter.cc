@@ -29,49 +29,46 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
-#include <vector>
 #include <set>
-#include <map>
 #include <tuple>
 #include <algorithm>
 #include <numeric>
 #include <utility>
+#include <vector>
+
+#include "include/api/format.h"
+#include "include/api/model.h"
+#include "include/registry/model_parser_registry.h"
+#include "infer/dynamic_shape.h"
+#include "nnacl_c/op_base.h"
+#include "src/common/dynamic_library_loader.h"
+#include "src/common/file_utils.h"
 #include "src/common/log_adapter.h"
-#include "tools/common/meta_graph_serializer.h"
-#include "tools/lite_exporter/anf_exporter.h"
+#include "src/common/log_util.h"
+#include "src/common/prim_util.h"
+#include "src/common/primitive_t_utils.h"
+#include "src/common/version_manager.h"
 #ifdef SUPPORT_TRAIN
 #include "src/train/train_populate_parameter.h"
 #endif
-#include "include/registry/model_parser_registry.h"
-#include "include/api/format.h"
-#include "src/common/dynamic_library_loader.h"
-#include "src/common/log_util.h"
-#include "tools/converter/parser/parser_utils.h"
-#include "tools/converter/import/mindspore_importer.h"
-#include "nnacl_c/op_base.h"
-#include "tools/converter/micro/coder/coder.h"
-#include "src/common/prim_util.h"
-#include "src/common/version_manager.h"
+#include "tools/common/meta_graph_serializer.h"
+#include "tools/common/parse_config_utils.h"
+#include "tools/common/string_util.h"
 #include "tools/common/tensor_util.h"
-#include "include/api/model.h"
-#include "tools/mindir_exporter/mindir_serializer.h"
-#include "src/common/primitive_t_utils.h"
 #include "tools/converter/config_parser/acl_option_param_parser.h"
+#include "tools/converter/config_parser/cpu_option_param_parser.h"
+#include "tools/converter/config_parser/graph_kernel_param_parser.h"
+#include "tools/converter/config_parser/graph_split_param_parser.h"
 #include "tools/converter/config_parser/micro_param_parser.h"
+#include "tools/converter/micro/coder/coder.h"
 #include "tools/converter/config_parser/preprocess_parser.h"
 #include "tools/converter/config_parser/quant_param_parser.h"
-#include "tools/converter/config_parser/graph_kernel_param_parser.h"
+#include "tools/converter/config_parser/train_param_parser.h"
 #include "tools/converter/converter_funcgraph.h"
 #include "tools/converter/converter_metagraph.h"
-#include "tools/common/string_util.h"
-#include "src/common/file_utils.h"
 #include "utils/file_utils.h"
-#include "infer/dynamic_shape.h"
-#include "tools/common/parse_config_utils.h"
 #include "tools/converter/converter_packed_node.h"
-#include "tools/converter/config_parser/cpu_option_param_parser.h"
 #include "tools/converter/export_model.h"
-#include "tools/converter/config_parser/graph_split_param_parser.h"
 #include "tools/optimizer/common/fusion_trace_utils.h"
 
 namespace mindspore {
@@ -145,7 +142,8 @@ int InitModelFile(const std::string &value, const std::shared_ptr<ConverterPara>
 
 int InitModelInputDataType(const std::string &value, const std::shared_ptr<ConverterPara> &param) {
   if (StrToEnumDataTypeMap.find(value) == StrToEnumDataTypeMap.end()) {
-    std::cerr << "INPUT INVALID: inputDataType is invalid, supported inputDataType: FLOAT | INT8 | UINT8 | DEFAULT"
+    std::cerr << "INPUT INVALID: inputDataType is invalid, supported "
+                 "inputDataType: FLOAT | INT8 | UINT8 | DEFAULT"
               << std::endl;
     return RET_INPUT_PARAM_INVALID;
   }
@@ -155,7 +153,8 @@ int InitModelInputDataType(const std::string &value, const std::shared_ptr<Conve
 
 int InitModelOutputDataType(const std::string &value, const std::shared_ptr<ConverterPara> &param) {
   if (StrToEnumDataTypeMap.find(value) == StrToEnumDataTypeMap.end()) {
-    std::cerr << "OUTPUT INVALID: outputDataType is invalid, supported outputDataType: FLOAT | INT8 | UINT8 | DEFAULT"
+    std::cerr << "OUTPUT INVALID: outputDataType is invalid, supported "
+                 "outputDataType: FLOAT | INT8 | UINT8 | DEFAULT"
               << std::endl;
     return RET_INPUT_PARAM_INVALID;
   }
@@ -553,14 +552,24 @@ int ConverterImpl::ParseParam(lite::ConfigFileParser *config_parser, const std::
       return ret;
     }
   }
-  MS_LOG(INFO)
-    << "If there are multi models, only support micro_param and model_param, other configure can not take effect";
+  MS_LOG(INFO) << "If there are multi models, only support micro_param and "
+                  "model_param, other configure can not take effect";
 
   lite::MicroParamParser micro_param_parser;
   ret = micro_param_parser.ParseMicroParam(config_parser->GetMicroParamString(), &param->microParam);
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "Parse micro param failed.";
     return ret;
+  }
+  lite::TrainParamParser train_param_parser;
+  ret = train_param_parser.ParseTrainParam(config_parser->GetTrainParamString(), &param->microParam.train_param);
+  if (ret != RET_OK) {
+    MS_LOG(ERROR) << "Parse train param failed.";
+    return ret;
+  }
+  if (param->microParam.train_param.train_mode == lite::micro::TrainMode::kFp32 ||
+      param->microParam.train_param.train_mode == lite::micro::TrainMode::kQasInt8) {
+    param->microParam.codegen_mode = "Train";
   }
   return ParseRemainingParams(config_parser, param);
 }
@@ -572,7 +581,9 @@ int ConverterImpl::InitExtendedIntegrationInfo(const std::shared_ptr<ConverterPa
     const char delimiter = ';';
     auto relative_path = lite::SplitStringToVector(extended_info.plugin_path, delimiter);
     if (relative_path.size() > kPluginPathMaxNum) {
-      MS_LOG(ERROR) << "extended plugin library's num is too big, which shouldn't be larger than " << kPluginPathMaxNum;
+      MS_LOG(ERROR) << "extended plugin library's num is too big, which "
+                       "shouldn't be larger than "
+                    << kPluginPathMaxNum;
       return RET_INPUT_PARAM_INVALID;
     }
     for (auto &i : relative_path) {
@@ -747,7 +758,8 @@ int CheckFmkType(const std::shared_ptr<ConverterPara> &param) {
                              FmkType::kFmkTypeMsLite, FmkType::kFmkTypeOM};
     if (std::find(valid_values.begin(), valid_values.end(), param->fmk_type) == valid_values.end()) {
       MS_LOG(ERROR) << "INPUT ILLEGAL: fmk_type must be "
-                       "kFmkTypeTf|kFmkTypeCaffe|kFmkTypeOnnx|kFmkTypeMs|kFmkTypeTflite|kFmkTypeMsLite"
+                       "kFmkTypeTf|kFmkTypeCaffe|kFmkTypeOnnx|kFmkTypeMs|"
+                       "kFmkTypeTflite|kFmkTypeMsLite"
                     << ", but got " << param->fmk_type;
       return RET_INPUT_PARAM_INVALID;
     }
@@ -829,7 +841,8 @@ int CheckInputOutputDataType(const std::shared_ptr<ConverterPara> &param) {
       DataType::kNumberTypeInt32,   DataType::kNumberTypeInt64,   DataType::kTypeUnknown};
     if (std::find(input_valid_values.begin(), input_valid_values.end(), param->input_data_type) ==
         input_valid_values.end()) {
-      MS_LOG(ERROR) << "INPUT ILLEGAL: input_data_type is not in {kNumberTypeFloat32, kNumberTypeInt8, "
+      MS_LOG(ERROR) << "INPUT ILLEGAL: input_data_type is not in "
+                       "{kNumberTypeFloat32, kNumberTypeInt8, "
                     << "kNumberTypeUInt8, kTypeUnknown}, but got " << param->input_data_type;
       return RET_INPUT_PARAM_INVALID;
     }
@@ -838,7 +851,8 @@ int CheckInputOutputDataType(const std::shared_ptr<ConverterPara> &param) {
                                     DataType::kNumberTypeInt8, DataType::kNumberTypeUInt8, DataType::kTypeUnknown};
     if (std::find(output_valid_values.begin(), output_valid_values.end(), param->output_data_type) ==
         output_valid_values.end()) {
-      MS_LOG(ERROR) << "INPUT ILLEGAL: output_data_type is not in {kNumberTypeFloat32, kNumberTypeInt8, "
+      MS_LOG(ERROR) << "INPUT ILLEGAL: output_data_type is not in "
+                       "{kNumberTypeFloat32, kNumberTypeInt8, "
                     << "kNumberTypeUInt8, kTypeUnknown}, but got " << param->output_data_type;
       return RET_INPUT_PARAM_INVALID;
     }
@@ -850,7 +864,9 @@ int CheckSaveType(const std::shared_ptr<ConverterPara> &param) {
   if (param != nullptr) {
     std::set valid_values = {kMindIR, kMindIR_Lite};
     if (std::find(valid_values.begin(), valid_values.end(), param->save_type) == valid_values.end()) {
-      MS_LOG(ERROR) << "INPUT ILLEGAL: save_type is not in {kMindIR, kMindIR_Lite}, but got " << param->save_type;
+      MS_LOG(ERROR) << "INPUT ILLEGAL: save_type is not in {kMindIR, "
+                       "kMindIR_Lite}, but got "
+                    << param->save_type;
       return RET_INPUT_PARAM_INVALID;
     }
   }
@@ -861,17 +877,20 @@ int CheckTrainModel(const std::shared_ptr<ConverterPara> &param) {
   if (param != nullptr) {
     if (param->train_model) {
       if (param->fmk_type != converter::FmkType::kFmkTypeMs) {
-        MS_LOG(ERROR) << "INPUT ILLEGAL: train model converter supporting only MINDIR format";
+        MS_LOG(ERROR) << "INPUT ILLEGAL: train model converter supporting only "
+                         "MINDIR format";
         return RET_INPUT_PARAM_INVALID;
       }
       if ((param->input_data_type != DataType::kNumberTypeFloat32) &&
           (param->input_data_type != DataType::kTypeUnknown)) {
-        MS_LOG(ERROR) << "INPUT ILLEGAL: train model converter supporting only FP32 input tensors";
+        MS_LOG(ERROR) << "INPUT ILLEGAL: train model converter supporting only "
+                         "FP32 input tensors";
         return RET_INPUT_PARAM_INVALID;
       }
       if ((param->output_data_type != DataType::kNumberTypeFloat32) &&
           (param->output_data_type != DataType::kTypeUnknown)) {
-        MS_LOG(ERROR) << "INPUT ILLEGAL: train model converter supporting only FP32 output tensors";
+        MS_LOG(ERROR) << "INPUT ILLEGAL: train model converter supporting only "
+                         "FP32 output tensors";
         return RET_INPUT_PARAM_INVALID;
       }
     }
@@ -883,7 +902,9 @@ int CheckDevice(const std::shared_ptr<ConverterPara> &param) {
   if (param != nullptr && !(param->device.empty())) {
     std::set valid_values = {"Ascend310", "Ascend310P", "Ascend", "GPU"};
     if (std::find(valid_values.begin(), valid_values.end(), param->device) == valid_values.end()) {
-      MS_LOG(ERROR) << "INPUT ILLEGAL: device is not in {GPU, Ascend, Ascend310, Ascend310P}, got " << param->device;
+      MS_LOG(ERROR) << "INPUT ILLEGAL: device is not in {GPU, Ascend, "
+                       "Ascend310, Ascend310P}, got "
+                    << param->device;
       return RET_INPUT_PARAM_INVALID;
     }
   }
@@ -1043,8 +1064,9 @@ int ConverterImpl::UnifyInputShape(const std::shared_ptr<ConverterPara> &param) 
       dim_num += shape.second.size();
     }
     if (dim_num > kMaxDimNum) {
-      MS_LOG(ERROR) << "The dynamic dim model supports a maximum total winput shape of 128! Current num:" << dim_num
-                    << "!";
+      MS_LOG(ERROR) << "The dynamic dim model supports a maximum total winput "
+                       "shape of 128! Current num:"
+                    << dim_num << "!";
       return RET_ERROR;
     }
   }

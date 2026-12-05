@@ -99,15 +99,14 @@ int CoderSession::PassArgsToContext(const std::string &model_name) {
 
 int CoderSession::Preprocess() {
   // assign memory
+  int ret = AssignMemory();
+  MS_CHECK_RET_CODE(ret, "assign memory failed");
+
   std::vector<lite::Tensor *> inputs = coder_graph_->input_tensors();
   if (Configurator::GetInstance()->code_mode() == CodeMode::Train) {
     auto labels = coder_graph_->label_tensors();
     inputs.insert(inputs.end(), labels.begin(), labels.end());
   }
-  int ret = allocator_->Assign(inputs, coder_graph_->output_tensors(), op_coders_, coder_graph_->all_tensors(),
-                               Configurator::GetInstance()->changeable_weights_name());
-  MS_CHECK_RET_CODE(ret, "assign memory failed");
-
   if (dynamic_) {
     auto config = Configurator::GetInstance();
     MS_CHECK_TRUE_MSG(config != nullptr, RET_NULL_PTR, "Config is a nullptr.");
@@ -126,6 +125,16 @@ int CoderSession::Preprocess() {
     allocator_->enable_is_next();
   }
   return RET_OK;
+}
+
+int CoderSession::AssignMemory() {
+  std::vector<lite::Tensor *> inputs = coder_graph_->input_tensors();
+  if (Configurator::GetInstance()->code_mode() == CodeMode::Train) {
+    auto labels = coder_graph_->label_tensors();
+    inputs.insert(inputs.end(), labels.begin(), labels.end());
+  }
+  return allocator_->Assign(inputs, coder_graph_->output_tensors(), op_coders_, coder_graph_->all_tensors(),
+                            Configurator::GetInstance()->changeable_weights_name());
 }
 
 int CoderSession::DoCode() {

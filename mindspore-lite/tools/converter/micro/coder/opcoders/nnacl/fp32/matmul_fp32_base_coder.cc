@@ -51,6 +51,9 @@ void MatMulFP32BaseCoder::CalculateOutBatchSize() {
   MS_ASSERT(output_tensor_ != nullptr);
   auto out_shape = output_tensor_->shape();
   params_.batch = 1;
+  if (out_shape.size() <= DIMENSION_2D) {
+    return;
+  }
   for (size_t i = 0; i < out_shape.size() - DIMENSION_2D; ++i) {
     params_.batch *= out_shape.at(i);
   }

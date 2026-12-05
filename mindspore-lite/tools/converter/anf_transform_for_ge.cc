@@ -150,7 +150,7 @@ int AnfTransformForGe::RunGeFusionPass(const FuncGraphPtr &old_graph, const std:
       EnableMatMulAllReduceFusion(&fusions, param);
     }
   } else {
-    for (uint i = 0; i < plugin_custom_ops.size(); i++) {
+    for (size_t i = 0; i < plugin_custom_ops.size(); i++) {
       auto plugin_name = plugin_custom_ops[i];
       auto plugin_func = fusion_mappings[plugin_name];
       if (plugin_func != nullptr) {

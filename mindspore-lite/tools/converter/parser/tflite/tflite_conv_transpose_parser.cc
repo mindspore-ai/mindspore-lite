@@ -77,20 +77,35 @@ PrimitiveCPtr TfliteDeConvParser::Parse(const std::unique_ptr<tflite::OperatorT>
   prim->set_out_channel(weight_shape[kChannelOut]);
   prim->set_kernel_size({weight_shape[kKernelH], weight_shape[kKernelW]});
 
-  // calculate pad params
+  // calculate pad params: 用 deconv 真实公式按声明输出尺寸反解 pad(前向 conv 的 ceil 公式
+  // 不适用于反卷积, 且对 kernel<stride 的 SAME 语义会算出负 pad)。
   const auto &data_tensor = tflite_subgraph->tensors.at(tflite_op->inputs.at(THIRD_INPUT));
   if (data_tensor == nullptr) {
     MS_LOG(ERROR) << "data_tensor is nullptr";
     return nullptr;
   }
-  std::vector<int64_t> params;
-  int status = getPaddingParam(data_tensor, padMode, tflite_attr->stride_h, tflite_attr->stride_w,
-                               weight_shape[kKernelH], weight_shape[kKernelW], &params);
-  if (status != RET_OK && status != RET_NO_CHANGE) {
-    MS_LOG(ERROR) << "get padding params failed";
+  const auto &out_tensor = tflite_subgraph->tensors.at(tflite_op->outputs.at(0));
+  if (out_tensor == nullptr) {
+    MS_LOG(ERROR) << "output tensor is nullptr";
     return nullptr;
-  } else if (status == RET_OK) {
-    prim->set_pad_list(params);
+  }
+  std::vector<int64_t> pads;
+  std::vector<int64_t> holes;
+  int status =
+    getDeconvPaddingParam(data_tensor->shape, out_tensor->shape, tflite_attr->stride_h, tflite_attr->stride_w,
+                          weight_shape[kKernelH], weight_shape[kKernelW], &pads, &holes);
+  if (status != RET_OK && status != RET_NO_CHANGE) {
+    MS_LOG(ERROR) << "get deconv padding params failed";
+    return nullptr;
+  }
+  if (status == RET_OK) {
+    // 统一落成显式 PAD 模式, 避免下游对 SAME/UNKNOWN 的二次推导
+    prim->set_pad_mode(mindspore::PadMode::PAD);
+    prim->set_pad_list(pads);
+    if (holes[0] > 0 || holes[1] > 0) {
+      // 声明输出超出反卷积可达范围: 记录空洞, 由 DeconvHoleSplitPass 改写为 deconv + Pad
+      (void)prim->AddAttr("deconv_holes", api::MakeValue<std::vector<int64_t>>(holes));
+    }
   }
 
   return prim->GetPrim();

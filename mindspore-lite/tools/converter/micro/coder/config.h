@@ -17,8 +17,8 @@
 #ifndef MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_CONFIG_H_
 #define MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_CONFIG_H_
 
-#include <string>
 #include <map>
+#include <string>
 #include <vector>
 
 namespace mindspore::lite::micro {
@@ -33,20 +33,27 @@ enum class Target {
 };
 enum CodeMode { Inference = 0, Train = 1, Code_Unknown = 99 };
 enum class AllocateMemoryType { kDynamic = 0, kStatic = 1, kAllocUnknown = 99 };
-enum TrainMode { TrainMode_None = 0, TrainMode_Quant = 1 };
-enum LossType { LossType_None = 0, LossType_SoftmaxCrossEntropy = 1 };
-enum OptimizerType { Optimizer_SGDWithMomentum = 0 };
-// Suffix appended to immutable weight symbols in train mode; see allocator / weight_component.
-constexpr auto kWeightSuffixName = "_const";
+enum class TrainMode { kNone = 0, kFp32 = 1, kQasInt8 = 2 };
+enum class LossType { kNone = 0, kSoftmaxCrossEntropy = 1, kMeanSquaredError = 2 };
+enum class OptimizerType { kSgdWithMomentum = 0, kAdam = 1 };
+
+constexpr float kDefaultAdamBeta1 = 0.9f;
+constexpr float kDefaultAdamBeta2 = 0.999f;
+constexpr float kDefaultAdamEpsilon = 1e-8f;
+constexpr int kDefaultTrainBatchSize = 1;
 
 struct MicroTrainParam {
-  TrainMode train_mode = TrainMode_None;
-  LossType loss = LossType_None;
+  TrainMode train_mode = TrainMode::kNone;
+  bool dump_training_graph = false;
+  LossType loss = LossType::kNone;
   std::string label_tensor_name;
-  OptimizerType optimizer = Optimizer_SGDWithMomentum;
+  OptimizerType optimizer = OptimizerType::kSgdWithMomentum;
   float learning_rate = 0.0f;
   float momentum = 0.0f;
-  int batch_size = 1;
+  float beta1 = kDefaultAdamBeta1;
+  float beta2 = kDefaultAdamBeta2;
+  float epsilon = kDefaultAdamEpsilon;
+  int batch_size = kDefaultTrainBatchSize;
 };
 
 struct MicroParam {

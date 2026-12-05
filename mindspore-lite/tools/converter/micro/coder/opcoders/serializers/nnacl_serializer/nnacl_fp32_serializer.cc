@@ -26,10 +26,10 @@ int NNaclFp32Serializer::count = 0;
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const PoolingParameter &pooling_parameter) {
   CodeBaseStruct<false>("PoolingParameter", name, pooling_parameter.op_parameter_, pooling_parameter.pool_mode_,
                         pooling_parameter.round_type_, pooling_parameter.pad_mode_, pooling_parameter.act_type_,
-                        pooling_parameter.avg_mode_, pooling_parameter.global_, pooling_parameter.window_w_,
-                        pooling_parameter.window_h_, pooling_parameter.stride_w_, pooling_parameter.stride_h_,
-                        pooling_parameter.pad_u_, pooling_parameter.pad_d_, pooling_parameter.pad_l_,
-                        pooling_parameter.pad_r_);
+                        pooling_parameter.avg_mode_, pooling_parameter.global_, pooling_parameter.count_include_pad,
+                        pooling_parameter.window_w_, pooling_parameter.window_h_, pooling_parameter.stride_w_,
+                        pooling_parameter.stride_h_, pooling_parameter.pad_u_, pooling_parameter.pad_d_,
+                        pooling_parameter.pad_l_, pooling_parameter.pad_r_);
 }
 
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const PoolingComputeParam &pooling_compute) {
@@ -294,8 +294,7 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const GroupNormPar
 }
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const ActivationParameter &activation_parameter) {
   CodeBaseStruct("ActivationParameter", name, activation_parameter.op_parameter_, activation_parameter.type_,
-                 activation_parameter.alpha_, activation_parameter.min_val_, activation_parameter.max_val_,
-                 activation_parameter.approximate_, activation_parameter.beta_);
+                 activation_parameter.alpha_, activation_parameter.min_val_, activation_parameter.max_val_);
 }
 
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const OpParameter &op_param) {
@@ -356,6 +355,14 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const DepthToSpace
        << args.out_stride_dim2_ << ", " << static_cast<int>(args.data_type_size_) << ", " << args.block_size_ << "};\n";
 }
 
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const ReverseSequenceParameter &op_param) {
+  CodeBaseStruct<false>("ReverseSequenceParameter", name, op_param.op_parameter_, op_param.seq_axis_,
+                        op_param.batch_axis_, ToString(op_param.input_shape0_), ToString(op_param.output_shape_),
+                        ToString(op_param.input_stride_), ToString(op_param.output_stride_), op_param.ndim_,
+                        op_param.outer_count_, op_param.outer_stride_, op_param.inner_count_, op_param.inner_stride_,
+                        op_param.copy_byte_size_, op_param.total_data_size_, op_param.is_seq_length_int32_);
+}
+
 void NNaclFp32Serializer::CodeArrayStruct(const std::string &name, TensorC *tensorC, std::vector<Tensor *> tensor) {
   std::vector<std::string> tensor_names;
   int size = tensor.size();
@@ -380,11 +387,11 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const L2NormParame
                         param.axis_num_, param.data_num_, "NULL", param.shape_num_, param.act_type_, param.p_);
 }
 
-void NNaclFp32Serializer::CodeStruct(const std::string &name, const ReverseSequenceParameter &op_param) {
-  CodeBaseStruct<false>("ReverseSequenceParameter", name, op_param.op_parameter_, op_param.seq_axis_,
-                        op_param.batch_axis_, ToString(op_param.input_shape0_), ToString(op_param.output_shape_),
-                        ToString(op_param.input_stride_), ToString(op_param.output_stride_), op_param.ndim_,
-                        op_param.outer_count_, op_param.outer_stride_, op_param.inner_count_, op_param.inner_stride_,
-                        op_param.copy_byte_size_, op_param.total_data_size_, op_param.is_seq_length_int32_);
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const PowParameter &pow_parameter) {
+  CodeBaseStruct<false>("PowParameter", name, pow_parameter.op_parameter_, pow_parameter.power_, pow_parameter.scale_,
+                        pow_parameter.shift_, pow_parameter.broadcasting_, pow_parameter.ndim_,
+                        ToString(pow_parameter.in_shape0_), ToString(pow_parameter.in_shape1_),
+                        ToString(pow_parameter.out_shape_), ToString(pow_parameter.in_strides0_),
+                        ToString(pow_parameter.in_strides1_), ToString(pow_parameter.out_strides_));
 }
 }  // namespace mindspore::lite::micro::nnacl

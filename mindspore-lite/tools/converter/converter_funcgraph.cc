@@ -31,6 +31,7 @@
 #include "src/train/train_populate_parameter.h"
 #endif
 #include "include/registry/model_parser_registry.h"
+#include "tools/converter/parser/onnx/onnx_model_parser.h"
 #include "src/common/dynamic_library_loader.h"
 #include "src/common/log_util.h"
 #include "tools/converter/parser/parser_utils.h"
@@ -226,6 +227,11 @@ FuncGraphPtr ConverterFuncGraph::Load3rdModelToFuncgraph(const std::shared_ptr<C
   converter_parameters.weight_file = param->weight_file;
   if (param->config_infos.find(kOMConverterOptionsSection) != param->config_infos.end()) {
     converter_parameters.attrs = param->config_infos[kOMConverterOptionsSection];
+  }
+  if (param->fmk_type == converter::kFmkTypeOnnx) {
+    auto onnx_model_parser = dynamic_cast<OnnxModelParser *>(model_parser);
+    MS_CHECK_TRUE_MSG(onnx_model_parser != nullptr, nullptr, "onnx model parser is nullptr.");
+    onnx_model_parser->SetMicroParam(param->microParam.enable_micro, param->microParam.target);
   }
   func_graph_base = model_parser->Parse(converter_parameters);
   if (func_graph_base == nullptr) {

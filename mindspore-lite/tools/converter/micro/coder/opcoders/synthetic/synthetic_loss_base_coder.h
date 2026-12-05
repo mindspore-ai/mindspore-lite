@@ -50,11 +50,14 @@ class SyntheticLossBaseCoder : public OperatorCoder {
 
   int Prepare(CoderContext *const context) override;
   int DoCode(CoderContext *const context) override;
+  virtual int DoCodeWithGradient(CoderContext *context, const std::string &loss_seed_addr) = 0;
 
  protected:
   static constexpr int kInputShapeSize = 5;
 
-  int PrepareLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const;
+  int PrepareCommonLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const;
+  int PrepareSoftmaxLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const;
+  int PrepareMseLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const;
 };
 
 int CreateSyntheticLossNode(CoderGraph *coder_graph, OperatorCoder *loss_input_coder, Target target,

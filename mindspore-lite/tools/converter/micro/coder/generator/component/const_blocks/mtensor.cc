@@ -575,12 +575,6 @@ const char TENSOR_SOURCE_STATIC[] = R"RAW(
 #include <stdio.h>
 
 static char g_static_tensor_buf[__MICRO_TENSOR_STATIC_BUF_SIZE__];
-static MicroTensor g_static_micro_tensor;
-static char g_static_tensor_name[__MICRO_TENSOR_NAME_MAX_SIZE__];
-static int64_t g_static_tensor_shape[__MICRO_TENSOR_SHAPE_MAX_SIZE__];
-static MicroTensor g_static_clone_tensor;
-static char g_static_clone_name[__MICRO_TENSOR_NAME_MAX_SIZE__];
-static int64_t g_static_clone_shape[__MICRO_TENSOR_SHAPE_MAX_SIZE__];
 #ifdef ENABLE_FP16
 static char g_static_transform_buf[__MICRO_TENSOR_STATIC_BUF_SIZE__];
 #endif
