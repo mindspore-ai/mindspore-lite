@@ -35,12 +35,12 @@ void CalculateTableList(int8_t *table, const float input_scale, const int32_t in
   int32_t min_value = std::numeric_limits<int8_t>::min();
   int32_t max_value = std::numeric_limits<int8_t>::max();
 
-  for (int i = min_value; i < max_value; ++i) {
+  for (int i = min_value; i <= max_value; ++i) {
     const float real_input_value = input_scale * (i - input_zp);
     const float sigmoid_value = 1.0f / (1.0f + std::exp(-real_input_value));
     const int32_t quantized = std::round(sigmoid_value / output_scale) + output_zp;
     int8_t out_value = static_cast<int8_t>(std::max(std::min(quantized, max_value), min_value));
-    uint8_t index = static_cast<uint8_t>(i);
+    const size_t index = static_cast<size_t>(i + 128);
     table[index] = out_value;
   }
 }

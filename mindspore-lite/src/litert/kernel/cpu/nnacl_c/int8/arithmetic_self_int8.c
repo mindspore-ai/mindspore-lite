@@ -241,6 +241,25 @@ int Int8ElementErf(const int8_t *input, int8_t *output, int element_size, ArithS
   return NNACL_OK;
 }
 
+int Int8ElementNegative(const int8_t *input, int8_t *output, int element_size, ArithSelfQuantArg para) {
+  float in_scale = para.in_args_.scale_;
+  int32_t in_zp = para.in_args_.zp_;
+  float out_scale = para.out_args_.scale_;
+  int32_t out_zp = para.out_args_.zp_;
+  float bias = in_zp * in_scale;
+  for (int i = 0; i < element_size; i++) {
+    int32_t output_tmp = round(-(input[i] * in_scale + bias) / out_scale) + out_zp;
+    if (output_tmp > para.output_activation_max_) {
+      output[i] = para.output_activation_max_;
+    } else if (output_tmp < para.output_activation_min_) {
+      output[i] = para.output_activation_min_;
+    } else {
+      output[i] = (int8_t)output_tmp;
+    }
+  }
+  return NNACL_OK;
+}
+
 #ifdef ENABLE_NEON
 
 int16x4_t ClacSumHalfWord(int32x4_t scaled_input, int32x4_t left_shift_out_vec, int32x4_t output_multiplier_vec,
@@ -296,48 +315,6 @@ int Int8ElementSquare(const int8_t *input, int8_t *output, int element_size, Ari
       output[index] = para.output_activation_min_;
     } else {
       output[index] = (int8_t)output_tmp;
-    }
-  }
-  return NNACL_OK;
-}
-
-int Int8ElementLogicalNot(const int8_t *input, int8_t *output, int element_size, ArithSelfQuantArg para) {
-  float in_scale = para.in_args_.scale_;
-  int32_t in_zp = para.in_args_.zp_;
-  float out_scale = para.out_args_.scale_;
-  int32_t out_zp = para.out_args_.zp_;
-  float bias = in_zp * in_scale;
-  for (int i = 0; i < element_size; i++) {
-    int32_t output_tmp = round(((float)(!(bool)(input[i] * in_scale + bias))) / out_scale) + out_zp;
-    if (output_tmp > para.output_activation_max_) {
-      output[i] = para.output_activation_max_;
-    } else if (output_tmp < para.output_activation_min_) {
-      output[i] = para.output_activation_min_;
-    } else {
-      output[i] = (output_tmp);
-    }
-  }
-  return NNACL_OK;
-}
-
-int Int8ElementReciprocal(const int8_t *input, int8_t *output, int element_size, ArithSelfQuantArg para) {
-  float in_scale = para.in_args_.scale_;
-  int32_t in_zp = para.in_args_.zp_;
-  float out_scale = para.out_args_.scale_;
-  int32_t out_zp = para.out_args_.zp_;
-  float bias = in_zp * in_scale;
-  for (int i = 0; i < element_size; i++) {
-    float input_f32 = input[i] * in_scale + bias;
-    if (fabs(input_f32) <= FLT_EPSILON) {
-      return NNACL_ERR;
-    }
-    int32_t output_tmp = round(1.f / (input_f32 * out_scale)) + out_zp;
-    if (output_tmp > para.output_activation_max_) {
-      output[i] = para.output_activation_max_;
-    } else if (output_tmp < para.output_activation_min_) {
-      output[i] = para.output_activation_min_;
-    } else {
-      output[i] = (int8_t)output_tmp;
     }
   }
   return NNACL_OK;

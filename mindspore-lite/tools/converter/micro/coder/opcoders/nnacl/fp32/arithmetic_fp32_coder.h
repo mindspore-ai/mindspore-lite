@@ -46,6 +46,8 @@ using mindspore::schema::PrimitiveType_LogicalAnd;
 
 using mindspore::schema::PrimitiveType_LogicalOr;
 
+using mindspore::schema::PrimitiveType_LogicalXor;
+
 using mindspore::schema::PrimitiveType_Maximum;
 
 using mindspore::schema::PrimitiveType_Minimum;
@@ -101,6 +103,20 @@ class ArithmeticFP32Coder : public OperatorCoder {
 
   void FreeConstTileBuff();
 
+  bool IsSubOperation();
+
+  bool IsAddOperation();
+
+  bool IsMulOperation();
+
+  bool IsAddReluOperation();
+
+  bool IsDivOperation();
+
+  bool IsCompareOperation();
+
+  bool IsSquaredDifferenceOperation();
+
   virtual void InitFunTable();
 
   virtual int ReSize(CoderContext *const context);
@@ -124,6 +140,24 @@ class ArithmeticFP32Coder : public OperatorCoder {
 
   void CollectFilesForFunc(CoderContext *const context);
 
+  void CollectCommonWrapperFiles(CoderContext *const context);
+
+  void CollectSubFiles(CoderContext *const context);
+
+  void CollectAddFiles(CoderContext *const context);
+
+  void CollectMulFiles(CoderContext *const context);
+
+  void CollectAddReluFiles(CoderContext *const context);
+
+  void CollectDivFiles(CoderContext *const context);
+
+  void CollectCompareFiles(CoderContext *const context);
+
+  void CollectSquaredDifferenceFiles(CoderContext *const context);
+
+  void CollectDefaultArithmeticFiles(CoderContext *const context);
+
  protected:
   std::vector<ARITHMETIC_FUNC_INFO_FP32> fun_table_;
 
@@ -135,7 +169,9 @@ class ArithmeticFP32Coder : public OperatorCoder {
 
   int out_count_{0};
 
-  int data_type_len_{0};
+  int input_data_type_len_{0};
+
+  int output_data_type_len_{0};
 
   size_t max_dims_{10};
 

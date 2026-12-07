@@ -54,6 +54,7 @@ using mindspore::ops::kNameLess;
 using mindspore::ops::kNameLessEqual;
 using mindspore::ops::kNameLogicalAnd;
 using mindspore::ops::kNameLogicalOr;
+using mindspore::ops::kNameLogicalXor;
 using mindspore::ops::kNameMaximum;
 using mindspore::ops::kNameMinimum;
 using mindspore::ops::kNameMod;
@@ -78,6 +79,7 @@ using mindspore::schema::PrimitiveType_Less;
 using mindspore::schema::PrimitiveType_LessEqual;
 using mindspore::schema::PrimitiveType_LogicalAnd;
 using mindspore::schema::PrimitiveType_LogicalOr;
+using mindspore::schema::PrimitiveType_LogicalXor;
 using mindspore::schema::PrimitiveType_Maximum;
 using mindspore::schema::PrimitiveType_Minimum;
 using mindspore::schema::PrimitiveType_Mod;
@@ -136,6 +138,7 @@ REG_OPERATOR_POPULATE(kNameBiasAdd, PrimitiveType_BiasAdd, PopulateArithmeticCom
 REG_OPERATOR_POPULATE(kNameRealDiv, PrimitiveType_RealDiv, PopulateArithmeticCommonOpPara)
 REG_OPERATOR_POPULATE(kNameLogicalAnd, PrimitiveType_LogicalAnd, PopulateArithmeticCommonOpPara)
 REG_OPERATOR_POPULATE(kNameLogicalOr, PrimitiveType_LogicalOr, PopulateArithmeticCommonOpPara)
+REG_OPERATOR_POPULATE(kNameLogicalXor, PrimitiveType_LogicalXor, PopulateArithmeticCommonOpPara)
 REG_OPERATOR_POPULATE(kNameEqual, PrimitiveType_Equal, PopulateArithmeticCommonOpPara);
 REG_OPERATOR_POPULATE(kNameNotEqual, PrimitiveType_NotEqual, PopulateArithmeticCommonOpPara)
 REG_OPERATOR_POPULATE(kNameLess, PrimitiveType_Less, PopulateArithmeticCommonOpPara)

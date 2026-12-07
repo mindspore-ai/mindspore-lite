@@ -25,8 +25,29 @@
 using mindspore::schema::PrimitiveType_PReLUFusion;
 
 namespace mindspore::lite::micro::nnacl {
+int PReluFP32Coder::Prepare(CoderContext *const context) {
+  if (input_tensors_.size() != C2NUM) {
+    return RET_ERROR;
+  }
+  prelu_parameter_ = reinterpret_cast<PReluParameter *>(parameter_);
+  if (prelu_parameter_ == nullptr) {
+    MS_LOG(ERROR) << "PReluFP32Coder Prepare failed: parameter is nullptr.";
+    return RET_ERROR;
+  }
+  if (prelu_parameter_->rank_ <= 0 || prelu_parameter_->rank_ > MAX_SHAPE_SIZE || prelu_parameter_->element_num_ <= 0) {
+    MS_LOG(ERROR) << "PReluFP32Coder Prepare failed: invalid broadcast descriptor.";
+    return RET_ERROR;
+  }
+  if (prelu_parameter_->broadcast_mode_ != PRELU_BROADCAST_SCALAR &&
+      prelu_parameter_->broadcast_mode_ != PRELU_BROADCAST_GENERIC) {
+    MS_LOG(ERROR) << "PReluFP32Coder Prepare failed: unsupported broadcast mode " << prelu_parameter_->broadcast_mode_
+                  << ".";
+    return RET_ERROR;
+  }
+  return RET_OK;
+}
+
 int PReluFP32Coder::DoCode(CoderContext *const context) {
-  int count = input_tensor_->ElementsNum();
   Collect(context,
           {
             "nnacl_c/fp32/prelu_fp32.h",
@@ -35,20 +56,21 @@ int PReluFP32Coder::DoCode(CoderContext *const context) {
             "prelu_fp32.c",
           });
   NNaclFp32Serializer code;
-  constexpr size_t kInputNum = 2;
-  if (input_tensors_.size() != kInputNum) {
-    return RET_ERROR;
-  }
-  if (input_tensors_[1]->ElementsNum() == 1) {
+  if (prelu_parameter_->broadcast_mode_ == PRELU_BROADCAST_SCALAR) {
     std::string input1_data = MemoryAllocator::GetInstance()->GetRuntimeAddr(input_tensors_[1], true);
     if (input1_data.empty()) {
       MS_LOG(ERROR) << "pointer is not allocated by the allocator";
       return RET_ERROR;
     }
-    input1_data = input1_data + "[0]";
-    code.CodeFunction("PReluShareChannel", input_tensor_, output_tensor_, input1_data, 0, count);
+    input1_data = "(" + input1_data + ")[0]";
+    code.CodeFunction("PReluShareChannel", input_tensor_, output_tensor_, input1_data, 0,
+                      prelu_parameter_->element_num_);
   } else {
-    code.CodeFunction("PRelu", input_tensor_, output_tensor_, input_tensors_[1], 0, count, input_tensor_->Channel());
+    code.CodeArray("input_shape", prelu_parameter_->input_shape_, prelu_parameter_->rank_, true);
+    code.CodeArray("slope_shape", prelu_parameter_->slope_shape_, prelu_parameter_->rank_, true);
+    code.CodeArray("slope_strides", prelu_parameter_->slope_strides_, prelu_parameter_->rank_, true);
+    code.CodeFunction("PReluWithBroadcastSlope", input_tensor_, output_tensor_, input_tensors_[1], "input_shape",
+                      "slope_shape", "slope_strides", prelu_parameter_->rank_, prelu_parameter_->element_num_);
   }
 
   MS_LOG(DEBUG) << "PReluFP32Coder has been called";

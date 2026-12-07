@@ -19,6 +19,7 @@
 inline bool EqualFp32(float x, float y);
 inline bool EqualBool(bool x, bool y);
 inline bool NotEqualFp32(float x, float y);
+inline bool NotEqualBool(bool x, bool y);
 inline bool LessFp32(float x, float y);
 inline bool LessEqualFp32(float x, float y);
 inline bool GreaterFp32(float x, float y);
@@ -35,6 +36,7 @@ inline bool GreaterEqualInt32(int x, int y);
 bool EqualFp32(float x, float y) { return x == y; }
 bool EqualBool(bool x, bool y) { return x == y; }
 bool NotEqualFp32(float x, float y) { return x != y; }
+bool NotEqualBool(bool x, bool y) { return x != y; }
 bool LessFp32(float x, float y) { return x < y; }
 bool LessEqualFp32(float x, float y) { return x <= y; }
 bool GreaterFp32(float x, float y) { return x > y; }
@@ -97,6 +99,10 @@ int ElementOptEqualInt32(const int32_t *input0, const int32_t *input1, uint8_t *
 // not equal
 int ElementNotEqualFp32(const float *input0, const float *input1, uint8_t *output, int element_size) {
   ELEMENT_COMPARE(input0, input1, output, element_size, NotEqualFp32);
+}
+
+int ElementNotEqualBool(const bool *input0, const bool *input1, uint8_t *output, int element_size) {
+  ELEMENT_COMPARE(input0, input1, output, element_size, NotEqualBool);
 }
 
 int ElementOptNotEqualFp32(const float *input0, const float *input1, uint8_t *output, int element_size,

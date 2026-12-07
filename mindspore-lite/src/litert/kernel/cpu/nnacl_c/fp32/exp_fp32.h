@@ -26,7 +26,6 @@ extern "C" {
 #endif
 
 void ExpFp32(const float *src, float *dst, int num);
-int ExpFusionFp32(const void *src_data, void *dst_data, const ExpStruct *exp, int task_id);
 
 #ifdef __cplusplus
 }

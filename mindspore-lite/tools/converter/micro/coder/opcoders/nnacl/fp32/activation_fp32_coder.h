@@ -19,6 +19,7 @@
 
 #include <vector>
 #include "coder/opcoders/op_coder.h"
+#include "coder/opcoders/serializers/nnacl_serializer/nnacl_fp32_serializer.h"
 
 namespace mindspore::lite::micro::nnacl {
 class ActivationFP32Coder : public OperatorCoder {
@@ -32,6 +33,13 @@ class ActivationFP32Coder : public OperatorCoder {
   int Prepare(CoderContext *const context) override { return RET_OK; }
 
   int DoCode(CoderContext *const context) override;
+
+ protected:
+  int CollectFiles(CoderContext *const context);
+
+  void HardTanhCode(NNaclFp32Serializer *code, ActivationParameter *activation_parameter);
+
+  int AllocationOperator(NNaclFp32Serializer *code, ActivationParameter *activation_parameter);
 };
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MICRO_CODER_OPCODERS_FP32__CODER_H_

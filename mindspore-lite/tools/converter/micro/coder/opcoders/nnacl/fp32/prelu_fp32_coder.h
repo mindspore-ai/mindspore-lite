@@ -19,6 +19,7 @@
 
 #include <vector>
 #include "coder/opcoders/op_coder.h"
+#include "nnacl_c/prelu_parameter.h"
 
 namespace mindspore::lite::micro::nnacl {
 class PReluFP32Coder final : public OperatorCoder {
@@ -29,9 +30,12 @@ class PReluFP32Coder final : public OperatorCoder {
 
   ~PReluFP32Coder() override = default;
 
-  int Prepare(CoderContext *const context) override { return RET_OK; }
+  int Prepare(CoderContext *const context) override;
 
   int DoCode(CoderContext *const context) override;
+
+ private:
+  PReluParameter *prelu_parameter_{nullptr};
 };
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_NNACL_FP32_PRELU_FP32_CODER_H_

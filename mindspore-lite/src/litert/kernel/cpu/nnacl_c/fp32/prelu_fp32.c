@@ -80,7 +80,7 @@ static inline void PRelu4x16(const float *in, float *out, const float *cur_slope
     "bif v27.16b, v11.16b, v15.16b\n"
     "st1 {v24.4s, v25.4s, v26.4s, v27.4s}, [x11]\n"
     :
-    : [ in ] "r"(in), [ out ] "r"(out), [ cur_slope ] "r"(cur_slope), [ step ] "r"(step)
+    : [in] "r"(in), [out] "r"(out), [cur_slope] "r"(cur_slope), [step] "r"(step)
     : "x10", "x11", "x12", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13",
       "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27");
 }
@@ -131,6 +131,23 @@ void PRelu(const float *input, float *output, const float *slope, int start, int
         cur_out[j] = cur_in[j] * slope[j];
       }
     }
+  }
+}
+
+void PReluWithBroadcastSlope(const float *input, float *output, const float *slope, const int *input_shape,
+                             const int *slope_shape, const int *slope_strides, int rank, int element_num) {
+  for (int i = 0; i < element_num; ++i) {
+    int remaining_index = i;
+    int slope_offset = 0;
+    for (int j = rank - 1; j >= 0; --j) {
+      int coord = remaining_index % input_shape[j];
+      remaining_index /= input_shape[j];
+      if (slope_shape[j] != 1) {
+        slope_offset += coord * slope_strides[j];
+      }
+    }
+    float x = input[i];
+    output[i] = x > 0.0f ? x : x * slope[slope_offset];
   }
 }
 

@@ -30,13 +30,14 @@ class PowerFP32Coder final : public OperatorCoder {
 
   ~PowerFP32Coder() override = default;
 
-  int Prepare(CoderContext *const context) override { return RET_OK; }
+  int Prepare(CoderContext *const context) override;
 
   int DoCode(CoderContext *const context) override;
 
  private:
   float scale_{0.0f};
   float shift_{0.0f};
+  Tensor *exp_tensor_{nullptr};
 };
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_NNACL_FP32_POWER_FP32_CODER_H_

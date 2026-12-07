@@ -114,6 +114,9 @@ REG_INFER(FloorDiv, PrimType_FloorDiv, ArithmeticInferShape)
 REG_INFER(FloorMod, PrimType_FloorMod, ArithmeticInferShape)
 REG_INFER(LogicalAnd, PrimType_LogicalAnd, ArithmeticInferShape)
 REG_INFER(LogicalOr, PrimType_LogicalOr, ArithmeticInferShape)
+#ifdef MSLITE_ENABLE_MICRO
+REG_INFER(LogicalXor, PrimType_LogicalXor, ArithmeticInferShape)
+#endif
 REG_INFER(Maximum, PrimType_Maximum, ArithmeticInferShape)
 REG_INFER(Minimum, PrimType_Minimum, ArithmeticInferShape)
 REG_INFER(Mod, PrimType_Mod, ArithmeticInferShape)

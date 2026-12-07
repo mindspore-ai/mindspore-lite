@@ -15,7 +15,6 @@
  */
 #include <math.h>
 #include <stdlib.h>
-#include <string.h>
 #include "nnacl_c/fp32/arithmetic_self_fp32.h"
 #include "nnacl_c/arithmetic_self_fp32_simd.h"
 
@@ -26,17 +25,6 @@ int ElementAbs(const float *input, float *output, const int element_size) {
   SIMD_RUN_AVX512(ElementAbs, i, input, output, element_size);
   for (; i < element_size; i++) {
     output[i] = fabsf(input[i]);
-  }
-  return NNACL_OK;
-}
-
-int ElementAbsInt(const int32_t *input, int32_t *output, const int element_size) {
-  int i = 0;
-
-  // only avx512 support abs fp32 instruction
-  SIMD_RUN_AVX512(ElementAbsInt, i, input, output, element_size);
-  for (; i < element_size; i++) {
-    output[i] = abs(input[i]);
   }
   return NNACL_OK;
 }
@@ -61,17 +49,6 @@ int ElementLog(const float *input, float *output, const int element_size) {
       return NNACL_ERRCODE_LOG_NEGATIVE_OR_ZERO;
     }
     output[i] = logf(input[i]);
-  }
-  return NNACL_OK;
-}
-
-// log1p:
-int ElementLog1p(const float *input, float *output, const int element_size) {
-  for (int i = 0; i < element_size; i++) {
-    if (MS_UNLIKELY(input[i] < -1.0f)) {
-      return NNACL_ERRCODE_LOG_NEGATIVE_OR_ZERO;
-    }
-    output[i] = log1p(input[i]);
   }
   return NNACL_OK;
 }
@@ -119,22 +96,6 @@ int ElementSin(const float *input, float *output, const int element_size) {
   return NNACL_OK;
 }
 
-// logical_not:
-int ElementLogicalNot(const float *input, float *output, const int element_size) {
-  for (int i = 0; i < element_size; i++) {
-    output[i] = (float)(!((bool)(input[i])));
-  }
-  return NNACL_OK;
-}
-
-// logical_not:
-int ElementLogicalNotBool(const bool *input, bool *output, const int element_size) {
-  for (int i = 0; i < element_size; i++) {
-    output[i] = !input[i];
-  }
-  return NNACL_OK;
-}
-
 int ElementRound(const float *input, float *output, const int element_size) {
   int i = 0;
 
@@ -162,69 +123,6 @@ int ElementCeil(const float *input, float *output, const int element_size) {
   SIMD_RUN_X86_NO_SCALAR(ElementCeil, i, input, output, element_size);
   for (; i < element_size; ++i) {
     output[i] = ceilf(input[i]);
-  }
-  return NNACL_OK;
-}
-
-int ElementNegative(const float *input, float *output, const int element_size) {
-  int i = 0;
-
-  SIMD_RUN_NO_SCALAR(ElementNegative, i, input, output, element_size);
-  for (; i < element_size; ++i) {
-    output[i] = -input[i];
-  }
-  return NNACL_OK;
-}
-
-int ElementNegativeInt(const int32_t *input, int32_t *output, const int element_size) {
-  int i = 0;
-
-  SIMD_RUN_NO_SCALAR(ElementNegativeInt, i, input, output, element_size);
-  for (; i < element_size; ++i) {
-    output[i] = -input[i];
-  }
-  return NNACL_OK;
-}
-
-int ElementReciprocal(const float *input, float *output, const int element_size) {
-  int i = 0;
-
-  SIMD_RUN_NO_SCALAR(ElementReciprocal, i, input, output, element_size);
-  for (; i < element_size; ++i) {
-    if (input[i] == 0.0f) {
-      return NNACL_ERR;
-    }
-    output[i] = 1.f / input[i];
-  }
-  return NNACL_OK;
-}
-
-// Erf
-int ElementErf(const float *input, float *output, const int element_size) {
-  for (int i = 0; i < element_size; i++) {
-    output[i] = erff(input[i]);
-  }
-  return NNACL_OK;
-}
-
-int ElementIsFinite(const float *input, bool *output, const int element_size) {
-  for (int i = 0; i < element_size; i++) {
-    output[i] = true;
-    if (isnan(input[i]) || isinf(input[i])) {
-      output[i] = false;
-    }
-  }
-  return NNACL_OK;
-}
-
-int ElementMish(const float *input, float *output, const int element_size) {
-  int i = 0;
-  SIMD_RUN_NO_SCALAR(ElementMish, i, input, output, element_size);
-
-  for (; i < element_size; ++i) {
-    simd_exp32(input[i], output + i);
-    float exp_pow = (output[i] + 1) * (output[i] + 1);
-    output[i] = input[i] * (exp_pow - 1) / (exp_pow + 1);
   }
   return NNACL_OK;
 }

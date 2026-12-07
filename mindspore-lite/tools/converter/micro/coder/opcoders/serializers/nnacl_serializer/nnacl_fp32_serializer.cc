@@ -297,6 +297,14 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const ActivationPa
                  activation_parameter.alpha_, activation_parameter.min_val_, activation_parameter.max_val_);
 }
 
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const PowParameter &pow_parameter) {
+  CodeBaseStruct("PowParameter", name, pow_parameter.op_parameter_, pow_parameter.power_, pow_parameter.scale_,
+                 pow_parameter.shift_, pow_parameter.broadcasting_, pow_parameter.ndim_,
+                 ToString(pow_parameter.in_shape0_), ToString(pow_parameter.in_shape1_),
+                 ToString(pow_parameter.out_shape_), ToString(pow_parameter.in_strides0_),
+                 ToString(pow_parameter.in_strides1_), ToString(pow_parameter.out_strides_));
+}
+
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const OpParameter &op_param) {
   CodeBaseStruct<false>("OpParameter", name, op_param.name_, op_param.type_, op_param.thread_num_, op_param.quant_type_,
                         op_param.is_train_session_, op_param.is_zero_shape_);
@@ -387,11 +395,4 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const L2NormParame
                         param.axis_num_, param.data_num_, "NULL", param.shape_num_, param.act_type_, param.p_);
 }
 
-void NNaclFp32Serializer::CodeStruct(const std::string &name, const PowParameter &pow_parameter) {
-  CodeBaseStruct<false>("PowParameter", name, pow_parameter.op_parameter_, pow_parameter.power_, pow_parameter.scale_,
-                        pow_parameter.shift_, pow_parameter.broadcasting_, pow_parameter.ndim_,
-                        ToString(pow_parameter.in_shape0_), ToString(pow_parameter.in_shape1_),
-                        ToString(pow_parameter.out_shape_), ToString(pow_parameter.in_strides0_),
-                        ToString(pow_parameter.in_strides1_), ToString(pow_parameter.out_strides_));
-}
 }  // namespace mindspore::lite::micro::nnacl

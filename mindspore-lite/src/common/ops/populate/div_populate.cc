@@ -19,12 +19,24 @@ using mindspore::schema::PrimitiveType_DivFusion;
 namespace mindspore {
 namespace lite {
 OpParameter *PopulateDivParameter(const void *prim) {
+  auto primitive = static_cast<const schema::Primitive *>(prim);
+  if (primitive == nullptr) {
+    MS_LOG(ERROR) << "DivFusion prim is nullptr!";
+    return nullptr;
+  }
+
   auto *param = PopulateArithmeticCommonPara(prim);
   if (param == nullptr) {
     MS_LOG(ERROR) << "get PopulateArithmeticCommonPara failed.";
     return nullptr;
   }
-
+  auto value = primitive->value_as_DivFusion();
+  if (value == nullptr) {
+    MS_LOG(ERROR) << "value is nullptr";
+    return nullptr;
+  }
+  param->op_parameter_.type_ = primitive->value_type();
+  param->activation_type_ = value->activation_type();
   return reinterpret_cast<OpParameter *>(param);
 }
 REG_POPULATE(PrimitiveType_DivFusion, PopulateDivParameter, SCHEMA_CUR)

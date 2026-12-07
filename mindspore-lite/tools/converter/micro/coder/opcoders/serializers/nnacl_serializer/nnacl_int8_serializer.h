@@ -51,6 +51,7 @@
 #include "wrapper/base/micro_parameter.h"
 #include "wrapper/int8/concat_int8_wrapper.h"
 #include "nnacl_c/lstm_parameter.h"
+#include "nnacl_c/int8/mod_int8.h"
 
 namespace mindspore::lite::micro::nnacl {
 class NNaclInt8Serializer : public Serializer {
@@ -104,6 +105,7 @@ class NNaclInt8Serializer : public Serializer {
   void CodeStruct(const std::string &name, const BatchNormQuantArg &bn_quant_arg);
   void CodeStruct(const std::string &name, const L2NormQuantArg &l2norm_quant_arg);
   void CodeStruct(const std::string &name, const SliceQuantArg &slice_quant_arg);
+  void CodeStruct(const std::string &name, const ModQuantArg &mod_quant_arg);
 };
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_SERIALIZERS_NNACL_SERIALIZER_NNACL_INT8_SERIALIZER_H_

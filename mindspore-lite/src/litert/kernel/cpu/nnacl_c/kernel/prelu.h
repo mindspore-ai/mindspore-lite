@@ -18,6 +18,7 @@
 #define NNACL_KERNEL_PRELU_H_
 
 #include "nnacl_c/op_base.h"
+#include "nnacl_c/prelu_parameter.h"
 #include "nnacl_c/tensor_c.h"
 #include "nnacl_c/kernel.h"
 
@@ -27,6 +28,7 @@ typedef struct PReluStruct {
   int input_num_;
   int channel_num_;
   bool channel_shared_;
+  PReluParameter *param_;
 } PReluStruct;
 
 KernelBase *CreatePRelu(OpParameter *param, int data_type);

@@ -101,6 +101,7 @@ class NNaclFp32Serializer : public Serializer {
   void CodeStruct(const std::string &name, const TransFuncStr trans_func_str);
   void CodeStruct(const std::string &name, const GroupNormParameter &gn_param);
   void CodeStruct(const std::string &name, const ActivationParameter &activation_parameter);
+  void CodeStruct(const std::string &name, const PowParameter &pow_parameter);
   void CodeStruct(const std::string &name, const OpParameter &op_param);
   void CodeStruct(const std::string &name, const SplitParameter &split_parameter);
   void CodeStruct(const std::string &name, const LayerNormComputeParam &param);
@@ -136,7 +137,6 @@ class NNaclFp32Serializer : public Serializer {
   void CodeStruct(const std::string &name, const DepthToSpaceArgs &args);
   void CodeStruct(const std::string &name, const int *list, int size);
   void CodeArrayStruct(const std::string &name, TensorC *tensorC, std::vector<Tensor *> tensor);
-  void CodeStruct(const std::string &name, const PowParameter &pow_parameter);
 
  private:
   static int count;

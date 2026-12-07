@@ -20,6 +20,7 @@
 #include "nnacl_c/exp_parameter.h"
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/fp32/exp_fp32.h"
+#include "nnacl_c/fp32/exp_kernel_fp32.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
 #ifdef ENABLE_FP16

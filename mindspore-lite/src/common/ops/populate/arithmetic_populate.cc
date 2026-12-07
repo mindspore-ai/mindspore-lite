@@ -27,6 +27,9 @@ using mindspore::schema::PrimitiveType_Less;
 using mindspore::schema::PrimitiveType_LessEqual;
 using mindspore::schema::PrimitiveType_LogicalAnd;
 using mindspore::schema::PrimitiveType_LogicalOr;
+#ifdef MSLITE_ENABLE_MICRO
+using mindspore::schema::PrimitiveType_LogicalXor;
+#endif
 using mindspore::schema::PrimitiveType_Maximum;
 using mindspore::schema::PrimitiveType_MaximumGrad;
 using mindspore::schema::PrimitiveType_Minimum;
@@ -61,6 +64,13 @@ OpParameter *PopulateArithmetic(const void *primitive) {
     MS_LOG(ERROR) << "PopulateArithmeticCommonPara failed.";
     return nullptr;
   }
+  auto *prim = static_cast<const schema::Primitive *>(primitive);
+  if (prim->value_type() == schema::PrimitiveType_Mod) {
+    auto mod_value = prim->value_as_Mod();
+    if (mod_value != nullptr) {
+      param->fmod_ = static_cast<int>(mod_value->fmod());
+    }
+  }
   return reinterpret_cast<OpParameter *>(param);
 }
 
@@ -69,6 +79,9 @@ REG_POPULATE(PrimitiveType_MaximumGrad, PopulateArithmetic, SCHEMA_CUR)
 REG_POPULATE(PrimitiveType_RealDiv, PopulateArithmetic, SCHEMA_CUR)
 REG_POPULATE(PrimitiveType_LogicalAnd, PopulateArithmetic, SCHEMA_CUR)
 REG_POPULATE(PrimitiveType_LogicalOr, PopulateArithmetic, SCHEMA_CUR)
+#ifdef MSLITE_ENABLE_MICRO
+REG_POPULATE(PrimitiveType_LogicalXor, PopulateArithmetic, SCHEMA_CUR)
+#endif
 REG_POPULATE(PrimitiveType_Equal, PopulateArithmetic, SCHEMA_CUR)
 REG_POPULATE(PrimitiveType_NotEqual, PopulateArithmetic, SCHEMA_CUR)
 REG_POPULATE(PrimitiveType_Less, PopulateArithmetic, SCHEMA_CUR)

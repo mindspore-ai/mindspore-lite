@@ -27,7 +27,8 @@ typedef struct WhereArgs {
   int y_num_;
   int max_num_;
   int rank_;
-  bool *condition_;
+  const bool *condition_;
+  void *quant_arg_;
 } WhereArgs;
 
 typedef struct WhereStruct {

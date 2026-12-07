@@ -68,3 +68,43 @@ int Power(const float *input, const float *exponent, float *output, int len, flo
   PowerFun_(input, exponent, output, len, scale, shift);
   return NNACL_OK;
 }
+
+int PowerWithBroadcast(const float *input, const float *exponent, float *output, int len, float scale, float shift,
+                       const PowParameter *param) {
+  if (input == NULL || exponent == NULL || output == NULL || param == NULL) {
+    return NNACL_NULL_PTR;
+  }
+  if (param->broadcasting_) {
+    if (param->ndim_ < 1 || param->ndim_ > DIMENSION_4D) {
+      return NNACL_PARAM_INVALID;
+    }
+    if (param->out_shape_[0] > 0 && param->out_strides_[0] > 0 &&
+        (int64_t)param->out_shape_[0] * param->out_strides_[0] > (int64_t)INT_MAX) {
+      return NNACL_PARAM_INVALID;
+    }
+    PowerBroadCastGeneral(input, exponent, output, len, scale, shift, param);
+  } else {
+    PowerSingle(input, exponent, output, len, scale, shift);
+  }
+  return NNACL_OK;
+}
+
+void PowerBroadCastGeneral(const float *input, const float *exponent, float *output, int len, float scale, float shift,
+                           const PowParameter *param) {
+  int ndim = param->ndim_;
+  for (int i = 0; i < len; ++i) {
+    int in_idx = 0;
+    int exp_idx = 0;
+    int remaining = i;
+    for (int d = ndim - 1; d >= 0; d--) {
+      int coord = remaining % param->out_shape_[d];
+      remaining /= param->out_shape_[d];
+      in_idx += (param->in_shape0_[d] == 1 ? 0 : coord) * param->in_strides0_[d];
+      exp_idx += (param->in_shape1_[d] == 1 ? 0 : coord) * param->in_strides1_[d];
+    }
+    float x_val = scale * input[in_idx] + shift;
+    float y_val = exponent[exp_idx];
+    PowerScalarFun PowerScalarFun_ = CheckInteger(y_val) ? OptimizedPowerScalar : StdPowerScalar;
+    output[i] = PowerScalarFun_(x_val, &y_val);
+  }
+}

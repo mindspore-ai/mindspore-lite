@@ -27,15 +27,25 @@ int PReluRun(void *cdata, int task_id, float l, float r) {
   PReluStruct *prelu = (PReluStruct *)cdata;
   NNACL_CHECK_NULL_RETURN_ERR(prelu);
 
+  void *in_data = prelu->base_.in_[FIRST_INPUT]->data_;
+  void *out_data = prelu->base_.out_[OUTPUT_INDEX]->data_;
+  void *slope_data = prelu->base_.in_[SECOND_INPUT]->data_;
+
+  if (prelu->data_type_ == kNumberTypeFloat32 && prelu->param_->broadcast_mode_ == PRELU_BROADCAST_GENERIC) {
+    if (task_id != 0) {
+      return NNACL_OK;
+    }
+    PReluWithBroadcastSlope((float *)in_data, (float *)out_data, (float *)slope_data, prelu->param_->input_shape_,
+                            prelu->param_->slope_shape_, prelu->param_->slope_strides_, prelu->param_->rank_,
+                            prelu->param_->element_num_);
+    return NNACL_OK;
+  }
+
   int thread_num = prelu->base_.thread_nr_;
   int num = prelu->channel_shared_ ? prelu->input_num_ : prelu->input_num_ / prelu->channel_num_;
   int step = UP_DIV(num, thread_num);
   int start = task_id * step;
   int end = MSMIN(start + step, num);
-
-  void *in_data = prelu->base_.in_[FIRST_INPUT]->data_;
-  void *out_data = prelu->base_.out_[OUTPUT_INDEX]->data_;
-  void *slope_data = prelu->base_.in_[SECOND_INPUT]->data_;
 
   if (prelu->data_type_ == kNumberTypeFloat16) {
 #ifdef ENABLE_FP16
@@ -85,13 +95,29 @@ int PReluCompute(KernelBase *self) {
   TensorC *slope = self->in_[SECOND_INPUT];
   NNACL_CHECK_NULL_RETURN_ERR(slope);
 
+  NNACL_CHECK_NULL_RETURN_ERR(prelu->param_);
   int slope_num = NNACLGetElementNum(slope);
-  if (slope_num == Num1) {
-    prelu->channel_shared_ = true;
-  } else if (slope_num == NNACLGetChannel(input)) {
+  if (prelu->param_->broadcast_mode_ == PRELU_BROADCAST_GENERIC) {
+    if (prelu->param_->rank_ <= 0 || prelu->param_->rank_ > MAX_SHAPE_SIZE) {
+      return NNACL_PRELU_SLOPE_NUM_INVALID;
+    }
+    if (prelu->data_type_ == kNumberTypeFloat16 && slope_num != NNACLGetChannel(input)) {
+      return NNACL_PRELU_SLOPE_NUM_INVALID;
+    }
+    if (prelu->param_->element_num_ != prelu->input_num_) {
+      return NNACL_PRELU_SLOPE_NUM_INVALID;
+    }
     prelu->channel_shared_ = false;
   } else {
-    return NNACL_PRELU_SLOPE_NUM_INVALID;
+    // Legacy path: the broadcast descriptor is absent (e.g. parameters built by the lite populate), so infer the
+    // slope mode from the slope tensor the same way the previous implementation did.
+    if (slope_num == Num1) {
+      prelu->channel_shared_ = true;
+    } else if (slope_num == NNACLGetChannel(input)) {
+      prelu->channel_shared_ = false;
+    } else {
+      return NNACL_PRELU_SLOPE_NUM_INVALID;
+    }
   }
   return self->env_->ParallelLaunch(self->env_->thread_pool_, PReluRun, self, self->thread_nr_);
 }
@@ -101,6 +127,7 @@ KernelBase *CreatePRelu(OpParameter *param, int data_type) {
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(prelu);
   memset(prelu, 0, sizeof(PReluStruct));
   prelu->data_type_ = data_type;
+  prelu->param_ = (PReluParameter *)param;
   prelu->base_.Prepare = PReluPrepare;
   prelu->base_.Resize = PReluResize;
   prelu->base_.Compute = PReluCompute;

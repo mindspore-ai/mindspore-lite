@@ -34,6 +34,10 @@ static inline float StdPowerScalar(float x, const float *exponent) { return powf
 int Power(const float *input, const float *exponent, float *output, int len, float scale, float shift, bool broadcast);
 void PowerSingle(const float *input, const float *exponent, float *output, int len, float scale, float shift);
 void PowerBroadCast(const float *input, const float *exponent, float *output, int len, float scale, float shift);
+void PowerBroadCastGeneral(const float *input, const float *exponent, float *output, int len, float scale, float shift,
+                           const PowParameter *param);
+int PowerWithBroadcast(const float *input, const float *exponent, float *output, int len, float scale, float shift,
+                       const PowParameter *param);
 #ifdef __cplusplus
 }
 #endif

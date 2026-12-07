@@ -54,63 +54,58 @@ PrimitiveCPtr OnnxLeakyReluParser::Parse(const onnx::GraphProto &onnx_graph, con
   return prim->GetPrim();
 }
 
-bool OnnxPReluParser::SetSlopeFromTensor(const std::unique_ptr<ops::PReLUFusion> &prim,
-                                         const onnx::TensorProto &slope_data) {
-  std::vector<float> slope;
-  if (slope_data.float_data_size() > 0) {
-    const int64_t slope_size = slope_data.float_data_size();
-    for (int64_t i = 0; i < slope_size; i++) {
-      slope.emplace_back(slope_data.float_data(i));
-    }
-    prim->set_slope(slope);
-    prim->set_channel_shared(slope_size == 1);
-  } else {
-    const auto slope_raw_data = reinterpret_cast<const float *>(slope_data.raw_data().data());
-    MS_CHECK_TRUE_RET(slope_raw_data != nullptr, false);
-    const size_t slope_size = slope_data.raw_data().size() / sizeof(float);
-    slope.resize(slope_size);
-    bool channel_shared = false;
-    if (slope_size == 1) {
-      slope.push_back(*slope_raw_data);
-      channel_shared = true;
-    } else {
-      if (INT_MUL_OVERFLOW_THRESHOLD(slope_size, sizeof(float), SIZE_MAX)) {
-        MS_LOG(ERROR) << "data_size overflow";
-        return false;
-      }
-      if (memcpy_s(slope.data(), slope_size * sizeof(float), slope_raw_data, slope_data.raw_data().size()) != EOK) {
-        MS_LOG(ERROR) << "memcpy_s failed";
-        return false;
-      }
-    }
-    prim->set_slope(slope);
-    prim->set_channel_shared(channel_shared);
-  }
-  return true;
-}
-
 PrimitiveCPtr OnnxPReluParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
   auto prim = std::make_unique<ops::PReLUFusion>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
-  MS_CHECK_GE(onnx_node.input_size(), kInputSize1, nullptr);
-  std::vector<onnx::TensorProto> params;
+
+  // PRelu has exactly 2 inputs: X and slope
+  MS_CHECK_EQ(onnx_node.input_size(), C2NUM, nullptr);
+
+  // Check if slope is provided as an initializer (constant tensor) in the ONNX graph
   const auto &input_name = onnx_node.input(1);
   auto node_iter = std::find_if(onnx_graph.initializer().begin(), onnx_graph.initializer().end(),
                                 [input_name](const onnx::TensorProto &proto) { return proto.name() == input_name; });
   if (node_iter == onnx_graph.initializer().end()) {
-    MS_LOG(WARNING) << "cannot find node: " << input_name.c_str();
-  } else {
-    params.push_back(*node_iter);
+    return prim->GetPrim();
   }
 
-  if (!params.empty()) {
-    if (!SetSlopeFromTensor(prim, params[0])) {
+  const onnx::TensorProto &slope_data = *node_iter;
+  std::vector<float> slope;
+  int64_t slope_size;
+
+  switch (slope_data.data_type()) {
+    case onnx::TensorProto_DataType_FLOAT: {
+      // check if slope data is stored in float_data
+      if (slope_data.float_data_size() > 0) {
+        slope_size = slope_data.float_data_size();
+        MS_CHECK_TRUE_MSG(slope_size > 0, nullptr, "Invalid slope size for PRelu");
+        slope.reserve(slope_size);
+        for (int64_t i = 0; i < slope_size; i++) {
+          slope.emplace_back(slope_data.float_data(i));
+        }
+        break;
+      }
+
+      const auto &raw = slope_data.raw_data();
+      MS_CHECK_FALSE_MSG(raw.empty(), nullptr, "PRelu slope raw_data is empty");
+      MS_CHECK_FALSE_MSG(raw.size() % sizeof(float) != 0, nullptr, "Invalid raw_data size for PRelu slope");
+
+      slope_size = static_cast<int64_t>(raw.size() / sizeof(float));
+      MS_CHECK_TRUE_MSG(slope_size > 0, nullptr, "Invalid slope size for PRelu");
+
+      slope.resize(slope_size);
+      MS_CHECK_TRUE_MSG(memcpy_s(slope.data(), raw.size(), raw.data(), raw.size()) == EOK, nullptr,
+                        "memcpy_s failed for PRelu slope");
+      break;
+    }
+    default: {
+      MS_LOG(ERROR) << "Unsupported data type for slope in PRelu: " << slope_data.data_type();
       return nullptr;
     }
-  } else {
-    MS_LOG(WARNING) << "The slope pf prelu is null, which may cause errors.";
   }
-
+  prim->set_slope(slope);
+  // channel_shared is deprecated, remained for compatibility
+  prim->set_channel_shared(slope_size == 1);
   return prim->GetPrim();
 }
 
@@ -165,7 +160,6 @@ PrimitiveCPtr OnnxHardSigmoidParser::Parse(const onnx::GraphProto &onnx_graph, c
   auto prim = std::make_unique<ops::Activation>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
   prim->set_activation_type(mindspore::ActivationType::HSIGMOID);
-
   bool has_alpha = false;
   bool has_beta = false;
   for (const auto &onnx_node_attr : onnx_node.attribute()) {
@@ -203,7 +197,7 @@ PrimitiveCPtr OnnxSeluParser::Parse(const onnx::GraphProto &onnx_graph, const on
 PrimitiveCPtr OnnxCeluParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
   auto prim = std::make_unique<ops::Activation>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
-  prim->set_activation_type(mindspore::ActivationType::CELU);
+  prim->set_activation_type(static_cast<mindspore::ActivationType>(schema::ActivationType_CELU));
   prim->set_alpha(1.0f);
   for (const auto &onnx_node_attr : onnx_node.attribute()) {
     const auto &attribute_name = onnx_node_attr.name();
@@ -212,10 +206,24 @@ PrimitiveCPtr OnnxCeluParser::Parse(const onnx::GraphProto &onnx_graph, const on
     }
   }
   float celu_alpha = prim->get_alpha();
-  MS_CHECK_TRUE_MSG(celu_alpha > 0, nullptr, "Activation CELU alpha must be greater than 0.");
+  MS_CHECK_TRUE_MSG(celu_alpha > 0.0f, nullptr, "Activation CELU alpha must be greater than 0.");
   return prim->GetPrim();
 }
 
+PrimitiveCPtr OnnxSwishParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
+  auto prim = std::make_unique<ops::Activation>();
+  MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
+  prim->set_activation_type(mindspore::ActivationType::SWISH);
+  prim->set_alpha(1.0f);
+  for (const auto &onnx_node_attr : onnx_node.attribute()) {
+    if (onnx_node_attr.name() == kAttrAlpha) {
+      prim->set_alpha(onnx_node_attr.f());
+    }
+  }
+  return prim->GetPrim();
+}
+
+OnnxNodeRegistrar g_onnxSwishParser("Swish", new OnnxSwishParser());
 OnnxNodeRegistrar g_onnxReluParser("Relu", new OnnxReluParser());
 OnnxNodeRegistrar g_onnxLeakyReluParser("LeakyRelu", new OnnxLeakyReluParser());
 OnnxNodeRegistrar g_onnxPReluParser("PRelu", new OnnxPReluParser());

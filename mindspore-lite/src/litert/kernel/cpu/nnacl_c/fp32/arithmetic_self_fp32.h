@@ -27,13 +27,10 @@
 extern "C" {
 #endif
 int ElementAbs(const float *input, float *output, const int element_size);
-int ElementAbsInt(const int32_t *input, int32_t *output, const int element_size);
 
 int ElementCos(const float *input, float *output, const int element_size);
 
 int ElementLog(const float *input, float *output, const int element_size);
-
-int ElementLog1p(const float *input, float *output, const int element_size);
 
 int ElementSquare(const float *input, float *output, const int element_size);
 
@@ -43,26 +40,11 @@ int ElementRsqrt(const float *input, float *output, const int element_size);
 
 int ElementSin(const float *input, float *output, const int element_size);
 
-int ElementLogicalNot(const float *input, float *output, const int element_size);
-
-int ElementLogicalNotBool(const bool *input, bool *output, const int element_size);
-
 int ElementRound(const float *input, float *output, const int element_size);
 
 int ElementFloor(const float *input, float *output, const int element_size);
 
 int ElementCeil(const float *input, float *output, const int number);
-
-int ElementNegative(const float *input, float *output, const int element_size);
-int ElementNegativeInt(const int32_t *input, int32_t *output, const int element_size);
-
-int ElementReciprocal(const float *input, float *output, const int element_size);
-
-int ElementErf(const float *input, float *output, const int element_size);
-
-int ElementIsFinite(const float *input, bool *output, const int element_size);
-
-int ElementMish(const float *input, float *output, const int element_size);
 
 int ElementSign(const float *input, float *output, const int element_size);
 #ifdef __cplusplus

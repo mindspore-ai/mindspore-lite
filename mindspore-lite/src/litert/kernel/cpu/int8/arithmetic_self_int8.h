@@ -32,6 +32,7 @@ using mindspore::schema::PrimitiveType_ExpFusion;
 using mindspore::schema::PrimitiveType_Floor;
 using mindspore::schema::PrimitiveType_Log;
 using mindspore::schema::PrimitiveType_LogicalNot;
+using mindspore::schema::PrimitiveType_Neg;
 using mindspore::schema::PrimitiveType_Reciprocal;
 using mindspore::schema::PrimitiveType_Round;
 using mindspore::schema::PrimitiveType_Rsqrt;
@@ -89,6 +90,9 @@ class ArithmeticSelfInt8CPUKernel : public LiteKernel {
         break;
       case PrimitiveType_Erf:
         arithmeticSelf_run_ = Int8ElementErf;
+        break;
+      case PrimitiveType_Neg:
+        arithmeticSelf_run_ = Int8ElementNegative;
         break;
       default:
         break;

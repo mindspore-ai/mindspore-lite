@@ -26,19 +26,19 @@ using mindspore::schema::PrimitiveType_DivFusion;
 namespace mindspore::lite::micro::nnacl {
 int DivInt8Coder::Prepare(CoderContext *context) {
   MS_CHECK_TRUE_RET(input_tensors_.size() == kInputSize1, RET_ERROR);
-  input0 = input_tensors_.at(0);
-  input1 = input_tensors_.at(1);
-  MS_ASSERT(input0);
-  MS_ASSERT(input1);
+  input0_ = input_tensors_.at(0);
+  input1_ = input_tensors_.at(1);
+  MS_CHECK_TRUE_MSG(input0_ != nullptr, RET_ERROR, "input0_ is nullptr");
+  MS_CHECK_TRUE_MSG(input1_ != nullptr, RET_ERROR, "input1_ is nullptr");
 
-  auto input0_shape = input0->shape();
-  auto input1_shape = input1->shape();
+  auto input0_shape = input0_->shape();
+  auto input1_shape = input1_->shape();
   broadcast_ = (input0_shape != input1_shape);
 
-  param_.in0_args_.scale_ = input0->quant_params().front().scale;
-  param_.in0_args_.zp_ = -input0->quant_params().front().zeroPoint;
-  param_.in1_args_.scale_ = input1->quant_params().front().scale;
-  param_.in1_args_.zp_ = -input1->quant_params().front().zeroPoint;
+  param_.in0_args_.scale_ = input0_->quant_params().front().scale;
+  param_.in0_args_.zp_ = -input0_->quant_params().front().zeroPoint;
+  param_.in1_args_.scale_ = input1_->quant_params().front().scale;
+  param_.in1_args_.zp_ = -input1_->quant_params().front().zeroPoint;
   param_.out_args_.scale_ = output_tensor_->quant_params().front().scale;
   param_.out_args_.zp_ = output_tensor_->quant_params().front().zeroPoint;
 
@@ -56,21 +56,42 @@ int DivInt8Coder::DoCode(CoderContext *const context) {
   Collect(context,
           {
             "nnacl_c/int8/div_int8.h",
+            "nnacl_c/int8/arithmetic_int8.h",
+            "nnacl_c/int8/fixed_point.h",
           },
           {
             "div_int8.c",
+            "arithmetic_int8.c",
+            "arithmetic_base.c",
+            "fixed_point.c",
           });
   NNaclInt8Serializer code;
   int element_num = static_cast<int>(output_tensor_->ElementsNum());
   code.CodeStruct("param", param_);
   if (broadcast_) {
     ArithmeticParameter tile_para = {0};
-    tile_para.ndim_ = output_tensor_->shape().size();
-    size_t max_dim = sizeof(tile_para.in_shape0_) / sizeof(int);
-    MS_CHECK_TRUE_RET(tile_para.ndim_ <= max_dim, RET_ERROR);
-    for (size_t i = 0; i < tile_para.ndim_; i++) {
-      tile_para.in_shape0_[i] = input0->DimensionSize(i);
-      tile_para.in_shape1_[i] = input1->DimensionSize(i);
+    tile_para.broadcasting_ = broadcast_;
+    auto out_shape = output_tensor_->shape();
+    tile_para.ndim_ = out_shape.size();
+    auto in_shape0 = input0_->shape();
+    MS_CHECK_TRUE_MSG(out_shape.size() >= in_shape0.size(), RET_ERROR,
+                      "Div first-input shape size is larger than out.");
+    for (size_t i = 0; i < out_shape.size() - in_shape0.size(); ++i) {
+      tile_para.in_shape0_[i] = 1;
+    }
+    for (size_t i = out_shape.size() - in_shape0.size(); i < out_shape.size(); ++i) {
+      tile_para.in_shape0_[i] = input0_->DimensionSize(i - (out_shape.size() - in_shape0.size()));
+    }
+    auto in_shape1 = input1_->shape();
+    MS_CHECK_TRUE_MSG(out_shape.size() >= in_shape1.size(), RET_ERROR,
+                      "Div second-input shape size is larger than out.");
+    for (size_t i = 0; i < out_shape.size() - in_shape1.size(); ++i) {
+      tile_para.in_shape1_[i] = 1;
+    }
+    for (size_t i = out_shape.size() - in_shape1.size(); i < out_shape.size(); ++i) {
+      tile_para.in_shape1_[i] = input1_->DimensionSize(i - (out_shape.size() - in_shape1.size()));
+    }
+    for (size_t i = 0; i < out_shape.size(); ++i) {
       tile_para.out_shape_[i] = output_tensor_->DimensionSize(i);
     }
     tile0_data_ = static_cast<int8_t *>(allocator_->Malloc(kNumberTypeInt8, output_tensor_->Size(), kWorkspace));
@@ -78,10 +99,10 @@ int DivInt8Coder::DoCode(CoderContext *const context) {
     MS_CHECK_PTR(tile0_data_);
     MS_CHECK_PTR(tile1_data_);
     code.CodeStruct("tile_para", tile_para);
-    code.CodeFunction("TileDimensionsInt8", input0, input1, tile0_data_, tile1_data_, "&tile_para");
+    code.CodeFunction("TileDimensionsInt8", input0_, input1_, tile0_data_, tile1_data_, "&tile_para");
     code.CodeFunction("DivInt8", tile0_data_, tile1_data_, output_tensor_, element_num, "&param");
   } else {
-    code.CodeFunction("DivInt8", input0, input1, output_tensor_, element_num, "&param");
+    code.CodeFunction("DivInt8", input0_, input1_, output_tensor_, element_num, "&param");
   }
 
   context->AppendCode(code.str());

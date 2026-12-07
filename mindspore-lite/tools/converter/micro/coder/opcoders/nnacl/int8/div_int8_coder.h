@@ -37,8 +37,8 @@ class DivInt8Coder final : public OperatorCoder {
 
  private:
   DivQuantArg param_{};
-  Tensor *input0{nullptr};
-  Tensor *input1{nullptr};
+  Tensor *input0_{nullptr};
+  Tensor *input1_{nullptr};
   int8_t *tile0_data_{nullptr};
   int8_t *tile1_data_{nullptr};
   bool broadcast_{false};

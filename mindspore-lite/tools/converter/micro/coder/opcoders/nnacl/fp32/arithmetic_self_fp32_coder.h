@@ -60,6 +60,8 @@ using mindspore::schema::PrimitiveType_LogicalAnd;
 
 using mindspore::schema::PrimitiveType_LogicalOr;
 
+using mindspore::schema::PrimitiveType_LogicalXor;
+
 using mindspore::schema::PrimitiveType_LogicalNot;
 
 using mindspore::schema::PrimitiveType_Maximum;
@@ -107,6 +109,8 @@ class ArithmeticSelfFP32Coder final : public OperatorCoder {
   int thread_sz_stride_{0};
   size_t data_size_{0};
   std::string arithmetic_self_run_;
+  std::string input_ptr_str_;
+  std::string output_ptr_str_;
 };
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_NNACL_FP32_ARITHMETIC_SELF_FP32_CODER_H_

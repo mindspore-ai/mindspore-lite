@@ -26,6 +26,8 @@ extern "C" {
 #endif
 int PowerInt8(const int8_t *input, const int8_t *exp_ptr, int8_t *output, int count, const PowQuantArg *args,
               bool broadcast, int scale, int shift);
+int PowerInt8WithBroadcast(const int8_t *input, const int8_t *exp_ptr, int8_t *output, int count,
+                           const PowQuantArg *args, int scale, int shift, const PowParameter *param);
 #ifdef __cplusplus
 }
 #endif

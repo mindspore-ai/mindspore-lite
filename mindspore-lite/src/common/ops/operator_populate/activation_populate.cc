@@ -61,8 +61,19 @@ OpParameter *PopulateActivationOpParameter(const BaseOperatorPtr &base_operator)
   mindspore::ValuePtr attr = base_operator->GetPrim()->GetAttr(kActivationType);
   if (attr != nullptr) {
     auto activation_type = ActivationType(GetValue<int64_t>(attr));
-    static const std::set<ActivationType> activation_types = {
-      RELU, RELU6, LEAKY_RELU, SIGMOID, TANH, SWISH, HSWISH, HSIGMOID, HARD_TANH, GELU, SOFTPLUS, ELU, CELU};
+    static const std::set<ActivationType> activation_types = {RELU,
+                                                              RELU6,
+                                                              LEAKY_RELU,
+                                                              SIGMOID,
+                                                              TANH,
+                                                              SWISH,
+                                                              HSWISH,
+                                                              HSIGMOID,
+                                                              HARD_TANH,
+                                                              GELU,
+                                                              SOFTPLUS,
+                                                              ELU,
+                                                              static_cast<ActivationType>(schema::ActivationType_CELU)};
     if (activation_types.find(activation_type) == activation_types.end()) {
       MS_LOG(ERROR) << "invalid activation type: " << activation_type;
       MSLiteFree(param);
@@ -72,10 +83,17 @@ OpParameter *PopulateActivationOpParameter(const BaseOperatorPtr &base_operator)
   } else {
     auto type_name = base_operator->name();
     static const std::map<std::string, ActivationType> op_type_map = {
-      {kNameReLU, RELU},         {kNameReLU6, RELU6}, {kNameLeakyRelu, LEAKY_RELU},
-      {kNameSigmoid, SIGMOID},   {kNameTanh, TANH},   {kNameHSwish, HSWISH},
-      {kNameHSigmoid, HSIGMOID}, {kNameGeLU, GELU},   {kNameSoftplus, SOFTPLUS},
-      {kNameElu, ELU},           {kNameCeLU, CELU}};
+      {kNameReLU, RELU},
+      {kNameReLU6, RELU6},
+      {kNameLeakyRelu, LEAKY_RELU},
+      {kNameSigmoid, SIGMOID},
+      {kNameTanh, TANH},
+      {kNameHSwish, HSWISH},
+      {kNameHSigmoid, HSIGMOID},
+      {kNameGeLU, GELU},
+      {kNameSoftplus, SOFTPLUS},
+      {kNameElu, ELU},
+      {kNameCeLU, static_cast<ActivationType>(schema::ActivationType_CELU)}};
     auto iter = op_type_map.find(type_name);
     if (iter == op_type_map.end()) {
       MS_LOG(ERROR) << "invalid activation type: " << type_name;

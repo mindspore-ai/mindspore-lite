@@ -68,6 +68,9 @@ constexpr const int kFirstDataIndex = 1;
 constexpr const int kSecondDataIndex = 2;
 constexpr const int kThirdDataIndex = 3;
 constexpr const int kPrimIndex = 0;
+constexpr const int kDecimal = 10;
+constexpr const auto kSplitNode = "split";
+constexpr const auto kSplitMidNodeGetitem = "_getitem_";
 };  // namespace
 
 namespace mindspore::lite {
@@ -133,6 +136,24 @@ std::unique_ptr<schema::TensorT> CreateTensorFromDataInfo(const lite::DataInfo &
     static_cast<mindspore::schema::WeightQuantCompressType>(data_info.compress_type_);
   return schema_tensor;
 }
+
+bool CheckCNodeNameContainsAllSubstrings(schema::CNodeT *output_cnode,
+                                         const std::initializer_list<std::string> &strings) {
+  MS_CHECK_TRUE_MSG(output_cnode != nullptr, RET_ERROR, "output_cnode is nullptr");
+  size_t num_of_matches = 0;
+  auto input_name = output_cnode->name;
+  std::transform(input_name.begin(), input_name.end(), input_name.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  for (const auto &str : strings) {
+    if (input_name.find(str) != std::string::npos) {
+      ++num_of_matches;
+    }
+  }
+  if (num_of_matches == strings.size()) {
+    return true;
+  }
+  return false;
+}
 }  // namespace
 
 int AnfExporter::ConvertQuantParam(const std::unique_ptr<schema::MetaGraphT> &meta_graph,
@@ -191,6 +212,7 @@ int AnfExporter::ConvertQuantParam(const std::unique_ptr<schema::MetaGraphT> &me
       break;
     }
     auto output_tensor = GetTensorFromAllTensor(meta_graph, dst_node->outputIndex[index]);
+    CHECK_NULL_RETURN(output_tensor);
     auto &output_quant_param = output_quant_params[index];
     for (const auto &channel_quant_param : output_quant_param) {
       if (output_tensor->quantParams.empty() && dst_node->quantType != schema::QuantType_QUANT_WEIGHT) {
@@ -204,33 +226,6 @@ int AnfExporter::ConvertQuantParam(const std::unique_ptr<schema::MetaGraphT> &me
     }
   }
 
-  return RET_OK;
-}
-
-int AnfExporter::ConvertInputQuantParams(const std::unique_ptr<schema::MetaGraphT> &meta_graph, const CNodePtr &cnode,
-                                         const std::shared_ptr<mindspore::Primitive> &primitive,
-                                         const std::unique_ptr<schema::CNodeT> &dst_node) {
-  CHECK_NULL_RETURN(meta_graph);
-  CHECK_NULL_RETURN(cnode);
-  CHECK_NULL_RETURN(primitive);
-  CHECK_NULL_RETURN(dst_node);
-  for (size_t i = 0; i < dst_node->inputIndex.size(); i++) {
-    auto activate_index = dst_node->inputIndex[i];
-    MS_CHECK_TRUE_MSG(meta_graph->allTensors.size() > activate_index, RET_ERROR, "allTensors size is wrong.");
-    auto tensor_input = meta_graph->allTensors[activate_index].get();
-    if (i + quant::kPrimOffset >= cnode->size()) {
-      MS_LOG(WARNING) << "[input][" << i << "] node: " << dst_node->name
-                      << " has no matching cnode input (cnode size=" << cnode->size()
-                      << "), skip setting input quant param.";
-      continue;
-    }
-    auto input_node = cnode->input(i + quant::kPrimOffset);
-    auto status = SetInputQuantParamToTensorT(primitive, input_node, tensor_input);
-    if (status != RET_NO_CHANGE && status != RET_OK) {
-      MS_LOG(ERROR) << "[input][" << i << "] node: " << dst_node->name << " SetInputQuantParamToTensorT failed.";
-      return status;
-    }
-  }
   return RET_OK;
 }
 
@@ -292,6 +287,33 @@ int AnfExporter::ConvertQuantParam(const std::unique_ptr<schema::MetaGraphT> &me
   }
 
   return ConvertOutputQuantParams(meta_graph, primitive, dst_node);
+}
+
+int AnfExporter::ConvertInputQuantParams(const std::unique_ptr<schema::MetaGraphT> &meta_graph, const CNodePtr &cnode,
+                                         const std::shared_ptr<mindspore::Primitive> &primitive,
+                                         const std::unique_ptr<schema::CNodeT> &dst_node) {
+  CHECK_NULL_RETURN(meta_graph);
+  CHECK_NULL_RETURN(cnode);
+  CHECK_NULL_RETURN(primitive);
+  CHECK_NULL_RETURN(dst_node);
+  for (size_t i = 0; i < dst_node->inputIndex.size(); i++) {
+    auto activate_index = dst_node->inputIndex[i];
+    MS_CHECK_TRUE_MSG(meta_graph->allTensors.size() > activate_index, RET_ERROR, "allTensors size is wrong.");
+    auto tensor_input = meta_graph->allTensors[activate_index].get();
+    if (i + quant::kPrimOffset >= cnode->size()) {
+      MS_LOG(WARNING) << "[input][" << i << "] node: " << dst_node->name
+                      << " has no matching cnode input (cnode size=" << cnode->size()
+                      << "), skip setting input quant param.";
+      continue;
+    }
+    auto input_node = cnode->input(i + quant::kPrimOffset);
+    auto status = SetInputQuantParamToTensorT(primitive, input_node, tensor_input);
+    if (status != RET_NO_CHANGE && status != RET_OK) {
+      MS_LOG(ERROR) << "[input][" << i << "] node: " << dst_node->name << " SetInputQuantParamToTensorT failed.";
+      return status;
+    }
+  }
+  return RET_OK;
 }
 
 int AnfExporter::SetInputQuantParamToTensorT(const std::shared_ptr<mindspore::Primitive> &primitive,
@@ -406,6 +428,10 @@ int AnfExporter::SetSubGraphInputIndex(const std::unique_ptr<schema::MetaGraphT>
                     fg = it.first;
                   }
                 });
+  if (fg == nullptr) {
+    MS_LOG(ERROR) << "Cannot find func_graph for subgraph index " << subgraph_index;
+    return RET_ERROR;
+  }
 
   auto inputs = fg->get_inputs();
   for (auto &input : inputs) {
@@ -951,6 +977,27 @@ int AnfExporter::ConvertInputCNodeCommonOp(const AnfNodePtr &input_anode, schema
     auto tuple = std::reinterpret_pointer_cast<abstract::AbstractTuple>(input_anode->abstract());
     MS_CHECK_TRUE_MSG(tuple != nullptr, RET_ERROR, "tuple is nullptr");
     auto elements = tuple->elements();
+    if (CheckCNodeNameContainsAllSubstrings(output_cnode, {kSplitNode, kSplitMidNodeGetitem})) {
+      auto output_cnode_name = output_cnode->name;
+      size_t pos = output_cnode_name.find(kSplitMidNodeGetitem);
+      pos += strlen(kSplitMidNodeGetitem);
+      while (pos < output_cnode_name.size() && !isdigit(output_cnode_name[pos])) {
+        ++pos;
+      }
+      if (pos == output_cnode_name.size()) {
+        return RET_ERROR;
+      }
+      int elements_size = 0;
+      while (pos < output_cnode_name.size() && isdigit(output_cnode_name[pos])) {
+        elements_size = elements_size * kDecimal + (output_cnode_name[pos] - '0');
+        ++pos;
+      }
+      auto key = std::make_pair(input_anode, elements_size);
+      if (HasNodeIdKey(key)) {
+        output_cnode->inputIndex.emplace_back(GetNodeId(key));
+      }
+      return RET_OK;
+    }
     for (size_t i = 0; i < elements.size(); i++) {
       auto key = std::make_pair(input_anode, i);
       if (HasNodeIdKey(key)) {
@@ -1129,6 +1176,102 @@ int AnfExporter::SetOpInputNode(const CNodePtr &cnode, const std::unique_ptr<sch
   return RET_OK;
 }
 
+int AnfExporter::HandleAbstractTupleCase(const CNodePtr &cnode, const std::unique_ptr<schema::MetaGraphT> &meta_graphT,
+                                         schema::CNodeT *fb_node, const std::string cnode_name,
+                                         AbstractBasePtrList elements) {
+  MS_ASSERT(meta_graphT != nullptr);
+  MS_ASSERT(fb_node != nullptr);
+  MS_CHECK_TRUE_MSG(cnode != nullptr, lite::RET_NULL_PTR, "cnode is nullptr!");
+
+  for (size_t i = 0; i < lite::GetCNodeOutputsSize(cnode, train_flag_); i++) {
+    auto ms_tensor = new (std::nothrow) schema::TensorT();
+    if (ms_tensor == nullptr) {
+      MS_LOG(ERROR) << "new msTensor failed";
+      return RET_ERROR;
+    }
+    ms_tensor->nodeType = NodeType_CNode;
+    auto key = std::make_pair(cnode, i);
+    if (!train_flag_) {
+      auto val_ptr = cnode->GetAttr("outputs_names");
+      std::string tensor_name = "";
+      std::string name_surfix = "";
+      auto val_index = i;
+      if (elements.size() == 1) {
+        key = std::make_pair(cnode, 0);
+        val_index = 0;
+      } else {
+        name_surfix = "_o:" + std::to_string(i);
+      }
+      if (val_ptr != nullptr) {
+        auto outputs_names = GetValue<std::vector<std::string>>(val_ptr);
+        tensor_name = outputs_names[val_index];
+      } else {
+        tensor_name = cnode_name + name_surfix;
+      }
+
+      if (!utils::isa<abstract::AbstractTensorPtr>(elements[i])) {
+        MS_LOG(ERROR) << "abstract is not AbstractTensor";
+        delete (ms_tensor);
+        return RET_ERROR;
+      }
+      auto abstract_tensor = utils::cast<abstract::AbstractTensorPtr>(elements[i]);
+      MS_CHECK_TRUE_MSG(abstract_tensor != nullptr, RET_ERROR, "Cast to abstract tensor failed!");
+      auto type_ptr = abstract_tensor->element()->GetTypeTrack();
+      MS_CHECK_TRUE_MSG(type_ptr != nullptr, RET_ERROR, "type_ptr is nullptr");
+      ms_tensor->dataType = type_ptr->type_id();
+      ms_tensor->name = tensor_name;
+
+      auto tensor_index = NewFbTensor(meta_graphT, ms_tensor);
+      SetNodeId(key, tensor_index);
+      fb_node->outputIndex.emplace_back(tensor_index);
+      if (opt::CheckPrimitiveType(cnode, prim::kPrimConv2DFusion) ||
+          opt::CheckPrimitiveType(cnode, prim::kPrimFusedBatchNorm) ||
+          opt::CheckPrimitiveType(cnode, prim::kPrimLayerNormFusion)) {
+        break;
+      }
+      if (CheckCNodeNameContainsAllSubstrings(fb_node, {kSplitNode, kSplitMidNodeGetitem})) {
+        break;
+      }
+    } else {
+      auto tensor_index = NewFbTensor(meta_graphT, ms_tensor);
+      SetNodeId(key, tensor_index);
+      fb_node->outputIndex.emplace_back(tensor_index);
+    }
+  }
+  return RET_OK;
+}
+
+int AnfExporter::HandleNonAbstractTupleCase(const CNodePtr &cnode,
+                                            const std::unique_ptr<schema::MetaGraphT> &meta_graphT,
+                                            schema::CNodeT *fb_node, const std::string cnode_name) {
+  auto ms_tensor = new (std::nothrow) schema::TensorT();
+  if (ms_tensor == nullptr) {
+    MS_LOG(ERROR) << "new tensor failed";
+    return RET_ERROR;
+  }
+  auto type = kNumberTypeFloat32;
+  if (utils::isa<abstract::AbstractTensorPtr>(cnode->abstract())) {
+    auto abstract_tensor = utils::cast<abstract::AbstractTensorPtr>(cnode->abstract());
+    MS_CHECK_TRUE_MSG(abstract_tensor != nullptr, RET_ERROR, "Cast to abstract tensor failed!");
+    auto typePtr = abstract_tensor->element()->GetTypeTrack();
+    type = typePtr->type_id();
+  }
+  ms_tensor->dataType = type;
+  ms_tensor->nodeType = NodeType_CNode;
+  auto val_ptr = cnode->GetAttr("outputs_names");
+  if (val_ptr != nullptr) {
+    auto outputs_names = GetValue<std::vector<std::string>>(val_ptr);
+    ms_tensor->name = outputs_names[0];
+  } else {
+    ms_tensor->name = cnode_name;
+  }
+  auto tensor_index = NewFbTensor(meta_graphT, ms_tensor);
+  auto key = std::make_pair(cnode, 0);
+  SetNodeId(key, tensor_index);
+  fb_node->outputIndex.emplace_back(tensor_index);
+  return RET_OK;
+}
+
 int AnfExporter::SetOpOutputNode(const CNodePtr &cnode, const std::unique_ptr<schema::MetaGraphT> &meta_graphT,
                                  schema::CNodeT *fb_node) {
   MS_ASSERT(meta_graphT != nullptr);
@@ -1143,84 +1286,9 @@ int AnfExporter::SetOpOutputNode(const CNodePtr &cnode, const std::unique_ptr<sc
     auto tuple = std::reinterpret_pointer_cast<abstract::AbstractTuple>(cnode->abstract());
     MS_CHECK_TRUE_MSG(tuple != nullptr, RET_ERROR, "tuple is nullptr");
     auto elements = tuple->elements();
-    for (size_t i = 0; i < lite::GetCNodeOutputsSize(cnode, train_flag_); i++) {
-      auto ms_tensor = new (std::nothrow) schema::TensorT();
-      if (ms_tensor == nullptr) {
-        MS_LOG(ERROR) << "new msTensor failed";
-        return RET_ERROR;
-      }
-      ms_tensor->nodeType = NodeType_CNode;
-      auto key = std::make_pair(cnode, i);
-      if (!train_flag_) {
-        auto val_ptr = cnode->GetAttr("outputs_names");
-        std::string tensor_name = "";
-        std::string name_surfix = "";
-        auto val_index = i;
-        if (elements.size() == 1) {
-          key = std::make_pair(cnode, 0);
-          val_index = 0;
-        } else {
-          name_surfix = "_o:" + std::to_string(i);
-        }
-        if (val_ptr != nullptr) {
-          auto outputs_names = GetValue<std::vector<std::string>>(val_ptr);
-          tensor_name = outputs_names[val_index];
-        } else {
-          tensor_name = cnode_name + name_surfix;
-        }
-
-        if (!utils::isa<abstract::AbstractTensorPtr>(elements[i])) {
-          MS_LOG(ERROR) << "abstract is not AbstractTensor";
-          delete (ms_tensor);
-          return RET_ERROR;
-        }
-        auto abstract_tensor = utils::cast<abstract::AbstractTensorPtr>(elements[i]);
-        MS_CHECK_TRUE_MSG(abstract_tensor != nullptr, RET_ERROR, "Cast to abstract tensor failed!");
-        auto type_ptr = abstract_tensor->element()->GetTypeTrack();
-        MS_CHECK_TRUE_MSG(type_ptr != nullptr, RET_ERROR, "type_ptr is nullptr");
-        ms_tensor->dataType = type_ptr->type_id();
-        ms_tensor->name = tensor_name;
-
-        auto tensor_index = NewFbTensor(meta_graphT, ms_tensor);
-        SetNodeId(key, tensor_index);
-        fb_node->outputIndex.emplace_back(tensor_index);
-        if (opt::CheckPrimitiveType(cnode, prim::kPrimConv2DFusion) ||
-            opt::CheckPrimitiveType(cnode, prim::kPrimFusedBatchNorm) ||
-            opt::CheckPrimitiveType(cnode, prim::kPrimLayerNormFusion)) {
-          break;
-        }
-      } else {
-        auto tensor_index = NewFbTensor(meta_graphT, ms_tensor);
-        SetNodeId(key, tensor_index);
-        fb_node->outputIndex.emplace_back(tensor_index);
-      }
-    }
+    return HandleAbstractTupleCase(cnode, meta_graphT, fb_node, cnode_name, elements);
   } else {
-    auto ms_tensor = new (std::nothrow) schema::TensorT();
-    if (ms_tensor == nullptr) {
-      MS_LOG(ERROR) << "new tensor failed";
-      return RET_ERROR;
-    }
-    auto type = kNumberTypeFloat32;
-    if (utils::isa<abstract::AbstractTensorPtr>(cnode->abstract())) {
-      auto abstract_tensor = utils::cast<abstract::AbstractTensorPtr>(cnode->abstract());
-      MS_CHECK_TRUE_MSG(abstract_tensor != nullptr, RET_ERROR, "Cast to abstract tensor failed!");
-      auto typePtr = abstract_tensor->element()->GetTypeTrack();
-      type = typePtr->type_id();
-    }
-    ms_tensor->dataType = type;
-    ms_tensor->nodeType = NodeType_CNode;
-    auto val_ptr = cnode->GetAttr("outputs_names");
-    if (val_ptr != nullptr) {
-      auto outputs_names = GetValue<std::vector<std::string>>(val_ptr);
-      ms_tensor->name = outputs_names[0];
-    } else {
-      ms_tensor->name = cnode_name;
-    }
-    auto tensor_index = NewFbTensor(meta_graphT, ms_tensor);
-    auto key = std::make_pair(cnode, 0);
-    SetNodeId(key, tensor_index);
-    fb_node->outputIndex.emplace_back(tensor_index);
+    return HandleNonAbstractTupleCase(cnode, meta_graphT, fb_node, cnode_name);
   }
   return RET_OK;
 }

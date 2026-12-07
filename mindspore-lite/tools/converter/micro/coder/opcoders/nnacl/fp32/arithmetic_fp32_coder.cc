@@ -20,6 +20,7 @@
 #include "nnacl_c/fp32/arithmetic_fp32.h"
 #include "coder/opcoders/parallel.h"
 #include "coder/log.h"
+#include "nnacl_c/fp32/arithmetic_compare_fp32.h"
 
 namespace mindspore::lite::micro::nnacl {
 namespace {
@@ -52,19 +53,33 @@ void ArithmeticFP32Coder::InitFunTable() {
     {PrimitiveType_RealDiv, schema::ActivationType_RELU6, "ElementDivRelu6", "", "", "ElementOptDivRelu6", ""},
     {PrimitiveType_RealDiv, schema::ActivationType_NO_ACTIVATION, "ElementDiv", "", "", "ElementOptDiv",
      "ElementOptDivInt"},
-    {PrimitiveType_LogicalAnd, schema::ActivationType_NO_ACTIVATION, "ElementLogicalAnd", "ElementLogicalAndInt",
-     "ElementLogicalAndBool", "", ""},
-    {PrimitiveType_LogicalOr, schema::ActivationType_NO_ACTIVATION, "ElementLogicalOr", "", "ElementLogicalOrBool", "",
-     ""},
-    {PrimitiveType_Maximum, schema::ActivationType_NO_ACTIVATION, "ElementMaximum", "ElementMaximumInt", "", "", ""},
-    {PrimitiveType_Minimum, schema::ActivationType_NO_ACTIVATION, "ElementMinimum", "ElementMinimumInt", "", "", ""},
+    {PrimitiveType_LogicalAnd, schema::ActivationType_NO_ACTIVATION, "", "", "ElementLogicalAndBool", "", ""},
+    {PrimitiveType_LogicalOr, schema::ActivationType_NO_ACTIVATION, "", "", "ElementLogicalOrBool", "", ""},
+    {PrimitiveType_LogicalXor, schema::ActivationType_NO_ACTIVATION, "", "", "ElementLogicalXorBool", "", ""},
+    {PrimitiveType_Maximum, schema::ActivationType_NO_ACTIVATION, "ElementMaximum", "ElementMaximumInt", "",
+     "ElementOptMaximum", "ElementOptMaximumInt"},
+    {PrimitiveType_Minimum, schema::ActivationType_NO_ACTIVATION, "ElementMinimum", "ElementMinimumInt", "",
+     "ElementOptMinimum", "ElementOptMinimumInt"},
     {PrimitiveType_FloorMod, schema::ActivationType_NO_ACTIVATION, "ElementFloorMod", "ElementFloorModInt", "",
      "ElementOptFloorMod", "ElementOptFloorModInt"},
-    {PrimitiveType_FloorDiv, schema::ActivationType_NO_ACTIVATION, "ElementFloorDiv", "ElementFloorDivInt", "", "", ""},
+    {PrimitiveType_FloorDiv, schema::ActivationType_NO_ACTIVATION, "ElementFloorDiv", "ElementFloorDivInt", "",
+     "ElementOptFloorDiv", "ElementOptFloorDivInt"},
     {PrimitiveType_Mod, schema::ActivationType_NO_ACTIVATION, "ElementMod", "ElementModInt", "", "ElementOptMod",
      "ElementOptModInt"},
-    {PrimitiveType_SquaredDifference, schema::ActivationType_NO_ACTIVATION, "ElementSquaredDifference", "", "", "",
-     ""}};
+    {PrimitiveType_SquaredDifference, schema::ActivationType_NO_ACTIVATION, "ElementSquaredDifference", "", "",
+     "ElementOptSquaredDifference", ""},
+    {PrimitiveType_Greater, schema::ActivationType_NO_ACTIVATION, "ElementGreaterFp32", "", "", "ElementOptGreaterFp32",
+     "ElementOptGreaterInt32"},
+    {PrimitiveType_Equal, schema::ActivationType_NO_ACTIVATION, "ElementEqualFp32", "", "ElementEqualBool",
+     "ElementOptEqualFp32", "ElementOptEqualInt32"},
+    {PrimitiveType_GreaterEqual, schema::ActivationType_NO_ACTIVATION, "ElementGreaterEqualFp32", "", "",
+     "ElementOptGreaterEqualFp32", "ElementOptGreaterEqualInt32"},
+    {PrimitiveType_Less, schema::ActivationType_NO_ACTIVATION, "ElementLessFp32", "", "", "ElementOptLessFp32",
+     "ElementOptLessInt32"},
+    {PrimitiveType_LessEqual, schema::ActivationType_NO_ACTIVATION, "ElementLessEqualFp32", "", "",
+     "ElementOptLessEqualFp32", "ElementOptLessEqualInt32"},
+    {PrimitiveType_NotEqual, schema::ActivationType_NO_ACTIVATION, "ElementNotEqualFp32", "", "ElementNotEqualBool",
+     "ElementOptNotEqualFp32", "ElementOptNotEqualInt32"}};
 }
 
 void ArithmeticFP32Coder::InitRunFunction(int primitive_type) {
@@ -80,7 +95,8 @@ void ArithmeticFP32Coder::InitRunFunction(int primitive_type) {
     }
   }
   TypeId input_type_id = input_tensor_->data_type();
-  data_type_len_ = lite::DataTypeSize(input_tensor_->data_type());
+  input_data_type_len_ = lite::DataTypeSize(input_tensor_->data_type());
+  output_data_type_len_ = lite::DataTypeSize(output_tensor_->data_type());
   if (input_type_id == kNumberTypeFloat32 || input_type_id == kNumberTypeFloat || input_type_id == kNumberTypeFloat16) {
     arithmetic_func_type_ = kArithmeticFuncFloat;
   } else if (input_type_id == kNumberTypeBool) {
@@ -212,13 +228,19 @@ int ArithmeticFP32Coder::ConstTensorBroadCast(CoderContext *const context) {
   }
   FreeConstTileBuff();
   NNaclFp32Serializer init_code;
+  size_t w_buf_size = 0;
   Collect(context, {"wrapper/fp32/arithmetic_fp32_wrapper.h", "nnacl_c/fp32/arithmetic_fp32.h"},
           {"arithmetic_fp32_wrapper.c", "arithmetic_fp32.c"});
   if (input_tensor_->IsConst() &&
       arithmetic_parameter_->in_elements_num0_ != arithmetic_parameter_->out_elements_num_) {
+    const size_t input0_tile_size =
+      static_cast<size_t>(arithmetic_parameter_->out_elements_num_) * input_data_type_len_;
     input0_ptr_ = reinterpret_cast<float *>(
-      allocator_->Malloc(kNumberTypeFloat32, arithmetic_parameter_->out_elements_num_ * data_type_len_, kWorkspace));
+      allocator_->Malloc(kNumberTypeFloat32, kOnlineSize, kOnlinePackWeight, node_->name_ + "_input0_const_broadcast"));
     MS_CHECK_PTR(input0_ptr_);
+    init_code.CodeBufferOffsetExpression(input0_ptr_, context->weight_name(), context->weight_offset_name(),
+                                         context->weight_size_name(), input0_tile_size);
+    w_buf_size += input0_tile_size;
     init_code.CodeArray("in_shape", arithmetic_parameter_->in_shape0_, arithmetic_parameter_->ndim_, true);
     init_code.CodeArray("in_stride", arithmetic_parameter_->in_strides0_, arithmetic_parameter_->ndim_, true);
     init_code.CodeArray("out_stride", arithmetic_parameter_->out_strides_, arithmetic_parameter_->ndim_, true);
@@ -231,9 +253,14 @@ int ArithmeticFP32Coder::ConstTensorBroadCast(CoderContext *const context) {
   }
   if (filter_tensor_->IsConst() &&
       arithmetic_parameter_->in_elements_num1_ != arithmetic_parameter_->out_elements_num_) {
+    const size_t input1_tile_size =
+      static_cast<size_t>(arithmetic_parameter_->out_elements_num_) * input_data_type_len_;
     input1_ptr_ = reinterpret_cast<float *>(
-      allocator_->Malloc(kNumberTypeFloat32, arithmetic_parameter_->out_elements_num_ * data_type_len_, kWorkspace));
+      allocator_->Malloc(kNumberTypeFloat32, kOnlineSize, kOnlinePackWeight, node_->name_ + "_input1_const_broadcast"));
     MS_CHECK_PTR(input1_ptr_);
+    init_code.CodeBufferOffsetExpression(input1_ptr_, context->weight_name(), context->weight_offset_name(),
+                                         context->weight_size_name(), input1_tile_size);
+    w_buf_size += input1_tile_size;
     init_code.CodeArray("in_shape", arithmetic_parameter_->in_shape1_, arithmetic_parameter_->ndim_, true);
     init_code.CodeArray("in_stride", arithmetic_parameter_->in_strides1_, arithmetic_parameter_->ndim_, true);
     init_code.CodeArray("out_stride", arithmetic_parameter_->out_strides_, arithmetic_parameter_->ndim_, true);
@@ -244,6 +271,7 @@ int ArithmeticFP32Coder::ConstTensorBroadCast(CoderContext *const context) {
     arithmetic_parameter_->in_elements_num1_ = arithmetic_parameter_->out_elements_num_;
     arithmetic_parameter_->broadcasting_ = false;
   }
+  context->AppendInitWeightSizeCode(w_buf_size);
   context->AppendInitCode(init_code.str());
   return RET_OK;
 }
@@ -279,85 +307,161 @@ int ArithmeticFP32Coder::Prepare(CoderContext *const context) {
 }
 
 void ArithmeticFP32Coder::CollectFilesForFunc(CoderContext *const context) {
-  //  collect wrapper files
+  CollectCommonWrapperFiles(context);
+  if (IsSubOperation()) {
+    CollectSubFiles(context);
+  } else if (IsAddOperation()) {
+    CollectAddFiles(context);
+  } else if (IsMulOperation()) {
+    CollectMulFiles(context);
+  } else if (IsAddReluOperation()) {
+    CollectAddReluFiles(context);
+  } else if (IsDivOperation()) {
+    CollectDivFiles(context);
+  } else if (IsCompareOperation()) {
+    CollectCompareFiles(context);
+  } else if (IsSquaredDifferenceOperation()) {
+    CollectSquaredDifferenceFiles(context);
+  } else {
+    CollectDefaultArithmeticFiles(context);
+  }
+}
+
+void ArithmeticFP32Coder::CollectCommonWrapperFiles(CoderContext *const context) {
   Collect(context,
           {
             "wrapper/fp32/arithmetic_fp32_wrapper.h",
+            "nnacl_c/fp32/arithmetic_fp32.h",
           },
           {
             "arithmetic_base.c",
             "arithmetic_fp32.c",
             "arithmetic_fp32_wrapper.c",
+            "arithmetic_fp32.c",
+            "arithmetic_base.c",
           });
-  // for nnacl's operator combine all arithmetic to nnalc/arithmetic.c
-  // this solution is not suitable for micro, for the size of package.
-  if (arithmetic_opt_run_ == "ElementOptSub" || arithmetic_run_ == "ElementSub") {
-    Collect(context,
-            {
-              "nnacl_c/fp32/sub_fp32.h",
-            },
-            {
-              "sub_fp32.c",
-            });
-  } else if (arithmetic_opt_run_ == "ElementOptAdd" || arithmetic_run_ == "ElementAdd") {
-    Collect(context,
-            {
-              "nnacl_c/fp32/add_fp32.h",
-            },
-            {
-              "add_fp32.c",
-              "arithmetic_fp32.c",
-              "arithmetic_base.c",
-            });
-  } else if (arithmetic_opt_run_ == "ElementOptMul" || arithmetic_run_ == "ElementMul" ||
-             arithmetic_run_ == "ElementMulRelu" || arithmetic_run_ == "ElementMulRelu6") {
-    Collect(context,
-            {
-              "nnacl_c/fp32/mul_fp32.h",
-            },
-            {
-              "mul_fp32.c",
-            });
-  } else if (arithmetic_run_ == "ElementAddRelu") {
-    Collect(context,
-            {
-              "nnacl_c/fp32/add_fp32.h",
-            },
-            {
-              "add_fp32.c",
-            });
-  } else if (arithmetic_run_ == "ElementAddRelu6") {
-    Collect(context,
-            {
-              "nnacl_c/fp32/add_fp32.h",
-            },
-            {
-              "add_fp32.c",
-            });
-  } else if (arithmetic_run_ == "ElementDivRelu6" || arithmetic_run_ == "ElementDivRelu" ||
-             arithmetic_run_ == "ElementDiv") {
-    Collect(context,
-            {
-              "nnacl_c/fp32/div_fp32.h",
-            },
-            {
-              "div_fp32.c",
-            });
-  } else {
-    Collect(context,
-            {
-              "nnacl_c/fp32/arithmetic_fp32.h",
-            },
-            {
-              "arithmetic_fp32.c",
-            });
-  }
+}
+
+bool ArithmeticFP32Coder::IsSubOperation() {
+  return arithmetic_opt_run_ == "ElementOptSub" || arithmetic_run_ == "ElementSub";
+}
+
+void ArithmeticFP32Coder::CollectSubFiles(CoderContext *const context) {
+  Collect(context,
+          {
+            "nnacl_c/fp32/sub_fp32.h",
+          },
+          {
+            "sub_fp32.c",
+          });
+}
+
+bool ArithmeticFP32Coder::IsAddOperation() {
+  return arithmetic_opt_run_ == "ElementOptAdd" || arithmetic_run_ == "ElementAdd";
+}
+
+void ArithmeticFP32Coder::CollectAddFiles(CoderContext *const context) {
+  Collect(context,
+          {
+            "nnacl_c/fp32/add_fp32.h",
+          },
+          {
+            "add_fp32.c",
+            "arithmetic_fp32.c",
+            "arithmetic_base.c",
+          });
+}
+
+bool ArithmeticFP32Coder::IsMulOperation() {
+  return arithmetic_opt_run_ == "ElementOptMul" || arithmetic_run_ == "ElementMul" ||
+         arithmetic_run_ == "ElementMulRelu" || arithmetic_run_ == "ElementMulRelu6";
+}
+
+void ArithmeticFP32Coder::CollectMulFiles(CoderContext *const context) {
+  Collect(context,
+          {
+            "nnacl_c/fp32/mul_fp32.h",
+          },
+          {
+            "mul_fp32.c",
+          });
+}
+
+bool ArithmeticFP32Coder::IsAddReluOperation() { return arithmetic_run_ == "ElementAddRelu"; }
+
+void ArithmeticFP32Coder::CollectAddReluFiles(CoderContext *const context) {
+  Collect(context,
+          {
+            "nnacl_c/fp32/add_fp32.h",
+          },
+          {
+            "add_fp32.c",
+          });
+}
+
+bool ArithmeticFP32Coder::IsDivOperation() {
+  return arithmetic_run_ == "ElementDivRelu6" || arithmetic_run_ == "ElementDivRelu" || arithmetic_run_ == "ElementDiv";
+}
+
+void ArithmeticFP32Coder::CollectDivFiles(CoderContext *const context) {
+  Collect(context,
+          {
+            "nnacl_c/fp32/div_fp32.h",
+          },
+          {
+            "div_fp32.c",
+          });
+}
+
+bool ArithmeticFP32Coder::IsCompareOperation() {
+  return arithmetic_run_ == "ElementEqualFp32" || arithmetic_run_bool_ == "ElementEqualBool" ||
+         arithmetic_run_ == "ElementNotEqualFp32" || arithmetic_run_bool_ == "ElementNotEqualBool" ||
+         arithmetic_run_ == "ElementLessFp32" || arithmetic_run_ == "ElementLessEqualFp32" ||
+         arithmetic_run_ == "ElementGreaterFp32" || arithmetic_run_ == "ElementGreaterEqualFp32";
+}
+
+bool ArithmeticFP32Coder::IsSquaredDifferenceOperation() { return arithmetic_run_ == "ElementSquaredDifference"; }
+
+void ArithmeticFP32Coder::CollectCompareFiles(CoderContext *const context) {
+  Collect(context,
+          {
+            "nnacl_c/fp32/arithmetic_compare_fp32.h",
+          },
+          {
+            "arithmetic_compare_fp32.c",
+          });
+}
+
+void ArithmeticFP32Coder::CollectSquaredDifferenceFiles(CoderContext *const context) {
+  Collect(context,
+          {
+            "nnacl_c/fp32/squared_difference.h",
+            "nnacl_c/fp32/sub_fp32.h",
+            "nnacl_c/fp32/mul_fp32.h",
+          },
+          {
+            "squared_difference.c",
+            "sub_fp32.c",
+            "mul_fp32.c",
+          });
+}
+
+void ArithmeticFP32Coder::CollectDefaultArithmeticFiles(CoderContext *const context) {
+  Collect(context,
+          {
+            "nnacl_c/fp32/arithmetic_fp32.h",
+          },
+          {
+            "arithmetic_fp32.c",
+          });
 }
 
 int ArithmeticFP32Coder::ExecuteCode(const std::string &input0, const std::string &input1, const std::string &output,
                                      int size, bool is_opt, CoderContext *const context,
                                      NNaclFp32Serializer *const code) {
-  if (arithmetic_func_str_.empty()) {
+  if (arithmetic_func_str_.empty() || arithmetic_func_str_ == "()" || arithmetic_func_str_ == "(void *)()" ||
+      arithmetic_func_str_ == "(uint8_t *)()") {
+    MS_LOG(ERROR) << "" << arithmetic_func_str_;
     return RET_ERROR;
   }
   code->CodeStruct("arithmetic_parameter", *arithmetic_parameter_);
@@ -387,9 +491,9 @@ int ArithmeticFP32Coder::BatchScalarCalc(int task_id, CoderContext *const contex
   int end_batch = MSMIN(start_batch + batch_per_thread, batch);
   int batch_size = end_batch - start_batch;
 
-  int stride0 = arithmetic_parameter_->in_strides0_[break_pos_ - 1] * data_type_len_;
-  int stride1 = arithmetic_parameter_->in_strides1_[break_pos_ - 1] * data_type_len_;
-  int out_stride = arithmetic_parameter_->out_strides_[break_pos_ - 1] * data_type_len_;
+  int stride0 = arithmetic_parameter_->in_strides0_[break_pos_ - 1] * input_data_type_len_;
+  int stride1 = arithmetic_parameter_->in_strides1_[break_pos_ - 1] * input_data_type_len_;
+  int out_stride = arithmetic_parameter_->out_strides_[break_pos_ - 1] * output_data_type_len_;
 
   int offset0 = stride0 * start_batch;
   int offset1 = stride1 * start_batch;
@@ -422,21 +526,23 @@ int ArithmeticFP32Coder::BiasCalc(int task_id, CoderContext *const context, NNac
   int end_batch = MSMIN(start_batch + batch_per_thread, batch);
   int batch_size = end_batch - start_batch;
 
-  int stride = last_shape * data_type_len_;
-  int offset = stride * start_batch;
+  int in_stride = last_shape * input_data_type_len_;
+  int out_stride = last_shape * output_data_type_len_;
+  int in_offset = start_batch * in_stride;
+  int out_offset = start_batch * out_stride;
   std::string param_name = "arithmetic_parameter";
   code->CodeStruct(param_name, *arithmetic_parameter_);
   if (support_parallel_) {
     *code << "    " << param_name << ".op_parameter_.thread_num_ = 1;\n";
   }
   if (arithmetic_parameter_->in_elements_num0_ > arithmetic_parameter_->in_elements_num1_) {
-    arithmetic_wrapper_info_ = {offset, stride, 0, 0, offset, stride, arithmetic_func_type_};
+    arithmetic_wrapper_info_ = {in_offset, in_stride, 0, 0, out_offset, out_stride, arithmetic_func_type_};
     code->CodeStruct("arithmetic_wrapper_info", arithmetic_wrapper_info_);
     code->CodeFunction("BatchScalarCalc", wrap_uint8(input0_ptr_str_), wrap_uint8(input1_ptr_str_),
                        wrap_uint8(output_ptr_str_), batch_size, last_shape, false, arithmetic_func_str_,
                        "&arithmetic_wrapper_info", "&arithmetic_parameter");
   } else {
-    arithmetic_wrapper_info_ = {0, 0, offset, stride, offset, stride, arithmetic_func_type_};
+    arithmetic_wrapper_info_ = {0, 0, in_offset, in_stride, out_offset, out_stride, arithmetic_func_type_};
     code->CodeStruct("arithmetic_wrapper_info", arithmetic_wrapper_info_);
     code->CodeFunction("BatchScalarCalc", wrap_uint8(input0_ptr_str_), wrap_uint8(input1_ptr_str_),
                        wrap_uint8(output_ptr_str_), batch_size, last_shape, false, arithmetic_func_str_,
@@ -451,8 +557,8 @@ int ArithmeticFP32Coder::BroadcastRun(const std::string &input0, const std::stri
                                       NNaclFp32Serializer *const code) {
   code->CodeStruct("arithmetic_parameter", *arithmetic_parameter_);
   code->CodeFunction("BroadcastRun", wrap_uint8(input0_ptr_str_), wrap_uint8(input1_ptr_str_),
-                     wrap_uint8(output_ptr_str_), dim, out_count, out_thread_stride, break_pos_, data_type_len_,
-                     data_type_len_, arithmetic_func_type_, arithmetic_func_str_, "&arithmetic_parameter");
+                     wrap_uint8(output_ptr_str_), dim, out_count, out_thread_stride, break_pos_, input_data_type_len_,
+                     output_data_type_len_, arithmetic_func_type_, arithmetic_func_str_, "&arithmetic_parameter");
   context->AppendCode(code->str());
   return RET_OK;
 }
@@ -464,7 +570,7 @@ int ArithmeticFP32Coder::DoCode(CoderContext *const context) {
   if (count <= 0) {
     return RET_OK;
   }
-  int offset = stride * kDefaultTaskId * data_type_len_;
+  int offset = stride * kDefaultTaskId * input_data_type_len_;
   if (input0_broadcast_) {
     input0_ptr_str_ = allocator_->GetRuntimeAddr(input0_ptr_);
   } else {
@@ -530,9 +636,11 @@ REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_DivFusion, CPU
 
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_RealDiv, CPUOpCoderCreator<ArithmeticFP32Coder>)
 
-REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_LogicalAnd, CPUOpCoderCreator<ArithmeticFP32Coder>)
+REG_OPERATOR_CODER(kAllTargets, kNumberTypeBool, PrimitiveType_LogicalAnd, CPUOpCoderCreator<ArithmeticFP32Coder>)
 
-REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_LogicalOr, CPUOpCoderCreator<ArithmeticFP32Coder>)
+REG_OPERATOR_CODER(kAllTargets, kNumberTypeBool, PrimitiveType_LogicalOr, CPUOpCoderCreator<ArithmeticFP32Coder>)
+
+REG_OPERATOR_CODER(kAllTargets, kNumberTypeBool, PrimitiveType_LogicalXor, CPUOpCoderCreator<ArithmeticFP32Coder>)
 
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_Maximum, CPUOpCoderCreator<ArithmeticFP32Coder>)
 
@@ -542,12 +650,20 @@ REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_FloorDiv, CPUO
 
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_FloorMod, CPUOpCoderCreator<ArithmeticFP32Coder>)
 
+REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_Mod, CPUOpCoderCreator<ArithmeticFP32Coder>)
+
+REG_OPERATOR_CODER(kAllTargets, kNumberTypeInt32, PrimitiveType_Mod, CPUOpCoderCreator<ArithmeticFP32Coder>)
+
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_SquaredDifference,
                    CPUOpCoderCreator<ArithmeticFP32Coder>)
 
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_Equal, CPUOpCoderCreator<ArithmeticFP32Coder>)
 
+REG_OPERATOR_CODER(kAllTargets, kNumberTypeBool, PrimitiveType_Equal, CPUOpCoderCreator<ArithmeticFP32Coder>)
+
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_NotEqual, CPUOpCoderCreator<ArithmeticFP32Coder>)
+
+REG_OPERATOR_CODER(kAllTargets, kNumberTypeBool, PrimitiveType_NotEqual, CPUOpCoderCreator<ArithmeticFP32Coder>)
 
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_Less, CPUOpCoderCreator<ArithmeticFP32Coder>)
 

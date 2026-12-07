@@ -23,9 +23,6 @@ int CeluInt8InitLUT(const CeluQuantArg *quant_celu_param, int8_t *table) {
   if (quant_celu_param == NULL || table == NULL) {
     return NNACL_NULL_PTR;
   }
-  if (quant_celu_param->alpha_ <= 0.0f) {
-    return NNACL_PARAM_INVALID;
-  }
   const int32_t min_val = INT8_MIN;
   const int32_t max_val = INT8_MAX;
   const float in_scale = quant_celu_param->in_args_.scale_;

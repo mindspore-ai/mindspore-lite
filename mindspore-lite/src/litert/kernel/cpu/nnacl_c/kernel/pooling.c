@@ -103,27 +103,30 @@ int PoolingResize(KernelBase *self) {
   PoolingComputeParam *compute = &pooling->compute_;
   PoolingParameter *param = (PoolingParameter *)self->param_;
 
+  // if MaxPool1D and fmk_type is ONNX and with NWC Input
   if (in_tensor->shape_size_ == DIMENSION_3D) {
-    // 3D (1D pooling) NCW [N, C, W]: H slot = channel dim, channel = 1,
-    // matches HandleInputHW in pooling_infer.c positionally.
-    compute->input_batch_ = in_tensor->shape_[C0NUM];
-    compute->input_channel_ = C1NUM;
-    compute->input_h_ = in_tensor->shape_[C1NUM];
-    compute->input_w_ = in_tensor->shape_[C2NUM];
-    compute->output_batch_ = out_tensor->shape_[C0NUM];
-    compute->output_channel_ = C1NUM;
-    compute->output_h_ = out_tensor->shape_[C1NUM];
-    compute->output_w_ = out_tensor->shape_[C2NUM];
+    compute->input_batch_ = in_tensor->shape_[0];
+    compute->input_channel_ = in_tensor->shape_[2];
+    compute->input_h_ = 1;
+    compute->input_w_ = in_tensor->shape_[1];
   } else {
     compute->input_batch_ = NNACLGetBatch(in_tensor);
     compute->input_channel_ = NNACLGetChannel(in_tensor);
     compute->input_h_ = NNACLGetHeight(in_tensor);
     compute->input_w_ = NNACLGetWidth(in_tensor);
+  }
+  if (out_tensor->shape_size_ == DIMENSION_3D) {
+    compute->output_batch_ = out_tensor->shape_[0];
+    compute->output_channel_ = out_tensor->shape_[2];
+    compute->output_h_ = 1;
+    compute->output_w_ = out_tensor->shape_[1];
+  } else {
     compute->output_batch_ = NNACLGetBatch(out_tensor);
     compute->output_channel_ = NNACLGetChannel(out_tensor);
     compute->output_h_ = NNACLGetHeight(out_tensor);
     compute->output_w_ = NNACLGetWidth(out_tensor);
   }
+
   compute->window_h_ = param->window_h_;
   compute->window_w_ = param->window_w_;
   if (param->global_) {

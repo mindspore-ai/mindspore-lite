@@ -42,6 +42,7 @@ int ReluxInt8Coder::DoCode(CoderContext *const context) {
   Collect(context,
           {
             "nnacl_c/int8/relux_int8.h",
+            "nnacl_c/int8/fixed_point.h",
           },
           {
             "relux_int8.c",
@@ -57,6 +58,44 @@ int ReluxInt8Coder::DoCode(CoderContext *const context) {
 
   context->AppendCode(code.str());
 
+  return RET_OK;
+}
+
+int ReluxInt8Coder::CollectTrainingInfo(TrainingMemoryPlan *plan) {
+  MS_CHECK_TRUE_MSG(plan != nullptr, RET_NULL_PTR, "training memory plan is nullptr.");
+  const size_t dy_bytes = output_tensor_->ElementsNum() * sizeof(float);
+  const size_t dx_bytes = input_tensor_->ElementsNum() * sizeof(float);
+  TrainingTensorMemory tensor_memory(dy_bytes, dx_bytes, true);
+  TrainingMemoryInfo memory_info(name(), tensor_memory);
+  plan->RegisterMemory(memory_info);
+  return RET_OK;
+}
+
+int ReluxInt8Coder::DoTrainingCode(CoderContext *const context) {
+  MS_CHECK_TRUE_MSG(context != nullptr, RET_NULL_PTR, "context is nullptr.");
+  MS_CHECK_TRUE_MSG(training_memory_ != nullptr, RET_ERROR, "relu training memory is nullptr.");
+  MS_CHECK_TRUE_MSG(training_memory_->tensor.dx_inplace, RET_NOT_SUPPORT, "relu training requires inplace dx.");
+  MS_CHECK_TRUE_MSG(training_memory_->tensor.dy_offset == training_memory_->tensor.dx_offset, RET_ERROR,
+                    "relu training dy/dx offsets must be the same.");
+
+  Collect(context,
+          {
+            "nnacl_c/int8_grad/activation_grad_int8.h",
+          },
+          {
+            "activation_grad_int8.c",
+          });
+
+  std::string code;
+  MS_CHECK_RET_CODE(BuildTrainingMemoryPlanCode(&code), "build relu training memory plan code failed.");
+  const auto grad_addr = TrainingDyAddr("float");
+  const auto input_addr = allocator_->GetRuntimeAddr(input_tensor_);
+  MS_CHECK_TRUE_MSG(!grad_addr.empty() && !input_addr.empty(), RET_ERROR, "relu training address is empty.");
+  // ReLU backward only masks the incoming gradient. The planner assigns dx and dy to the same buffer, so the
+  // generated kernel updates dy in place and that buffer becomes dx for the previous backward op.
+  code += "    ReluXInt8Grad(" + grad_addr + ", " + input_addr + ", " + std::to_string(input_tensor_->ElementsNum()) +
+          ", " + std::to_string(quant_arg_.input_arg.zp_) + ");\n";
+  context->AppendCode(code);
   return RET_OK;
 }
 }  // namespace mindspore::lite::micro::nnacl
