@@ -150,23 +150,9 @@ def _patch_rms_norm(rms_norm_module):
 def _fused_ffn_forward(self, x):
     """Fused FFN forward: gate_proj + up_proj → single MatMul, silu+mul → npu_swiglu."""
     import torch_npu
-    num_tokens = x.numel() // x.shape[-1] if x.dim() >= 1 else 1
-    if hasattr(self, "_gate_up_w_int8_T") and num_tokens <= 8:
-        x_2d = x.view(-1, x.shape[-1])
-        fused_2d = torch_npu.npu_weight_quant_batchmatmul(
-            x_2d, self._gate_up_w_int8_T, self._gate_up_antiquant_scale,
-        )
-        fused = fused_2d.view(*x.shape[:-1], -1)
-    else:
-        fused = torch.nn.functional.linear(x, self._fused_gate_up_weight)
+    fused = torch.nn.functional.linear(x, self._fused_gate_up_weight)
     act = torch_npu.npu_swiglu(fused, dim=-1)
     tp_row_parallel = getattr(self.down_proj, "world", 1) > 1
-    if hasattr(self, "_down_w_int8_T") and not tp_row_parallel:
-        act_2d = act.view(-1, act.shape[-1])
-        out_2d = torch_npu.npu_weight_quant_batchmatmul(
-            act_2d, self._down_w_int8_T, self._down_antiquant_scale,
-        )
-        return out_2d.view(*act.shape[:-1], -1)
     if hasattr(self, "_down_weight_T") and not tp_row_parallel:
         return torch.matmul(act, self._down_weight_T)
     return self.down_proj(act)
@@ -205,34 +191,6 @@ def _patch_ffn_down_layout(mlp_module):
     mlp_module.register_buffer("_down_weight_T", down_w_trans, persistent=False)
 
 
-def _patch_ffn_down_w8a16(mlp_module):
-    """Opt A2: Quantize down_proj weight to int8 + per-channel scale."""
-    with torch.no_grad():
-        w = mlp_module.down_proj.weight
-        scale = w.abs().amax(dim=1) / 127.0
-        w_int8 = (w / scale.unsqueeze(1)).round().clamp(-128, 127).to(torch.int8)
-        w_int8_trans = w_int8.t().contiguous()
-        antiquant_scale = scale.to(torch.bfloat16).unsqueeze(0)
-    mlp_module.register_buffer("_down_w_int8_T", w_int8_trans, persistent=False)
-    mlp_module.register_buffer("_down_antiquant_scale", antiquant_scale, persistent=False)
-
-
-def _patch_ffn_gate_up_w8a16(mlp_module):
-    """Opt A3: Quantize gate_up (fused) weight to int8 + per-channel scale."""
-    with torch.no_grad():
-        w = mlp_module._fused_gate_up_weight
-        scale = w.abs().amax(dim=1) / 127.0
-        w_int8 = (w / scale.unsqueeze(1)).round().clamp(-128, 127).to(torch.int8)
-        w_int8_trans = w_int8.t().contiguous()
-        antiquant_scale = scale.to(torch.bfloat16).unsqueeze(0)
-    mlp_module.register_buffer("_gate_up_w_int8_T", w_int8_trans, persistent=False)
-    mlp_module.register_buffer("_gate_up_antiquant_scale", antiquant_scale, persistent=False)
-    if hasattr(mlp_module, "gate_proj") and hasattr(mlp_module.gate_proj, "weight"):
-        del mlp_module.gate_proj.weight
-    if hasattr(mlp_module, "up_proj") and hasattr(mlp_module.up_proj, "weight"):
-        del mlp_module.up_proj.weight
-
-
 def _fused_inproj_ba_forward(
     self,
     hidden_states: torch.Tensor,
@@ -253,12 +211,6 @@ def _fused_inproj_ba_forward(
         and cache_params.has_previous_state(self.layer_idx)
         and seq_len == 1
     )
-    multi_round_prefill = (
-        cache_params is not None
-        and cache_params.has_previous_state(self.layer_idx)
-        and seq_len > 1
-        and getattr(self, "_multi_round_prefill", False)
-    )
 
     conv_state = None
     recurrent_state = None
@@ -267,9 +219,6 @@ def _fused_inproj_ba_forward(
         # (`conv_states[state_idx]`), not in a bare tensor.
         conv_state = cache_params.layers[self.layer_idx].conv_states[0]
         recurrent_state = cache_params.layers[self.layer_idx].recurrent_states[0]
-    if multi_round_prefill:
-        recurrent_state = cache_params.layers[self.layer_idx].recurrent_states[0]
-        conv_state = cache_params.layers[self.layer_idx].conv_states[0]
 
     if hasattr(self, "_fused_qkv_z_ba_weight") and self._fused_qkv_z_ba_weight is not None:
         combined = torch.nn.functional.linear(hidden_states, self._fused_qkv_z_ba_weight)
@@ -294,16 +243,6 @@ def _fused_inproj_ba_forward(
             self.conv1d.bias,
             self.activation,
         )
-    elif multi_round_prefill:
-        left_ctx = conv_state[:, :, 1:]
-        padded = torch.cat([left_ctx, mixed_qkv], dim=-1)
-        conv_out = F.silu(self.conv1d(padded))
-        mixed_qkv = conv_out[:, :, 3:3 + seq_len]
-        static_idx = getattr(self, "_static_conv_state_idx", None)
-        if torch.is_tensor(static_idx) and static_idx.numel() == 4:
-            conv_state.copy_(
-                torch.index_select(padded, -1, static_idx)
-            )
     else:
         if (getattr(self, "_lb_fused_conv_silu", False)
                 and batch_size == 1
@@ -386,7 +325,7 @@ def _fused_inproj_ba_forward(
         core_attn_out, last_recurrent_state = self.chunk_gated_delta_rule(
             query, key, value,
             g=g, beta=beta,
-            initial_state=recurrent_state if multi_round_prefill else None,
+            initial_state=None,
             output_final_state=cache_params is not None,
             use_qk_l2norm_in_kernel=True,
         )
@@ -1169,7 +1108,10 @@ def _shard_in_proj_qkv_and_conv(layer: "nn.Module", rank: int, world: int):
     lin = layer.in_proj_qkv
     w = lin.weight.data
     kd, vd = layer.key_dim, layer.value_dim
-    assert kd % world == 0 and vd % world == 0, "key_dim/value_dim must divide world"
+    if kd % world != 0 or vd % world != 0:
+        raise ValueError(
+            f"key_dim ({kd}) / value_dim ({vd}) must be divisible by world_size ({world})"
+        )
     kd_r, vd_r = kd // world, vd // world
     q_part = w[rank * kd_r:(rank + 1) * kd_r]
     k_part = w[kd + rank * kd_r:kd + (rank + 1) * kd_r]
@@ -1200,7 +1142,11 @@ def shard_qwen3_5_tp(model, rank: int, world: int):
             attn = layer.self_attn
             n_heads = attn.config.num_attention_heads
             n_kv = attn.config.num_key_value_heads
-            assert n_heads % world == 0 and n_kv % world == 0
+            if n_heads % world != 0 or n_kv % world != 0:
+                raise ValueError(
+                    f"num_attention_heads ({n_heads}) and num_key_value_heads "
+                    f"({n_kv}) must be divisible by world_size ({world})"
+                )
             shard_colwise(attn.q_proj, rank, world)
             shard_colwise(attn.k_proj, rank, world)
             shard_colwise(attn.v_proj, rank, world)
@@ -1210,7 +1156,11 @@ def shard_qwen3_5_tp(model, rank: int, world: int):
             la = layer.linear_attn
             n_v = la.num_v_heads
             n_k = la.num_k_heads
-            assert n_v % world == 0 and n_k % world == 0
+            if n_v % world != 0 or n_k % world != 0:
+                raise ValueError(
+                    f"num_v_heads ({n_v}) and num_k_heads ({n_k}) must be "
+                    f"divisible by world_size ({world})"
+                )
             _shard_in_proj_qkv_and_conv(la, rank, world)
             shard_colwise(la.in_proj_z, rank, world)
             shard_colwise(la.in_proj_b, rank, world)

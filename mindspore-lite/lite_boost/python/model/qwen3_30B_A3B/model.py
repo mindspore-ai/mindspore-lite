@@ -208,54 +208,14 @@ def qwen3_30B_full_attn_forward(
     return attn_output, None
 
 
-def qwen3_30B_eager_attn_forward(
-    self,
-    hidden_states: torch.Tensor,
-    position_embeddings,
-    attention_mask: Optional[torch.Tensor] = None,
-    past_key_values=None,
-    **kwargs,
-):  # pylint: disable=unused-argument
-    """Debug forward: use HF's eager_attention_forward instead of flash_attention."""
-    from transformers.models.qwen3_moe.modeling_qwen3_moe import (
-        apply_rotary_pos_emb, eager_attention_forward,
-    )
-
-    input_shape = hidden_states.shape[:-1]
-    hidden_shape = (*input_shape, -1, self.head_dim)
-
-    query_states = self.q_norm(self.q_proj(hidden_states).view(hidden_shape)).transpose(1, 2)
-    key_states = self.k_norm(self.k_proj(hidden_states).view(hidden_shape)).transpose(1, 2)
-    value_states = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-
-    cos, sin = position_embeddings
-    query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
-
-    if past_key_values is not None:
-        key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
-
-    attn_output, _ = eager_attention_forward(
-        self,
-        query_states,
-        key_states,
-        value_states,
-        attention_mask,
-        scaling=self.scaling,
-        dropout=0.0,
-    )
-
-    attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-    attn_output = self.o_proj(attn_output)
-    return attn_output, None
-
-
 def _shard_experts_intra_tp(experts: nn.Module, rank: int, world: int):
     """Intra-expert tensor-parallel shard of `Qwen3MoeExperts`."""
     inter = experts.intermediate_dim
-    assert inter % world == 0, (
-        f"MoE intermediate_size ({inter}) must be divisible by world_size ({world}) "
-        f"for intra-expert TP. Use a different shard strategy or a different world size."
-    )
+    if inter % world != 0:
+        raise ValueError(
+            f"MoE intermediate_size ({inter}) must be divisible by world_size ({world}) "
+            f"for intra-expert TP. Use a different shard strategy or a different world size."
+        )
     inter_r = inter // world
     gup = experts.gate_up_proj.data
     gate_full = gup[:, :inter, :]
@@ -300,10 +260,11 @@ def shard_qwen3_30B_tp(model, rank: int, world: int):
         attn = layer.self_attn
         n_heads = attn.config.num_attention_heads
         n_kv = attn.config.num_key_value_heads
-        assert n_heads % world == 0 and n_kv % world == 0, (
-            f"num_attention_heads ({n_heads}) and num_key_value_heads ({n_kv}) "
-            f"must be divisible by world_size ({world})."
-        )
+        if n_heads % world != 0 or n_kv % world != 0:
+            raise ValueError(
+                f"num_attention_heads ({n_heads}) and num_key_value_heads ({n_kv}) "
+                f"must be divisible by world_size ({world})."
+            )
         shard_colwise(attn.q_proj, rank, world)
         shard_colwise(attn.k_proj, rank, world)
         shard_colwise(attn.v_proj, rank, world)

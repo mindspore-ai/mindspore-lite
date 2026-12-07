@@ -234,7 +234,7 @@ def _collect_dit_ffn_module_targets(transformer):
 
 def _validate_fused_ffn_targets(targets):
     """Validate the supported fused FFN layout."""
-    for unused_block, unused_ffn_name, path, ffn in targets:
+    for _, _, path, ffn in targets:
         linear_1, linear_3 = ffn.linear_1, ffn.linear_3
         if linear_1.weight.shape != linear_3.weight.shape:
             raise ValueError(
@@ -392,8 +392,9 @@ def _check_structure(manifest, paths):
             for name in kept_names]
     if len(set(declared)) != len(declared) or set(declared) != set(paths):
         raise ValueError("Package targets do not match the online model layout")
-    if (len(set(modules)) != len(modules) or len(set(kept)) != len(kept)
-            or set(modules) & set(kept) or set(modules) | set(kept) != set(paths)):
+    if len(set(modules)) != len(modules) or len(set(kept)) != len(kept):
+        raise ValueError("Package modules or retained BF16 contain duplicate entries")
+    if set(modules) & set(kept) or set(modules) | set(kept) != set(paths):
         raise ValueError("Package modules and retained BF16 must exactly cover model targets")
     _check_module_policies(manifest, paths)
 

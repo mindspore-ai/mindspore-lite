@@ -26,12 +26,10 @@ constexpr std::string_view kOpNameInnerChunkGatedDeltaRule = "aclnnInnerChunkGat
 
 namespace lite_boost {
 
-std::tuple<at::Tensor, at::Tensor> ChunkGatedDeltaRuleLiteBoostImplNPU(const at::Tensor &query, const at::Tensor &key,
-                                                                       const at::Tensor &value, const at::Tensor &beta,
-                                                                       const at::Tensor &initial_state,
-                                                                       const at::Tensor &actual_seq_lengths,
-                                                                       const c10::optional<at::Tensor> &g,
-                                                                       double scale_value) {
+std::tuple<at::Tensor, at::Tensor> InnerChunkGatedDeltaRuleLiteBoostImplNPU(
+  const at::Tensor &query, const at::Tensor &key, const at::Tensor &value, const at::Tensor &beta,
+  const at::Tensor &initial_state, const at::Tensor &actual_seq_lengths, const c10::optional<at::Tensor> &g,
+  double scale_value) {
   // Outputs and the optional gate are prepared by the shared helper; see
   // chunk_gated_delta_rule_common.h for the dtype/format contract.
   ChunkGatedDeltaRuleTensors tensors = PrepareChunkGatedDeltaRuleTensors(value, initial_state, g);

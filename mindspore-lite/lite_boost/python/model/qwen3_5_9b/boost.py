@@ -35,8 +35,6 @@ from .model import (
     _recurrent_wrapper,
     _patch_ffn,
     _patch_ffn_down_layout,
-    _patch_ffn_down_w8a16,
-    _patch_ffn_gate_up_w8a16,
     _patch_linear_matmul,
     _patch_inproj_ba,
     _patch_inproj_4way,
@@ -81,50 +79,10 @@ def _require_custom_ops(op_names):
     )
 
 
-def boost_qwen3_5_9b(model, config: dict | None = None, *,
-                     world_size: int | None = None, mode: str = "tp",
-                     graph_mode: bool = False, fuse_rms_norm: bool = False,
-                     fuse_ffn: bool = False, fuse_rms_norm_gated: bool = False,
-                     fuse_inproj_ba: bool = False,
-                     bucketed_prefill: bool = False,
-                     fuse_vision_attn: bool = False,
-                     opt_down_proj_layout: bool = False,
-                     opt_fias_decode: bool = False,
-                     opt_w8a16_down_proj: bool = False,
-                     opt_w8a16_gate_up: bool = False,
-                     opt_recurrent_op_f2: bool = False,
-                     opt_inproj_4way: bool = False,
-                     opt_a_log_precompute: bool = False,
-                     opt_fused_conv_silu: bool = False,
-                     opt_full_attn_proj_fuse: bool = False,
-                     opt_chunk_qk_l2norm_sink: bool = False,
-                     opt_chunk_out_zero_pad: bool = False):
-    """Patch a Qwen3.5-9B model in place for LiteBoost NPU inference.
-
-    ``config`` exists so BoostManager can dispatch here like it does for the
-    other adapters; this model selects its optimizations through the explicit
-    keyword flags instead of YAML sections, so the dict is not read.
-    """
-    if world_size is None:
-        world_size = get_world_size()
-
-    if mode not in ("tp", "cp"):
-        raise ValueError(f"mode must be 'tp' or 'cp', got {mode!r}")
-
-    required = ["chunk_gated_delta_rule", "recurrent_gated_delta_rule"]
-    if opt_fused_conv_silu and world_size == 1:
-        required.append("fused_causal_conv_silu")
-    if opt_chunk_qk_l2norm_sink:
-        required.append("fused_qk_l2norm_chunk_gated_delta_rule")
-    _require_custom_ops(required)
-
-    text_model = _get_text_model(model)
+def _patch_attention_layers(text_model, graph_mode, opt_recurrent_op_f2,
+                            opt_chunk_qk_l2norm_sink, opt_chunk_out_zero_pad):
+    """Install the per-layer GDN / full-attention replacement forwards."""
     layer_types = text_model.config.layer_types
-
-    # HF calls the GDN kernels through module globals; redirect them to the
-    # per-layer replacements installed below (see install_layer_scoped_kernels).
-    install_layer_scoped_kernels()
-
     for i, layer in enumerate(text_model.layers):
         if layer_types[i] == "linear_attention":
             la = layer.linear_attn
@@ -147,203 +105,248 @@ def boost_qwen3_5_9b(model, config: dict | None = None, *,
                 f"expected 'linear_attention' or 'full_attention'."
             )
 
+
+def _shard_distributed(model, mode, world_size):
+    """Apply TP/CP weight sharding when running beyond a single device."""
+    rank = get_rank()
+    if mode == "tp":
+        shard_qwen3_5_tp(model, rank, world_size)
+    else:
+        shard_qwen3_5_cp(model, rank, world_size)
+
+
+def _enable_text_model_graph_forward(text_model):
+    """Route the text model through the graph-capture forward."""
+    lm = text_model.language_model if hasattr(text_model, "language_model") else text_model
+    lm._forward_eager = lm.forward
+    lm.forward = types.MethodType(qwen3_5_text_model_forward_graph, lm)
+
+
+def _apply_fuse_rms_norm(text_model):
+    """Patch every Qwen3_5RMSNorm on the model with the fused NPU kernel."""
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5RMSNorm
+    for layer in text_model.layers:
+        if hasattr(layer, "input_layernorm") and isinstance(layer.input_layernorm, Qwen3_5RMSNorm):
+            _patch_rms_norm(layer.input_layernorm)
+        if hasattr(layer, "post_attention_layernorm") and isinstance(
+                layer.post_attention_layernorm, Qwen3_5RMSNorm):
+            _patch_rms_norm(layer.post_attention_layernorm)
+        if hasattr(layer, "self_attn"):
+            attn = layer.self_attn
+            if hasattr(attn, "q_norm") and isinstance(attn.q_norm, Qwen3_5RMSNorm):
+                _patch_rms_norm(attn.q_norm)
+            if hasattr(attn, "k_norm") and isinstance(attn.k_norm, Qwen3_5RMSNorm):
+                _patch_rms_norm(attn.k_norm)
+    if hasattr(text_model, "norm") and isinstance(text_model.norm, Qwen3_5RMSNorm):
+        _patch_rms_norm(text_model.norm)
+    lm = text_model.language_model if hasattr(text_model, "language_model") else None
+    if lm is not None and hasattr(lm, "norm") and isinstance(lm.norm, Qwen3_5RMSNorm):
+        _patch_rms_norm(lm.norm)
+
+
+def _apply_fuse_ffn(text_model):
+    """Fuse each MLP's gate/up into one NPU-friendly linear."""
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5MLP
+    for layer in text_model.layers:
+        if hasattr(layer, "mlp") and isinstance(layer.mlp, Qwen3_5MLP):
+            _patch_ffn(layer.mlp)
+
+
+def _apply_fuse_rms_norm_gated(text_model):
+    """Fuse the GDN output-gating RMSNorm with the NPU kernel."""
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5RMSNormGated
+    for layer in text_model.layers:
+        la = getattr(layer, "linear_attn", None)
+        if la is not None and hasattr(la, "norm") and isinstance(la.norm, Qwen3_5RMSNormGated):
+            _patch_rms_norm_gated(la.norm)
+
+
+def _apply_fuse_inproj_ba(text_model):
+    """Merge the GDN in-proj BA pair into one packed linear."""
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
+    for layer in text_model.layers:
+        la = getattr(layer, "linear_attn", None)
+        if la is not None and isinstance(la, Qwen3_5GatedDeltaNet):
+            _patch_inproj_ba(la)
+
+
+def _apply_opt_inproj_4way(text_model, fuse_inproj_ba, world_size):
+    """Fold the GDN in-proj BA matmuls into one 4-way batched matmul.
+
+    Single-device only, and it builds on the packed in-proj produced by
+    ``fuse_inproj_ba``; both prerequisites are reported, not silently ignored.
+    """
     if world_size > 1:
-        rank = get_rank()
-        if mode == "tp":
-            shard_qwen3_5_tp(model, rank, world_size)
-        else:
-            shard_qwen3_5_cp(model, rank, world_size)
+        logger.info("%s", f"[boost] WARNING: opt_inproj_4way is 1p-only (world_size={world_size}), skipping")
+        return
+    if not fuse_inproj_ba:
+        logger.info("[boost] WARNING: opt_inproj_4way requires fuse_inproj_ba, skipping")
+        return
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
+    for layer in text_model.layers:
+        la = getattr(layer, "linear_attn", None)
+        if la is not None and isinstance(la, Qwen3_5GatedDeltaNet):
+            _patch_inproj_4way(la)
 
-    if graph_mode:
-        lm = text_model.language_model if hasattr(text_model, "language_model") else text_model
-        lm._forward_eager = lm.forward
-        lm.forward = types.MethodType(qwen3_5_text_model_forward_graph, lm)
 
-    if fuse_rms_norm:
-        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5RMSNorm
-        patched = 0
-        for layer in text_model.layers:
-            if hasattr(layer, "input_layernorm") and isinstance(layer.input_layernorm, Qwen3_5RMSNorm):
-                _patch_rms_norm(layer.input_layernorm)
-                patched += 1
-            if hasattr(layer, "post_attention_layernorm") and isinstance(
-                    layer.post_attention_layernorm, Qwen3_5RMSNorm):
-                _patch_rms_norm(layer.post_attention_layernorm)
-                patched += 1
-            if hasattr(layer, "self_attn"):
-                attn = layer.self_attn
-                if hasattr(attn, "q_norm") and isinstance(attn.q_norm, Qwen3_5RMSNorm):
-                    _patch_rms_norm(attn.q_norm)
-                    patched += 1
-                if hasattr(attn, "k_norm") and isinstance(attn.k_norm, Qwen3_5RMSNorm):
-                    _patch_rms_norm(attn.k_norm)
-                    patched += 1
-        if hasattr(text_model, "norm") and isinstance(text_model.norm, Qwen3_5RMSNorm):
-            _patch_rms_norm(text_model.norm)
-            patched += 1
-        lm = text_model.language_model if hasattr(text_model, "language_model") else None
-        if lm is not None and hasattr(lm, "norm") and isinstance(lm.norm, Qwen3_5RMSNorm):
-            _patch_rms_norm(lm.norm)
-            patched += 1
+def _apply_opt_a_log_precompute(text_model):
+    """Precompute the GDN A-log decay once instead of per decode step."""
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
+    patched_a_log = 0
+    for layer in text_model.layers:
+        la = getattr(layer, "linear_attn", None)
+        if la is not None and isinstance(la, Qwen3_5GatedDeltaNet):
+            _patch_a_log_precompute(la)
+            patched_a_log += 1
+    if patched_a_log > 0:
+        logger.info("%s", f"[boost] opt_a_log_precompute applied to {patched_a_log} linear-attn layers")
 
-    if fuse_ffn:
-        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5MLP
-        patched_ffn = 0
-        for layer in text_model.layers:
-            if hasattr(layer, "mlp") and isinstance(layer.mlp, Qwen3_5MLP):
-                _patch_ffn(layer.mlp)
-                patched_ffn += 1
 
-    if fuse_rms_norm_gated:
-        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5RMSNormGated
-        patched_gated = 0
-        for layer in text_model.layers:
-            la = getattr(layer, "linear_attn", None)
-            if la is not None and hasattr(la, "norm") and isinstance(la.norm, Qwen3_5RMSNormGated):
-                _patch_rms_norm_gated(la.norm)
-                patched_gated += 1
+def _apply_opt_fused_conv_silu(text_model, world_size):
+    """Fuse causal-conv + SiLU in the GDN layers (single-device only)."""
+    if world_size > 1:
+        logger.info("%s", f"[boost] WARNING: opt_fused_conv_silu is 1p-only (world_size={world_size}), skipping")
+        return
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
+    patched_f1 = 0
+    for layer in text_model.layers:
+        la = getattr(layer, "linear_attn", None)
+        if la is not None and isinstance(la, Qwen3_5GatedDeltaNet):
+            if _patch_fused_conv_silu(la):
+                patched_f1 += 1
+    if patched_f1 > 0:
+        logger.info("%s", f"[boost] opt_fused_conv_silu applied to {patched_f1} linear-attn layers")
+    else:
+        logger.info("[boost] WARNING: opt_fused_conv_silu found no layer (op not registered? "
+              "rebuild liblite_boost_ops.so + F1 vendor on ASCEND_CUSTOM_OPP_PATH)")
 
-    if fuse_inproj_ba:
-        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
-        patched_ba = 0
-        for layer in text_model.layers:
-            la = getattr(layer, "linear_attn", None)
-            if la is not None and isinstance(la, Qwen3_5GatedDeltaNet):
-                _patch_inproj_ba(la)
-                patched_ba += 1
 
-    if opt_inproj_4way:
-        if world_size > 1:
-            logger.info("%s", f"[boost] WARNING: opt_inproj_4way is 1p-only (world_size={world_size}), skipping")
-        elif not fuse_inproj_ba:
-            logger.info("[boost] WARNING: opt_inproj_4way requires fuse_inproj_ba, skipping")
-        else:
-            from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
-            patched_4way = 0
-            for layer in text_model.layers:
-                la = getattr(layer, "linear_attn", None)
-                if la is not None and isinstance(la, Qwen3_5GatedDeltaNet):
-                    _patch_inproj_4way(la)
-                    patched_4way += 1
+def _apply_opt_full_attn_proj_fuse(text_model, world_size):
+    """Fuse the full-attention o_proj into one NPU matmul (single-device only)."""
+    if world_size > 1:
+        logger.info("%s", f"[boost] WARNING: opt_full_attn_proj_fuse is 1p-only "
+                      f"(world_size={world_size}), skipping")
+        return
+    patched_f6 = 0
+    for layer in text_model.layers:
+        attn = getattr(layer, "self_attn", None)
+        if attn is not None and all(
+                getattr(attn, name, None) is not None
+                for name in ("q_proj", "k_proj", "v_proj")):
+            _patch_full_attn_proj_fuse(attn)
+            patched_f6 += 1
+    if patched_f6 > 0:
+        logger.info("%s", f"[boost] opt_full_attn_proj_fuse applied to {patched_f6} full-attn layers")
 
-    if opt_a_log_precompute:
-        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
-        patched_a_log = 0
-        for layer in text_model.layers:
-            la = getattr(layer, "linear_attn", None)
-            if la is not None and isinstance(la, Qwen3_5GatedDeltaNet):
-                _patch_a_log_precompute(la)
-                patched_a_log += 1
-        if patched_a_log > 0:
-            logger.info("%s", f"[boost] opt_a_log_precompute applied to {patched_a_log} linear-attn layers")
 
-    if opt_fused_conv_silu:
-        if world_size > 1:
-            logger.info("%s", f"[boost] WARNING: opt_fused_conv_silu is 1p-only (world_size={world_size}), skipping")
-        else:
-            from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
-            patched_f1 = 0
-            for layer in text_model.layers:
-                la = getattr(layer, "linear_attn", None)
-                if la is not None and isinstance(la, Qwen3_5GatedDeltaNet):
-                    if _patch_fused_conv_silu(la):
-                        patched_f1 += 1
-            if patched_f1 > 0:
-                logger.info("%s", f"[boost] opt_fused_conv_silu applied to {patched_f1} linear-attn layers")
-            else:
-                logger.info("[boost] WARNING: opt_fused_conv_silu found no layer (op not registered? "
-                      "rebuild liblite_boost_ops.so + F1 vendor on ASCEND_CUSTOM_OPP_PATH)")
+def _apply_fuse_vision_attn(model):
+    """Fuse the vision tower's attention blocks with the NPU kernel."""
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5VisionAttention
+    conditional = getattr(model, "model", None)
+    visual = getattr(conditional, "visual", None) if conditional is not None else None
+    if visual is None:
+        return
+    for blk in visual.blocks:
+        attn = getattr(blk, "attn", None)
+        if attn is not None and isinstance(attn, Qwen3_5VisionAttention):
+            _patch_vision_attention(attn)
 
-    if opt_full_attn_proj_fuse:
-        if world_size > 1:
-            logger.info("%s", f"[boost] WARNING: opt_full_attn_proj_fuse is 1p-only "
-                          f"(world_size={world_size}), skipping")
-        else:
-            patched_f6 = 0
-            for layer in text_model.layers:
-                attn = getattr(layer, "self_attn", None)
-                if attn is not None and getattr(attn, "q_proj", None) is not None \
-                        and getattr(attn, "k_proj", None) is not None \
-                        and getattr(attn, "v_proj", None) is not None:
-                    _patch_full_attn_proj_fuse(attn)
-                    patched_f6 += 1
-            if patched_f6 > 0:
-                logger.info("%s", f"[boost] opt_full_attn_proj_fuse applied to {patched_f6} full-attn layers")
 
-    if fuse_vision_attn:
-        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5VisionAttention
-        conditional = getattr(model, "model", None)
-        visual = getattr(conditional, "visual", None) if conditional is not None else None
-        if visual is None:
-            pass
-        else:
-            patched_vis = 0
-            for blk in visual.blocks:
-                attn = getattr(blk, "attn", None)
-                if attn is not None and isinstance(attn, Qwen3_5VisionAttention):
-                    _patch_vision_attention(attn)
-                    patched_vis += 1
+def _apply_bucketed_prefill(text_model):
+    """Tag layers for the frozen bucketed-prefill graph pipeline."""
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
+    lm = text_model.language_model if hasattr(text_model, "language_model") else text_model
+    lm._bucketed_prefill = True
+    for layer in text_model.layers:
+        la = getattr(layer, "linear_attn", None)
+        if la is not None and isinstance(la, Qwen3_5GatedDeltaNet):
+            la._static_actual_seq_len = None
+        attn = getattr(layer, "self_attn", None)
+        if attn is not None:
+            attn._bucketed_prefill = True
+            attn._prefill_mask = None
 
-    if bucketed_prefill:
-        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
-        lm = text_model.language_model if hasattr(text_model, "language_model") else text_model
-        lm._bucketed_prefill = True
-        tagged_la = 0
-        tagged_fa = 0
-        for layer in text_model.layers:
-            la = getattr(layer, "linear_attn", None)
-            if la is not None and isinstance(la, Qwen3_5GatedDeltaNet):
-                la._static_actual_seq_len = None
-                la._static_conv_state_idx = None
-                tagged_la += 1
-            attn = getattr(layer, "self_attn", None)
-            if attn is not None:
-                attn._bucketed_prefill = True
-                attn._prefill_mask = None
-                tagged_fa += 1
 
-    if opt_down_proj_layout:
-        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5MLP
-        patched_down = 0
-        patched_o = 0
-        for layer in text_model.layers:
-            mlp = getattr(layer, "mlp", None)
-            if mlp is not None and isinstance(mlp, Qwen3_5MLP) and hasattr(mlp, "_fused_gate_up_weight"):
-                _patch_ffn_down_layout(mlp)
-                patched_down += 1
-            attn = getattr(layer, "self_attn", None)
-            if attn is not None and hasattr(attn, "o_proj") and isinstance(attn.o_proj, nn.Linear):
-                if type(attn.o_proj).__name__ != "_RowParallelLinear":
-                    _patch_linear_matmul(attn.o_proj)
-                    patched_o += 1
+def _apply_opt_down_proj_layout(text_model):
+    """Realign FFN down / attention o_proj to the NPU-friendly layout.
 
-    if opt_fias_decode:
-        tagged_fias = 0
-        for layer in text_model.layers:
-            attn = getattr(layer, "self_attn", None)
-            if attn is not None and hasattr(attn, "_lite_boost_graph_mode") and attn._lite_boost_graph_mode:
-                attn._opt_fias_decode = True
-                tagged_fias += 1
+    Only reaches modules whose gate/up was already fused (``_fused_gate_up_weight``).
+    """
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5MLP
+    for layer in text_model.layers:
+        mlp = getattr(layer, "mlp", None)
+        if mlp is not None and isinstance(mlp, Qwen3_5MLP) and hasattr(mlp, "_fused_gate_up_weight"):
+            _patch_ffn_down_layout(mlp)
+        attn = getattr(layer, "self_attn", None)
+        if attn is not None and hasattr(attn, "o_proj") and isinstance(attn.o_proj, nn.Linear):
+            if type(attn.o_proj).__name__ != "_RowParallelLinear":
+                _patch_linear_matmul(attn.o_proj)
 
-    if opt_w8a16_down_proj:
-        if world_size > 1 and mode == "tp":
-            logger.info("%s", f"[boost] opt_w8a16_down_proj is 1p/CP-only (tp world_size={world_size}), skipping")
-        else:
-            from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5MLP
-            patched_w8a16 = 0
-            for layer in text_model.layers:
-                mlp = getattr(layer, "mlp", None)
-                if mlp is not None and isinstance(mlp, Qwen3_5MLP) and hasattr(mlp, "_fused_gate_up_weight"):
-                    _patch_ffn_down_w8a16(mlp)
-                    patched_w8a16 += 1
 
-    if opt_w8a16_gate_up:
-        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5MLP
-        patched_gate = 0
-        for layer in text_model.layers:
-            mlp = getattr(layer, "mlp", None)
-            if mlp is not None and isinstance(mlp, Qwen3_5MLP) and hasattr(mlp, "_fused_gate_up_weight"):
-                _patch_ffn_gate_up_w8a16(mlp)
-                patched_gate += 1
+def boost_qwen3_5_9b(model, config: dict | None = None, *,
+                     world_size: int | None = None, mode: str = "tp",
+                     graph_mode: bool = False, fuse_rms_norm: bool = False,
+                     fuse_ffn: bool = False, fuse_rms_norm_gated: bool = False,
+                     fuse_inproj_ba: bool = False,
+                     bucketed_prefill: bool = False,
+                     fuse_vision_attn: bool = False,
+                     opt_down_proj_layout: bool = False,
+                     opt_recurrent_op_f2: bool = False,
+                     opt_inproj_4way: bool = False,
+                     opt_a_log_precompute: bool = False,
+                     opt_fused_conv_silu: bool = False,
+                     opt_full_attn_proj_fuse: bool = False,
+                     opt_chunk_qk_l2norm_sink: bool = False,
+                     opt_chunk_out_zero_pad: bool = False):
+    """Patch a Qwen3.5-9B model in place for LiteBoost NPU inference.
+
+    ``config`` exists so BoostManager can dispatch here like it does for the
+    other adapters; this model selects its optimizations through the explicit
+    keyword flags instead of YAML sections, so the dict is not read.
+
+    The ``steps`` table below keeps the exact order of the original patch
+    sequence: the fused RMSNorm / FFN passes must precede the layout options
+    that build on their ``_fused_gate_up_weight`` output, graph capture must
+    precede the decode-side tags that read ``_lite_boost_graph_mode``, and
+    ``opt_inproj_4way`` re-checks its prerequisites inside its own helper.
+    """
+    if world_size is None:
+        world_size = get_world_size()
+
+    if mode not in ("tp", "cp"):
+        raise ValueError(f"mode must be 'tp' or 'cp', got {mode!r}")
+
+    required = ["chunk_gated_delta_rule", "recurrent_gated_delta_rule"]
+    if opt_fused_conv_silu and world_size == 1:
+        required.append("fused_causal_conv_silu")
+    if opt_chunk_qk_l2norm_sink:
+        required.append("fused_qk_l2norm_chunk_gated_delta_rule")
+    _require_custom_ops(required)
+
+    text_model = _get_text_model(model)
+    # HF calls the GDN kernels through module globals; redirect them to the
+    # per-layer replacements installed below (see install_layer_scoped_kernels).
+    install_layer_scoped_kernels()
+    _patch_attention_layers(text_model, graph_mode, opt_recurrent_op_f2,
+                            opt_chunk_qk_l2norm_sink, opt_chunk_out_zero_pad)
+
+    steps = (
+        (world_size > 1, _shard_distributed, (model, mode, world_size)),
+        (graph_mode, _enable_text_model_graph_forward, (text_model,)),
+        (fuse_rms_norm, _apply_fuse_rms_norm, (text_model,)),
+        (fuse_ffn, _apply_fuse_ffn, (text_model,)),
+        (fuse_rms_norm_gated, _apply_fuse_rms_norm_gated, (text_model,)),
+        (fuse_inproj_ba, _apply_fuse_inproj_ba, (text_model,)),
+        (opt_inproj_4way, _apply_opt_inproj_4way, (text_model, fuse_inproj_ba, world_size)),
+        (opt_a_log_precompute, _apply_opt_a_log_precompute, (text_model,)),
+        (opt_fused_conv_silu, _apply_opt_fused_conv_silu, (text_model, world_size)),
+        (opt_full_attn_proj_fuse, _apply_opt_full_attn_proj_fuse, (text_model, world_size)),
+        (fuse_vision_attn, _apply_fuse_vision_attn, (model,)),
+        (bucketed_prefill, _apply_bucketed_prefill, (text_model,)),
+        (opt_down_proj_layout, _apply_opt_down_proj_layout, (text_model,)),
+    )
+    for enabled, apply_step, step_args in steps:
+        if enabled:
+            apply_step(*step_args)
 
     return model

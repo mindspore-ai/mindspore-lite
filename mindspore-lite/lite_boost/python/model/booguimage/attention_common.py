@@ -65,7 +65,8 @@ _apply_rotary_emb = None
 
 def resolve_apply_rotary_emb():
     """Lazily resolve boogu's ``apply_rotary_emb`` (NPU-patched by
-    ``boost.py``); fall back to the lite_boost NPU kernel."""
+    ``boost.py``); fall back to the lite_boost NPU kernel.
+    """
     global _apply_rotary_emb
     if _apply_rotary_emb is None:
         try:
@@ -256,29 +257,39 @@ class IdentityExchanger:
 
     natural_head_order = True
 
-    def exchange_q(self, query):
+    @staticmethod
+    def exchange_q(query):
         """Pass the query through."""
         return query
 
-    def exchange_k(self, key):
+    @staticmethod
+    def exchange_k(key):
         """Pass the key through."""
         return key
 
-    def exchange_v(self, value):
+    @staticmethod
+    def exchange_v(value):
         """Pass the value through."""
         return value
 
-    def wait_qkv(self, q_handle, k_handle, v_handle):
+    @staticmethod
+    def wait_qkv(q_handle, k_handle, v_handle):
+        """Handles are final tensors; pass all three through."""
         return q_handle, k_handle, v_handle
 
-    def post_out(self, out):
+    @staticmethod
+    def post_out(out):
         """Pass the attention output through."""
         return out
 
-    def wait_out(self, out_handle):
+    @staticmethod
+    def wait_out(out_handle):
+        """Handles are final tensors; pass the output through."""
         return out_handle
 
-    def finish_out(self, attn, out, head_dim):
+    @staticmethod
+    def finish_out(attn, out, head_dim):
+        """Run the shared output projection chain."""
         return project_out(attn, out, head_dim)
 
 
@@ -293,36 +304,47 @@ class SyncExchanger:
 
     natural_head_order = False
 
-    def exchange_q(self, query):
+    @staticmethod
+    def exchange_q(query):
         """[B, S_loc, H, D] -> [B, S_pad, H/P, D] (scatter heads, gather seq)."""
         return all_to_all_4d(query, scatter_idx=2, gather_idx=1)
 
-    def exchange_k(self, key):
+    @staticmethod
+    def exchange_k(key):
         """All-gather K along the sequence dim (weights unsharded under SP)."""
         return all_gather_seq(key, dim=1)
 
-    def exchange_v(self, value):
+    @staticmethod
+    def exchange_v(value):
         """All-gather V along the sequence dim."""
         return all_gather_seq(value, dim=1)
 
-    def wait_qkv(self, q_handle, k_handle, v_handle):
+    @staticmethod
+    def wait_qkv(q_handle, k_handle, v_handle):
+        """Collectives ran synchronously; pass the final tensors through."""
         return q_handle, k_handle, v_handle
 
-    def post_out(self, out):
+    @staticmethod
+    def post_out(out):
         """Reverse Ulysses exchange: [B, S_pad, H/P, D] -> [B, S_loc, H, D]."""
         return all_to_all_4d(out, scatter_idx=1, gather_idx=2)
 
-    def wait_out(self, out_handle):
+    @staticmethod
+    def wait_out(out_handle):
+        """Collective ran synchronously; pass the output through."""
         return out_handle
 
-    def finish_out(self, attn, out, head_dim):
+    @staticmethod
+    def finish_out(attn, out, head_dim):
+        """Run the shared output projection chain."""
         return project_out(attn, out, head_dim)
 
 
 def double_stream_joint_out(processor, attn, out, encoder_seq_lengths, seq_lengths):
     """Double-stream joint attention tail: split the joint output per stream
-    (processor-canonical), apply the per-stream output projections, merge and
-    run the shared to_out chain."""
+    (processor-canonical), apply the per-stream output projections, merge
+    and run the shared to_out chain.
+    """
     instruct_attn_out, img_attn_out = processor._split_instruction_image_features(
         [out], encoder_seq_lengths, seq_lengths,
     )[0]

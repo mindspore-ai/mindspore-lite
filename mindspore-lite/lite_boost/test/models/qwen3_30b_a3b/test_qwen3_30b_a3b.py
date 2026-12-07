@@ -29,7 +29,10 @@ Accuracy:
   for every position. The fixture is generated offline by
   ``accuracy_runner.py --mode reference`` (see its docstring); the test itself
   only runs the fused path, so a plain Python baseline never has to load the
-  checkpoint. The strict top-1 check counts only positions where the float32
+  checkpoint. The fixture is a multi-megabyte binary and stays out of the repo:
+  generate it once per checkpoint, keeping it next to this test or exposing an
+  existing copy through ``QWEN3_30B_A3B_ACCURACY_REFERENCE``; the accuracy case
+  skips while it is missing. The strict top-1 check counts only positions where the float32
   baseline has a margin large enough that a rounding difference cannot flip
   it, and the forward is repeated under ``HCCL_DETERMINISTIC=true`` so an
   unstable top-1 is reported as a defect instead of hiding inside a percentage.
@@ -42,7 +45,8 @@ Performance:
 
 The end-to-end and performance cases need a checkpoint plus several NPUs, given
 through ``QWEN3_30B_A3B_MODEL_DIR`` / ``QWEN3_30B_A3B_TP``; without them they
-skip (see ``conftest.py``).
+skip (see ``conftest.py``). The accuracy case additionally skips while the
+``accuracy_reference.npz`` fixture has not been generated yet.
 """
 import json
 import logging
@@ -58,7 +62,12 @@ logger = logging.getLogger(__name__)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 PERF_RUNNER = os.path.join(_HERE, "perf_runner.py")
-ACCURACY_REFERENCE = os.path.join(_HERE, "accuracy_reference.npz")
+# The pre-LiteBoost fixture is a multi-megabyte binary kept out of the repo;
+# generate it next to this test, or point QWEN3_30B_A3B_ACCURACY_REFERENCE at
+# an existing copy. The accuracy case skips while the file is missing.
+ACCURACY_REFERENCE = os.environ.get(
+    "QWEN3_30B_A3B_ACCURACY_REFERENCE",
+    os.path.join(_HERE, "accuracy_reference.npz"))
 
 ACCURACY_ROUNDS = 3
 E2E_COSINE_MIN = 0.99
@@ -142,6 +151,9 @@ def _judge_e2e(reference, fused, round_top1):
 @pytest.mark.accuracy
 def test_end_to_end_logits_match_reference(model_dir, parallel_size, tmp_path):
     """Boosted TP prefill logits match the pre-LiteBoost float32 baseline."""
+    if not os.path.isfile(ACCURACY_REFERENCE):
+        pytest.skip("accuracy reference fixture missing: "
+                    f"{ACCURACY_REFERENCE} (accuracy_runner.py --mode reference)")
     reference = _load_accuracy_reference(ACCURACY_REFERENCE)
     fused_path = str(tmp_path / "fused.npz")
     run_torchrun(ACCURACY_RUNNER,

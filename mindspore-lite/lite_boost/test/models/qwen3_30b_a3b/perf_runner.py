@@ -107,7 +107,7 @@ def _load_model(model_dir: str, tokenizer_dir: str, world_size: int, device: str
     boost_qwen3_30B_A3B(
         model, world_size=world_size, mode="tp",
         fuse_rms_norm=True, fuse_ffn=True, fuse_moe=True,
-        fuse_moe_router=True, use_eager=False,
+        fuse_moe_router=True,
     )
     logger.info("%s", f"  boost: {time.time() - t0:.1f}s")
 

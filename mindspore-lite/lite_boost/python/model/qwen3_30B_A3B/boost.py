@@ -26,7 +26,6 @@ from .model import (
     _patch_ffn,
     _patch_rms_norm,
     qwen3_30B_full_attn_forward,
-    qwen3_30B_eager_attn_forward,
     shard_qwen3_30B_tp,
     _get_text_model,
     patch_fused_moe,
@@ -40,8 +39,7 @@ def boost_qwen3_30B_A3B(model, *, world_size: int | None = None,
                          fuse_rms_norm: bool = False,
                          fuse_ffn: bool = False,
                          fuse_moe: bool = False,
-                         fuse_moe_router: bool = False,
-                         use_eager: bool = False):
+                         fuse_moe_router: bool = False):
     """Patch a Qwen3-30B-A3B model in place for LiteBoost NPU inference."""
     if world_size is None:
         if dist is not None and dist.is_available() and dist.is_initialized():
@@ -62,10 +60,9 @@ def boost_qwen3_30B_A3B(model, *, world_size: int | None = None,
 
     text_model = _get_text_model(model)
 
-    attn_fwd = qwen3_30B_eager_attn_forward if use_eager else qwen3_30B_full_attn_forward
     for _, layer in enumerate(text_model.layers):
         layer.self_attn.forward = types.MethodType(
-            attn_fwd, layer.self_attn
+            qwen3_30B_full_attn_forward, layer.self_attn
         )
 
     if world_size > 1:

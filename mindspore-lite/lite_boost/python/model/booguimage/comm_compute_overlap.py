@@ -124,7 +124,8 @@ class CommComputeAsyncExchanger:
             v_post.record()
         return value_full, v_work, v_post
 
-    def wait_qkv(self, q_handle, k_handle, v_handle):
+    @staticmethod
+    def wait_qkv(q_handle, k_handle, v_handle):
         """Sync the compute stream to the three exchanges.
 
         The collectives are already waited and post-processed on the comm
@@ -139,20 +140,24 @@ class CommComputeAsyncExchanger:
         torch.npu.current_stream().wait_event(v_post)
         return query_full, key_full, value_full
 
-    def post_out(self, out):
+    @staticmethod
+    def post_out(out):
         """Reverse out exchange, inline on the current stream."""
         return all_to_all_4d_async(out, scatter_idx=1, gather_idx=2)
 
-    def wait_out(self, out_handle):
+    @staticmethod
+    def wait_out(out_handle):
         """Wait for the out exchange on the compute stream."""
         out_local, out_work = out_handle
         if out_work is not None:
             out_work.wait()
         return out_local
 
-    def finish_out(self, attn, out, head_dim):
+    @staticmethod
+    def finish_out(attn, out, head_dim):
         """Projection chain after ``_attention_core`` already waited the out
-        exchange."""
+        exchange.
+        """
         return project_out(attn, out, head_dim)
 
 
@@ -172,6 +177,7 @@ class CommComputeLaunchExchanger:
         self._key = None
 
     def exchange_q(self, query):
+        """Post a2a(Q) on the comm stream; finalize in ``wait_qkv``."""
         q_ready = torch.npu.Event()
         q_ready.record()
         with torch.npu.stream(self._comm):
@@ -181,11 +187,13 @@ class CommComputeLaunchExchanger:
 
     def exchange_k(self, key):
         """Stash K; the fused KV gather posts in ``exchange_v`` (one HCCL
-        call for both streams — the double-stream choreography keeps the fused
-        collective, the FFN lane fills its whole window)."""
+        call for both streams — the double-stream choreography keeps the
+        fused collective, the FFN lane fills its whole window).
+        """
         self._key = key
 
     def exchange_v(self, value):
+        """Post the fused K/V gather on the comm stream; finalize in ``wait_qkv``."""
         kv_ready = torch.npu.Event()
         kv_ready.record()
         with torch.npu.stream(self._comm):
@@ -193,13 +201,16 @@ class CommComputeLaunchExchanger:
             kv_handle = all_gather_kv_launch(self._key, value)
         return kv_handle
 
-    def wait_qkv(self, q_handle, k_handle, v_handle):
+    @staticmethod
+    def wait_qkv(q_handle, k_handle, v_handle):
+        """Finalize the Q a2a and the fused K/V gather (K handle is unused)."""
         del k_handle
         query_full = all_to_all_4d_finalize(*q_handle)
         key_full, value_full = all_gather_kv_finalize(*v_handle)
         return query_full, key_full, value_full
 
     def post_out(self, out):
+        """Post the reverse out a2a on the comm stream; finalize in ``wait_out``."""
         out_ready = torch.npu.Event()
         out_ready.record()
         with torch.npu.stream(self._comm):
@@ -207,7 +218,9 @@ class CommComputeLaunchExchanger:
             out_handle = all_to_all_4d_launch(out, scatter_idx=1, gather_idx=2)
         return out_handle
 
-    def wait_out(self, out_handle):
+    @staticmethod
+    def wait_out(out_handle):
+        """Finalize the reverse out a2a on the compute stream."""
         return all_to_all_4d_finalize(*out_handle)
 
 

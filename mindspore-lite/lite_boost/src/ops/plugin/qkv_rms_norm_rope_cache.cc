@@ -27,6 +27,8 @@ constexpr int64_t kMinHeadNumsSize = 3;
 constexpr int64_t kCacheBlockSize = 32;
 }  // namespace
 
+namespace lite_boost {
+
 std::tuple<at::Tensor, at::Tensor, at::Tensor> QkvRmsNormRopeCacheLiteBoostImplNPU(
   const at::Tensor &qkv, const at::Tensor &q_gamma, const at::Tensor &k_gamma, const at::Tensor &cos,
   const at::Tensor &sin, const at::Tensor &index, at::IntArrayRef qkv_size, at::IntArrayRef head_nums, double epsilon,
@@ -59,3 +61,5 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> QkvRmsNormRopeCacheLiteBoostImplN
                                            head_nums, epsilon, cache_mode_ptr, q_proto, k_out, v_out);
   return std::tuple<at::Tensor, at::Tensor, at::Tensor>(q_out, k_out, v_out);
 }
+
+}  // namespace lite_boost
