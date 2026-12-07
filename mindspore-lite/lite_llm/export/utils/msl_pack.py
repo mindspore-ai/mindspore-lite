@@ -64,12 +64,16 @@ import json
 import logging
 import os
 import struct
+import tempfile
 import sys
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 MAGIC = b".MSL"
 VERSION = 1
+LORA_CONTAINER_VERSION = 2
+FORMAT_VERSION = "1.0"
+LORA_FORMAT_VERSION = "1.1"
 HEADER_SIZE = 24
 ENTRY_SIZE = 88
 NAME_MAX = 64
@@ -263,18 +267,38 @@ def _layout_resources(entries: List[Tuple[str, str, int]], data_offset: int,
     return table, payloads
 
 
+def _requires_lora_version(kv: Dict[str, Any]) -> bool:
+    """Identify LoRA packages using the manifest's explicit-presence precedence."""
+    if "lora.present" in kv and not isinstance(kv["lora.present"], bool):
+        raise MslPackError("lora.present must be a boolean")
+    if kv.get("package.kind") == "lora":
+        return True
+    if "lora.present" in kv:
+        return kv["lora.present"]
+    return bool(kv.get("lora.total_bytes") or kv.get("lora.input_name"))
+
+
 def pack(output_path: str, kv: Dict[str, Any], resources: Iterable[Tuple[str, str, int]],
-         alignment: int = DEFAULT_ALIGNMENT) -> str:
-    """Write a v1 ``.msl`` file.
+         alignment: int = DEFAULT_ALIGNMENT, version: int = VERSION) -> str:
+    """Write a ``.msl`` file.
+
+    Non-LoRA packages keep container version 1. LoRA base packages use
+    container version 2. The payload layout is otherwise unchanged.
 
     Args:
         output_path: destination file path.
         kv: metadata key -> Python value (type inferred per entry).
         resources: iterable of ``(name, file_path, access)`` triples.
         alignment: payload offset alignment (must be > 0).
+        version: container version written into the file header.
     """
     if alignment <= 0:
         raise MslPackError(f"alignment must be > 0, got {alignment}")
+    if version not in (VERSION, LORA_CONTAINER_VERSION):
+        raise MslPackError(f"unsupported .msl version {version}")
+    if _requires_lora_version(kv):
+        if version != LORA_CONTAINER_VERSION or kv.get("model.format_version") != LORA_FORMAT_VERSION:
+            raise MslPackError("LoRA packages require container version 2 and model format version 1.1")
     entries = list(resources)
     _validate_entries(entries)
 
@@ -285,7 +309,7 @@ def pack(output_path: str, kv: Dict[str, Any], resources: Iterable[Tuple[str, st
     table_offset = HEADER_SIZE + len(kv_region)
     data_offset = table_offset + ENTRY_SIZE * len(entries)
 
-    header = struct.pack("<4sIIIII", MAGIC, VERSION, kv_count, len(entries), alignment, 0)
+    header = struct.pack("<4sIIIII", MAGIC, version, kv_count, len(entries), alignment, 0)
     table, payloads = _layout_resources(entries, data_offset, alignment)
 
     with open(output_path, "wb") as f:
@@ -375,8 +399,10 @@ def unpack_bytes(data: bytes, out_dir: str, emit_kv: Optional[str] = None) -> Di
     if len(data) < HEADER_SIZE or data[:4] != MAGIC:
         raise MslPackError("not a .msl file (bad magic)")
     version, kv_count, resource_count, alignment, _ = struct.unpack_from("<IIIII", data, 4)
-    if version != VERSION:
-        raise MslPackError(f"unsupported .msl version {version} (this packer understands {VERSION})")
+    if version not in (VERSION, LORA_CONTAINER_VERSION):
+        raise MslPackError(
+            f"unsupported .msl version {version} (this packer understands "
+            f"{VERSION} and {LORA_CONTAINER_VERSION})")
     if alignment <= 0:
         raise MslPackError(f"invalid alignment {alignment}")
 
@@ -453,6 +479,18 @@ NPU_STRING_KEYS = {
     "embedding_format": "npu.embedding_format",
     "om_weight_dir": "npu.om_weight_dir",
 }
+LORA_BOOL_KEYS = {
+    "present": "lora.present",
+}
+LORA_U32_KEYS = {
+    "rank": "lora.rank",
+}
+LORA_U64_KEYS = {
+    "total_bytes": "lora.total_bytes",
+}
+LORA_STRING_KEYS = {
+    "input_name": "lora.input_name",
+}
 
 
 def _add_litert_kv(litert: Dict[str, Any], kv: Dict[str, Any]) -> None:
@@ -491,6 +529,24 @@ def _add_npu_kv(npu: Dict[str, Any], kv: Dict[str, Any]) -> None:
     for src, dst in NPU_STRING_KEYS.items():
         if src in npu:
             kv[dst] = str(npu[src])
+
+
+def _add_lora_kv(lora: Dict[str, Any], kv: Dict[str, Any]) -> None:
+    """Append the optional LoRA layout contract when a packed input is present."""
+    if not lora:
+        return
+    for src, dst in LORA_BOOL_KEYS.items():
+        if src in lora:
+            kv[dst] = lora[src]
+    for src, dst in LORA_U32_KEYS.items():
+        if src in lora:
+            kv[dst] = int(lora[src])
+    for src, dst in LORA_U64_KEYS.items():
+        if src in lora:
+            kv[dst] = int(lora[src])
+    for src, dst in LORA_STRING_KEYS.items():
+        if src in lora:
+            kv[dst] = str(lora[src])
 
 
 def _add_architecture_kv(arch, kv):
@@ -548,6 +604,11 @@ def manifest_to_kv(manifest: Dict[str, Any]) -> Dict[str, Any]:
             kv[dst] = manifest["assets"][src]
     npu = manifest.get("npu") or {}
     _add_npu_kv(npu, kv)
+    if manifest.get("package_kind"):
+        kv["package.kind"] = str(manifest["package_kind"])
+    if manifest.get("lora_id"):
+        kv["lora_id"] = str(manifest["lora_id"])
+    _add_lora_kv(manifest.get("lora") or {}, kv)
     generation = manifest.get("generation") or {}
     stop_ids = generation.get("stop_token_ids") or []
     if stop_ids:
@@ -640,7 +701,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         base_dir = _dirname(args.d)
         with open(args.d, encoding="utf-8") as f:
             output_path, kv, resources = parse_config(f.read(), base_dir)
-        packed_path = pack(output_path, kv, resources)
+        version = LORA_CONTAINER_VERSION if _requires_lora_version(kv) else VERSION
+        packed_path = pack(output_path, kv, resources, version=version)
         logger.info("packed %s (%d resources, %d KV entries)", packed_path, len(resources), len(kv))
         return 0
     if args.g:
@@ -660,7 +722,7 @@ def _dirname(path: str) -> str:
 def build_manifest(package_name, architecture, npu_config, generation_policy, omc_name):
     """Build the export manifest dict consumed by ``manifest_to_kv``."""
     manifest = {
-        "format_version": "1.0",
+        "format_version": FORMAT_VERSION,
         "model_name": package_name,
         "version": "1.0.0",
         "pipeline_config": {"model_type": "llm", "precision": "fp16"},
@@ -722,6 +784,10 @@ class SingleFileMslRequest:
     vision_external_weight_path: Optional[str] = None
     vision_external_weight_dir: str = "vision_weights"
     task: Optional[str] = None
+    lora: Optional[Dict[str, Any]] = None
+    package_kind: Optional[str] = None
+    lora_id: Optional[str] = None
+    lora_meta_path: Optional[str] = None
 
 
 def build_single_file_msl(req):
@@ -745,6 +811,17 @@ def build_single_file_msl(req):
     manifest = build_manifest(req.package_name, req.architecture, effective_npu_config, req.generation_policy, omc_name)
     if req.task is not None:
         manifest["task"] = req.task
+    container_version = VERSION
+    if req.lora:
+        manifest["lora"] = dict(req.lora)
+        manifest["format_version"] = LORA_FORMAT_VERSION
+        container_version = LORA_CONTAINER_VERSION
+    if req.package_kind:
+        manifest["package_kind"] = req.package_kind
+    if req.lora_id:
+        manifest["lora_id"] = req.lora_id
+        container_version = LORA_CONTAINER_VERSION
+        manifest["format_version"] = LORA_FORMAT_VERSION
 
     resources = [
         (f"npu_offline/{omc_name}", req.omc_path, ACCESS_MMAP),
@@ -765,10 +842,41 @@ def build_single_file_msl(req):
         vision_weight_name = f"{req.vision_external_weight_dir}/SubGraph_0.weight"
         resources.append((vision_weight_name, req.vision_external_weight_path, ACCESS_MMAP))
         manifest["litert"]["vision_weight"] = vision_weight_name
+    if req.lora_meta_path:
+        resources.append(("lora_meta.json", req.lora_meta_path, ACCESS_READ))
     kv = manifest_to_kv(manifest)
 
     logger.info("packing %d resources, %d KV entries -> %s", len(resources), len(kv), req.output_path)
-    return pack(req.output_path, kv, resources)
+    return pack(req.output_path, kv, resources, version=container_version)
+
+
+def pack_lora_adapter_msl(output_path, meta_bytes, weights, lora_id, alignment=DEFAULT_ALIGNMENT):
+    """Pack a LoRA-only .msl: shared layout plus packed weights, no executable graph."""
+    directory = os.path.dirname(os.path.abspath(output_path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".lora_msl_", dir=directory) as tmp:
+        meta_path = os.path.join(tmp, "lora_meta.json")
+        bin_path = os.path.join(tmp, "lora_weights.bin")
+        with open(meta_path, "wb") as handle:
+            handle.write(meta_bytes)
+        with open(bin_path, "wb") as handle:
+            handle.write(weights)
+        manifest = {
+            "format_version": LORA_FORMAT_VERSION,
+            "package_kind": "lora",
+            "lora_id": lora_id,
+            "lora": {
+                "present": False,
+                "total_bytes": len(weights),
+            },
+        }
+        kv = manifest_to_kv(manifest)
+        resources = [
+            ("lora_meta.json", meta_path, ACCESS_READ),
+            ("lora_weights.bin", bin_path, ACCESS_READ),
+        ]
+        return pack(output_path, kv, resources, alignment=alignment, version=LORA_CONTAINER_VERSION)
+
 
 
 if __name__ == "__main__":

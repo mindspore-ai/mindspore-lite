@@ -66,6 +66,8 @@ typedef enum {
   kMSLLM_ERROR_BUFFER_TOO_SMALL = 10,
   /** A synchronous generation stopped at the user's request. */
   kMSLLM_ERROR_ABORTED = 11,
+  /** two valid packages have different LoRA layout identities (lora_id). */
+  kMSLLM_ERROR_MISMATCHED_LORA = 12,
 } MSLLMStatus;
 
 typedef enum {

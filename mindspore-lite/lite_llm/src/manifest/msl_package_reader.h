@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "../llm_types_internal.h"
 #include "manifest/msl_format.h"
 
 namespace mslite_llm {
@@ -42,11 +43,9 @@ struct MslKvValue {
 /// Read a single-file .msl (v1) container:
 /// ``.MSL header(24B) + KV region + MslResourceEntry[N](88B) + data``.
 ///
-/// The whole file is mmap'd once; ``Read`` copies an entry out and
-/// ``Mmap`` returns a pointer into the mapping (valid until the reader
-/// is destroyed).  Unknown KV keys are skipped on Open (forward
-/// compatible); unknown KV value types and unknown versions are
-/// rejected.
+/// Open maps the file; Mmap returns a pointer valid until destruction.
+/// OpenForRead instead uses checked positional reads on the opened file.
+/// Unknown KV value types and unknown container versions are rejected.
 class MslPackageReader {
  public:
   MslPackageReader() = default;
@@ -55,7 +54,12 @@ class MslPackageReader {
   MslPackageReader &operator=(const MslPackageReader &) = delete;
 
   bool Open(const std::string &path, std::string *error_message = nullptr);
-  bool IsOpen() const { return mapped_ != nullptr; }
+  bool OpenForRead(const std::string &path, std::string *error_message = nullptr);
+  /// Read an entire resource from the opened file, distinguishing short reads
+  /// (MODEL_LOAD) from I/O failures (IO).
+  MSLlmStatus ReadEntry(const std::string &name, std::vector<uint8_t> *out, std::string *error_message = nullptr) const;
+  MSLlmStatus OpenStatus() const { return open_status_; }
+  bool IsOpen() const { return fd_ >= 0 && open_status_ == MSLLM_SUCCESS; }
 
   const MslEntry *Lookup(const std::string &name) const;
 
@@ -94,20 +98,26 @@ class MslPackageReader {
   bool GetKvBool(const std::string &key, bool *out) const;
   bool GetKvStringArray(const std::string &key, std::vector<std::string> *out) const;
 
+  uint32_t container_version() const { return container_version_; }
+
  private:
   // Open() pipeline stages, in call order: map the file, validate the fixed
   // header, walk the KV region, then the resource table. Each stage reports
   // its own error message and advances the shared byte cursor via *pos.
-  bool MapFile(const std::string &path, std::string *error_message);
-  bool ParseHeader(const std::string &path, uint32_t *kv_count, uint32_t *resource_count, uint32_t *alignment,
+  bool OpenImpl(const std::string &path, bool map_file, std::string *error_message);
+  MSLlmStatus ReadBytes(size_t offset, void *data, size_t size) const;
+  bool MapFile(const std::string &path, bool map_file, std::string *error_message);
+  bool ParseHeader(const std::string &path, uint32_t *kv_entry_count, uint32_t *resource_count, uint32_t *alignment,
                    std::string *error_message);
   bool ParseKvRegion(uint32_t count, size_t *pos, std::string *error_message);
   bool ParseResourceTable(uint32_t resource_count, uint32_t alignment, size_t *pos, std::string *error_message);
   bool ValidateResourceEntry(const MslEntry &entry, uint32_t alignment, uint32_t index, std::string *error_message);
 
+  MSLlmStatus open_status_ = MSLLM_SUCCESS;
   int fd_ = -1;
   uint8_t *mapped_ = nullptr;  // nullptr == not mapped
   size_t mapped_size_ = 0;
+  uint32_t container_version_ = 0;
   std::vector<MslEntry> entries_;
   std::vector<MslKvValue> kv_;
 };

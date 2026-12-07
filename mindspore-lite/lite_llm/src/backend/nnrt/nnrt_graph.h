@@ -98,6 +98,7 @@ class NnrtGraph {
   std::string temp_model_dir_;
   std::string temp_model_file_;
   std::string temp_weight_dir_;
+  std::string temp_weight_leaf_dir_;
   std::vector<std::string> temp_weight_files_;
   std::vector<NN_Tensor *> tensors_;
   std::unordered_map<NN_Tensor *, size_t> tensor_capacities_;

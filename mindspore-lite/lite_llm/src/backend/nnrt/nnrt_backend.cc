@@ -101,6 +101,9 @@ bool NNRTBackend::BuildNnrtConfig(const BackendConfig &config, backend::nnrt::Nn
   nnrt->om_weight_dir = res.om_weight_dir;
   nnrt->has_external_weights = !man.npu.om_weight_dir.empty();
 
+  nnrt->has_lora = config.has_lora || man.lora.present;
+  nnrt->lora_weight_bytes = config.lora_weight_bytes;
+
   return true;
 }
 
@@ -119,6 +122,9 @@ MSLlmStatus NNRTBackend::Init(const BackendConfig &config) {
   backend::nnrt::NnrtConfig nnrt;
   if (!BuildNnrtConfig(config, &nnrt)) {
     return MSLLM_ERROR_INVALID_ARGS;
+  }
+  if (nnrt.has_lora && nnrt.lora_weight_bytes == 0) {
+    return MSLLM_ERROR_MODEL_LOAD;
   }
 
   if (nnrt.task == "embedding") {
@@ -190,6 +196,16 @@ MSLlmStatus NNRTBackend::Reset() {
   }
   if (text_model_ ? !text_model_->Reset() : !vl_embedding_model_->Reset()) {
     return MSLLM_ERROR_INFERENCE;
+  }
+  return MSLLM_SUCCESS;
+}
+
+MSLlmStatus NNRTBackend::BindLoraWeights(const uint8_t *data, size_t size) {
+  if (!built_ || !text_model_) {
+    return MSLLM_ERROR_INTERNAL;
+  }
+  if (!text_model_->BindLoraWeights(data, size)) {
+    return MSLLM_ERROR_INTERNAL;
   }
   return MSLLM_SUCCESS;
 }

@@ -144,7 +144,7 @@ QUANT_PRESETS = MappingProxyType({
         quant_type=QuantType.Q3_0, bits=3, group_size=32,
         weight_dtype=QuantDType.INT3, activation_dtype=QuantDType.FLOAT16,
         scale_encoding=ScaleEncoding.FLOAT16, packing_layout=PackingLayout.Q3_PLANAR,
-        operator="MsQuant3N0Group32", export_targets=("kirin9020",),
+        operator="MsQuant3N0Group32", export_targets=("kirin9020", "kirin9030"),
     ),
     QuantType.S16S4: QuantPreset(
         quant_type=QuantType.S16S4, bits=4, group_size=128,

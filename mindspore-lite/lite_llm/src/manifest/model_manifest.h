@@ -17,6 +17,7 @@
 #define MSLLM_MODEL_MANIFEST_H
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,6 +26,23 @@
 #include "manifest/msl_package_reader.h"
 
 namespace mslite_llm {
+struct JsonValue {
+  enum class Type { kNull, kBool, kNumber, kString, kArray, kObject };
+  Type type = Type::kNull;
+  bool bool_value = false;
+  double number_value = 0.0;
+  std::string number_token;
+  std::string string_value;
+  std::vector<JsonValue> array_value;
+  std::map<std::string, JsonValue> object_value;
+  bool IsObject() const { return type == Type::kObject; }
+  bool IsArray() const { return type == Type::kArray; }
+  bool IsString() const { return type == Type::kString; }
+  bool IsNumber() const { return type == Type::kNumber; }
+  bool IsBool() const { return type == Type::kBool; }
+};
+
+bool ParseStrictJson(const std::string &content, JsonValue *value, std::string *error);
 
 inline constexpr char kQ4_0WeightLayout[] = "q4_0_nzf_compact_phase4";
 
@@ -127,6 +145,15 @@ enum class EmbeddingFormat { kUnknown, kW4A16, kS16S4, kFP16 };
 
 inline bool IsS16S4Embedding(EmbeddingFormat format) { return format == EmbeddingFormat::kS16S4; }
 
+/// LoRA graph configuration from the manifest's top-level ``lora`` section.
+struct LoraConfig {
+  bool present = false;
+  std::string input_name;
+  uint64_t total_bytes = 0;
+  int32_t rank = 0;
+  int32_t group_size = 0;
+};
+
 /// NNRT (Kirin NPU) runtime parameters carried by the manifest ``npu`` section.
 /// These are fixed at export time (max_length/chunk_size are encoded in the
 /// .omc gear shapes) and consumed by NNRTBackend::BuildNnrtConfig.
@@ -150,6 +177,8 @@ struct ModelManifest {
   std::string model_name;
   std::string version;
   std::string format_version;
+  std::string package_kind;
+  std::string lora_id;
   MSLlmDType dtype = MSLLM_DTYPE_FLOAT32;
   // Task contract: "generation" (default when the key is absent) or "embedding".
   std::string task = "generation";
@@ -162,8 +191,10 @@ struct ModelManifest {
   LiteRtManifest litert;
   ModelManifestAssets assets;
   NpuConfig npu;
+  LoraConfig lora;
 
   bool IsEmbeddingTask() const { return task == "embedding"; }
+  bool RequiresLora() const { return lora.present; }
 };
 
 bool ParseDTypeName(const std::string &raw, MSLlmDType *out);

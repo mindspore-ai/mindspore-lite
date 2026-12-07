@@ -101,7 +101,8 @@ python mslite_llm_export.py --target kirin9030 \
 
 ```text
 必需：
-  --model MODEL     输入：GGUF 文件(.gguf) 或 HF 模型目录（自动识别）
+  --model MODEL     基模输入：GGUF 文件(.gguf) 或 HF 模型目录（与 --lora 二选一）
+  --lora FILE       任务权重输入：LoRA GGUF（与 --model 二选一）
   --output OUTPUT   输出文件路径（默认 .msl）
 可选（均带默认值）：
   --target TARGET   部署目标芯片（默认 kirin9020），支持 kirin9020 / kirin9030
@@ -110,15 +111,52 @@ python mslite_llm_export.py --target kirin9030 \
   --chunk-size N    prefill chunk 大小（默认 64）
   --vision-image-size HxW  按“高x宽”解析的固定尺寸，默认 256x256。高和宽均须为 64 的正整数倍，且 H×W ≤ 576×576；支持矩形，如 448x576。
   --mmproj FILE     输入视觉权重 GGUF，仅用于 GGUF 双文件导出。省略时在文本 GGUF 同目录查找 mmproj*.gguf。
+  --input-lora-meta FILE   基模编译使用的 LoRA 布局；导出任务权重时用于匹配参考布局
+  --output-lora-meta FILE  导出任务权重时同时输出可独立传递的布局
   --keep-artifacts  保留中间产物（ONNX / .omc）供核查
   --verbose         详细日志
 
 ```
 
-前置：`pip install -r ../requirements.txt`、DDK 已 source（omg 可用）。
+前置：`pip install -r ../requirements.txt`。基模编译必须在安装并启用 DDK 的容器内运行，禁止在宿主机直接执行 omg。
 打包由内置 `msl_pack.py` 完成（无外部工具依赖）。中间产物位于输出文件同目录下的
 `.msl_export_<随机后缀>/`。默认在导出结束时清理。使用 `--keep-artifacts` 可保留该目录，
 日志中的 `Retained export artifacts` 会给出完整路径。
+
+### Qwen2.5 LoRA
+
+先导出任务权重和布局，再用该布局编译基模。LoRA 算子要求 Kirin 9030，
+基模量化选择 `q4_0` 或 `q3_0`，并安装包含对应 9030 内核的统一算子包。
+Q3_0 的 embedding 和 LM head 仍使用 Q4_0：
+
+```bash
+python mslite_llm_export.py --lora ./task_a.gguf \
+    --output ./task_a.msl --output-lora-meta ./lora_meta.json
+python mslite_llm_export.py --model ./qwen2.5-0.5b-pure-q3_0.gguf \
+    --target kirin9030 --quant-type q3_0 --chunk-size 64 --max-length 1024 \
+    --input-lora-meta ./lora_meta.json --output ./base.msl
+python mslite_llm_export.py --lora ./task_b.gguf \
+    --input-lora-meta ./lora_meta.json --output ./task_b.msl
+```
+
+布局可以只包含需要适配的投影，例如 q、v。其他投影保持原计算；
+布局指定的每个投影必须在基模中唯一匹配。端到端 rank 为 16。
+
+`lora_meta.json` 必须保持导出时的规范化字节，不要格式化、重排或添加尾换行。
+非规范化输入在导出前报错，不会自动重写。任务权重可以不同，但同一基模配套的
+任务包必须使用完全相同的布局；偏移、形状或目标投影改变后需要重新编译基模。
+运行时直接比较基模和任务包中 `lora_meta.json` 的原始字节，并校验布局和权重长度。
+`lora_id` 是规范化布局字节的 SHA-256 标识，不用于代替布局字节比较。
+任务权重不生成或校验摘要，加载时不会检测权重内容是否被修改。
+
+运行时先调用 `MSLLMBuildModel` 加载 `base.msl`，再用 `MSLLMSetLora`
+设置任务包。`MSLLMResetLora` 恢复全零 LoRA 输入。
+成功切换使旧 KVCache 失效。参数或包校验失败时，原权重和 KVCache 不变。
+若后端绑定或清理 KVCache 失败，句柄不能继续生成或设置 LoRA；调用方须成功执行
+`MSLLMResetLora` 清零权重并清理 KVCache 后才能继续使用。Reset 失败时可重试或销毁句柄。
+同一句柄生成、Set 和 Reset 互斥，冲突返回 `kMSLLM_ERROR_BUSY`。
+文件打开或读取失败返回 `kMSLLM_ERROR_IO`，内存不足返回
+`kMSLLM_ERROR_OOM`，损坏或格式不符的包返回 `kMSLLM_ERROR_MODEL_LOAD`。
 
 ---
 

@@ -19,6 +19,7 @@ path.  The heavy pipeline steps (skeleton export / omg / mspacker) require a DDK
 environment and a real model, so only the pure interface logic is exercised here.
 """
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -209,7 +210,8 @@ def test_qwen3_hf_load_disables_remote_code(export_module, monkeypatch, tmp_path
     for kind in ("gguf", "hf")
     for quant_type in quant_types
 ])
-def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case):  # pylint: disable=redefined-outer-name
+@pytest.mark.parametrize("target", ["kirin9020", "kirin9030"])
+def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case, target):  # pylint: disable=redefined-outer-name
     """The selected mode controls export, weight injection and package metadata."""
     family, layers, kind, quant_type = case
     quant = export_module.QuantType(quant_type)
@@ -263,6 +265,7 @@ def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case)
     monkeypatch.setitem(model_info, "gguf_loader", fake_loader)
     monkeypatch.setattr(export_module, "compile_omc", fake_compile)
     monkeypatch.setattr(export_module, "export_tokenizer", fake_tokenizer)
+
     def fake_pack(request):
         calls["package_name"] = request.package_name
         calls["architecture"] = request.architecture
@@ -278,7 +281,7 @@ def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case)
         output=str(tmp_path / "custom-output.msl"),
         max_length=1024,
         chunk_size=64,
-        target="kirin9030" if quant_type == "s16s4" else "kirin9020",
+        target="kirin9030" if quant_type == "s16s4" else target,
         quant_type=quant_type,
     )
     assert export_module.run_pipeline(args, str(work_dir)) == args.output
@@ -687,7 +690,9 @@ def test_unsupported_model_quant_type(export_module, monkeypatch, tmp_path, fami
         export_module.run_pipeline(args, str(tmp_path))
 
 
-@pytest.mark.parametrize("family,target", [("qwen2_5", "kirin9030"), ("qwen3", "kirin9020")])
+@pytest.mark.parametrize("family,target", [
+    ("qwen2_5", "kirin9000"), ("qwen3", "kirin9020"), ("qwen3", "kirin9030"), ("minicpm", "kirin9030"),
+])
 def test_q3_rejects_unsupported_target_and_model(export_module, monkeypatch, tmp_path, family, target):
     """Reject unsupported Q3 combinations before running the exporter."""
     monkeypatch.setattr(export_module, "detect_model_kind", lambda _: "hf")
@@ -705,3 +710,253 @@ def test_export_cli_has_no_gguf_output_mode(export_module):
     with pytest.raises(SystemExit):
         parser.parse_args(["--model", "model", "--output", "out",
                            "--output-format", "gguf"])
+
+
+def test_lora_input_layout_cli_flags(export_module):
+    """Live #394: --input-lora-meta unifies the former base/ref layout flags."""
+    parser = export_module.build_parser()
+    help_text = parser.format_help()
+    assert "--input-lora-meta" in help_text
+    assert "--output-lora-meta" in help_text
+    # "--lora-meta" is a suffix of the new flag; strip it before rejecting the old name.
+    assert "--lora-meta" not in help_text.replace("--input-lora-meta", "")
+    assert "--ref-lora-meta" not in help_text
+
+    args = parser.parse_args([
+        "--lora", "task.gguf",
+        "--output", "task.msl",
+        "--input-lora-meta", "layout.json",
+        "--output-lora-meta", "out.json",
+    ])
+    assert args.lora == "task.gguf"
+    assert args.input_lora_meta == "layout.json"
+    assert args.output_lora_meta == "out.json"
+    assert not hasattr(args, "lora_meta")
+    assert not hasattr(args, "ref_lora_meta")
+
+    args = parser.parse_args([
+        "--model", "base.gguf",
+        "--output", "base.msl",
+        "--input-lora-meta", "layout.json",
+    ])
+    assert args.model == "base.gguf"
+    assert args.input_lora_meta == "layout.json"
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--model", "base.gguf", "--output", "base.msl", "--lora-meta", "layout.json"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--lora", "task.gguf", "--output", "task.msl", "--ref-lora-meta", "layout.json"])
+
+
+def test_output_lora_meta_requires_lora(export_module, tmp_path):
+    """--output-lora-meta is a LoRA-export option and is rejected on --model."""
+    model = tmp_path / "base.gguf"
+    model.write_bytes(b"x")
+    with pytest.raises(ValueError, match="--output-lora-meta requires --lora"):
+        export_module.main([
+            "--model", str(model),
+            "--output", str(tmp_path / "base.msl"),
+            "--output-lora-meta", str(tmp_path / "out.json"),
+        ])
+
+
+def test_input_lora_meta_missing_file_is_rejected(export_module, tmp_path):
+    """Both export modes require the input layout file to exist when provided."""
+    model = tmp_path / "base.gguf"
+    model.write_bytes(b"x")
+    missing = tmp_path / "missing.json"
+    with pytest.raises(ValueError, match="--input-lora-meta file not found"):
+        export_module.main([
+            "--model", str(model),
+            "--output", str(tmp_path / "base.msl"),
+            "--input-lora-meta", str(missing),
+        ])
+    lora = tmp_path / "task.gguf"
+    lora.write_bytes(b"x")
+    with pytest.raises(ValueError, match="--input-lora-meta file not found"):
+        export_module.main([
+            "--lora", str(lora),
+            "--output", str(tmp_path / "task.msl"),
+            "--input-lora-meta", str(missing),
+        ])
+
+
+@pytest.mark.parametrize("collision", ["same", "symlink", "hardlink"])
+def test_base_output_cannot_replace_input_layout(export_module, tmp_path, collision):
+    """Protect the input layout from output path aliases."""
+    model = tmp_path / "base.gguf"
+    model.write_bytes(b"model")
+    layout = tmp_path / "layout.json"
+    layout.write_bytes(b"reference layout")
+    output = tmp_path / "base.msl"
+    if collision == "same":
+        output = layout
+    elif collision == "symlink":
+        output.symlink_to(layout)
+    else:
+        output.hardlink_to(layout)
+    with pytest.raises(ValueError, match="same file"):
+        export_module.main(["--model", str(model), "--output", str(output), "--input-lora-meta", str(layout)])
+    assert layout.read_bytes() == b"reference layout"
+
+
+def test_lora_chunk_size_32_rejected_before_export(export_module, tmp_path):
+    model = tmp_path / "base.gguf"
+    model.write_bytes(b"model")
+    layout = tmp_path / "layout.json"
+    layout.write_bytes(b"reference layout")
+    with pytest.raises(ValueError, match="chunk-size must be 1, 64, or 128"):
+        export_module.main(["--model", str(model), "--output", str(tmp_path / "base.msl"),
+                            "--input-lora-meta", str(layout), "--chunk-size", "32"])
+    assert layout.read_bytes() == b"reference layout"
+
+
+def test_lora_export_forwards_input_layout(export_module, tmp_path, monkeypatch):
+    """--lora --input-lora-meta/--output-lora-meta is forwarded to the packer."""
+    lora = tmp_path / "task.gguf"
+    lora.write_bytes(b"x")
+    layout = tmp_path / "layout.json"
+    layout.write_bytes(b"{}")
+    captured = {}
+
+    def fake_export(gguf_path, output_msl, output_meta=None, ref_meta_path=None):
+        captured["gguf"] = gguf_path
+        captured["output"] = output_msl
+        captured["output_meta"] = output_meta
+        captured["ref_meta_path"] = ref_meta_path
+        return {}
+
+    pack = importlib.import_module("lora.lora_pack")
+    monkeypatch.setattr(pack, "export_lora_package", fake_export)
+    assert export_module.main([
+        "--lora", str(lora),
+        "--output", str(tmp_path / "task.msl"),
+        "--input-lora-meta", str(layout),
+        "--output-lora-meta", str(tmp_path / "out.json"),
+    ]) == 0
+    assert captured["gguf"] == str(lora)
+    assert captured["output"] == str(tmp_path / "task.msl")
+    assert captured["output_meta"] == str(tmp_path / "out.json")
+    assert captured["ref_meta_path"] == str(layout)
+
+
+@pytest.mark.parametrize("quant_type", ["q4_0", "q3_0"])
+def test_lora_rejects_target_without_adapter_kernels(export_module, tmp_path, quant_type):
+    """A supported base quantization does not imply LoRA kernel availability."""
+    args = export_module.build_parser().parse_args([
+        "--model", str(tmp_path / "base.gguf"), "--output", str(tmp_path / "base.msl"),
+        "--input-lora-meta", str(tmp_path / "layout.json"),
+        "--target", "kirin9020", "--quant-type", quant_type,
+    ])
+    with pytest.raises(ValueError, match="requires kirin9030"):
+        export_module.run_pipeline(args, str(tmp_path))
+
+
+@pytest.mark.parametrize("quant_type", ["q4_0", "q3_0"])
+def test_input_lora_meta_enters_base_lora_export_path(export_module, tmp_path, monkeypatch, quant_type):
+    """Q4/Q3 decoder exports retain Q4 embeddings and the LoRA input on 9030."""
+    model_info = export_module.MODEL_TYPES["qwen2_5"]
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    layout = tmp_path / "layout.json"
+    from lora.lora_layout import jcs_dumps
+    from lora.lora_pack import pack_tensor_map
+    import numpy as np
+
+    prefix = "/model/layers.0/self_attn/q_proj"
+    _, meta, meta_bytes = pack_tensor_map({
+        prefix + "/lora_a/weight": np.ones((128, 16), dtype=np.int8),
+        prefix + "/lora_a/scale": np.ones((4, 16), dtype=np.float16),
+        prefix + "/lora_b/weight": np.ones((16, 128), dtype=np.float16),
+    })
+    assert meta_bytes == jcs_dumps(meta)
+    layout.write_bytes(meta_bytes)
+    calls = {}
+
+    def fake_exporter(**kwargs):
+        calls["exporter"] = kwargs
+        assert Path(kwargs["lora_meta"]).read_bytes() == meta_bytes
+        layout.write_bytes(b"replaced concurrently")
+        (work_dir / model_info["quant_name"]).write_bytes(b"onnx")
+        (work_dir / "architecture.json").write_text(json.dumps({
+            "vocab_size": 128,
+            "hidden_size": 128,
+            "num_layers": 24,
+        }))
+        config = {"npu": {"embedding_format": "W4A16"}}
+        if kwargs.get("lora_meta"):
+            config["lora"] = {
+                "present": True,
+                "input_name": "lora_weights",
+                "total_bytes": meta["total_bytes"],
+            }
+        config_path = work_dir / "export_config.json"
+        config_path.write_text(json.dumps(config))
+        return str(config_path)
+
+    def fake_compile(**kwargs):
+        calls["compile"] = kwargs
+        output_dir = work_dir / "model"
+        output_dir.mkdir()
+        path = output_dir / "model.omc"
+        path.write_bytes(b"omc")
+        (output_dir / "SubGraph_0.weight").write_bytes(b"external-weights")
+        return str(path)
+
+    def fake_tokenizer(**_kwargs):
+        tokenizer_dir = work_dir / "tokenizer"
+        tokenizer_dir.mkdir()
+        (tokenizer_dir / "generation_policy.json").write_text("{}")
+        vocab = tokenizer_dir / "vocab.bin"
+        vocab.write_bytes(b"vocab")
+        return str(vocab)
+
+    def fake_validate(*_args, **kwargs):
+        calls["validate"] = kwargs
+
+    def fake_pack(request):
+        assert Path(request.lora_meta_path).read_bytes() == meta_bytes
+        calls["package"] = request
+        return request.output_path
+
+    onnx_postprocess = importlib.import_module("utils.onnx_postprocess")
+    monkeypatch.setattr(onnx_postprocess, "validate_contract", fake_validate)
+    monkeypatch.setattr(export_module, "detect_model_kind", lambda _model: "hf")
+    monkeypatch.setattr(export_module, "detect_model_type", lambda _model: ("qwen2_5", 24))
+    monkeypatch.setitem(model_info, "exporter", fake_exporter)
+    monkeypatch.setitem(model_info, "validate_source", lambda *_: None)
+    monkeypatch.setattr(export_module, "compile_omc", fake_compile)
+    monkeypatch.setattr(export_module, "export_tokenizer", fake_tokenizer)
+    monkeypatch.setattr(export_module, "build_single_file_msl", fake_pack)
+
+    args = export_module.build_parser().parse_args([
+        "--model", "model.gguf",
+        "--output", str(tmp_path / "base.msl"),
+        "--input-lora-meta", str(layout),
+        "--quant-type", quant_type,
+        "--target", "kirin9030",
+        "--chunk-size", "64",
+    ])
+    assert args.input_lora_meta == str(layout)
+    assert not hasattr(args, "lora_meta")
+    assert export_module.run_pipeline(args, str(work_dir)) == args.output
+    assert calls["exporter"]["lora_meta"] != str(layout)
+    assert calls["validate"]["has_lora"] is True
+    assert calls["compile"]["lora_total_bytes"] == meta["total_bytes"]
+    assert calls["compile"]["platform"] == "kirin9030"
+    assert calls["compile"]["embedding_quant"] == export_module.QuantType.Q4_0
+    assert calls["exporter"]["decoder_quant"] == export_module.QuantType(quant_type)
+    assert calls["exporter"]["embedding_quant"] == export_module.QuantType.Q4_0
+    assert calls["package"].lora_id == hashlib.sha256(meta_bytes).hexdigest()
+    assert calls["package"].lora["total_bytes"] == meta["total_bytes"]
+    assert calls["package"].npu_config["embedding_format"] == "W4A16"
+
+
+def test_embedding_rejects_lora_before_export(export_module, tmp_path, monkeypatch):
+    """Unsupported embedding models cannot silently ignore the adapter layout."""
+    monkeypatch.setattr(export_module, "detect_model_kind", lambda _: "hf")
+    monkeypatch.setattr(export_module, "detect_model_type", lambda _: ("qwen3_vl_embedding", 1))
+    args = SimpleNamespace(model="model", target="kirin9030", input_lora_meta="layout.json",
+                           chunk_size=64, output=str(tmp_path / "out.msl"))
+    with pytest.raises(ValueError, match="only supported for Qwen2.5"):
+        export_module.run_pipeline(args, str(tmp_path))

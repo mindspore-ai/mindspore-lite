@@ -40,11 +40,8 @@ SingleGraphDecoder::~SingleGraphDecoder() = default;
 
 namespace {
 
-// .omc model input contract: input index order, see single_graph_decoder.h —
-// 0 valid_seq_len, 1 lmhead_idx, 2 rope_cos, 3 rope_sin, 4 inputs_embeds,
-// 5 attention_mask, 6 embedding_weight, optional 7 embedding_scale (S16S4),
-// optional skip_lmhead right after the embedding inputs (index 8 for S16S4,
-// 7 for Q4_0), then interleaved per-layer K/V caches.
+// Input order: fixed inputs, optional embedding_scale, optional skip_lmhead,
+// optional lora_weights, interleaved per-layer K/V caches, then sampling inputs.
 constexpr size_t kIdxValidSeqLen = 0;
 constexpr size_t kIdxLmhead = 1;
 constexpr size_t kIdxRopeCos = 2;
@@ -52,6 +49,7 @@ constexpr size_t kIdxRopeSin = 3;
 constexpr size_t kIdxInputEmbeds = 4;
 constexpr size_t kIdxAttnMask = 5;
 constexpr size_t kIdxEmbeddingWeight = 6;
+constexpr size_t kIdxSkipLmhead = 8;
 
 // fp16 conversion and tensor writes stay on the NNRT side of the seam.
 class NnrtSamplePort : public mslite_llm::SampleTensorPort {
@@ -95,6 +93,15 @@ bool SingleGraphDecoder::InitConfig(const NnrtConfig &config) {
   num_layers_ = config.num_layers;
   is_embedding_ = config.task == "embedding";
   auxiliary_input_names_ = config.auxiliary_input_names;
+  has_lora_ = config.has_lora;
+  lora_weights_.clear();
+  if (has_lora_) {
+    if (is_embedding_ || config.lora_weight_bytes == 0 ||
+        config.lora_weight_bytes > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+      MS_LOG(ERROR) << "packed LoRA requires weights on the generation graph";
+      return false;
+    }
+  }
   skip_lmhead_ = config.skip_lmhead;
   if (!embedding_.Configure(config)) {
     return false;
@@ -163,6 +170,26 @@ bool SingleGraphDecoder::Build(const NnrtConfig &config) {
     return false;
   }
   log_phase("BuildModel");
+  if (has_lora_) {
+    const auto &api = NNRTWrapper::GetApi();
+    if (api.Executor_CreateInputTensorDesc == nullptr || api.TensorDesc_GetByteSize == nullptr) {
+      MS_LOG(ERROR) << "NNRT cannot validate the LoRA input size";
+      return false;
+    }
+    const size_t index = skip_idx_ + (skip_lmhead_ ? 1 : 0);
+    NN_TensorDesc *desc = api.Executor_CreateInputTensorDesc(nn_executor_, index);
+    if (desc == nullptr) {
+      return false;
+    }
+    size_t graph_bytes = 0;
+    const bool valid = api.TensorDesc_GetByteSize(desc, &graph_bytes) == 0 && graph_bytes == config.lora_weight_bytes;
+    api.TensorDesc_Destroy(&desc);
+    if (!valid) {
+      MS_LOG(ERROR) << "LoRA input size does not match the compiled graph";
+      return false;
+    }
+    lora_weights_.assign(graph_bytes, 0);
+  }
   if (!LoadCpuBuffers(config)) {
     return false;
   }
@@ -180,7 +207,9 @@ bool SingleGraphDecoder::Build(const NnrtConfig &config) {
 
   // Sampler is owned by Pipeline (see Task 5); NNRT executor only runs graphs.
 
-  kv_cache_manager_.Reset();  // start of sequence
+  if (!kv_cache_manager_.Reset()) {
+    return false;
+  }
   log_phase("KVReset");
   MS_LOG(INFO) << "SingleGraphDecoder::Build succeeded";
   return true;
@@ -218,8 +247,9 @@ bool SingleGraphDecoder::ValidateModelContract() {
   // Deriving from num_layers_ (rather than a fixed model) also catches config/model mismatch.
   // Embedding task: no in-graph lm_head → no embedding_weight input; instead
   // Pooled-output graphs place their declared auxiliary inputs after the mask.
-  const size_t kNonKvInputs =
-    is_embedding_ ? 6 + auxiliary_input_names_.size() : 6 + embedding_.InputCount() + (skip_lmhead_ ? 1 : 0);
+  const size_t kNonKvInputs = is_embedding_
+                                ? 6 + auxiliary_input_names_.size()
+                                : 6 + embedding_.InputCount() + (skip_lmhead_ ? 1 : 0) + (has_lora_ ? 1 : 0);
   non_kv_inputs_ = kNonKvInputs;
   skip_idx_ = kIdxEmbeddingWeight + embedding_.InputCount();
   const size_t kv_layers = static_cast<size_t>(num_layers_);
@@ -241,16 +271,21 @@ bool SingleGraphDecoder::ValidateModelContract() {
     token_out_idx_ = actual_output_count - 1;
   }
 
-  // Name check (degrade to count-only on old NNRT without TensorDesc_GetName).
-  if (api.Executor_CreateInputTensorDesc == nullptr || api.Executor_CreateOutputTensorDesc == nullptr ||
-      api.TensorDesc_GetName == nullptr) {
-    MS_LOG(WARNING) << "NNRT does not expose tensor names; skipping name contract check";
+  if (api.Executor_CreateInputTensorDesc == nullptr || api.TensorDesc_GetName == nullptr ||
+      api.TensorDesc_Destroy == nullptr || (!has_lora_ && api.Executor_CreateOutputTensorDesc == nullptr)) {
+    if (has_lora_) {
+      MS_LOG(ERROR) << "NNRT cannot validate the LoRA input name";
+      return false;
+    }
+    MS_LOG(WARNING) << "NNRT does not expose tensor names; name contract check not performed";
     return true;
   }
   if (!ValidateInputNames(api)) {
     return false;
   }
-  LogOutputNames(api, actual_output_count);
+  if (api.Executor_CreateOutputTensorDesc != nullptr) {
+    LogOutputNames(api, actual_output_count);
+  }
   MS_LOG(INFO) << "Model contract check passed (" << expected_input_count << " inputs / " << actual_output_count
                << " outputs, interleaved KV)";
   return true;
@@ -267,7 +302,10 @@ std::vector<std::string> SingleGraphDecoder::BuildBaseInputNames() const {
       names.push_back(kBaseNames[kIdxEmbeddingWeight + 1]);  // embedding_scale exists only for S16S4
     }
     if (skip_lmhead_) {
-      names.push_back(kBaseNames[8]);
+      names.push_back(kBaseNames[kIdxSkipLmhead]);
+    }
+    if (has_lora_) {
+      names.emplace_back("lora_weights");
     }
   }
   names.insert(names.end(), auxiliary_input_names_.begin(), auxiliary_input_names_.end());
@@ -346,6 +384,9 @@ bool SingleGraphDecoder::ValidateIoCounts(const NNRTFunctions &api, size_t expec
     }
     has_kv_outputs_ = out_count != 1;
     actual_output_count = out_count;
+  } else if (has_lora_) {
+    MS_LOG(ERROR) << "NNRT does not expose I/O counts; packed LoRA requires the input count check";
+    return false;
   } else {
     MS_LOG(WARNING) << "NNRT does not expose I/O counts; skipping count contract check";
   }
@@ -501,10 +542,10 @@ bool SingleGraphDecoder::CreateEmbeddingTensors() {
   // decode tensor group is created. Non-KV order: scalars, rope, embeds,
   // mask, then declared auxiliary inputs — no embedding_weight (idx6).
   prefill_inputs_.resize(non_kv_inputs_);
-  int32_t s1[1] = {1};
-  int32_t s_rope_p[kTensorRank3] = {1, cs, hd};
-  int32_t s_embed_p[kTensorRank3] = {1, cs, hs};
-  int32_t s_mask_p[kTensorRank4] = {1, 1, cs, ml};
+  const int32_t s1[1] = {1};
+  const int32_t s_rope_p[kTensorRank3] = {1, cs, hd};
+  const int32_t s_embed_p[kTensorRank3] = {1, cs, hs};
+  const int32_t s_mask_p[kTensorRank4] = {1, 1, cs, ml};
   prefill_inputs_[kIdxValidSeqLen] = CreateInputTensor(kIdxValidSeqLen, s1, 1, kOhNnInt32);             // valid_seq_len
   prefill_inputs_[kIdxLmhead] = CreateInputTensor(kIdxLmhead, s1, 1, kOhNnInt32);                       // lmhead_idx
   prefill_inputs_[kIdxRopeCos] = CreateInputTensor(kIdxRopeCos, s_rope_p, kTensorRank3, kOhNnFloat16);  // rope_cos
@@ -592,6 +633,16 @@ bool SingleGraphDecoder::CreateGenerationInputs() {
       return false;
     }
   }
+  if (has_lora_) {
+    const size_t lora_index = skip_idx_ + (skip_lmhead_ ? 1 : 0);
+    const int32_t lora_shape[1] = {static_cast<int32_t>(lora_weights_.size())};
+    prefill_inputs_[lora_index] = CreateInputTensor(lora_index, lora_shape, 1, kOhNnInt8, lora_weights_.size());
+    if (prefill_inputs_[lora_index] == nullptr ||
+        !WriteTensor(prefill_inputs_[lora_index], lora_weights_.data(), lora_weights_.size())) {
+      MS_LOG(ERROR) << "failed to bind lora_weights";
+      return false;
+    }
+  }
   // Decode group (seq = 1 gear). input_embeds fp16.
   decode_inputs_.resize(non_kv_inputs_);
   const int32_t s_rope_d[kTensorRank3] = {1, 1, hd};
@@ -607,6 +658,21 @@ bool SingleGraphDecoder::CreateGenerationInputs() {
   std::copy(prefill_inputs_.begin() + kIdxEmbeddingWeight, prefill_inputs_.end(),
             decode_inputs_.begin() + kIdxEmbeddingWeight);
 
+  return true;
+}
+
+bool SingleGraphDecoder::BindLoraWeights(const uint8_t *data, size_t size) {
+  if (!has_lora_ || data == nullptr || size != lora_weights_.size()) {
+    return false;
+  }
+  const size_t lora_index = skip_idx_ + (skip_lmhead_ ? 1 : 0);
+  if (lora_index >= prefill_inputs_.size() || prefill_inputs_[lora_index] == nullptr) {
+    return false;
+  }
+  if (!WriteTensor(prefill_inputs_[lora_index], data, size)) {
+    return false;
+  }
+  // Decode shares the prefill LoRA tensor (copied at CreateGenerationInputs).
   return true;
 }
 
@@ -718,7 +784,9 @@ bool SingleGraphDecoder::Reset() {
     MS_LOG(ERROR) << "Executor not built";
     return false;
   }
-  kv_cache_manager_.Reset();
+  if (!kv_cache_manager_.Reset()) {
+    return false;
+  }
   history_ = 0;
   sequence_ready_ = false;
   return true;
@@ -858,7 +926,9 @@ bool SingleGraphDecoder::WriteChunkInputs(int start, int valid, const std::vecto
 // Pooled-output run with fresh-sequence semantics.
 bool SingleGraphDecoder::RunEmbedChunks(const std::vector<int> &input_ids, const NnrtChunkPlan *plan,
                                         std::vector<float> *embedding_out) {
-  kv_cache_manager_.Reset();
+  if (!kv_cache_manager_.Reset()) {
+    return false;
+  }
   history_ = 0;
   if (!RunChunks(input_ids, plan)) {
     return false;
@@ -1011,7 +1081,8 @@ void SingleGraphDecoder::LogDecodeInputs() const {
   }
 }
 
-bool SingleGraphDecoder::ValidDecodeArgs(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output) const {
+bool SingleGraphDecoder::ValidDecodeArgs(const std::vector<int> &input_ids,
+                                         const mslite_llm::BackendOutput *output) const {
   return !is_embedding_ && nn_executor_ != nullptr && output != nullptr && !input_ids.empty() && sequence_ready_;
 }
 

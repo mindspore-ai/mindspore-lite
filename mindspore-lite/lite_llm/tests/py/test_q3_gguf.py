@@ -246,8 +246,9 @@ def test_q3_graph_attribute_and_shared_preset():
     assert preset.packing_layout is PackingLayout.Q3_PLANAR
     assert preset.embedding_format is None
     preset.validate_target("kirin9020")
-    with pytest.raises(ValueError, match="kirin9020"):
-        preset.validate_target("kirin9030")
+    preset.validate_target("kirin9030")
+    with pytest.raises(ValueError, match="supported"):
+        preset.validate_target("kirin9000")
 
 
 @pytest.mark.parametrize("decoder_types,embedding_type", [([41, 2], 2), ([], 2), ([41], 1)])

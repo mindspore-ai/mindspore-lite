@@ -97,6 +97,7 @@ if(NOT MSLITE_LLM_ENABLE_NNRT)
 endif()
 mslite_llm_add_unit_test(test_llm_chat_template ut/test_llm_chat_template.cc)
 mslite_llm_add_unit_test(test_llm_engine ut/test_llm_engine.cc)
+mslite_llm_add_unit_test(test_lora_package ut/test_lora_package.cc)
 # MRoPE helpers are a header-only nnrt module; the test provides its own
 # fp16 conversion so it links on host builds (nnrt objects are cross-compiled).
 mslite_llm_add_unit_test(test_mrope ut/test_mrope.cc)
@@ -132,4 +133,15 @@ if(NOT MSLITE_LLM_ENABLE_NNRT)
         ${MSLITE_LLM_ROOT}/src/backend/nnrt/nnrt_kvcache.cc
         ${MSLITE_LLM_ROOT}/src/backend/nnrt/nnrt_wrapper.cc)
     target_link_libraries(test_nnrt_external_weight PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+# Compile the cache implementation into the host test to inject secure memset errors.
+if(NOT MSLITE_LLM_ENABLE_NNRT)
+    mslite_llm_add_unit_test(test_nnrt_kvcache ut/test_nnrt_kvcache.cc)
+    target_sources(test_nnrt_kvcache PRIVATE
+        ${MSLITE_LLM_ROOT}/src/backend/nnrt/models/single_graph_decoder.cc
+        ${MSLITE_LLM_ROOT}/src/backend/nnrt/nnrt_graph.cc
+        ${MSLITE_LLM_ROOT}/src/backend/nnrt/nnrt_embedding.cc
+        ${MSLITE_LLM_ROOT}/src/backend/nnrt/nnrt_wrapper.cc)
+    target_link_libraries(test_nnrt_kvcache PRIVATE ${CMAKE_DL_LIBS})
 endif()

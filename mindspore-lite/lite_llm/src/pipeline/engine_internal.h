@@ -21,7 +21,9 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 #include "llm/llm_types.h"
+#include "pipeline/lora_package.h"
 #include "pipeline/model_instance.h"
 #include "tokenizer/tokenizer.h"
 #include "sampler/sampler.h"
@@ -30,7 +32,8 @@ namespace mslite_llm {
 namespace pipeline {
 
 struct EngineState {
-  enum class Value { kCreated = 0, kReady, kGenerating };
+  // kFailed means backend LoRA state may be partial; Reset or Destroy is required.
+  enum class Value { kCreated = 0, kReady, kGenerating, kFailed };
 };
 
 enum class EngineTask { kGeneration, kEmbedding };
@@ -75,6 +78,11 @@ struct InternalEngine {
   std::string last_error;
   std::mutex error_mutex;
 
+  // ── LoRA (zero fill at Build; optional bound adapter until Reset) ──
+  std::vector<uint8_t> lora_base_meta;
+  std::vector<uint8_t> lora_zero_weights;
+  std::unique_ptr<mslite_llm::LoraPackage> lora_package;
+
   // ── Backend sampling ────────────────────────────────────────────────
   bool backend_sampling = false;  // fused in-graph MsSample emits token_id
 };
@@ -84,6 +92,9 @@ MSLLMStatus ToPublicStatus(MSLlmStatus status);
 
 MSLLMStatus BuildEngine(InternalEngine *engine, const char *path, EngineTask task,
                         const int32_t *truncate_dim = nullptr);
+
+MSLLMStatus SetLoraEngine(InternalEngine *engine, const char *lora_msl_path);
+MSLLMStatus ResetLoraEngine(InternalEngine *engine);
 
 }  // namespace pipeline
 }  // namespace mslite_llm

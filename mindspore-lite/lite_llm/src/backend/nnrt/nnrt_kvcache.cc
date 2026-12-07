@@ -85,7 +85,10 @@ bool KVCacheManager::Alloc(int num_layers, int kv_heads, int max_len, int head_d
       return false;
     }
   }
-  Reset();
+  if (!Reset()) {
+    Free();
+    return false;
+  }
   return true;
 }
 
@@ -106,20 +109,22 @@ void KVCacheManager::Free() {
   byte_count_per_layer_ = 0;
 }
 
-void KVCacheManager::Reset() {
+bool KVCacheManager::Reset() {
   const auto &api = NNRTWrapper::GetApi();
-  for (auto *t : key_tensors_) {
-    if (t != nullptr && api.Tensor_GetDataBuffer != nullptr) {
-      // destMax == count: the ION buffer holds exactly byte_count_per_layer_ bytes
-      // (same shape params as CreateKvTensor); Reset has no failure exit.
-      (void)memset_s(api.Tensor_GetDataBuffer(t), byte_count_per_layer_, 0, byte_count_per_layer_);
+  if (api.Tensor_GetDataBuffer == nullptr && !key_tensors_.empty()) {
+    MS_LOG(ERROR) << "KV tensor data buffer API unavailable";
+    return false;
+  }
+  for (const auto *tensors : {&key_tensors_, &value_tensors_}) {
+    for (auto *tensor : *tensors) {
+      void *buffer = tensor == nullptr ? nullptr : api.Tensor_GetDataBuffer(tensor);
+      if (buffer == nullptr || memset_s(buffer, byte_count_per_layer_, 0, byte_count_per_layer_) != 0) {
+        MS_LOG(ERROR) << "Failed to clear KV tensor";
+        return false;
+      }
     }
   }
-  for (auto *t : value_tensors_) {
-    if (t != nullptr && api.Tensor_GetDataBuffer != nullptr) {
-      (void)memset_s(api.Tensor_GetDataBuffer(t), byte_count_per_layer_, 0, byte_count_per_layer_);
-    }
-  }
+  return true;
 }
 
 NN_Tensor *KVCacheManager::GetKeyTensor(size_t layer) {

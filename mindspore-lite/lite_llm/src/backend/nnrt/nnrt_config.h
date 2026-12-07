@@ -106,6 +106,10 @@ struct NnrtConfig {
   std::string om_weight_dir;
   std::string external_weight_entry = "SubGraph_0.weight";
   bool has_external_weights = false;
+
+  // Packed LoRA byte count, validated against the compiled graph before allocation.
+  bool has_lora = false;
+  size_t lora_weight_bytes = 0;
 };
 
 }  // namespace nnrt

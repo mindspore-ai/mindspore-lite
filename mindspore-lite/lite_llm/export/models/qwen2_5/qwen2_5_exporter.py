@@ -66,6 +66,8 @@ from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 from mslite_llm_quant.q3_0 import (
     decoder_matmul_shapes, register_private_q3_0_type, validate_q3_0_geometry,
 )
+from lora.apply_lora import apply_lora_file
+from lora.lora_layout import END_TO_END_RANK, LORA_WEIGHTS_INPUT, load_lora_meta
 from utils.onnx_postprocess import (
     _save_onnx,
     duplicate_shared_initializers,
@@ -259,7 +261,8 @@ def validate_qwen2_5_source_layers(model_path, layers):
                 with safe_open(path, framework="numpy") as stream:
                     names.extend(stream.keys())
         pattern = r"^model\.layers\.(\d+)\."
-    found = {int(match.group(1)) for name in names if (match := re.match(pattern, name))}
+    matches = (re.match(pattern, name) for name in names)
+    found = {int(match.group(1)) for match in matches if match}
     expected = set(range(layers))
     if found != expected:
         missing = sorted(expected - found)[:8]
@@ -296,19 +299,29 @@ class Qwen2Onnx:
         """
         is_gguf = os.path.isfile(model_path) and model_path.endswith(".gguf")
         if is_gguf:
+            from gguf import GGUFReader
             from transformers.modeling_gguf_pytorch_utils import load_gguf_checkpoint
 
             register_private_q3_0_type()
             metadata = load_gguf_checkpoint(model_path, return_tensors=False)["config"]
             self.config = AutoConfig.for_model(**metadata)
+            key_length = GGUFReader(model_path).fields.get("qwen2.attention.key_length")
+            if key_length is not None:
+                self.config.head_dim = int(key_length.contents())
             self.config.tie_word_embeddings = True
-            self.config._attn_implementation = "eager"  # pylint: disable=W0212
             validate_qwen2_5_geometry(self.config)
-            self.model = AutoModelForCausalLM.from_config(self.config, torch_dtype=dtype)
+            self.model = AutoModelForCausalLM.from_config(self.config, torch_dtype=dtype, attn_implementation="eager")
+            if key_length is not None:
+                attention = self.model.model.layers[0].self_attn
+                expected_q = self.config.num_attention_heads * self.config.head_dim
+                expected_kv = self.config.num_key_value_heads * self.config.head_dim
+                if (attention.head_dim != self.config.head_dim or attention.q_proj.out_features != expected_q
+                        or attention.k_proj.out_features != expected_kv or attention.v_proj.out_features != expected_kv
+                        or attention.o_proj.in_features != expected_q):
+                    raise ValueError("Installed Transformers cannot construct the GGUF attention head dimension")
             _preserve_gguf_bias_slots(self.model)
         else:
             self.config = AutoConfig.from_pretrained(model_path)
-            self.config._attn_implementation = "eager"  # pylint: disable=W0212
             if layers is not None:
                 self.config.num_hidden_layers = layers
             self.model = AutoModelForCausalLM.from_pretrained(
@@ -520,6 +533,7 @@ def export_qwen2_5(
     layers: Optional[int] = None,
     model_name: Optional[str] = None,
     onnx_name: str = QWEN2_5_NEUTRAL_NAMES["onnx_name"],
+    lora_meta: Optional[str] = None,
 ):
     """Export a supported Qwen2.5 model to the mslite-llm NNRT contract.
 
@@ -563,6 +577,7 @@ def export_qwen2_5(
             hidden_size=exporter.config.hidden_size,
             num_attention_heads=exporter.config.num_attention_heads,
             num_key_value_heads=exporter.config.num_key_value_heads,
+            head_dim=geometry["head_dim"],
             eos_id=exporter.config.eos_token_id,
             embedding_quant=embedding_quant_config,
             decoder_quant=decoder_quant_config,
@@ -578,17 +593,40 @@ def export_qwen2_5(
     embedding_asset = apply_shared_weight(model)
     _save_onnx(model, onnx_path)
 
+    if lora_meta:
+        apply_lora_file(onnx_path, lora_meta, onnx_path)
+
     validate_contract(
         onnx_path,
         exporter.num_layers,
         embedding_quant_method=embedding_quant_config.quant_method,
         embedding_format=embedding_quant_config.embedding_format,
         inplace_cache=True,
+        has_lora=bool(lora_meta),
     )
 
     config = exporter.build_config(max_length, chunk_size, embedding_quant_config, decoder_quant_config)
+    _attach_lora_config(config, lora_meta)
+    return _write_qwen2_5_sidecar_artifacts(config, output_dir, exporter, embedding_bin, embedding_asset,
+                                           max_length, onnx_path)
 
-    # Standalone packager-consumable fragments (same content as qwen2_5_config.json).
+
+def _attach_lora_config(config, lora_meta):
+    """Attach the manifest LoRA contract when a package layout was provided."""
+    if not lora_meta:
+        return
+    lora_meta_data = load_lora_meta(lora_meta)
+    config["lora"] = {
+        "present": True,
+        "input_name": LORA_WEIGHTS_INPUT,
+        "total_bytes": int(lora_meta_data["total_bytes"]),
+        "rank": END_TO_END_RANK,
+    }
+
+
+def _write_qwen2_5_sidecar_artifacts(config, output_dir, exporter, embedding_bin, embedding_asset,
+                                     max_length, onnx_path):
+    """Write packager-consumable JSON and binary fragments; return the config path."""
     with open(os.path.join(output_dir, "architecture.json"), "w", encoding="utf-8") as f:
         json.dump(config["architecture"], f, indent=2)
     with open(os.path.join(output_dir, "generation_policy.json"), "w", encoding="utf-8") as f:

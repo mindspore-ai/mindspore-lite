@@ -127,7 +127,8 @@ void FinishGeneration(InternalEngine *e) {
 MSLLMStatus PrepareGeneration(InternalEngine *e, const char *prompt, std::vector<int32_t> *input_ids,
                               MSLLMGenerationConfig *cfg) {
   {
-    std::lock_guard<std::mutex> lock(e->engine_mutex);
+    std::unique_lock<std::mutex> lock(e->engine_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return kMSLLM_ERROR_BUSY;
     if (e->state.load() != EngineState::Value::kReady) {
       if (e->state.load() == EngineState::Value::kGenerating) return kMSLLM_ERROR_BUSY;
       return kMSLLM_ERROR_INVALID_ARGS;
@@ -259,7 +260,9 @@ MSLLMStatus GenerateStream(InternalEngine *e, const std::vector<int32_t> &input_
 using mslite_llm::pipeline::BuildEngine;
 using mslite_llm::pipeline::EngineState;
 using mslite_llm::pipeline::InternalEngine;
+using mslite_llm::pipeline::ResetLoraEngine;
 using mslite_llm::pipeline::SetError;
+using mslite_llm::pipeline::SetLoraEngine;
 using mslite_llm::pipeline::ToPublicStatus;
 
 // Public C API Implementation
@@ -283,9 +286,9 @@ MSLLMStatus MSLLMDestroyModel(MSLLMModelHandle *llm_model) {
   auto *e = reinterpret_cast<InternalEngine *>(*llm_model);
   if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
 
-  // Refuse to destroy while a generation is in-flight. Caller sequence:
-  // Abort -> wait for generation to return -> Destroy.
-  if (e->state.load() == EngineState::Value::kGenerating) return kMSLLM_ERROR_BUSY;
+  std::unique_lock<std::mutex> lock(e->engine_mutex, std::try_to_lock);
+  if (!lock.owns_lock() || e->state.load() == EngineState::Value::kGenerating) return kMSLLM_ERROR_BUSY;
+  lock.unlock();
 
   delete e;
   *llm_model = nullptr;
@@ -294,6 +297,20 @@ MSLLMStatus MSLLMDestroyModel(MSLLMModelHandle *llm_model) {
 
 MSLLMStatus MSLLMBuildModel(MSLLMModelHandle model, const char *path) {
   return BuildEngine(reinterpret_cast<InternalEngine *>(model), path, mslite_llm::pipeline::EngineTask::kGeneration);
+}
+
+MSLLMStatus MSLLMSetLora(MSLLMModelHandle model, const char *lora_msl_path) {
+  if (model == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
+  auto *e = reinterpret_cast<InternalEngine *>(model);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
+  return SetLoraEngine(e, lora_msl_path);
+}
+
+MSLLMStatus MSLLMResetLora(MSLLMModelHandle model) {
+  if (model == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
+  auto *e = reinterpret_cast<InternalEngine *>(model);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
+  return ResetLoraEngine(e);
 }
 
 MSLLMStatus MSLLMSetGenerationConfig(MSLLMModelHandle llm_model, const MSLLMGenerationConfig config) {

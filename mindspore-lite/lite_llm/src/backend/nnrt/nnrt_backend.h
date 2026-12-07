@@ -56,6 +56,8 @@ class NNRTBackend : public Backend {
   /// Reset per-request KV cache state.
   MSLlmStatus Reset() override;
 
+  MSLlmStatus BindLoraWeights(const uint8_t *data, size_t size) override;
+
  private:
   /// Populate NnrtConfig from BackendConfig.resources and BackendConfig.manifest.
   static bool BuildNnrtConfig(const BackendConfig &config, NnrtConfig *nnrt);

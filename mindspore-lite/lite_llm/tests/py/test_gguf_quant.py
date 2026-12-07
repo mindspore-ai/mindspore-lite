@@ -16,6 +16,8 @@
 
 import ast
 import json
+import os
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -119,6 +121,210 @@ def test_q4_untied_qwen3_keeps_pure_output(tiny_hf):
     assert int(by_name["blk.0.attn_k_norm.weight"].tensor_type) == 0
     assert {int(t.tensor_type) for t in reader.tensors} == {0, 2}
     assert gguf_mapping.detect_gguf_quantization(reader) == (QuantType.Q4_0, QuantType.Q4_0)
+
+
+def _write_source_tensor(writer, tensor, mode, rng):
+    """Write a source tensor, with the requested geometry or bias defect."""
+    from gguf.quants import dequantize, quantize
+
+    if mode == "missing_bias" and tensor.name == "blk.0.attn_q.bias":
+        return
+    if mode == "bad_bias" and tensor.name == "blk.0.attn_k.bias":
+        writer.add_tensor(tensor.name, np.zeros(32, dtype=np.float32))
+        return
+    if mode == "head_dim" and tensor.name in (
+            "blk.0.attn_q.weight", "blk.0.attn_k.weight", "blk.0.attn_v.weight", "blk.0.attn_output.weight"):
+        shape = (64, 128) if tensor.name == "blk.0.attn_output.weight" else (128, 64)
+        data = quantize(rng.normal(size=shape).astype(np.float32), gguf.GGMLQuantizationType.Q4_0)
+        writer.add_tensor(tensor.name, data, raw_dtype=gguf.GGMLQuantizationType.Q4_0)
+        return
+    if mode == "head_dim" and tensor.name in ("blk.0.attn_q.bias", "blk.0.attn_k.bias", "blk.0.attn_v.bias"):
+        writer.add_tensor(tensor.name, np.zeros(128, dtype=np.float32))
+        return
+    if tensor.name == "output.weight":
+        data = quantize(dequantize(tensor.data, tensor.tensor_type), gguf.GGMLQuantizationType.Q8_0)
+        writer.add_tensor(tensor.name, data, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+    else:
+        writer.add_tensor(tensor.name, tensor.data, raw_dtype=tensor.tensor_type)
+
+
+def _write_q4_source(tiny_hf, mode=None):
+    """Create a Qwen2 Q4 file with rectangular FFN matrices and an untied Q8 head."""
+    model, _, tensors = tiny_hf
+    config_path = model / "config.json"
+    config = json.loads(config_path.read_text())
+    config.update(intermediate_size=96, tie_word_embeddings=False)
+    config_path.write_text(json.dumps(config))
+    rng = np.random.default_rng(23)
+    for role in ("gate_proj", "up_proj"):
+        tensors[f"model.layers.0.mlp.{role}.weight"] = rng.normal(size=(96, 64)).astype(np.float32)
+    tensors["model.layers.0.mlp.down_proj.weight"] = rng.normal(size=(64, 96)).astype(np.float32)
+    save_file(tensors, str(model / "model.safetensors"))
+    original, source = model / "original.gguf", model / "source.gguf"
+    gguf_quant.export_gguf(model, original, "q4_0")
+    reader = gguf.GGUFReader(original)
+
+    class SourceWriter(gguf.GGUFWriter):
+        def _pack_val(self, val, vtype, add_vtype, sub_type=None):
+            if isinstance(val, bytes) and vtype == gguf.GGUFValueType.ARRAY:
+                return struct.pack("<I", int(vtype)) + val
+            return super()._pack_val(val, vtype, add_vtype, sub_type)
+
+    writer = SourceWriter(str(source), "qwen2")
+    try:
+        for field in reader.fields.values():
+            if field.name.startswith("GGUF.") or field.name == "general.architecture":
+                continue
+            subtype = field.types[-1] if field.types[0] == gguf.GGUFValueType.ARRAY else None
+            writer.add_key_value(field.name, field.contents(), field.types[0], subtype)
+        if mode == "arrays":
+            writer.add_key_value("test.empty", struct.pack("<IQ", 8, 0), gguf.GGUFValueType.ARRAY)
+            writer.add_key_value("test.nested", struct.pack("<IQIQII", 9, 1, 4, 2, 7, 8),
+                                 gguf.GGUFValueType.ARRAY)
+        if mode == "head_dim":
+            writer.add_uint32("qwen2.attention.key_length", 32)
+            writer.add_uint32("qwen2.rope.dimension_count", 32)
+        if mode == "vocab":
+            writer.add_uint32("qwen2.vocab_size", 17)
+        if mode == "partial_rope":
+            writer.add_uint32("qwen2.rope.dimension_count", 8)
+        for tensor in reader.tensors:
+            _write_source_tensor(writer, tensor, mode, rng)
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+    finally:
+        writer.close()
+    return source
+
+
+def _decode_q3_rows(data):
+    """Decode the public type-41 block layout independently of its encoder."""
+    blocks = np.asarray(data).reshape(-1, 14)
+    scales = blocks[:, :2].copy().view("<f2").astype(np.float32)
+    shifts = np.arange(8, dtype=np.uint8)
+    high = ((blocks[:, 2:6, None] >> shifts) & 1).reshape(-1, 32)
+    low = ((blocks[:, 6:14, None] >> (2 * np.arange(4, dtype=np.uint8))) & 3).reshape(-1, 32)
+    return ((low | (high << 2)).astype(np.float32) - 4) * scales
+
+
+def test_q4_gguf_to_q3_preserves_metadata_and_non_decoder_tensors(tiny_hf):
+    """Q4 decoder rows become Q3; a Q8 head is replaced by the shared embedding."""
+    from gguf.quants import dequantize
+
+    source = _write_q4_source(tiny_hf)
+    output = source.with_name("converted.gguf")
+    assert gguf_quant.main(["--model", str(source), "--output", str(output), "--quant-type", "q3_0"]) == 0
+    before = gguf.GGUFReader(source)
+    after = gguf_mapping.open_gguf_reader(output)
+    source_tensors = {tensor.name: tensor for tensor in before.tensors}
+    result_tensors = {tensor.name: tensor for tensor in after.tensors}
+    assert int(source_tensors["output.weight"].tensor_type) == 8
+    assert "output.weight" not in result_tensors
+    for name, field in before.fields.items():
+        if not name.startswith("GGUF.") and name != "general.file_type":
+            assert after.fields[name].types == field.types
+            assert after.fields[name].contents() == field.contents()
+    for name, tensor in result_tensors.items():
+        original = source_tensors[name]
+        assert tuple(tensor.shape) == tuple(original.shape)
+        if name.startswith("blk.") and name.endswith(".weight") and not name.endswith("_norm.weight"):
+            assert int(tensor.tensor_type) == 41
+            expected = dequantize(original.data, original.tensor_type).reshape(-1, 32)
+            actual = _decode_q3_rows(tensor.data)
+            tolerance = np.max(np.abs(expected), axis=1, keepdims=True) / 4 + 0.002
+            assert np.all(np.abs(actual - expected) <= tolerance)
+        else:
+            assert tensor.tensor_type == original.tensor_type
+            np.testing.assert_array_equal(tensor.data, original.data)
+
+
+@pytest.mark.parametrize("alias", ["same", "symlink", "hardlink"])
+def test_q4_gguf_rejects_overwriting_input(tiny_hf, alias):
+    """Even another name for the source cannot be used as the destination."""
+    source = _write_q4_source(tiny_hf)
+    target = source if alias == "same" else source.with_name(alias + ".gguf")
+    if alias == "symlink":
+        target.symlink_to(source)
+    elif alias == "hardlink":
+        os.link(source, target)
+    before = source.read_bytes()
+    with pytest.raises(ValueError):
+        gguf_quant.main(["--model", str(source), "--output", str(target), "--quant-type", "q3_0"])
+    assert source.read_bytes() == before
+
+
+def test_gguf_input_rejects_unsupported_conversion(tiny_hf):
+    """A GGUF source is not silently accepted by the HF-only Q4 path."""
+    source = _write_q4_source(tiny_hf)
+    target = source.with_name("invalid.gguf")
+    with pytest.raises(ValueError):
+        gguf_quant.main(["--model", str(source), "--output", str(target), "--quant-type", "q4_0"])
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("defect", ["architecture", "missing", "mixed_type"])
+def test_q4_gguf_rejects_incompatible_models(tiny_hf, defect):
+    """Foreign architectures, missing projections, and mixed decoder types fail."""
+    from gguf.quants import dequantize
+
+    source = _write_q4_source(tiny_hf)
+    reader = gguf.GGUFReader(source)
+    broken = source.with_name("broken.gguf")
+    writer = gguf.GGUFWriter(str(broken), "qwen3" if defect == "architecture" else "qwen2")
+    try:
+        for field in reader.fields.values():
+            if field.name.startswith("GGUF.") or field.name == "general.architecture":
+                continue
+            subtype = field.types[-1] if field.types[0] == gguf.GGUFValueType.ARRAY else None
+            writer.add_key_value(field.name, field.contents(), field.types[0], subtype)
+        for tensor in reader.tensors:
+            if tensor.name == "blk.0.attn_q.weight" and defect == "missing":
+                continue
+            if tensor.name == "blk.0.attn_q.weight" and defect == "mixed_type":
+                writer.add_tensor(tensor.name, dequantize(tensor.data, tensor.tensor_type))
+            else:
+                writer.add_tensor(tensor.name, tensor.data, raw_dtype=tensor.tensor_type)
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+    finally:
+        writer.close()
+    output = source.with_name("rejected.gguf")
+    with pytest.raises(ValueError):
+        gguf_quant.main(["--model", str(broken), "--output", str(output), "--quant-type", "q3_0"])
+    assert not output.exists()
+
+
+def test_q4_gguf_preserves_empty_and_nested_metadata(tiny_hf):
+    """Array type tags and nested wire data survive without flattening."""
+    source = _write_q4_source(tiny_hf, "arrays")
+    target = source.with_name("arrays.gguf")
+    gguf_quant.main(["--model", str(source), "--output", str(target), "--quant-type", "q3_0"])
+    before = gguf.GGUFReader(source)
+    after = gguf_mapping.open_gguf_reader(target)
+    for name in ("test.empty", "test.nested"):
+        assert b"".join(p.tobytes() for p in before.fields[name].parts[2:]) == \
+               b"".join(p.tobytes() for p in after.fields[name].parts[2:])
+
+
+def test_q4_gguf_uses_explicit_attention_key_length(tiny_hf):
+    """Explicit head size controls projection and bias geometry."""
+    source = _write_q4_source(tiny_hf, "head_dim")
+    target = source.with_name("head-dim.gguf")
+    gguf_quant.main(["--model", str(source), "--output", str(target), "--quant-type", "q3_0"])
+    reader = gguf_mapping.open_gguf_reader(target)
+    assert tuple(next(t for t in reader.tensors if t.name == "blk.0.attn_q.weight").shape) == (64, 128)
+
+
+@pytest.mark.parametrize("mode", ["vocab", "missing_bias", "bad_bias", "partial_rope"])
+def test_q4_gguf_rejects_bad_vocab_or_bias_without_overwriting(tiny_hf, mode):
+    source = _write_q4_source(tiny_hf, mode)
+    target = source.with_name("existing.gguf")
+    target.write_bytes(b"keep existing output")
+    with pytest.raises(ValueError):
+        gguf_quant.main(["--model", str(source), "--output", str(target), "--quant-type", "q3_0"])
+    assert target.read_bytes() == b"keep existing output"
 
 
 @pytest.mark.parametrize("quant_type", ["q4_0", "q3_0"])

@@ -643,6 +643,26 @@ TEST(MslPackageReader, ParsesAndReadsEntries) {
   std::filesystem::remove(path);
 }
 
+TEST(MslPackageReader, ReadModeUsesOpenedFileAndReportsTruncation) {
+  auto path = std::filesystem::temp_directory_path() / ("test_msl_pread_" + MakeStamp() + ".msl");
+  auto original = path.string() + ".original";
+  WriteSingleFileMslV1(path, {{"model.name", {msl_format::kTypeString, StrVal("original")}}},
+                       {{"weights.bin", "original weights"}});
+  MslPackageReader reader;
+  std::string error;
+  ASSERT_TRUE(reader.OpenForRead(path.string(), &error)) << error;
+  std::filesystem::rename(path, original);
+  WriteSingleFileMslV1(path, {}, {{"weights.bin", "replacement"}});
+  std::vector<uint8_t> weights;
+  ASSERT_EQ(reader.ReadEntry("weights.bin", &weights, &error), MSLLM_SUCCESS);
+  EXPECT_EQ(std::string(weights.begin(), weights.end()), "original weights");
+  std::filesystem::resize_file(original, 0);
+  EXPECT_EQ(reader.ReadEntry("weights.bin", &weights, &error), MSLLM_ERROR_MODEL_LOAD);
+  EXPECT_TRUE(weights.empty());
+  std::filesystem::remove(path);
+  std::filesystem::remove(original);
+}
+
 TEST(MslPackageReader, SkipsUnknownKvAndRejectsUnknownType) {
   const uint32_t kTypeString = mslite_llm::msl_format::kTypeString;
 

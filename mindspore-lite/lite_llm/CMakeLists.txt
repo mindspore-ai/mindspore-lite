@@ -87,6 +87,7 @@ if(MSLITE_LLM_ENABLE_NNRT)
 endif()
 include("${TOP_DIR}/cmake/utils.cmake")
 include("${TOP_DIR}/cmake/external_libs/securec.cmake")
+include("${TOP_DIR}/cmake/external_libs/json.cmake")
 # Restore the outer-repo switches set above: they are meaningful only to
 # securec.cmake. If BUILD_LITE leaked onward, gtest.cmake (included later by
 # tests/) would provision gtest 1.8.1 instead of the 1.12.1 baseline — and
@@ -110,6 +111,11 @@ endif()
 # tests/    — gtest unit tests, optional
 add_subdirectory(src)
 add_subdirectory(examples)
+install(FILES "${TOP_DIR}/Third_Party_Open_Source_Software_Notice" DESTINATION .)
+
+if(MSLITE_LLM_CROSS_COMPILE_HARMONYOS)
+    add_subdirectory(tests/st)
+endif()
 
 if(MSLITE_LLM_BUILD_TESTS)
     # enable_testing() must be in the top-level directory for ctest at the

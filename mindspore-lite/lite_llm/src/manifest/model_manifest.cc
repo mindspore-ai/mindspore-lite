@@ -60,30 +60,6 @@ std::string Trim(std::string value) {
   return value;
 }
 
-struct JsonValue {
-  enum class Type {
-    kNull,
-    kBool,
-    kNumber,
-    kString,
-    kArray,
-    kObject,
-  };
-
-  Type type = Type::kNull;
-  bool bool_value = false;
-  double number_value = 0.0;
-  std::string string_value;
-  std::vector<JsonValue> array_value;
-  std::map<std::string, JsonValue> object_value;
-
-  bool IsObject() const { return type == Type::kObject; }
-  bool IsArray() const { return type == Type::kArray; }
-  bool IsString() const { return type == Type::kString; }
-  bool IsNumber() const { return type == Type::kNumber; }
-  bool IsBool() const { return type == Type::kBool; }
-};
-
 class JsonParser {
  public:
   explicit JsonParser(std::string text) : text_(std::move(text)) {}
@@ -256,6 +232,47 @@ class JsonParser {
     return false;
   }
 
+  bool ParseEscape(std::string *out, std::string *error) {
+    if (pos_ >= text_.size()) {
+      SetError(error, "unterminated string escape");
+      return false;
+    }
+    const char esc = text_[pos_++];
+    switch (esc) {
+      case '"':
+      case '\\':
+      case '/':
+        out->push_back(esc);
+        return true;
+      case 'b':
+        out->push_back('\b');
+        return true;
+      case 'f':
+        out->push_back('\f');
+        return true;
+      case 'n':
+        out->push_back('\n');
+        return true;
+      case 'r':
+        out->push_back('\r');
+        return true;
+      case 't':
+        out->push_back('\t');
+        return true;
+      case 'u':
+        if (pos_ + kUnicodeEscapeHexDigits > text_.size()) {
+          SetError(error, "short unicode escape");
+          return false;
+        }
+        out->push_back('?');
+        pos_ += kUnicodeEscapeHexDigits;
+        return true;
+      default:
+        SetError(error, "unsupported string escape");
+        return false;
+    }
+  }
+
   bool ParseString(std::string *out, std::string *error) {
     SkipWhitespace();
     if (pos_ >= text_.size() || text_[pos_] != '"') {
@@ -281,43 +298,8 @@ class JsonParser {
         out->push_back(ch);
         continue;
       }
-      if (pos_ >= text_.size()) {
-        SetError(error, "unterminated string escape");
+      if (!ParseEscape(out, error)) {
         return false;
-      }
-      const char esc = text_[pos_++];
-      switch (esc) {
-        case '"':
-        case '\\':
-        case '/':
-          out->push_back(esc);
-          break;
-        case 'b':
-          out->push_back('\b');
-          break;
-        case 'f':
-          out->push_back('\f');
-          break;
-        case 'n':
-          out->push_back('\n');
-          break;
-        case 'r':
-          out->push_back('\r');
-          break;
-        case 't':
-          out->push_back('\t');
-          break;
-        case 'u':
-          if (pos_ + kUnicodeEscapeHexDigits > text_.size()) {
-            SetError(error, "short unicode escape");
-            return false;
-          }
-          out->push_back('?');
-          pos_ += kUnicodeEscapeHexDigits;
-          break;
-        default:
-          SetError(error, "unsupported string escape");
-          return false;
       }
     }
 
@@ -363,6 +345,7 @@ class JsonParser {
         return false;
       }
       out->type = JsonValue::Type::kNumber;
+      out->number_token = token;
       out->number_value = value;
       return true;
     } catch (const std::exception &e) {
@@ -951,6 +934,46 @@ MSLlmStatus ParseNpuConfig(const JsonValue &root, NpuConfig &out, std::string *e
   return MSLLM_SUCCESS;
 }
 
+MSLlmStatus ParseLoraConfig(const JsonValue &root, LoraConfig &out, std::string *error_message) {
+  const JsonValue *lora = Find(root, "lora");
+  if (lora == nullptr || !lora->IsObject()) {
+    return MSLLM_SUCCESS;
+  }
+  const bool has_present = GetBool(*lora, "present", &out.present);
+  out.input_name = GetString(*lora, "input_name");
+  int32_t total_bytes = 0;
+  if (GetInt(*lora, "total_bytes", &total_bytes)) {
+    if (total_bytes <= 0) {
+      if (error_message != nullptr) {
+        *error_message = "lora.total_bytes must be positive";
+      }
+      return MSLLM_ERROR_INVALID_ARGS;
+    }
+    out.total_bytes = static_cast<uint64_t>(total_bytes);
+  }
+  GetInt(*lora, "rank", &out.rank);
+  GetInt(*lora, "group_size", &out.group_size);
+  if (!has_present && (out.total_bytes > 0 || !out.input_name.empty())) {
+    out.present = true;
+  }
+  if (out.present && out.total_bytes == 0) {
+    if (error_message != nullptr) {
+      *error_message = "lora.total_bytes is required when LoRA is present";
+    }
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+  if (out.present && out.rank != 0 && out.rank != 16) {
+    if (error_message != nullptr) {
+      *error_message = "end-to-end LoRA rank must be 16";
+    }
+    return MSLLM_ERROR_NOT_SUPPORTED;
+  }
+  if (out.input_name.empty()) {
+    out.input_name = "lora_weights";
+  }
+  return MSLLM_SUCCESS;
+}
+
 MSLlmStatus ValidateManifestIdentity(ModelManifest &parsed, std::string *error_message) {
   if (parsed.task.empty()) {
     parsed.task = "generation";
@@ -961,7 +984,7 @@ MSLlmStatus ValidateManifestIdentity(ModelManifest &parsed, std::string *error_m
     }
     return MSLLM_ERROR_NOT_SUPPORTED;
   }
-  if (!parsed.format_version.empty() && parsed.format_version != "1.0") {
+  if (!msl_format::IsSupportedFormatVersion(parsed.format_version)) {
     if (error_message != nullptr) {
       *error_message = "unsupported manifest format_version: " + parsed.format_version;
     }
@@ -1055,6 +1078,12 @@ MSLlmStatus ParseManifest(const std::string &content, ModelManifest *manifest, s
 
   if (ParseNpuConfig(root, parsed.npu, error_message) != MSLLM_SUCCESS) {
     return MSLLM_ERROR_INVALID_ARGS;
+  }
+  parsed.package_kind = GetString(root, "package_kind");
+  parsed.lora_id = GetString(root, "lora_id");
+  const auto lora_status = ParseLoraConfig(root, parsed.lora, error_message);
+  if (lora_status != MSLLM_SUCCESS) {
+    return lora_status;
   }
 
   if (parsed.architecture.mrope_section[0] == 0) {
@@ -1183,17 +1212,33 @@ void ReadKvMropeSection(const std::string &text, ModelArchitecture *architecture
 void ReadKvArchitecture(const MslPackageReader &reader, ModelManifest &m) {
   reader.GetKvString(msl_format::key::kArchName, &m.architecture.name);
   uint32_t u32 = 0;
-  if (reader.GetKvUint32(msl_format::key::kArchNumLayers, &u32)) m.architecture.num_layers = u32;
-  if (reader.GetKvUint32(msl_format::key::kArchHiddenSize, &u32)) m.architecture.hidden_size = u32;
-  if (reader.GetKvUint32(msl_format::key::kArchIntermediateSize, &u32)) m.architecture.intermediate_size = u32;
-  if (reader.GetKvUint32(msl_format::key::kArchNumHeads, &u32)) m.architecture.num_heads = u32;
-  if (reader.GetKvUint32(msl_format::key::kArchNumKvHeads, &u32)) m.architecture.num_kv_heads = u32;
-  if (reader.GetKvUint32(msl_format::key::kArchHeadDim, &u32)) m.architecture.head_dim = u32;
-  if (reader.GetKvUint32(msl_format::key::kArchVocabSize, &u32)) m.architecture.vocab_size = u32;
+  if (reader.GetKvUint32(msl_format::key::kArchNumLayers, &u32)) {
+    m.architecture.num_layers = u32;
+  }
+  if (reader.GetKvUint32(msl_format::key::kArchHiddenSize, &u32)) {
+    m.architecture.hidden_size = u32;
+  }
+  if (reader.GetKvUint32(msl_format::key::kArchIntermediateSize, &u32)) {
+    m.architecture.intermediate_size = u32;
+  }
+  if (reader.GetKvUint32(msl_format::key::kArchNumHeads, &u32)) {
+    m.architecture.num_heads = u32;
+  }
+  if (reader.GetKvUint32(msl_format::key::kArchNumKvHeads, &u32)) {
+    m.architecture.num_kv_heads = u32;
+  }
+  if (reader.GetKvUint32(msl_format::key::kArchHeadDim, &u32)) {
+    m.architecture.head_dim = u32;
+  }
+  if (reader.GetKvUint32(msl_format::key::kArchVocabSize, &u32)) {
+    m.architecture.vocab_size = u32;
+  }
   if (reader.GetKvUint32(msl_format::key::kArchMaxPositionEmbeddings, &u32)) {
     m.architecture.max_position_embeddings = u32;
   }
-  if (reader.GetKvUint32(msl_format::key::kArchTieWordEmbeddings, &u32)) m.architecture.tie_word_embeddings = u32;
+  if (reader.GetKvUint32(msl_format::key::kArchTieWordEmbeddings, &u32)) {
+    m.architecture.tie_word_embeddings = u32;
+  }
   if (reader.GetKvUint32(msl_format::key::kArchNumDeepstack, &u32)) {
     m.architecture.num_deepstack = u32;
   }
@@ -1205,8 +1250,12 @@ void ReadKvArchitecture(const MslPackageReader &reader, ModelManifest &m) {
   reader.GetKvString(msl_format::key::kArchEmbeddingInstruction, &m.embedding_instruction);
   ReadKvVision(reader, m);
   float f32 = 0.0f;
-  if (reader.GetKvFloat32(msl_format::key::kArchRopeTheta, &f32)) m.architecture.rope_theta = f32;
-  if (reader.GetKvFloat32(msl_format::key::kArchNormEps, &f32)) m.architecture.norm_eps = f32;
+  if (reader.GetKvFloat32(msl_format::key::kArchRopeTheta, &f32)) {
+    m.architecture.rope_theta = f32;
+  }
+  if (reader.GetKvFloat32(msl_format::key::kArchNormEps, &f32)) {
+    m.architecture.norm_eps = f32;
+  }
   m.architecture.present = m.architecture.num_layers > 0;
 }
 
@@ -1214,12 +1263,24 @@ bool ReadKvNpuConfig(const MslPackageReader &reader, NpuConfig &out, std::string
   NpuConfig parsed;
   uint32_t u32 = 0;
   bool flag = false;
-  if (reader.GetKvUint32(msl_format::key::kNpuMaxLength, &u32)) parsed.max_length = u32;
-  if (reader.GetKvUint32(msl_format::key::kNpuChunkSize, &u32)) parsed.chunk_size = u32;
-  if (reader.GetKvUint32(msl_format::key::kNpuScaleGpSize, &u32)) parsed.scale_gp_size = u32;
-  if (reader.GetKvBool(msl_format::key::kNpuEmbeddingQuant, &flag)) parsed.embedding_quant = flag;
-  if (reader.GetKvBool(msl_format::key::kNpuSkipLmhead, &flag)) parsed.skip_lmhead = flag;
-  if (reader.GetKvBool(msl_format::key::kNpuBackendSampling, &flag)) parsed.backend_sampling = flag;
+  if (reader.GetKvUint32(msl_format::key::kNpuMaxLength, &u32)) {
+    parsed.max_length = u32;
+  }
+  if (reader.GetKvUint32(msl_format::key::kNpuChunkSize, &u32)) {
+    parsed.chunk_size = u32;
+  }
+  if (reader.GetKvUint32(msl_format::key::kNpuScaleGpSize, &u32)) {
+    parsed.scale_gp_size = u32;
+  }
+  if (reader.GetKvBool(msl_format::key::kNpuEmbeddingQuant, &flag)) {
+    parsed.embedding_quant = flag;
+  }
+  if (reader.GetKvBool(msl_format::key::kNpuSkipLmhead, &flag)) {
+    parsed.skip_lmhead = flag;
+  }
+  if (reader.GetKvBool(msl_format::key::kNpuBackendSampling, &flag)) {
+    parsed.backend_sampling = flag;
+  }
   std::string embedding_format;
   if (reader.GetKvString("npu.embedding_format", &embedding_format) &&
       !ParseEmbeddingFormat(embedding_format, parsed, error_message)) {
@@ -1247,7 +1308,9 @@ MSLlmStatus ReadKvLiteRt(const MslPackageReader &reader, ModelManifest &m, std::
     m.litert.has_prefill = true;
     m.litert.prefill_path = str;
   }
-  if (reader.GetKvUint32(msl_format::key::kLitertPrefillSeqLen, &u32)) m.litert.prefill_seq_len = u32;
+  if (reader.GetKvUint32(msl_format::key::kLitertPrefillSeqLen, &u32)) {
+    m.litert.prefill_seq_len = u32;
+  }
   if (reader.GetKvString(msl_format::key::kLitertDecodePath, &str)) {
     m.litert.present = true;
     m.litert.has_decode = true;
@@ -1261,9 +1324,15 @@ MSLlmStatus ReadKvLiteRt(const MslPackageReader &reader, ModelManifest &m, std::
   if (reader.GetKvString(msl_format::key::kLitertVisionWeightPath, &str)) {
     m.litert.vision_weight_path = str;
   }
-  if (reader.GetKvBool(msl_format::key::kLitertDecodeDynamicPastLen, &flag)) m.litert.decode_dynamic_past_len = flag;
-  if (reader.GetKvUint32(msl_format::key::kLitertDecodePastLen, &u32)) m.litert.decode_past_len = u32;
-  if (reader.GetKvUint32(msl_format::key::kLitertDecodeMaxPastLen, &u32)) m.litert.decode_max_past_len = u32;
+  if (reader.GetKvBool(msl_format::key::kLitertDecodeDynamicPastLen, &flag)) {
+    m.litert.decode_dynamic_past_len = flag;
+  }
+  if (reader.GetKvUint32(msl_format::key::kLitertDecodePastLen, &u32)) {
+    m.litert.decode_past_len = u32;
+  }
+  if (reader.GetKvUint32(msl_format::key::kLitertDecodeMaxPastLen, &u32)) {
+    m.litert.decode_max_past_len = u32;
+  }
 
   std::string variants_json;
   if (reader.GetKvString(msl_format::key::kLitertDecodeVariants, &variants_json) && !variants_json.empty()) {
@@ -1353,12 +1422,50 @@ MSLlmStatus BuildModelManifestFromKv(const MslPackageReader &reader, ModelManife
     m.assets.present = true;
     m.assets.tokenizer = str;
   }
-  if (reader.GetKvString(msl_format::key::kAssetEmbedding, &str)) m.assets.embedding = str;
-  if (reader.GetKvString(msl_format::key::kAssetEmbeddingFp16, &str)) m.assets.embedding_fp16 = str;
-  if (reader.GetKvString(msl_format::key::kAssetRopeSin, &str)) m.assets.rope_sin = str;
-  if (reader.GetKvString(msl_format::key::kAssetRopeCos, &str)) m.assets.rope_cos = str;
-  if (reader.GetKvString(msl_format::key::kAssetAttentionMask, &str)) m.assets.attention_mask = str;
+  if (reader.GetKvString(msl_format::key::kAssetEmbedding, &str)) {
+    m.assets.embedding = str;
+  }
+  if (reader.GetKvString(msl_format::key::kAssetEmbeddingFp16, &str)) {
+    m.assets.embedding_fp16 = str;
+  }
+  if (reader.GetKvString(msl_format::key::kAssetRopeSin, &str)) {
+    m.assets.rope_sin = str;
+  }
+  if (reader.GetKvString(msl_format::key::kAssetRopeCos, &str)) {
+    m.assets.rope_cos = str;
+  }
+  if (reader.GetKvString(msl_format::key::kAssetAttentionMask, &str)) {
+    m.assets.attention_mask = str;
+  }
 
+  const bool has_lora_present = reader.GetKvBool(msl_format::key::kLoraPresent, &m.lora.present);
+  reader.GetKvString(msl_format::key::kLoraInputName, &m.lora.input_name);
+  uint64_t total_bytes = 0;
+  if (reader.GetKvUint64(msl_format::key::kLoraTotalBytes, &total_bytes)) {
+    m.lora.total_bytes = total_bytes;
+  } else {
+    uint32_t total32 = 0;
+    if (reader.GetKvUint32(msl_format::key::kLoraTotalBytes, &total32)) {
+      m.lora.total_bytes = total32;
+    }
+  }
+  if (reader.GetKvUint32(msl_format::key::kLoraRank, &u32)) {
+    m.lora.rank = static_cast<int32_t>(u32);
+  }
+  if (reader.GetKvUint32(msl_format::key::kLoraGroupSize, &u32)) {
+    m.lora.group_size = static_cast<int32_t>(u32);
+  }
+  if (!has_lora_present && (m.lora.total_bytes > 0 || !m.lora.input_name.empty())) {
+    m.lora.present = true;
+  }
+  if (m.lora.present) {
+    if (m.lora.input_name.empty()) {
+      m.lora.input_name = "lora_weights";
+    }
+  }
+
+  reader.GetKvString(msl_format::key::kPackageKind, &m.package_kind);
+  reader.GetKvString(msl_format::key::kLoraId, &m.lora_id);
   *manifest = std::move(m);
   return MSLLM_SUCCESS;
 }

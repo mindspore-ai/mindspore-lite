@@ -255,6 +255,13 @@ MSLlmStatus ModelInstance::ResetGenerationState() {
   return MSLLM_SUCCESS;
 }
 
+MSLlmStatus ModelInstance::BindLoraWeights(const uint8_t *data, size_t size) {
+  if (!loaded_ || backend_ == nullptr) {
+    return MSLLM_ERROR_INTERNAL;
+  }
+  return backend_->BindLoraWeights(data, size);
+}
+
 int32_t ModelInstance::GetContextLimit() const {
   int32_t limit = weights_.max_position_embeddings;
   if (model_config_.max_context_len > 0 && (limit <= 0 || model_config_.max_context_len < limit)) {
