@@ -77,6 +77,7 @@ class InnerPromptFlashAttentionS1s2Bns1X310 : public InnerPromptFlashAttentionS1
 
 template <typename PFAT>
 __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310<PFAT>::Process() {
+  this->BuildMaskFlagGrid();  // [mask-grid skip] private, no cross-core sync needed
   ComputeEachCore(this->tmp_block_idx);
 }
 
@@ -139,7 +140,10 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310<PFAT>::ComputeEachC
   int32_t outerSize, innerSize;
   // step 1 fetch and compute bmm1
   if (this->isOuterLoopStart_) {
-    if (this->needCalMask_) {
+    // [mask-grid skip] first inner tile of this core's first outer block
+    const bool skipFirstMask =
+      this->maskFlagActive_ && this->MaskTileIsZeroAt(this->maskFlagTileBase_ + static_cast<uint64_t>(startIndex));
+    if (this->needCalMask_ && !skipFirstMask) {
       this->AttenMaskCopyIn(this->attenMaskCoreOffset, this->singleProcessSInnerSize, 0);
     }
     outerSize = this->isOuterTail_ ? this->singleProcessSOuterSizeTail : this->singleProcessSOuterSize;
@@ -160,6 +164,9 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310<PFAT>::ComputeEachC
     this->isInnerLoopLast_ = sInnerLoopIdx == endIndex - 1;
     this->isNextInnerLoopLast_ =
       (endIndex - startIndex == 1) || ((endIndex - startIndex) > 1 && (sInnerLoopIdx == endIndex - 2));
+    // [mask-grid skip] this tile's mask contribution is empty => no copy, no add
+    this->skipMaskTile_ =
+      this->maskFlagActive_ && this->MaskTileIsZeroAt(this->maskFlagTileBase_ + static_cast<uint64_t>(sInnerLoopIdx));
     LocalTensor<mm1OutputType> mmResUb = this->Bmm1Queue.template AllocTensor<mm1OutputType>();
 
     this->maskCopyInCol = this->singleProcessSInnerSize;
@@ -185,7 +192,18 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310<PFAT>::ComputeEachC
     }
     // step4: compute bmm2
     if (!(this->isInnerLoopLast_ && this->isOuterLoopLast_)) {
-      if (this->needCalMask_) {
+      // [mask-grid skip] the tile prefetched here is sInnerLoopIdx + 1, or tile 0
+      // of the next outer block when this is the last inner tile.
+      bool skipMaskCopy = false;
+      if (this->maskFlagActive_) {
+        if (!this->isInnerLoopLast_) {
+          skipMaskCopy = this->MaskTileIsZeroAt(this->maskFlagTileBase_ + static_cast<uint64_t>(sInnerLoopIdx) + 1U);
+        } else if (!this->isOuterLoopLast_) {
+          skipMaskCopy =
+            this->MaskTileIsZeroAt(this->maskFlagTileBase_ + static_cast<uint64_t>(this->maskFlagInnerCount_));
+        }
+      }
+      if (this->needCalMask_ && !skipMaskCopy) {
         SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
         WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
         this->AttenMaskCopyIn(this->attenMaskOffset, this->singleProcessSInnerSize, 0);
@@ -423,6 +441,12 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310<PFAT>::ProcessOuter
       ComputeSInnerLoopRange(actualSeqLengthsIdx, preTokens_, nextTokens_, start_idx, end_idx);
     }
     ApplyBandTailOverride(useBand, end_idx, origTail, origTailAlign);
+    // [mask-grid skip] bit base of (sIdx, this row block); the band fast path can
+    // start at a non-zero inner tile whose mask is not the one the kernel copies,
+    // so the grid is only used when the window starts at column 0.
+    this->maskFlagActive_ = this->useMaskFlagGrid_ && (start_idx == 0);
+    this->maskFlagTileBase_ =
+      (static_cast<uint64_t>(sIdx) * this->maskFlagRowBlocks_ + sOuterLoopIdx) * this->maskFlagInnerCount_;
     SInnerLoopFunc(start_idx, end_idx);
   }
 }

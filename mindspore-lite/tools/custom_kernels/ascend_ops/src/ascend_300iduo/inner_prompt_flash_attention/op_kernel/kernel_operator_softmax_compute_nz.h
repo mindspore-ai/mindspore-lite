@@ -27,7 +27,6 @@
 
 #pragma begin_pipe(V)
 namespace AscendC {
-constexpr bool SOFTMAX_EXP_FAST = true;
 // Elements per NZ block row on the Vector pipe: 128 floats = 8 x 16-element
 // fractal columns; 16 = fractal dim, 2 = fp32 elements per 32-byte repeat.
 constexpr uint32_t NZ_BLOCK_ROW_ELEMENTS = 128;
@@ -46,11 +45,22 @@ __aicore__ inline void ReduceMaxLastNZImplPFA(const LocalTensor<half> &dst, cons
                                       : SOFTMAX_SHAPE_NZ_BASIC_COUNT;
   SetMaskCount();
   SetVectorMask<half, MaskMode::COUNTER>(0, splitCount);
-  Muls<half, false>(dst, src, 1.0, MASK_PLACEHOLDER, 1, {1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
-  PipeBarrier<PIPE_V>();
-  for (int j = 1; j < splitNZBlockCount; j++) {
-    Max<half, false>(dst, dst, src[splitOffset * j], MASK_PLACEHOLDER, 1,
+  // C2: seed the reduction straight from the first two K-blocks instead of copying
+  // src[0] with a Muls-by-1.0 (exact in fp16, so the reduction result is bit-exact)
+  // -- saves one full-tile vector pass per reduction. 1-block shapes keep the copy.
+  // The first two NZ K blocks seed the reduction (exact, one full-tile pass less).
+  constexpr uint32_t kSeedNZBlockCount = 2U;
+  if (splitNZBlockCount >= kSeedNZBlockCount) {
+    Max<half, false>(dst, src, src[splitOffset], MASK_PLACEHOLDER, 1,
                      {1, 1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
+    PipeBarrier<PIPE_V>();  // [determinism] in-place dst WAR/RAW between accumulate ops
+    for (uint32_t j = kSeedNZBlockCount; j < splitNZBlockCount; j++) {
+      Max<half, false>(dst, dst, src[splitOffset * j], MASK_PLACEHOLDER, 1,
+                       {1, 1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
+      PipeBarrier<PIPE_V>();
+    }
+  } else {
+    Muls<half, false>(dst, src, 1.0, MASK_PLACEHOLDER, 1, {1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
     PipeBarrier<PIPE_V>();
   }
   SetVectorMask<half, MaskMode::COUNTER>(0, reduceParam.srcM * 16);     // 16: FLOAT_NUM_PER_BLK
@@ -94,11 +104,20 @@ __aicore__ inline void ReduceSumLastNZImplPFA(const LocalTensor<half> &dst, cons
                                       : SOFTMAX_SHAPE_NZ_BASIC_COUNT;
   SetMaskCount();
   SetVectorMask<half, MaskMode::COUNTER>(0, splitCount);
-  Muls<half, false>(dst, src, 1.0, MASK_PLACEHOLDER, 1, {1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
-  PipeBarrier<PIPE_V>();
-  for (int j = 1; j < splitNZBlockCount; j++) {
-    Add<half, false>(dst, dst, src[splitOffset * j], MASK_PLACEHOLDER, 1,
+  // C2: same seeding trick as ReduceMaxLastNZImplPFA (bit-exact, one pass less).
+  // The first two NZ K blocks seed the reduction (exact, one full-tile pass less).
+  constexpr uint32_t kSeedNZBlockCount = 2U;
+  if (splitNZBlockCount >= kSeedNZBlockCount) {
+    Add<half, false>(dst, src, src[splitOffset], MASK_PLACEHOLDER, 1,
                      {1, 1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
+    PipeBarrier<PIPE_V>();  // [determinism] see ReduceMaxLastNZImplPFA
+    for (uint32_t j = kSeedNZBlockCount; j < splitNZBlockCount; j++) {
+      Add<half, false>(dst, dst, src[splitOffset * j], MASK_PLACEHOLDER, 1,
+                       {1, 1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
+      PipeBarrier<PIPE_V>();
+    }
+  } else {
+    Muls<half, false>(dst, src, 1.0, MASK_PLACEHOLDER, 1, {1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
     PipeBarrier<PIPE_V>();
   }
 
@@ -282,25 +301,22 @@ __aicore__ inline void ExpFast(const LocalTensor<T> &dst, const LocalTensor<T> &
     float a = 1.0f / temp / temp / 2.0f;
     float b = temp;
     float c = 0.5f;
+    // Every step below is in-place on dst and issues on the V pipe, which executes them in
+    // issue order, so this chain needs no PipeBarrier between steps (the barriers kept in the
+    // NZ reduction seeds are conservative extras, not a correctness requirement here).
     Maxs<T, false>(dst, src, -64.0f, MASK_PLACEHOLDER, repeatTimes, repeatParams);
-    PipeBarrier<PIPE_V>();
     Adds<T, false>(dst, dst, b, MASK_PLACEHOLDER, repeatTimes, repeatParams);
-    PipeBarrier<PIPE_V>();
     Mul<T, false>(
       dst, dst, dst, MASK_PLACEHOLDER, repeatTimes,
       {(uint8_t)repeatParams.dstBlkStride, (uint8_t)repeatParams.srcBlkStride, (uint8_t)repeatParams.srcBlkStride,
        (uint8_t)repeatParams.dstRepStride, (uint8_t)repeatParams.srcRepStride, (uint8_t)repeatParams.srcRepStride});
-    PipeBarrier<PIPE_V>();
     Muls<T, false>(dst, dst, a, MASK_PLACEHOLDER, repeatTimes, repeatParams);
-    PipeBarrier<PIPE_V>();
     Adds<T, false>(dst, dst, c, MASK_PLACEHOLDER, repeatTimes, repeatParams);
-    PipeBarrier<PIPE_V>();
     for (uint32_t i = 0; i < N; ++i) {
       Mul<T, false>(
         dst, dst, dst, MASK_PLACEHOLDER, repeatTimes,
         {(uint8_t)repeatParams.dstBlkStride, (uint8_t)repeatParams.srcBlkStride, (uint8_t)repeatParams.srcBlkStride,
          (uint8_t)repeatParams.dstRepStride, (uint8_t)repeatParams.srcRepStride, (uint8_t)repeatParams.srcRepStride});
-      PipeBarrier<PIPE_V>();
     }
   } else {
     // 2^10 / 0.69314718
@@ -308,11 +324,8 @@ __aicore__ inline void ExpFast(const LocalTensor<T> &dst, const LocalTensor<T> &
     // 2^10 * (15 - 0.043677448)
     half b = 15315.27429;
     Maxs<T, false>(dst, src, -64.0f, MASK_PLACEHOLDER, repeatTimes, repeatParams);
-    PipeBarrier<PIPE_V>();
     Muls<T, false>(dst, dst, a, MASK_PLACEHOLDER, repeatTimes, repeatParams);
-    PipeBarrier<PIPE_V>();
     Adds<T, false>(dst, dst, b, MASK_PLACEHOLDER, repeatTimes, repeatParams);
-    PipeBarrier<PIPE_V>();
     LocalTensor<int16_t> tmp = dst.template ReinterpretCast<int16_t>();
     Cast<int16_t, T, false>(tmp, dst, RoundMode::CAST_RINT, MASK_PLACEHOLDER, repeatTimes, repeatParams);
   }
@@ -459,7 +472,7 @@ __aicore__ inline void SoftmaxFlashV2NZNoUpdateImplPFA(const LocalTensor<T> &dst
   for (uint32_t i = 0; i < tiling.rangeM; i++) {
     offset1 = i * splitCount;
     offset2 = i * tiling.reduceSize;
-    if (tiling.tailM == 0 && i == tiling.rangeM - 1) {
+    if (tiling.tailM == 0 && i == tiling.rangeM - 1 && splitCount > paddingTailCount) {
       splitCount -= paddingTailCount;
     }
     SoftMaxGenericNZImplPFA<true>(dstTensor, sumTensor, maxTensor, srcTensor, workLocal, tiling, mask, offset1, offset2,
@@ -469,7 +482,10 @@ __aicore__ inline void SoftmaxFlashV2NZNoUpdateImplPFA(const LocalTensor<T> &dst
   if (tiling.tailM != 0) {
     offset1 = tiling.rangeM * splitCount;
     offset2 = tiling.rangeM * tiling.reduceSize;
-    splitCount = tiling.tailM * SOFTMAX_SHAPE_NZ_BASIC_COUNT - paddingTailCount;
+    splitCount = tiling.tailM * SOFTMAX_SHAPE_NZ_BASIC_COUNT;
+    if (splitCount > paddingTailCount) {
+      splitCount -= paddingTailCount;
+    }
     SoftMaxGenericNZImplPFA<true>(dstTensor, sumTensor, maxTensor, srcTensor, workLocal, tiling, mask, offset1, offset2,
                                   splitCount, tailReduceParam);
   }
@@ -497,7 +513,7 @@ __aicore__ inline void SoftmaxFlashV2NZUpdateImplPFA(
   for (uint32_t i = 0; i < tiling.rangeM; i++) {
     offset1 = i * splitCount;
     offset2 = i * tiling.reduceSize;
-    if (tiling.tailM == 0 && i == tiling.rangeM - 1) {
+    if (tiling.tailM == 0 && i == tiling.rangeM - 1 && splitCount > paddingTailCount) {
       splitCount -= paddingTailCount;
     }
     FlashV2NZUpdateGenericImplPFA(dstTensor, sumTensor, maxTensor, srcTensor, expMaxTensor, inSumTensor, inMaxTensor,
@@ -507,7 +523,10 @@ __aicore__ inline void SoftmaxFlashV2NZUpdateImplPFA(
   if (tiling.tailM != 0) {
     offset1 = tiling.rangeM * splitCount;
     offset2 = tiling.rangeM * tiling.reduceSize;
-    splitCount = tiling.tailM * SOFTMAX_SHAPE_NZ_BASIC_COUNT - paddingTailCount;
+    splitCount = tiling.tailM * SOFTMAX_SHAPE_NZ_BASIC_COUNT;
+    if (splitCount > paddingTailCount) {
+      splitCount -= paddingTailCount;
+    }
     FlashV2NZUpdateGenericImplPFA(dstTensor, sumTensor, maxTensor, srcTensor, expMaxTensor, inSumTensor, inMaxTensor,
                                   workLocal, tiling, mask, offset1, offset2, splitCount, tailReduceParam);
   }
@@ -557,8 +576,13 @@ __aicore__ inline bool SoftMaxFlashV2TilingFuncPFA(const LastAxisShapeND &ndinfo
   softmaxTiling.outMaxK = elementNumPerBlk;
   softmaxTiling.outMaxSize = ndinfo.m * elementNumPerBlk;
 
+  // The compute_nz path is fully in-place on the half NZ tile, so every row of the tile has
+  // to be processed as one full chunk: a row split smaller than srcM would reinterpret the
+  // tile with the compact-work-buffer stride the CANN reference API uses (this copy has no
+  // such float round-trip). Its scratch is the max/sum/reduce work blocks below, so size
+  // splitSize from their real footprint instead of the m*k float copy size.
   if (isDataFormatNZ) {
-    softmaxTiling.reduceM = workLocalSize / (SOFTMAX_SHAPE_NZ_BASIC_COUNT * HALF_FACTOR + ndinfo.k);
+    softmaxTiling.reduceM = ndinfo.m;
   }
   if (softmaxTiling.reduceM < ndinfo.m && softmaxTiling.reduceM > SOFTMAX_BASIC_TILE_NUM) {
     softmaxTiling.reduceM = softmaxTiling.reduceM / SOFTMAX_BASIC_TILE_NUM * SOFTMAX_BASIC_TILE_NUM;
@@ -570,7 +594,19 @@ __aicore__ inline bool SoftMaxFlashV2TilingFuncPFA(const LastAxisShapeND &ndinfo
 
   softmaxTiling.splitM = softmaxTiling.reduceM;
   softmaxTiling.splitK = ndinfo.k;
-  softmaxTiling.splitSize = softmaxTiling.reduceM * ndinfo.k;
+  uint32_t splitSize = softmaxTiling.reduceM * ndinfo.k;
+  if (isDataFormatNZ &&
+      (static_cast<uint32_t>(splitSize) + (isUpdate ? 4U : 1U) * static_cast<uint32_t>(softmaxTiling.reduceSize) >
+       workLocalSize)) {
+    // The CANN float-copy scratch (m*k) does not fit. The in-place path keeps tmpBuffer1
+    // at splitSize, and the update path additionally holds inMaxTmp/inSumTmp and the
+    // sum-update span after it (4 * reduceSize floats past splitSize); the no-update path
+    // only needs one reduceSize block. Shrink splitSize to one reduce block, which the
+    // host tiling guarantees fits (see the p4 scratch guard). Keep the historical address
+    // for shapes where the m*k stride already leaves enough room.
+    splitSize = static_cast<uint32_t>(softmaxTiling.reduceSize);
+  }
+  softmaxTiling.splitSize = splitSize;
   ASCENDC_ASSERT((softmaxTiling.reduceM > 0),
                  { KERNEL_LOG(KERNEL_ERROR, "softmaxflashv2 need min tmpbuffer is not enough."); });
   softmaxTiling.rangeM = ndinfo.m / softmaxTiling.reduceM;

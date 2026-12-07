@@ -1,5 +1,7 @@
 /**
- * adapted from https://github.com/hicann/ops-transformer/blob/master/attention/prompt_flash_attention/op_host/prompt_flash_attention_tiling.cpp
+ * adapted from
+ * https://github.com/hicann/ops-transformer
+ *   (attention/prompt_flash_attention/op_host/prompt_flash_attention_tiling.cpp)
  * Copyright (c) 2025 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
@@ -485,6 +487,25 @@ size_t InnerPromptFlashAttentionTiling::GetPFAWorkSpaceSize(InnerPromptFlashAtte
   const uint64_t defaultSysWorkspaceSize910B = 16U * 1024U * 1024U;
   if (curShortSocName == platform_ascendc::SocVersion::ASCEND310P) {
     sysWorkspaceSize = defaultSysWorkspaceSize;  // sys workspace size default value
+    // [mask-grid skip] one private bit grid per core: a "this (rowBlock,
+    // innerTile) mask tile is all zero" flag, filled by the kernel from the mask
+    // itself. The kernel sizes its grid from the same tiling fields.
+    const uint32_t gridSOuter = tilingData.promptAttentionSingleCoreParams.get_singleProcessSOuterSize();
+    const uint32_t gridSInner = tilingData.promptAttentionSingleCoreParams.get_singleProcessSInnerSize();
+    const uint64_t gridSeqCount = tilingData.promptAttentionBaseParams.get_dimNumOfseq();
+    if ((tilingData.promptAttentionBaseParams.get_useMask() == 1) && (gridSOuter != 0U) && (gridSInner != 0U) &&
+        (gridSeqCount == 1U) && (tilingData.promptAttentionSingleCoreParams.get_attenMaskBatch() == 1U)) {
+      const uint64_t rowBlocks = (tilingData.promptAttentionBaseParams.get_seqSize() + gridSOuter - 1U) / gridSOuter;
+      const uint64_t innerCount =
+        (tilingData.promptAttentionBaseParams.get_seqInnerSize() + gridSInner - 1U) / gridSInner;
+      const uint64_t gridBits = gridSeqCount * rowBlocks * innerCount;
+      if (gridBits >= 1024U) {  // keep in sync with the kernel's minGridBits
+        const uint64_t words = (gridBits + 63U) / 64U;
+        const uint64_t flagBytes = (words * sizeof(uint64_t) * coreNum + 511U) / 512U * 512U;
+        return sysWorkspaceSize + flagBytes;
+      }
+      return sysWorkspaceSize;
+    }
     return sysWorkspaceSize;
   } else {  // 910b
     uint64_t maxSpmSize = tilingData.promptAttentionTensorSizeRect.get_spmTmpSize();
@@ -5552,6 +5573,195 @@ ge::graphStatus InnerPromptFlashAttentionTiling::RunBigKernelTilingWithParams(
   uint32_t fromFused = contextKeyParams.fromFused;
   tilingData.promptAttentionSingleCoreParams.set_singleProcessSOuterSize(sOuterFactor);
   tilingData.promptAttentionSingleCoreParams.set_singleProcessSInnerSize(sInnerFactor);
+
+  // [p0/p2 built-in float softmax guard] On 310P, inner_precise 0/2 selects the CANN built-in
+  // float NZ SoftmaxFlashV2 (tiling key 12888). When a bool mask is present it shrinks the
+  // softmax tmp buffer, which makes the device-side M split smaller than the SOuter tile. For
+  // an outer block that is *partial* (a batch length spans >=1 full SOuter tile plus a
+  // remainder) that path then produces NaN / nondeterministic output for the whole partial
+  // block (reproduced down to the base commit; see PERFORMANCE_ANALYSIS §15). p1/p3 (half
+  // clone) and p4 (compute_nz) are different softmax paths and are unaffected, as are p0/p2
+  // shapes with no partial outer block. The defect sits in the FP16 input path only: int8/bf16
+  // inputs take their own half path and never reach the built-in float softmax, so they are not
+  // rejected. Rejecting the unsafe combination turns a silent NaN into an explicit error
+  // instead of shipping wrong data.
+  if ((curShortSocName == platform_ascendc::SocVersion::ASCEND310P) && (innerPrecise == HIGH_PRECISION) &&
+      (tilingData.promptAttentionBaseParams.get_useMask() == 1) && (contextKeyParams.inputDataType == ge::DT_FLOAT16)) {
+    const uint64_t sOuterTile = static_cast<uint64_t>(sOuterFactor);
+    const uint64_t seqSize = static_cast<uint64_t>(tilingData.promptAttentionBaseParams.get_seqSize());
+    bool hasPartialOuterTail = false;
+    // The kernel derives the SOuter block count / tail from min(Q_len, seqInnerSize + preTokens)
+    // (base header: actualSeqLengthPerBatch), so mirror that cap exactly.
+    const int64_t outerCap =
+      static_cast<int64_t>(tilingData.promptAttentionBaseParams.get_seqInnerSize()) + sparsePreTokens;
+    auto hasPartialTailFor = [outerCap, sOuterTile](uint64_t qLen) {
+      uint64_t len = qLen;
+      if (outerCap <= 0) {
+        return false;
+      }
+      if (static_cast<int64_t>(len) > outerCap) {
+        len = static_cast<uint64_t>(outerCap);
+      }
+      return (len > sOuterTile) && ((len % sOuterTile) != 0);
+    };
+    if (!actualSeqLengths.empty()) {
+      for (size_t i = 0; i < actualSeqLengths.size(); i++) {
+        const uint64_t rawLen = static_cast<uint64_t>(actualSeqLengths[i]);
+        const uint64_t qLen = (rawLen == 0U) ? seqSize : rawLen;  // 0 means "unset" -> full sequence
+        if (hasPartialTailFor(qLen)) {
+          hasPartialOuterTail = true;
+          break;
+        }
+      }
+    } else {
+      hasPartialOuterTail = hasPartialTailFor(seqSize);
+    }
+    OP_CHECK_IF(hasPartialOuterTail,
+                OPS_REPORT_VECTOR_INNER_ERR(
+                  contextKeyParams.opName,
+                  "inner_precise=0/2 with a bool mask is not supported when a query length spans a full SOuter "
+                  "tile (%lu) plus a partial remainder: the 310P built-in float softmax mis-handles the partial "
+                  "last outer block (NaN/nondeterministic). Use inner_precise=1/3, remove the mask, or make the "
+                  "query length a multiple of %lu.",
+                  sOuterTile, sOuterTile),
+                return ge::GRAPH_FAILED);
+  }
+
+  // [p4 small-tile guard] The compute_nz path (inner_precise=4 on 310P) is fully in-place on
+  // the half NZ tile. Measured across D=64/96/128/192/256, S1 in {32,64,128,256}, S2 in
+  // {16..512} and every bool-mask kind (PERFORMANCE_ANALYSIS §16): the softmax tile must hold
+  // more than 2048 elements (2048 is additionally unsafe when a mask is added). Tiles at or
+  // below that size silently drop rows to NaN / unnormalized values (the same tiles are
+  // correct on p1/p3), so reject them instead of emitting wrong data. Production p4 (Q tile
+  // 128, KV tile 128 -> 16384) and all larger p4 shapes are unaffected.
+  if ((curShortSocName == platform_ascendc::SocVersion::ASCEND310P) && (innerPrecise == APPROXIMATE_COMPUTATION)) {
+    const uint64_t sOuterTile = static_cast<uint64_t>(sOuterFactor);
+    const uint64_t sInnerTile = static_cast<uint64_t>(sInnerFactor);
+    const uint64_t kvSeqInnerSize = static_cast<uint64_t>(tilingData.promptAttentionBaseParams.get_seqInnerSize());
+    const uint64_t seqSize = static_cast<uint64_t>(tilingData.promptAttentionBaseParams.get_seqSize());
+    const int64_t outerCap =
+      static_cast<int64_t>(tilingData.promptAttentionBaseParams.get_seqInnerSize()) + sparsePreTokens;
+    auto alignUp16 = [](uint64_t x) -> uint64_t { return (x + 15ULL) / 16ULL * 16ULL; };
+    uint64_t minOuter = sOuterTile;
+    auto considerOuter = [&minOuter, outerCap, sOuterTile, &alignUp16](uint64_t qLen) {
+      if (outerCap <= 0) {
+        return;
+      }
+      uint64_t len = qLen;
+      if (static_cast<int64_t>(len) > outerCap) {
+        len = static_cast<uint64_t>(outerCap);
+      }
+      if (len == 0U) {
+        return;
+      }
+      if (len < sOuterTile) {
+        minOuter = std::min(minOuter, alignUp16(len));
+      } else if ((len % sOuterTile) != 0U) {
+        minOuter = std::min(minOuter, alignUp16(len % sOuterTile));
+      }
+    };
+    if (!actualSeqLengths.empty()) {
+      for (size_t i = 0; i < actualSeqLengths.size(); i++) {
+        const uint64_t rawLen = static_cast<uint64_t>(actualSeqLengths[i]);
+        considerOuter((rawLen == 0U) ? seqSize : rawLen);  // 0 means "unset" -> full sequence
+      }
+    } else {
+      considerOuter(seqSize);
+    }
+    uint64_t minInner = sInnerTile;
+    if (kvSeqInnerSize < sInnerTile) {
+      minInner = alignUp16(kvSeqInnerSize);
+    } else if ((kvSeqInnerSize % sInnerTile) != 0U) {
+      minInner = alignUp16(kvSeqInnerSize % sInnerTile);
+    }
+    // Varlen KV: the kernel sizes each batch's last inner block from that batch's real
+    // KV length (GetSingleCoreParam -> singleProcessSInnerSizeTail), so a short KV tail
+    // shrinks srcK far below the padded seqInnerSize and the same 2048-element tiny-tile
+    // defect applies (measured: S1=32/S2=128/actual KV=32 -> 32x32 tile -> NaN while the
+    // shape-only tile is 32x128). Include the per-batch K tails. The only exception is
+    // the ip4 band fast path: it can skip the global tail block entirely, so a small KV
+    // tail there may never be processed; its fingerprint needs a mask, no Q length
+    // tensor, GQA group 4, D=128 and the full-window sentinels.
+    const bool bandFastPathPossible =
+      (tilingData.promptAttentionBaseParams.get_useMask() == 1U) &&
+      (tilingData.promptAttentionBaseParams.get_isActualSeqLengthsNull() != 0U) &&
+      (tilingData.promptAttentionBaseParams.get_sparseMode() == 99U) &&
+      (tilingData.promptAttentionBaseParams.get_headSize() == 128U) &&
+      (tilingData.promptAttentionBaseParams.get_headNumRatio() == 4U) &&
+      (tilingData.promptAttentionBaseParams.get_nextTokens() >= static_cast<int64_t>(kvSeqInnerSize)) &&
+      (tilingData.promptAttentionBaseParams.get_preTokens() >= static_cast<int64_t>(seqSize));
+    if (!bandFastPathPossible && (sInnerTile != 0U)) {
+      for (size_t i = 0; i < actualSeqLengthsKV.size(); i++) {
+        const int64_t rawKv = actualSeqLengthsKV[i];
+        if (rawKv <= 0) {
+          continue;  // empty KV batch: the kernel skips it (no inner block)
+        }
+        const uint64_t kvLen = static_cast<uint64_t>(rawKv);
+        const uint64_t kvTail = (kvLen % sInnerTile != 0U) ? (kvLen % sInnerTile) : sInnerTile;
+        minInner = std::min(minInner, alignUp16(kvTail));
+      }
+    }
+    const uint64_t tileArea = minOuter * minInner;
+    const bool tileTooSmall =
+      (tileArea < 2048ULL) || ((tilingData.promptAttentionBaseParams.get_useMask() == 1U) && (tileArea == 2048ULL));
+    OP_CHECK_IF(tileTooSmall,
+                OPS_REPORT_VECTOR_INNER_ERR(
+                  contextKeyParams.opName,
+                  "inner_precise=4 (approximate) is not supported when the softmax tile is only %lu x %lu = %lu "
+                  "elements (needs > 2048, or > 2048 with a mask): the 310P compute_nz softmax mis-handles such a "
+                  "small tile (NaN/unnormalized output). Increase the query or key/value length, or use "
+                  "inner_precise=1/3.",
+                  minOuter, minInner, tileArea),
+                return ge::GRAPH_FAILED);
+    // UB scratch of the p4 single-chunk softmax: reduceSize = srcM * 16 floats (fp16 max/sum
+    // elementNumPerBlk), srcM is at most the full outer tile. The no-update path needs
+    // splitSize + reduceSize; the update path keeps inMaxTmp/inSumTmp and the sum-update span
+    // after splitSize (splitSize + 4*reduceSize, and splitSize >= reduceSize after the kernel
+    // fallback). Without this room the kernel's update scratch runs past the tensor tiling
+    // reserves (observed at D=320: finite but cos=0.965 / nrmse=0.25).
+    uint64_t maxKvLen = kvSeqInnerSize;
+    if (tilingData.promptAttentionBaseParams.get_isActualSeqLengthsKVNull() == 0U) {
+      maxKvLen = 0U;
+      for (size_t i = 0; i < actualSeqLengthsKV.size(); i++) {
+        const int64_t rawKv = actualSeqLengthsKV[i];
+        if (rawKv > 0) {
+          maxKvLen = std::max(maxKvLen, static_cast<uint64_t>(rawKv));
+        }
+      }
+    }
+    const bool updateChunkUsed = (maxKvLen > sInnerTile);
+    const uint64_t reduceSizeFloats = sOuterTile * 16ULL;  // elementNumPerBlk for fp16 max/sum
+    const uint64_t neededScratch = (updateChunkUsed ? 5ULL : 2ULL) * reduceSizeFloats;
+    const uint64_t workLocalFloats =
+      static_cast<uint64_t>(tilingData.promptAttentionTensorSizeRect.get_tmpSoftMaxV2Size()) / FLOAT32SIZE;
+    OP_CHECK_IF(workLocalFloats < neededScratch,
+                OPS_REPORT_VECTOR_INNER_ERR(
+                  contextKeyParams.opName,
+                  "inner_precise=4 (approximate) needs %lu floats of UB scratch for the single-chunk softmax "
+                  "(srcM=%lu x 16 x %lu blocks) but only %lu are reserved; the update path would write past the "
+                  "tensor buffer. Use inner_precise=1/3 or a smaller head size.",
+                  neededScratch, sOuterTile, static_cast<uint64_t>(updateChunkUsed ? 5U : 2U), workLocalFloats),
+                return ge::GRAPH_FAILED);
+  }
+
+  // [310P D>256] The exact (inner_precise=0/1/2/3) paths are only validated up to D=256
+  // on this port. Measured on the 310P build: D=288 passes, but D=320 already loses rows
+  // with a causal mask (finite=0.9375), and D>=384 fails broadly (D=384/448/512, mask and
+  // no-mask, finite 0.30~1.0 and/or run-to-run different output). The boundary is
+  // load-dependent, so reject rather than emit silently wrong data. The p4 path keeps its
+  // own scratch guard (above) and remains available for the larger D shapes it validated.
+  if ((curShortSocName == platform_ascendc::SocVersion::ASCEND310P) && (innerPrecise != APPROXIMATE_COMPUTATION)) {
+    const uint64_t headSize = tilingData.promptAttentionBaseParams.get_headSize();
+    OP_CHECK_IF(headSize > 256U,
+                OPS_REPORT_VECTOR_INNER_ERR(
+                  contextKeyParams.opName,
+                  "inner_precise=%lu is only supported up to D=256 on Atlas 300I Duo (head size is %lu): the exact "
+                  "softmax path produces NaN/incorrect rows for larger D (D=320 with a mask, D>=384 generally). "
+                  "Use D<=256, or inner_precise=4 where its own scratch guard allows it.",
+                  innerPrecise, headSize),
+                return ge::GRAPH_FAILED);
+  }
+
   tilingData.promptAttentionBaseParams.set_splitS2(splitS2);
   tilingData.promptAttentionBaseParams.set_splitD(splitD);
   tilingData.promptAttentionBaseParams.set_softmaxOuterSize(softmaxSOuterFactor);
@@ -5980,6 +6190,36 @@ ge::graphStatus InnerPromptFlashAttentionTiling::RunBigKernelTilingWithParams(
   size_t *workspaces = contextKeyParams.workspaceSize;
   workspaces[0] = GetPFAWorkSpaceSize(tilingData);
   OP_LOGI(contextKeyParams.opName, "The Tiling key is %lu", tilingKey);
+
+  // [ip4 causal self-attention band] The kernel's causal+prefix band fast path
+  // (x310.h ResolveBandFastPath) is keyed on a *full-window declaration*: it only
+  // engages when the declared nextTokens >= S2 sentinel and sparseMode==99 (ip4),
+  // then reinterprets the geometry from the bool mask and skips whole KV tail blocks
+  // that are fully masked for the current Q block. A standard causal self-attention
+  // graph instead declares the genuine window (preTokens=INT_MAX, nextTokens=0) with
+  // S1==S2, which makes the kernel take fullAttenWindow and process every KV block
+  // (the mask makes the tail contribute exactly 0, so this is correct but does ~2x the
+  // score/softmax work). For that shape the declared window *is* the full causal window
+  // (row r sees [0, r]), so redeclare it with the S2 sentinel to match the fingerprint;
+  // with S1==S2 the kernel then uses past=0, nextTokens=-1, and BandMaskMatches() still
+  // verifies the mask really is causal before skipping anything (a non-causal / padded /
+  // bidirectional mask falls back to the full window, byte-identical to the old path).
+  // Gate strictly on the exact fingerprint (ip4 + mask + S1==S2 + nextTokens==0 +
+  // preTokens>=S1 full past + D128 + GQA ratio 4 + no per-batch lengths); every other
+  // shape keeps its original nextTokens and therefore its original scheduling.
+  if (curShortSocName == platform_ascendc::SocVersion::ASCEND310P &&
+      tilingData.promptAttentionBaseParams.get_sparseMode() == 99U &&
+      tilingData.promptAttentionBaseParams.get_useMask() != 0U &&
+      tilingData.promptAttentionBaseParams.get_seqSize() == tilingData.promptAttentionBaseParams.get_seqInnerSize() &&
+      tilingData.promptAttentionBaseParams.get_nextTokens() == 0 &&
+      tilingData.promptAttentionBaseParams.get_preTokens() >=
+        static_cast<int64_t>(tilingData.promptAttentionBaseParams.get_seqSize()) &&
+      tilingData.promptAttentionBaseParams.get_headSize() == 128U &&
+      tilingData.promptAttentionBaseParams.get_headNumRatio() == 4U &&
+      tilingData.promptAttentionBaseParams.get_isActualSeqLengthsNull() != 0U) {
+    tilingData.promptAttentionBaseParams.set_nextTokens(
+      static_cast<int64_t>(tilingData.promptAttentionBaseParams.get_seqInnerSize()));
+  }
 
   return ge::GRAPH_SUCCESS;
 }
