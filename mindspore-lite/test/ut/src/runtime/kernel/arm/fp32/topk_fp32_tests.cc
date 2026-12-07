@@ -49,6 +49,7 @@ TEST_F(TestTopKFp32, TopK) {
   parameter->k_ = 2;
   parameter->axis_ = 2;
   parameter->sorted_ = true;
+  parameter->largest_ = true;
   parameter->dim_size_ = 3;
   parameter->outer_loop_num_ = 4;
   parameter->inner_loop_num_ = 1;

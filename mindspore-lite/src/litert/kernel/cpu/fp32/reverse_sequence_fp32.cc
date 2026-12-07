@@ -35,6 +35,15 @@ int ReverseSequenceCPUKernel::Prepare() {
   if (!InferShapeDone()) {
     return RET_OK;
   }
+  if (in_tensors_.at(0)->data_type() == mindspore::TypeId::kNumberTypeInt8) {
+    auto in_quant_args = in_tensors_.at(0)->quant_params();
+    CHECK_LESS_RETURN(in_quant_args.size(), 1);
+    auto out_quant_args = out_tensors_.at(0)->quant_params();
+    CHECK_LESS_RETURN(out_quant_args.size(), 1);
+    quant_param_.alpha_ = in_quant_args.front().scale / out_quant_args.front().scale;
+    quant_param_.zp_in_ = in_quant_args.front().zeroPoint;
+    quant_param_.zp_out_ = out_quant_args.front().zeroPoint;
+  }
   return ReSize();
 }
 
@@ -76,6 +85,8 @@ int ReverseSequenceCPUKernel::ReSize() {
   }
   MS_CHECK_TRUE_RET(para->batch_axis_ < para->ndim_ && para->seq_axis_ < para->ndim_, RET_ERROR);
   MS_CHECK_TRUE_RET(para->input_shape0_[para->batch_axis_] <= in_tensors_.at(SECOND_INPUT)->ElementsNum(), RET_ERROR);
+  ComputeStrides(para->input_shape0_, para->input_stride_, para->ndim_);
+  ComputeStrides(para->output_shape_, para->output_stride_, para->ndim_);
   int less_axis = MSMIN(para->batch_axis_, para->seq_axis_);
   int greater_axis = MSMAX(para->batch_axis_, para->seq_axis_);
 
@@ -88,17 +99,20 @@ int ReverseSequenceCPUKernel::ReSize() {
   }
 
   para->inner_stride_ = input0->DimensionSize(greater_axis) * CalcCountAfterAxis(input0->shape(), greater_axis);
-
-  para->copy_byte_size_ = sizeof(float) * CalcCountAfterAxis(input0->shape(), greater_axis);
+  if (input0->data_type() == mindspore::TypeId::kNumberTypeInt8) {
+    para->copy_byte_size_ = sizeof(int8_t) * CalcCountAfterAxis(input0->shape(), greater_axis);
+  } else {
+    para->copy_byte_size_ = sizeof(float) * CalcCountAfterAxis(input0->shape(), greater_axis);
+  }
   para->total_data_size_ = static_cast<size_t>(input0->Size());
   return RET_OK;
 }
 
 int ReverseSequenceCPUKernel::Run() {
   MS_CHECK_TRUE_RET(in_tensors_.at(0)->shape() == out_tensors_.at(0)->shape(), RET_ERROR);
-  float *input0 = reinterpret_cast<float *>(in_tensors_.at(0)->MutableData());
+  void *input0 = in_tensors_.at(0)->MutableData();
   void *input1 = in_tensors_.at(1)->MutableData();
-  float *output = reinterpret_cast<float *>(out_tensors_.at(0)->MutableData());
+  void *output = out_tensors_.at(0)->MutableData();
   ReverseSequenceParameter *param = reinterpret_cast<ReverseSequenceParameter *>(op_parameter_);
   CHECK_NULL_RETURN(param);
   param->is_seq_length_int32_ = in_tensors_.at(1)->data_type() == kNumberTypeInt32;
@@ -109,9 +123,18 @@ int ReverseSequenceCPUKernel::Run() {
     MS_LOG(ERROR) << "seq_axis and batch_axis can't be the same.";
     return RET_ERROR;
   }
-  int ret = ReverseSequence(input0, input1, output, param);
-  return ret == NNACL_OK ? RET_OK : RET_ERROR;
+  if (in_tensors_.at(0)->data_type() == mindspore::TypeId::kNumberTypeInt8) {
+    const int8_t *input0_int8 = reinterpret_cast<const int8_t *>(input0);
+    int8_t *output0_int8 = reinterpret_cast<int8_t *>(output);
+    ReverseSequenceInt8(input0_int8, input1, output0_int8, param, &quant_param_);
+  } else {
+    const float *input0_fp32 = reinterpret_cast<const float *>(input0);
+    float *output0_int8 = reinterpret_cast<float *>(output);
+    ReverseSequence(input0_fp32, input1, output0_int8, param);
+  }
+  return RET_OK;
 }
 
 REG_KERNEL(kCPU, kNumberTypeFloat32, PrimitiveType_ReverseSequence, LiteKernelCreator<ReverseSequenceCPUKernel>)
+REG_KERNEL(kCPU, kNumberTypeInt8, PrimitiveType_ReverseSequence, LiteKernelCreator<ReverseSequenceCPUKernel>)
 }  // namespace mindspore::kernel

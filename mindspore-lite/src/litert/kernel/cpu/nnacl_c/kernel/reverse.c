@@ -19,6 +19,7 @@
 #include "nnacl_c/tensor_c_utils.h"
 #include "nnacl_c/reverse_parameter.h"
 #include "nnacl_c/fp32/reverse_fp32.h"
+#include "nnacl_c/int8/reverse_int8.h"
 
 int ReverseStride(TensorC *input, int index) {
   int stride = 1;
@@ -163,5 +164,42 @@ KernelBase *CreateReverse(OpParameter *param, int data_type) {
   return (KernelBase *)reverse;
 }
 
+int Int8ReverseRun(void *cdata, int task_id, float l, float r) {
+  ReverseStruct *reverse = (ReverseStruct *)cdata;
+  NNACL_CHECK_NULL_RETURN_ERR(reverse);
+
+  int offset = task_id * reverse->thread_stride_;
+  int count = NNACL_MIN(reverse->thread_stride_, reverse->data_size_ - offset);
+  if (count <= 0) {
+    return NNACL_OK;
+  }
+
+  int8_t *in_ptr = (int8_t *)reverse->base_.in_[FIRST_INPUT]->data_;
+  NNACL_CHECK_NULL_RETURN_ERR(in_ptr);
+  int8_t *out_ptr = (int8_t *)reverse->base_.out_[OUTPUT_INDEX]->data_;
+  NNACL_CHECK_NULL_RETURN_ERR(out_ptr);
+
+  for (int i = 0; i < count; i++) {
+    out_ptr[reverse->tmp_[offset + i]] = in_ptr[offset + i];
+  }
+  return NNACL_OK;
+}
+
+int Int8ReverseCompute(KernelBase *self) {
+  return self->env_->ParallelLaunch(self->env_->thread_pool_, Int8ReverseRun, self, self->thread_nr_);
+}
+
+KernelBase *CreateInt8Reverse(OpParameter *param, int data_type) {
+  ReverseStruct *reverse = (ReverseStruct *)malloc(sizeof(ReverseStruct));
+  NNACL_MALLOC_CHECK_NULL_RETURN_NULL(reverse);
+  memset(reverse, 0, sizeof(ReverseStruct));
+  reverse->base_.Release = ReverseRelease;
+  reverse->base_.Prepare = ReversePrepare;
+  reverse->base_.Resize = ReverseResize;
+  reverse->base_.Compute = Int8ReverseCompute;
+  return (KernelBase *)reverse;
+}
+
 REG_KERNEL_CREATOR(PrimType_ReverseV2, kNumberTypeFloat32, CreateReverse)
 REG_KERNEL_CREATOR(PrimType_ReverseV2, kNumberTypeInt32, CreateReverse)
+REG_KERNEL_CREATOR(PrimType_ReverseV2, kNumberTypeInt8, CreateInt8Reverse)

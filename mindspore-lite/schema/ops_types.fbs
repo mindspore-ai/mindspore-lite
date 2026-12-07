@@ -94,7 +94,8 @@ enum ReduceMode : byte {
     ReduceSumSquare = 5,
     ReduceASum = 6,
     ReduceAll = 7,
-    ReduceL2 = 8
+    ReduceL2 = 8,
+    ReduceL1 = 9
 }
 
 enum PoolMode : byte {

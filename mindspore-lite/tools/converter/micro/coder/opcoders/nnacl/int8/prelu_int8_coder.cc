@@ -34,10 +34,23 @@ int PReluInt8Coder::Prepare(CoderContext *context) {
   CHECK_NULL_RETURN(input_tensors_[kSlopeIndex]);
   if ((input_tensors_[kSlopeIndex]->ElementsNum() == 1) && (input_tensors_[kSlopeIndex]->IsConst())) {
     auto quant = input_tensors_[kSlopeIndex]->quant_params();
-    auto scale = static_cast<float>(quant.front().scale);
-    auto zp = quant.front().zeroPoint;
-    auto dat = static_cast<int8_t *>(input_tensors_[kSlopeIndex]->data())[0];
-    quant_prelu_parm_.slope_ = (dat - zp) / scale;
+    if (!quant.empty()) {
+      auto scale = static_cast<float>(quant.front().scale);
+      if (scale == 0) {
+        MS_LOG(ERROR) << "Slope quant scale is zero.";
+        return RET_ERROR;
+      }
+      auto zp = quant.front().zeroPoint;
+      auto dat = static_cast<int8_t *>(input_tensors_[kSlopeIndex]->data())[0];
+      quant_prelu_parm_.slope_ = (dat - zp) / scale;
+    } else {
+      // The full-quantization whitelist can leave the slope constant in fp32. The slope is a
+      // single semantic constant, so read the fp32 value directly instead of failing: without
+      // this fallback quant.front() would also dereference the end iterator (SIGSEGV).
+      MS_CHECK_TRUE_MSG(input_tensors_[kSlopeIndex]->data_type() == kNumberTypeFloat32, RET_ERROR,
+                        "Slope tensor is neither int8-quantized nor fp32.");
+      quant_prelu_parm_.slope_ = static_cast<float *>(input_tensors_[kSlopeIndex]->data())[0];
+    }
   } else {
     MS_LOG(ERROR) << "prelu int8 operator is not fully supported at present.";
     return RET_ERROR;

@@ -35,6 +35,10 @@ class QuantDTypeCastCoder final : public OperatorCoder {
 
   int DoCode(CoderContext *const context) override;
 
+  int CollectTrainingInfo(TrainingMemoryPlan *plan) override;
+
+  int DoTrainingCode(CoderContext *const context) override;
+
  private:
   TypeId src_dtype{kTypeUnknown};
   TypeId dst_dtype{kTypeUnknown};

@@ -41,6 +41,10 @@ mindspore::ActivationType GetActivationFunctionType(tflite::ActivationFunctionTy
 
 TypeId GetTfliteDataType(const tflite::TensorType &tflite_data_type);
 
+tflite::BuiltinOperator GetBuiltinCode(const tflite::OperatorCode *op_code);
+
+tflite::BuiltinOperator GetBuiltinCode(const tflite::OperatorCodeT *op_code);
+
 STATUS getPaddingParam(const std::unique_ptr<tflite::TensorT> &tensor, mindspore::PadMode pad_mode, int strideH,
                        int strideW, int windowH, int windowW, std::vector<int64_t> *params);
 

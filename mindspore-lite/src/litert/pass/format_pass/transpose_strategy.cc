@@ -63,7 +63,7 @@ size_t TransposeStrategy::GetTransCount(const std::vector<kernel::KernelExec *> 
 }
 
 bool CheckInTensorsShape(const kernel::KernelExec *kernel, const Format &runtime_format) {
-  // If teh fusion is valid, kernel will be executed in runtime_format.
+  // If the fusion is valid, kernel will be executed in runtime_format.
   // Only check arithmetic (two input) kernel input tensors.
   // If broadcast for various formats is supported, this function can be deleted.
   // eg: tensor 1 shape(1, 128, 24, 24), tensor 2 shape(1, 128, 1, 1), the NC4HW4 format is not supported now.
@@ -105,7 +105,7 @@ int HandleArgMinMaxKernel(const kernel::KernelExec *kernel, const TransInfoPair 
 }
 
 int HandleSoftMaxKernel(const kernel::KernelExec *kernel, const TransInfoPair &trans) {
-  // nnacl need transpose op_parameter but BaseOperator beed transpose Primitive
+  // nnacl need transpose op_parameter but BaseOperator been transpose Primitive
   auto param = reinterpret_cast<SoftmaxParameter *>(kernel->op_parameter());
   CHECK_NULL_RETURN(param);
   param->axis_ = TransFormAxis(param->axis_, trans);

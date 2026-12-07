@@ -83,11 +83,10 @@ class FullQuantQuantizer : public Quantizer {
   int QuantNodeGraphInput(const PrimitivePtr &primitive, const AnfNodePtr &input_node,
                           const std::unique_ptr<DataDistribution> &info);
 
-  int QuantNodeCNode(const CNodePtr &cnode, const AnfNodePtr &input_node,
-                     const std::unique_ptr<DataDistribution> &info);
+  int QuantNodeCNode(const CNodePtr &cnode, const AnfNodePtr &input_node, const std::unique_ptr<DataDistribution> &info,
+                     size_t input_index);
 
-  std::vector<schema::QuantParamT> GetQuantParam(const AnfNodePtr &input_node,
-                                                 const std::unique_ptr<DataDistribution> &info) const;
+  std::vector<schema::QuantParamT> GetQuantParam(TypeId type_id, const std::unique_ptr<DataDistribution> &info) const;
 
   int QuantWeight(const CNodePtr &cnode, const PrimitivePtr &primitive, const AnfNodePtr &weight, int input_index,
                   const tensor::TensorPtr &tensor_info, bool per_channel = true);

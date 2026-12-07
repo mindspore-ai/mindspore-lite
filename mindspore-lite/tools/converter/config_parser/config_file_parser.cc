@@ -839,7 +839,8 @@ int ConfigFileParser::ParseMicroParamString(const std::map<std::string, std::map
     {"keep_original_weight", micro_param_string_.keep_original_weight},
     {"changeable_weights_name", micro_param_string_.changeable_weights_name},
     {"inputs_shape", micro_param_string_.inputs_shape},
-    {"dynamic_dim_params", micro_param_string_.dynamic_dim_params}};
+    {"dynamic_dim_params", micro_param_string_.dynamic_dim_params},
+    {"allocate_memory_type", micro_param_string_.allocate_memory_type}};
   return SetMapData(map, parse_map, kMicroParam);
 }
 

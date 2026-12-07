@@ -33,6 +33,7 @@ namespace lite {
 namespace {
 constexpr int kMinSize = 0;
 constexpr int kMaxSize = 65535;
+constexpr int kDriveLetterOffset = 2;
 }  // namespace
 int PreprocessParser::ParseInputType(const std::string &input_type_str, preprocess::InputType *input_type) {
   if (input_type_str == "IMAGE") {
@@ -113,7 +114,11 @@ int PreprocessParser::ParseCalibratePath(const std::string &str, std::map<std::s
     MS_LOG(ERROR) << "value is nullptr.";
     return RET_ERROR;
   }
-  auto key_values = SplitStringToVector(str, ',');
+  std::string processed_str = str;
+  processed_str.erase(
+    std::remove_if(processed_str.begin(), processed_str.end(), [](char c) { return c == '\'' || c == '"'; }),
+    processed_str.end());
+  auto key_values = SplitStringToVector(processed_str, ',');
   for (const auto &key_value : key_values) {
     auto string_split = SplitStringToVector(key_value, ':');
     const size_t min_size = 2;
@@ -121,24 +126,25 @@ int PreprocessParser::ParseCalibratePath(const std::string &str, std::map<std::s
       MS_LOG(ERROR) << "vector need size >= 2, size is " << string_split.size();
       return RET_INPUT_PARAM_INVALID;
     }
-    auto string_split_quotation = SplitStringToVector(key_value, '\'');
-    if (string_split_quotation.size() == 1) {
-      auto name = string_split.at(0);
-      for (size_t i = 1; i < string_split.size() - 1; ++i) {
-        name += ":" + string_split.at(i);
-      }
-      if (name.empty()) {
-        MS_LOG(ERROR) << "path is invalid.";
-        return RET_INPUT_PARAM_INVALID;
-      }
-      (*value)[name] = string_split.at(string_split.size() - 1);
-    } else {
-      auto name = string_split.at(0);
-      for (size_t i = 1; i < string_split.size() - 1; ++i) {
-        name += ":" + string_split.at(i);
-      }
-      (*value)[name] = string_split_quotation.at(string_split_quotation.size() - 1);
+#if defined(_WIN32) || defined(_WIN64)
+    bool is_absolute_path = (string_split.size() >= 3 && !string_split.back().empty() &&
+                             string_split[string_split.size() - kDriveLetterOffset].size() == 1 &&
+                             isalpha(string_split[string_split.size() - kDriveLetterOffset][0]) &&
+                             (string_split.back().front() == '\\' || string_split.back().front() == '/'));
+    if (is_absolute_path) {
+      string_split[string_split.size() - kDriveLetterOffset] += ":" + string_split.back();
+      string_split.pop_back();
     }
+#endif
+    auto name = string_split.at(0);
+    for (size_t i = 1; i < string_split.size() - 1; ++i) {
+      name += ":" + string_split.at(i);
+    }
+    if (name.empty()) {
+      MS_LOG(ERROR) << "path is invalid.";
+      return RET_INPUT_PARAM_INVALID;
+    }
+    (*value)[name] = string_split.at(string_split.size() - 1);
   }
   return RET_OK;
 }
@@ -336,7 +342,7 @@ int PreprocessParser::ReadDirectory(const std::string &path, std::vector<std::st
 
   DIR *dp = opendir(path.empty() ? "." : RealPath(path.c_str()).c_str());
   if (dp == nullptr) {
-    MS_LOG(ERROR) << "cant open dir: " << path;
+    MS_LOG(ERROR) << "can't open dir: " << path;
     return RET_PARAM_INVALID;
   }
   size_t file_count = 0;

@@ -16,20 +16,20 @@
 
 #include "tools/converter/parser/onnx/onnx_lp_norm_parser.h"
 #include <memory>
-#include "infer/lp_normalization.h"
+#include "src/common/ops/primitive/l2_normalize_fusion.h"
 #include "nnacl_c/op_base.h"
 
 namespace mindspore {
 namespace lite {
+constexpr int kDefaultAxis = -1;
 PrimitiveCPtr OnnxLpNormParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
-  auto prim = std::make_unique<ops::LpNormalization>();
+  auto prim = std::make_unique<ops::L2NormalizeFusion>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
+  prim->set_axis({kDefaultAxis});
   for (const auto &onnx_node_attr : onnx_node.attribute()) {
     const auto &attribute_name = onnx_node_attr.name();
     if (attribute_name == "axis") {
-      prim->set_axis(onnx_node_attr.i());
-    } else if (attribute_name == "p") {
-      prim->set_p(onnx_node_attr.i());
+      prim->set_axis({onnx_node_attr.i()});
     }
   }
 

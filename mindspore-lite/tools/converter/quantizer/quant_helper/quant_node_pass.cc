@@ -21,6 +21,7 @@
 #include "include/errorcode.h"
 #include "tools/optimizer/common/gllo_utils.h"
 #include "tools/converter/quantizer/quantize_util.h"
+#include "tools/converter/quantizer/quant_whitelist.h"
 #include "tools/converter/quantizer/quant_strategy.h"
 #include "tools/converter/quantizer/fixed_bit_weight_quantization_with_holder.h"
 #include "tools/common/node_util.h"
@@ -65,6 +66,7 @@ int QuantNodePass::DoWeightQuant(const CNodePtr &cnode) {
 
 int QuantNodePass::QuantFilter(const AnfNodePtr &parameter_node, const tensor::TensorPtr &weight,
                                const std::vector<schema::QuantParamT> &quant_params, int preferred_dim) {
+  MS_CHECK_TRUE_MSG(weight != nullptr, RET_NULL_PTR, "weight is nullptr.");
   size_t elem_count = weight->DataSize();
   auto raw_datas = static_cast<float *>(weight->data_c());
   std::vector<int8_t> quant_datas(elem_count);
@@ -135,6 +137,11 @@ int QuantNodePass::DoParameterNodeQuant(const CNodePtr &cnode, const ParameterPt
   CHECK_NULL_RETURN(cnode);
   CHECK_NULL_RETURN(input_node);
   MS_CHECK_LT(input_index, cnode->size(), RET_ERROR);
+  // Preserve whitelisted operator inputs in fp32 instead of quantizing them as weights.
+  if (ShouldPreserveFp32Input(cnode, input_index)) {
+    MS_LOG(INFO) << cnode->fullname_with_scope() << " keep input " << input_index - kPrimOffset << " in fp32.";
+    return RET_NO_CHANGE;
+  }
   auto ret = CheckNodeDType(cnode, input_node, input_index);
   if (ret != RET_OK) {
     return ret;
@@ -180,6 +187,11 @@ int QuantNodePass::DoParameterNodeQuant(const CNodePtr &cnode, const ParameterPt
 
 int QuantNodePass::DoValueNodeQuant(const CNodePtr &cnode, const ValueNodePtr &input_node, size_t input_index) {
   MS_CHECK_LT(input_index, cnode->size(), RET_ERROR);
+  // Preserve whitelisted ValueNode operands in fp32 to keep operator math semantics.
+  if (ShouldPreserveFp32Input(cnode, input_index)) {
+    MS_LOG(INFO) << cnode->fullname_with_scope() << " keep input " << input_index - kPrimOffset << " in fp32.";
+    return RET_NO_CHANGE;
+  }
   auto quant_param_holder = GetCNodeQuantHolder(cnode);
   CHECK_NULL_RETURN(quant_param_holder);
   auto ret = CheckNodeDType(cnode, input_node, input_index);

@@ -50,6 +50,7 @@ TEST_F(TestTopKInt8, TopK) {
   parameter->k_ = 2;
   parameter->axis_ = 2;
   parameter->sorted_ = true;
+  parameter->largest_ = true;
   kernel::KernelKey desc = {kernel::KERNEL_ARCH::kCPU, kNumberTypeInt8, NHWC, schema::PrimitiveType_TopKFusion};
 
   auto creator = lite::KernelRegistry::GetInstance()->GetCreator(desc);

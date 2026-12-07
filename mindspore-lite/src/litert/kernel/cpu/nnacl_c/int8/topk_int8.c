@@ -16,12 +16,42 @@
 
 #include "nnacl_c/int8/topk_int8.h"
 
-int DescendCmpInt8(const void *a, const void *b) {
-  return ((const TopkNodeInt8 *)b)->element - ((const TopkNodeInt8 *)a)->element;
+static int CompareIndicesInt8(int32_t lhs, int32_t rhs) {
+  if (lhs > rhs) {
+    return 1;
+  }
+  if (lhs < rhs) {
+    return -1;
+  }
+  return 0;
 }
 
-int AscendCmpInt8(const void *a, const void *b) {
-  return ((const TopkNodeInt8 *)a)->element - ((const TopkNodeInt8 *)b)->element;
+static int TopkNodeInt8DescendCmp(const void *a, const void *b) {
+  const TopkNodeInt8 *lhs = (const TopkNodeInt8 *)a;
+  const TopkNodeInt8 *rhs = (const TopkNodeInt8 *)b;
+  if (lhs->element > rhs->element) {
+    return -1;
+  }
+  if (lhs->element < rhs->element) {
+    return 1;
+  }
+  return CompareIndicesInt8(lhs->index, rhs->index);
+}
+
+static int TopkNodeInt8AscendCmp(const void *a, const void *b) {
+  const TopkNodeInt8 *lhs = (const TopkNodeInt8 *)a;
+  const TopkNodeInt8 *rhs = (const TopkNodeInt8 *)b;
+  if (lhs->element < rhs->element) {
+    return -1;
+  }
+  if (lhs->element > rhs->element) {
+    return 1;
+  }
+  return CompareIndicesInt8(lhs->index, rhs->index);
+}
+
+static int TopkNodeInt8IndexCmp(const void *a, const void *b) {
+  return CompareIndicesInt8(((const TopkNodeInt8 *)a)->index, ((const TopkNodeInt8 *)b)->index);
 }
 
 void TopkInt8(int8_t *input_data, int8_t *output_data, int32_t *output_index, TopkParameter *parameter) {
@@ -43,9 +73,10 @@ void TopkInt8(int8_t *input_data, int8_t *output_data, int32_t *output_index, To
         top_map[m].element = *(cur_input_data + offset);
         top_map[m].index = m;
       }
-      qsort(top_map, dim_size, sizeof(top_map[0]), DescendCmpInt8);
+      qsort(top_map, dim_size, sizeof(top_map[0]),
+            parameter->largest_ ? TopkNodeInt8DescendCmp : TopkNodeInt8AscendCmp);
       if (!parameter->sorted_) {
-        qsort(top_map, k, sizeof(top_map[0]), AscendCmpInt8);
+        qsort(top_map, k, sizeof(top_map[0]), TopkNodeInt8IndexCmp);
       }
       for (int m = 0; m < k; m++) {
         int offset = out_offset + m * inner_loop_num + j;

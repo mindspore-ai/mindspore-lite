@@ -242,6 +242,20 @@ bool Converter::GetOptimizeTransformer() {
   }
 }
 
+void Converter::SetRiscvOpt(bool riscvOpt) {
+  if (data_ != nullptr) {
+    data_->riscv_optimize = riscvOpt;
+  }
+}
+
+bool Converter::GetRiscvOpt() {
+  if (data_ != nullptr) {
+    return data_->riscv_optimize;
+  } else {
+    return false;
+  }
+}
+
 void Converter::SetDevice(const std::vector<char> &device) {
   if (data_ != nullptr) {
     data_->device = CharToString(device);

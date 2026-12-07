@@ -74,7 +74,6 @@ int GatherInt8CPUKernel::DoGather(int task_id) {
   auto input_tensor = in_tensors_.at(0);
   auto indices_tensor = in_tensors_.at(1);
   auto out_tensor = out_tensors_.at(0);
-
   auto input_ptr = reinterpret_cast<int8_t *>(input_tensor->data());
   CHECK_NULL_RETURN(input_ptr);
   auto output_ptr = reinterpret_cast<int8_t *>(out_tensor->data());
@@ -82,14 +81,13 @@ int GatherInt8CPUKernel::DoGather(int task_id) {
   auto in_shape = input_tensor->shape();
   int in_rank = in_shape.size();
   if (axis_ < 0) {
-    axis_ += static_cast<int>(in_shape.size());
+    axis_ += in_shape.size();
   }
   MS_CHECK_LT(axis_, in_rank, RET_ERROR);
   MS_CHECK_GE(axis_, 0, RET_ERROR);
   const int limit = in_shape.at(axis_);
   int indices_element_size = indices_tensor->ElementsNum();
   MS_CHECK_GT(indices_element_size, 0, RET_ERROR);
-
   if (indices_tensor->data_type() == kNumberTypeInt32) {
     auto indices_ptr = reinterpret_cast<int32_t *>(indices_tensor->data());
     CHECK_NULL_RETURN(indices_ptr);

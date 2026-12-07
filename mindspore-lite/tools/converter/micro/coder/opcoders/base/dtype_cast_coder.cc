@@ -25,11 +25,9 @@
 using mindspore::schema::PrimitiveType_Cast;
 namespace mindspore::lite::micro {
 namespace {
-std::map<TypeId, std::string> cast_to_fp32_func = {{kNumberTypeUInt8, "Uint8ToFloat32"},
-                                                   {kNumberTypeInt32, "Int32ToFloat32"},
-                                                   {kNumberTypeInt64, "Int64ToFloat32"},
-                                                   {kNumberTypeFloat16, "Fp16ToFloat32"},
-                                                   {kNumberTypeBool, "BoolToFloat32"}};
+std::map<TypeId, std::string> cast_to_fp32_func = {
+  {kNumberTypeUInt8, "Uint8ToFloat32"}, {kNumberTypeInt8, "Int8ToFloat32"},    {kNumberTypeInt32, "Int32ToFloat32"},
+  {kNumberTypeInt64, "Int64ToFloat32"}, {kNumberTypeFloat16, "Fp16ToFloat32"}, {kNumberTypeBool, "BoolToFloat32"}};
 std::map<TypeId, std::string> cast_to_fp16_func = {{kNumberTypeUInt8, "Uint8ToFp16"},
                                                    {kNumberTypeInt32, "Int32ToFp16"},
                                                    {kNumberTypeInt64, "Int64ToFp16"},
@@ -44,6 +42,9 @@ std::map<std::pair<TypeId, TypeId>, std::string> cast_to_other_func = {
   {std::make_pair(kNumberTypeBool, kNumberTypeInt32), "BoolToInt32"},
   {std::make_pair(kNumberTypeFloat32, kNumberTypeBool), "Float32ToBool"},
   {std::make_pair(kNumberTypeFloat32, kNumberTypeUInt8), "Float32ToUint8"},
+  {std::make_pair(kNumberTypeFloat32, kNumberTypeInt8), "Float32ToInt8"},
+  {std::make_pair(kNumberTypeInt32, kNumberTypeInt8), "Int32ToInt8"},
+  {std::make_pair(kNumberTypeInt8, kNumberTypeInt32), "Int8ToInt32"},
 };
 }  // namespace
 int DTypeCastCoder::Prepare(CoderContext *const context) {
@@ -127,7 +128,7 @@ int DTypeCastCoder::DoCode(CoderContext *const context) {
           },
           {
             "cast_base.c",
-            "common_func.c",
+            "nnacl_common.c",
           });
   if (target_ == kARM32) {
     Collect(context, {}, {},

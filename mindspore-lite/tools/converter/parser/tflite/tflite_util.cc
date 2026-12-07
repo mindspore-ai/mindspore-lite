@@ -15,6 +15,7 @@
  */
 
 #include "tools/converter/parser/tflite/tflite_util.h"
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <cmath>
@@ -54,6 +55,16 @@ TypeId GetTfliteDataType(const tflite::TensorType &tflite_data_type) {
     return kTypeUnknown;
   }
   return iter->second;
+}
+
+tflite::BuiltinOperator GetBuiltinCode(const tflite::OperatorCode *op_code) {
+  MS_CHECK_TRUE_RET(op_code != nullptr, tflite::BuiltinOperator_ADD);
+  return std::max(op_code->builtin_code(), static_cast<tflite::BuiltinOperator>(op_code->deprecated_builtin_code()));
+}
+
+tflite::BuiltinOperator GetBuiltinCode(const tflite::OperatorCodeT *op_code) {
+  MS_CHECK_TRUE_RET(op_code != nullptr, tflite::BuiltinOperator_ADD);
+  return std::max(op_code->builtin_code, static_cast<tflite::BuiltinOperator>(op_code->deprecated_builtin_code));
 }
 
 std::string GetPadModeStr(tflite::Padding tflite_padmode) {

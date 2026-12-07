@@ -23,6 +23,7 @@
 #include "nnacl_c/errorcode.h"
 #include "nnacl_c/pad_parameter.h"
 #include "nnacl_c/int8/pad_int8.h"
+#include "nnacl_c/int8/quant_dtype_cast_int8.h"
 #include "nnacl_c/int8/quantize.h"
 
 namespace mindspore::kernel {
@@ -62,7 +63,8 @@ class PadInt8CPUKernel : public LiteKernel {
   int in_strides[DEFAULT_PAD_NDIMS] = {0};
   int out_strides[DEFAULT_PAD_NDIMS] = {0};
   int mirror_offset_ = 0;
-  PadQuantArg pad_quant_arg_ = {nullptr, nullptr, nullptr};
+  bool is_within_boundary_ = false;
+  PadQuantArg pad_quant_arg_;
 };
 }  // namespace mindspore::kernel
 #endif  // MINDSPORE_LITE_SRC_RUNTIME_KERNEL_CPU_INT8_PAD_INT8_H_

@@ -32,5 +32,6 @@ typedef struct {
 } ReverseStruct;
 
 KernelBase *CreateReverse(OpParameter *param, int data_type);
+KernelBase *CreateInt8Reverse(OpParameter *param, int data_type);
 
 #endif  // NNACL_KERNEL_REVERSE_H_

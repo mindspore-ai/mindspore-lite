@@ -20,7 +20,6 @@
 #include <vector>
 #include <memory>
 #include "coder/opcoders/op_coder.h"
-#include "nnacl_c/int8/quant_dtype_cast_int8.h"
 #include "coder/opcoders/serializers/serializer.h"
 
 namespace mindspore::lite::micro {

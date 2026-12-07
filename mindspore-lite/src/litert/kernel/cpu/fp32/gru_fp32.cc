@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "src/litert/kernel/cpu/fp32/gru_fp32.h"
+#include <algorithm>
 #include <vector>
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
@@ -223,7 +224,7 @@ int GruCPUKernel::MallocRunBuffer() {
   buffer_[packed_input_index] = reinterpret_cast<float *>(
     ms_context_->allocator->Malloc(gru_param_->input_row_align_ * gru_param_->input_size_ * sizeof(float)));
   if (buffer_[packed_input_index] == nullptr) {
-    MS_LOG(ERROR) << "GruCPUKernel malloc input * weight left matirx error.";
+    MS_LOG(ERROR) << "GruCPUKernel malloc input * weight left matrix error.";
     return RET_ERROR;
   }
 
@@ -233,7 +234,7 @@ int GruCPUKernel::MallocRunBuffer() {
   buffer_[input_gate_index] =
     reinterpret_cast<float *>(ms_context_->allocator->Malloc(gru_param_->seq_len_ * tmp_size * sizeof(float)));
   if (buffer_[input_gate_index] == nullptr) {
-    MS_LOG(ERROR) << "GruCPUKernel malloc input * weight result matirx error.";
+    MS_LOG(ERROR) << "GruCPUKernel malloc input * weight result matrix error.";
     return RET_ERROR;
   }
 
@@ -242,7 +243,7 @@ int GruCPUKernel::MallocRunBuffer() {
     buffer_[packed_state_index] = reinterpret_cast<float *>(
       ms_context_->allocator->Malloc(gru_param_->state_row_align_ * gru_param_->hidden_size_ * sizeof(float)));
     if (buffer_[packed_state_index] == nullptr) {
-      MS_LOG(ERROR) << "GruCPUKernel malloc state * weight left matirx error.";
+      MS_LOG(ERROR) << "GruCPUKernel malloc state * weight left matrix error.";
       return RET_ERROR;
     }
   }
@@ -262,22 +263,45 @@ int GruCPUKernel::Run() {
   auto output = out_tensors_.at(0);
   auto output_ptr = reinterpret_cast<float *>(output->data());
   CHECK_NULL_RETURN(output_ptr);
-  auto hidden_state = in_tensors_.at(4);
+
+  // Input layout: with 6 data inputs it is ONNX order [X, W, R, B, seq_lens, initial_h]
+  // (missing optionals are zero-filled by the converter); legacy 5-input models carry
+  // initial_h at [4] and no seq_lens. The .ms path has no has_* attrs (schema GRU has
+  // no such fields), so flag-less content detection is used: an all-zero initial_h is
+  // equivalent to "no initial_h" (Y_h starts from zero), and all-zero seq_lens means
+  // the full sequence runs.
+  const bool has_seq_lens_slot = in_tensors_.size() >= DIMENSION_6D;
+  const int initial_h_idx = has_seq_lens_slot ? hidden_state_index : 4;
+
   auto output_hidden_state = out_tensors_.at(1);
   CHECK_NULL_RETURN(output_hidden_state->data());
+  auto hidden_state = in_tensors_.at(initial_h_idx);
   CHECK_NULL_RETURN(hidden_state->data());
-  (void)memcpy(output_hidden_state->data(), hidden_state->data(), hidden_state->ElementsNum() * sizeof(float));
-  int check_seq_len = gru_param_->seq_len_;
-
-  if (in_tensors_.size() == 6) {
-    auto seq_len = reinterpret_cast<int *>(in_tensors_.at(DIMENSION_5D)->data());
-    CHECK_NULL_RETURN(seq_len);
-    if (!std::equal(seq_len + 1, seq_len + gru_param_->batch_, seq_len)) {
-      MS_LOG(ERROR) << "different batch seq_len is currently not supported";
-      return RET_ERROR;
-    }
-    check_seq_len = MSMIN(check_seq_len, MSMAX(0, seq_len[0]));
+  bool effective_initial_h = gru_param_->has_initial_h_;
+  if (!effective_initial_h) {
+    const auto *h = static_cast<const float *>(hidden_state->data());
+    effective_initial_h = !std::all_of(h, h + hidden_state->ElementsNum(), [](float v) { return v == 0.0f; });
   }
+  if (effective_initial_h) {
+    (void)memcpy(output_hidden_state->data(), hidden_state->data(), hidden_state->ElementsNum() * sizeof(float));
+  } else {
+    (void)memset(output_hidden_state->data(), 0, output_hidden_state->Size());
+  }
+
+  int check_seq_len = gru_param_->seq_len_;
+  if (has_seq_lens_slot) {
+    const auto *seq_len = reinterpret_cast<const int *>(in_tensors_.at(seq_len_index)->data());
+    CHECK_NULL_RETURN(seq_len);
+    bool effective_seq_lens = gru_param_->has_seq_lens_ || seq_len[0] != 0;
+    if (effective_seq_lens) {
+      if (!std::equal(seq_len + 1, seq_len + gru_param_->batch_, seq_len)) {
+        MS_LOG(ERROR) << "different batch seq_len is currently not supported";
+        return RET_ERROR;
+      }
+      check_seq_len = MSMIN(check_seq_len, MSMAX(0, seq_len[0]));
+    }
+  }
+
   auto ret = MallocRunBuffer();
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "GruCPUKernel MallocRunBuffer error.";

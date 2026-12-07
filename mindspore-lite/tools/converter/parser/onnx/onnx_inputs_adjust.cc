@@ -17,9 +17,12 @@
 #include <vector>
 #include <string>
 #include <functional>
+#include <unordered_map>
 #include <algorithm>
 #include <climits>
 #include <memory>
+#include <set>
+#include <map>
 #include "mindspore/ops/op_def/random_ops.h"
 #include "infer/eltwise.h"
 #include "src/common/ops/primitive/add_fusion.h"
@@ -32,6 +35,7 @@
 #include "infer/roi_align.h"
 #include "infer/multinomial.h"
 #include "infer/affine_grid.h"
+#include "infer/clip.h"
 #include "include/errorcode.h"
 #include "nnacl_c/op_base.h"
 #include "tools/common/tensor_util.h"
@@ -47,21 +51,36 @@
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_t.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_u.h"
 #include "mindspore/core/include/ir/graph_utils.h"
+#include "mindspore/ops/infer/gru.h"
 
 namespace mindspore::lite {
 namespace {
+struct HandleCNodeContext {
+  const AnfNodePtr &node;
+  const CNodePtr &cnode;
+  const FuncGraphPtr &func_graph;
+  const converter::ConverterParameters &flag;
+  bool &keep_origin_dtype;
+  bool &need_update_manager;
+  int &status;
+};
 const std::vector<int> kNH2NCPerm = {0, 3, 1, 2};
+constexpr int K_BUFFER_SIZE_ONE = 1;
 constexpr int kDataInfoMinLen = 2;
-// N-ary Add/Maximum/Minimum cnode layout: inputs[0] is the primitive value node and
-// inputs[1..] are data inputs. A binary kernel consumes exactly two data inputs,
-// so n-ary chaining starts at the third element.
-constexpr size_t kPrimInputNum = 1;
-constexpr size_t kBinaryDataInputNum = 2;
-// Ops that carry exactly one data input besides the primitive (e.g. ONNX Max/Min before the binary rewrite,
-// ConstantOfShape with its shape input).
-constexpr size_t kSingleDataInputNum = 1;
-// The chained node accumulates from inputs[1]; the next data input (inputs[2]) starts the chain.
-constexpr size_t kFirstChainedInput = kPrimInputNum + 1;
+constexpr int kPrimInputNum = 1;
+constexpr int kBinaryDataInputNum = 2;
+constexpr int kFirstChainedInput = 2;
+constexpr int kSingleDataInputNum = 1;
+constexpr int32_t K_INT8_MIN = -128;
+constexpr int32_t K_INT8_MAX = 127;
+const PrimitivePtr kPrimGRU = std::make_shared<Primitive>(ops::kNameGRU);
+
+struct InputConfig {
+  AnfNodePtr min_float;
+  AnfNodePtr max_float;
+  AnfNodePtr min_int8;
+  AnfNodePtr max_int8;
+};
 
 STATUS AddAttrToInput(const FuncGraphPtr &func_graph, const CNodePtr &cnode, int input_num,
                       const std::string &attr_name) {
@@ -487,6 +506,64 @@ STATUS FullFillParam(const FuncGraphPtr &func_graph, const CNodePtr &cnode, bool
   return lite::RET_OK;
 }
 
+STATUS AdjustLayerNorm(const FuncGraphPtr &func_graph, const CNodePtr &cnode) {
+  MS_CHECK_TRUE_RET(func_graph != nullptr, RET_NULL_PTR);
+  MS_CHECK_TRUE_RET(cnode != nullptr, RET_NULL_PTR);
+  if (!opt::CheckInputs(cnode)) {
+    MS_LOG(ERROR) << "input is invalid!";
+    return lite::RET_INPUT_TENSOR_ERROR;
+  }
+  if (cnode->size() != opt::kInputSizeThree) {
+    MS_LOG(DEBUG) << "LayerNorm node " << cnode->fullname_with_scope() << " input size is " << cnode->size()
+                  << ", no need to adjust.";
+    return lite::RET_OK;
+  }
+  auto gamma_node = cnode->input(opt::kInputIndexTwo);
+  MS_CHECK_TRUE_RET(gamma_node != nullptr, RET_NULL_PTR);
+  auto gamma_abstract = gamma_node->abstract();
+  MS_CHECK_TRUE_RET(gamma_abstract != nullptr, lite::RET_ERROR);
+  auto gamma_abstract_tensor = gamma_abstract->cast<abstract::AbstractTensorPtr>();
+  MS_CHECK_TRUE_RET(gamma_abstract_tensor != nullptr, lite::RET_ERROR);
+  auto gamma_shape_ptr = gamma_abstract_tensor->shape();
+  MS_CHECK_TRUE_RET(gamma_shape_ptr != nullptr, lite::RET_ERROR);
+  std::vector<int64_t> bias_shape = gamma_shape_ptr->shape();
+  if (bias_shape.empty()) {
+    MS_LOG(ERROR) << "LayerNorm node " << cnode->fullname_with_scope() << " gamma shape is empty.";
+    return lite::RET_ERROR;
+  }
+  for (size_t i = 0; i < bias_shape.size(); ++i) {
+    if (bias_shape[i] < 0) {
+      MS_LOG(ERROR) << "LayerNorm node " << cnode->fullname_with_scope() << " gamma shape has dynamic dim ("
+                    << bias_shape[i] << ") at index " << i;
+      return RET_ERROR;
+    }
+  }
+  const TypeId bias_dtype = kNumberTypeFloat32;
+  size_t bias_data_size = 1;
+  for (auto dim : bias_shape) {
+    MS_CHECK_INT_MUL_NOT_OVERFLOW(static_cast<int>(bias_data_size), static_cast<int>(dim), lite::RET_ERROR);
+    bias_data_size *= static_cast<size_t>(dim);
+  }
+  bias_data_size *= abstract::TypeIdSize(bias_dtype);
+  CHECK_LESS_RETURN(bias_data_size, K_BUFFER_SIZE_ONE);
+  auto bias_data = static_cast<float *>(malloc(bias_data_size));
+  MS_CHECK_TRUE_RET(bias_data != nullptr, lite::RET_ERROR);
+  if (memset_s(bias_data, bias_data_size, 0, bias_data_size) != EOK) {
+    MS_LOG(ERROR) << "Memset bias data failed for LayerNorm node " << cnode->fullname_with_scope();
+    free(bias_data);
+    return lite::RET_ERROR;
+  }
+  auto bias_tensor = std::make_shared<tensor::Tensor>(bias_dtype, bias_shape, true, static_cast<void *>(bias_data));
+  free(bias_data);
+  MS_CHECK_TRUE_RET(bias_tensor != nullptr, lite::RET_ERROR);
+  auto bias_param_node = opt::BuildParameterNode(func_graph, bias_tensor, cnode->fullname_with_scope() + "_bias");
+  MS_CHECK_TRUE_RET(bias_param_node != nullptr, lite::RET_ERROR);
+  auto manager = func_graph->manager();
+  MS_CHECK_TRUE_RET(manager != nullptr, lite::RET_ERROR);
+  manager->AddEdge(cnode, bias_param_node);
+  return lite::RET_OK;
+}
+
 STATUS AdjustStridedSlice(const FuncGraphPtr &func_graph, const CNodePtr &cnode, bool keep_origin_dtype) {
   MS_CHECK_TRUE_RET(func_graph != nullptr, RET_NULL_PTR);
   auto manager = func_graph->manager();
@@ -528,10 +605,197 @@ STATUS AdjustStridedSlice(const FuncGraphPtr &func_graph, const CNodePtr &cnode,
     }
     break;
   }
+  auto primitive_c = GetValueNode<PrimitiveCPtr>(cnode->input(0));
+  bool axes_empty = (primitive_c != nullptr && primitive_c->GetAttr("axes_empty") != nullptr &&
+                     GetValue<bool>(primitive_c->GetAttr("axes_empty")));
+  if (axes_empty && cnode->size() == opt::kInputSizeFive) {
+    std::vector<int> default_axes;
+    for (int i = 0; i < size; i++) {
+      default_axes.push_back(i);
+    }
+    auto axes_node =
+      opt::BuildIntVecParameterNode(func_graph, default_axes, cnode->fullname_with_scope() + "_default_axes");
+    if (axes_node != nullptr) {
+      auto node_inputs = cnode->inputs();
+      node_inputs.insert(node_inputs.begin() + opt::kInputIndexFour, axes_node);
+      cnode->set_inputs(node_inputs);
+      primitive_c->EraseAttr("axes_empty");
+    }
+  }
   auto ret = FullFillParam(func_graph, cnode, keep_origin_dtype, size);
   if (ret != lite::RET_OK) {
     MS_LOG(ERROR) << "FullFillParam failed! Ret:" << ret << "!";
     return ret;
+  }
+  return lite::RET_OK;
+}
+
+std::pair<std::pair<AnfNodePtr, AnfNodePtr>, std::pair<AnfNodePtr, AnfNodePtr>> BuildClipParameterNodes(
+  const FuncGraphPtr &func_graph, const std::string &name) {
+  if (func_graph == nullptr) {
+    MS_LOG(ERROR) << "FuncGraph is null";
+    return std::make_pair(std::make_pair(nullptr, nullptr), std::make_pair(nullptr, nullptr));
+  }
+
+  if (name.empty()) {
+    MS_LOG(ERROR) << "Name is empty";
+    return std::make_pair(std::make_pair(nullptr, nullptr), std::make_pair(nullptr, nullptr));
+  }
+  auto min_node = mindspore::opt::BuildFloatValueParameterNode(func_graph, -FLT_MAX, name + "_min", false);
+  auto max_node = mindspore::opt::BuildFloatValueParameterNode(func_graph, FLT_MAX, name + "_max", false);
+  auto min_int8_node = mindspore::opt::BuildIntValueParameterNode(func_graph, K_INT8_MIN, name + "_min", false);
+  auto max_int8_node = mindspore::opt::BuildIntValueParameterNode(func_graph, K_INT8_MAX, name + "_max", false);
+  return std::make_pair(std::make_pair(min_node, max_node), std::make_pair(min_int8_node, max_int8_node));
+}
+
+TypeId GetInputType(const CNodePtr &cnode) {
+  TypeId input_type = kNumberTypeFloat32;
+  auto abstract_node = cnode->input(SECOND_INPUT)->abstract();
+  if (abstract_node != nullptr) {
+    auto abstract_tensor = abstract_node->cast<abstract::AbstractTensorPtr>();
+    if (abstract_tensor != nullptr && abstract_tensor->element() != nullptr) {
+      input_type = abstract_tensor->element()->GetTypeTrack()->type_id();
+    }
+  }
+  return input_type;
+}
+
+std::vector<AnfNodePtr> BuildNewInputs(const CNodePtr &cnode, TypeId input_type, const InputConfig &input_config,
+                                       const PrimitiveCPtr &primitive_c) {
+  std::vector<AnfNodePtr> new_inputs;
+  new_inputs.push_back(cnode->inputs()[FIRST_INPUT]);
+  new_inputs.push_back(cnode->inputs()[SECOND_INPUT]);
+  bool maxEmpty = false;
+  bool minEmpty = false;
+
+  if (cnode->size() == opt::kInputSizeThree) {
+    maxEmpty = (primitive_c != nullptr && primitive_c->GetAttr("min_empty") != nullptr);
+    minEmpty = (primitive_c != nullptr && primitive_c->GetAttr("max_empty") != nullptr);
+    if (minEmpty) {
+      new_inputs.push_back(cnode->inputs()[THIRD_INPUT]);
+      new_inputs.push_back(input_type == kNumberTypeFloat32 ? input_config.max_float : input_config.max_int8);
+    }
+    if (maxEmpty) {
+      new_inputs.push_back(input_type == kNumberTypeFloat32 ? input_config.min_float : input_config.min_int8);
+      new_inputs.push_back(cnode->inputs()[THIRD_INPUT]);
+    }
+  } else if (cnode->size() == opt::kInputSizeTwo) {
+    new_inputs.push_back(input_type == kNumberTypeFloat32 ? input_config.min_float : input_config.min_int8);
+    new_inputs.push_back(input_type == kNumberTypeFloat32 ? input_config.max_float : input_config.max_int8);
+  }
+
+  return new_inputs;
+}
+
+STATUS AdjustClip(const FuncGraphPtr &func_graph, const CNodePtr &cnode) {
+  MS_CHECK_TRUE_RET(func_graph != nullptr, RET_NULL_PTR);
+  MS_CHECK_TRUE_RET(cnode != nullptr, RET_NULL_PTR);
+  CHECK_NULL_RETURN(cnode->input(0));
+  if (!opt::CheckInputs(cnode)) {
+    MS_LOG(ERROR) << "input is invalid!";
+    return lite::RET_INPUT_TENSOR_ERROR;
+  }
+  if (cnode->size() == opt::kInputSizeFour) {
+    return lite::RET_OK;
+  }
+  auto param_nodes = BuildClipParameterNodes(func_graph, cnode->fullname_with_scope());
+  MS_CHECK_TRUE_RET(param_nodes.first.first != nullptr && param_nodes.first.second != nullptr &&
+                      param_nodes.second.first != nullptr && param_nodes.second.second != nullptr,
+                    RET_ERROR);
+  InputConfig inputConfig;
+  inputConfig.min_float = param_nodes.first.first;
+  inputConfig.max_float = param_nodes.first.second;
+  inputConfig.min_int8 = param_nodes.second.first;
+  inputConfig.max_int8 = param_nodes.second.second;
+
+  TypeId input_type = GetInputType(cnode);
+
+  auto primitive_c = GetValueNode<PrimitiveCPtr>(cnode->input(0));
+  MS_CHECK_TRUE_RET(primitive_c != nullptr, RET_NULL_PTR);
+  std::vector<AnfNodePtr> new_inputs = BuildNewInputs(cnode, input_type, inputConfig, primitive_c);
+  if (new_inputs.empty()) {
+    MS_LOG(ERROR) << "new_inputs is nullptr!";
+    return lite::RET_ERROR;
+  }
+  cnode->set_inputs(new_inputs);
+  opt::UpdateManager(func_graph);
+  return lite::RET_OK;
+}
+
+STATUS AdjustReduce(const FuncGraphPtr &func_graph, const CNodePtr &cnode) {
+  MS_CHECK_TRUE_RET(func_graph != nullptr, RET_NULL_PTR);
+  MS_CHECK_TRUE_RET(cnode != nullptr, RET_NULL_PTR);
+  if (!opt::CheckInputs(cnode)) {
+    MS_LOG(ERROR) << "input is invalid!";
+    return lite::RET_INPUT_TENSOR_ERROR;
+  }
+  auto input_node = cnode->input(opt::kInputIndexOne);
+  MS_CHECK_TRUE_RET(input_node != nullptr, RET_NULL_PTR);
+  auto input_abstract = input_node->abstract();
+  MS_CHECK_TRUE_RET(input_abstract != nullptr, lite::RET_ERROR);
+  auto input_abstract_tensor = input_abstract->cast<abstract::AbstractTensorPtr>();
+  MS_CHECK_TRUE_RET(input_abstract_tensor != nullptr, lite::RET_ERROR);
+  auto input_shape_ptr = input_abstract_tensor->shape();
+  MS_CHECK_TRUE_RET(input_shape_ptr != nullptr, lite::RET_ERROR);
+  std::vector<int64_t> input_shape = input_shape_ptr->shape();
+  if (input_shape.empty()) {
+    MS_LOG(DEBUG) << "Reduce node " << cnode->fullname_with_scope() << " input shape is dynamic, no need to adjust.";
+    return lite::RET_OK;
+  }
+  size_t input_rank = input_shape.size();
+
+  // The ONNX Reduce parser stores "axes" as a primitive attribute; ReduceFusion consumes it as a
+  // second input tensor. When the attribute is present, materialize it into the input; when it is
+  // absent (axes omitted = reduce all), build the full axis list from the input rank.
+  if (cnode->size() == opt::kInputSizeTwo) {
+    auto attr_ret = AddAttrToInput(func_graph, cnode, opt::kInputIndexTwo, "axes");
+    if (attr_ret != lite::RET_OK) {
+      std::vector<int32_t> axes_shape;
+      for (size_t i = 0; i < input_rank; ++i) {
+        axes_shape.push_back(static_cast<int32_t>(i));
+      }
+      auto manager = func_graph->manager();
+      MS_CHECK_TRUE_RET(manager != nullptr, lite::RET_NULL_PTR);
+      auto axes_node = opt::BuildIntVecParameterNode(func_graph, axes_shape, cnode->fullname_with_scope() + "_axes");
+      MS_CHECK_TRUE_RET(axes_node != nullptr, lite::RET_NULL_PTR);
+      auto tr = manager->Transact();
+      tr.AddEdge(cnode, axes_node);
+      tr.Commit();
+    }
+  }
+
+  if (cnode->size() != opt::kInputSizeThree) {
+    MS_LOG(ERROR) << "Reduce node " << cnode->fullname_with_scope() << " input size is " << cnode->size()
+                  << ", Reduce Node Error.";
+    return lite::RET_INPUT_TENSOR_ERROR;
+  }
+
+  auto axes_anf = cnode->input(opt::kInputIndexTwo);
+  auto axes_param = axes_anf->cast<ParameterPtr>();
+  if (axes_param == nullptr || !axes_param->has_default() ||
+      !utils::isa<tensor::TensorPtr>(axes_param->default_param())) {
+    MS_LOG(DEBUG) << "Reduce second input is not parameter node.";
+    return lite::RET_OK;
+  }
+  auto axes_value = axes_param->default_param()->cast<tensor::TensorPtr>();
+  MS_CHECK_TRUE_RET(axes_value != nullptr, RET_NULL_PTR);
+  if (axes_value->shape().empty()) {
+    MS_LOG(ERROR) << "reduce second input is invalid.";
+    return lite::RET_ERROR;
+  }
+  bool is_empty_axes = axes_value->Size() == 0;
+  // if axes is empty, Reduce need to reduce all
+  if (is_empty_axes) {
+    std::vector<int32_t> axes_shape = {};
+    for (size_t i = 0; i < input_rank; ++i) {
+      axes_shape.push_back(static_cast<int32_t>(i));
+    }
+    auto manager = func_graph->manager();
+    MS_CHECK_TRUE_RET(manager != nullptr, lite::RET_NULL_PTR);
+    auto axes_node =
+      opt::BuildIntVecParameterNode(func_graph, axes_shape, cnode->input(opt::kInputIndexTwo)->fullname_with_scope());
+    MS_CHECK_TRUE_RET(axes_node != nullptr, lite::RET_NULL_PTR);
+    manager->SetEdge(cnode, opt::kInputIndexTwo, axes_node);
   }
   return lite::RET_OK;
 }
@@ -740,6 +1004,187 @@ STATUS AdjustMultinomial(const FuncGraphPtr &func_graph, const CNodePtr &cnode, 
   return RET_OK;
 }
 
+ParameterPtr BuildZeroParameterNode(const FuncGraphPtr &func_graph, const std::vector<int64_t> &shape, TypeId data_type,
+                                    const std::string &name) {
+  std::vector<int64_t> safe_shape = shape;
+  std::replace_if(safe_shape.begin(), safe_shape.end(), [](int64_t dim) { return dim <= 0; }, 1);
+  size_t data_size = abstract::TypeIdSize(data_type);
+  for (auto dim : safe_shape) {
+    MS_CHECK_INT_MUL_NOT_OVERFLOW(static_cast<int>(data_size), static_cast<int>(dim), nullptr);
+    data_size *= static_cast<size_t>(dim);
+  }
+  auto data = calloc(data_size, 1);
+  MS_CHECK_TRUE_RET(data != nullptr, nullptr);
+  auto tensor_info = CreateTensorInfo(data, data_size, safe_shape, data_type);
+  free(data);
+  MS_CHECK_TRUE_RET(tensor_info != nullptr, nullptr);
+  auto param_node = opt::BuildParameterNode(func_graph, tensor_info, name);
+  return param_node;
+}
+
+struct GruWeightInfo {
+  int num_directions = 0;
+  int hidden_size = 0;
+};
+
+STATUS ParseGruWeightInfo(const AnfNodePtr &weight_anf, GruWeightInfo *info) {
+  MS_CHECK_TRUE_RET(weight_anf != nullptr, RET_ERROR);
+  auto weight_param = weight_anf->cast<ParameterPtr>();
+  if (weight_param == nullptr || !weight_param->has_default()) {
+    MS_LOG(ERROR) << "GRU weight W must be a constant parameter";
+    return RET_ERROR;
+  }
+  auto weight_tensor = std::dynamic_pointer_cast<tensor::Tensor>(weight_param->default_param());
+  MS_CHECK_TRUE_RET(weight_tensor != nullptr, RET_ERROR);
+  auto w_shape = weight_tensor->shape();
+  if (w_shape.size() != C3NUM) {
+    MS_LOG(ERROR) << "GRU weight W shape must be 3D, got " << w_shape.size();
+    return RET_ERROR;
+  }
+  info->num_directions = static_cast<int>(w_shape[0]);
+  info->hidden_size = static_cast<int>(w_shape[1]) / C3NUM;
+  return RET_OK;
+}
+
+int ParseGruBatchSize(const AnfNodePtr &x_anf) {
+  if (x_anf == nullptr || x_anf->abstract() == nullptr) {
+    return 1;
+  }
+  auto shape_track = x_anf->abstract()->GetShapeTrack();
+  if (shape_track == nullptr) {
+    return 1;
+  }
+  auto shape_ptr = shape_track->cast<abstract::ShapePtr>();
+  if (shape_ptr == nullptr || shape_ptr->shape().size() < C2NUM) {
+    return 1;
+  }
+  auto bs_dim = shape_ptr->shape()[1];
+  return (bs_dim > 0) ? static_cast<int>(bs_dim) : 1;
+}
+
+std::map<int, AnfNodePtr> BuildGruOnnxPosMap(const std::vector<AnfNodePtr> &inputs, const PrimitiveCPtr &primitive_c) {
+  std::set<int> empty_set;
+  auto empty_attr = primitive_c->GetAttr("empty_input_indices");
+  if (empty_attr != nullptr) {
+    auto empty_vec = GetValue<std::vector<int>>(empty_attr);
+    empty_set = std::set<int>(empty_vec.begin(), empty_vec.end());
+  }
+
+  std::map<int, AnfNodePtr> onnx_pos_to_node;
+  int non_empty_idx = 1;  // start at 1 because inputs[0] is value_node
+  int onnx_total = static_cast<int>(inputs.size() - 1 + empty_set.size());
+  for (int pos = 0; pos < onnx_total && non_empty_idx < static_cast<int>(inputs.size()); pos++) {
+    if (empty_set.count(pos) > 0) {
+      continue;
+    }
+    onnx_pos_to_node[pos] = inputs[non_empty_idx];
+    non_empty_idx++;
+  }
+  return onnx_pos_to_node;
+}
+
+AnfNodePtr BuildGruOptionalInput(const FuncGraphPtr &func_graph, bool has_input, const AnfNodePtr &existing_input,
+                                 const std::vector<int64_t> &default_shape, TypeId data_type, const std::string &name) {
+  if (has_input) {
+    return existing_input;
+  }
+  return BuildZeroParameterNode(func_graph, default_shape, data_type, name);
+}
+
+struct GruOptionalInputs {
+  AnfNodePtr bias_input;
+  AnfNodePtr seq_lens_input;
+  AnfNodePtr initial_h_input;
+  bool has_bias = false;
+  bool has_seq_lens = false;
+  bool has_initial_h = false;
+};
+
+STATUS BuildGruDefaultInputs(const FuncGraphPtr &func_graph, const CNodePtr &cnode, int num_directions, int batch_size,
+                             int hidden_size, const std::map<int, AnfNodePtr> &onnx_pos_to_node,
+                             GruOptionalInputs *opt_inputs) {
+  constexpr int kOnnxBiasIndex = 3;
+  constexpr int kOnnxSeqLensIndex = 4;
+  constexpr int kOnnxInitialHIndex = 5;
+  auto scope = cnode->fullname_with_scope();
+
+  opt_inputs->has_bias = (onnx_pos_to_node.count(kOnnxBiasIndex) > 0);
+  opt_inputs->has_seq_lens = (onnx_pos_to_node.count(kOnnxSeqLensIndex) > 0);
+  opt_inputs->has_initial_h = (onnx_pos_to_node.count(kOnnxInitialHIndex) > 0);
+
+  opt_inputs->bias_input =
+    BuildGruOptionalInput(func_graph, opt_inputs->has_bias,
+                          onnx_pos_to_node.count(kOnnxBiasIndex) > 0 ? onnx_pos_to_node.at(kOnnxBiasIndex) : nullptr,
+                          {num_directions, 6 * hidden_size}, kNumberTypeFloat32, scope + "_bias");
+  MS_CHECK_TRUE_RET(opt_inputs->bias_input != nullptr, RET_ERROR);
+
+  opt_inputs->seq_lens_input = BuildGruOptionalInput(
+    func_graph, opt_inputs->has_seq_lens, opt_inputs->has_seq_lens ? onnx_pos_to_node.at(kOnnxSeqLensIndex) : nullptr,
+    {batch_size}, kNumberTypeInt32, scope + "_seq_lens");
+  MS_CHECK_TRUE_RET(opt_inputs->seq_lens_input != nullptr, RET_ERROR);
+
+  opt_inputs->initial_h_input =
+    BuildGruOptionalInput(func_graph, opt_inputs->has_initial_h,
+                          opt_inputs->has_initial_h ? onnx_pos_to_node.at(kOnnxInitialHIndex) : nullptr,
+                          {num_directions, batch_size, hidden_size}, kNumberTypeFloat32, scope + "_initial_h");
+  MS_CHECK_TRUE_RET(opt_inputs->initial_h_input != nullptr, RET_ERROR);
+
+  return RET_OK;
+}
+
+STATUS AdjustGru(const FuncGraphPtr &func_graph, const CNodePtr &cnode) {
+  MS_CHECK_TRUE_RET(func_graph != nullptr, RET_NULL_PTR);
+  MS_CHECK_TRUE_RET(cnode != nullptr, RET_NULL_PTR);
+  // ONNX GRU inputs: [X, W, R, B(opt), seq_lens(opt), initial_h(opt)]
+  // We ensure the CNode always has 7 inputs (value_node + 6 data inputs) in ONNX order.
+  constexpr size_t kGruFullInputSize = 7;  // 1 value_node + 6 data inputs
+  constexpr size_t kGruMinDataInputs = 3;  // X, W, R are required
+
+  if (cnode->size() >= kGruFullInputSize) {
+    return RET_OK;
+  }
+  auto inputs = cnode->inputs();
+  if (inputs.size() < kGruMinDataInputs + 1) {
+    MS_LOG(ERROR) << "GRU node must have at least 3 data inputs, but got " << (inputs.size() - 1);
+    return RET_ERROR;
+  }
+  auto primitive_c = GetValueNode<PrimitiveCPtr>(cnode->input(0));
+  MS_CHECK_TRUE_MSG(primitive_c != nullptr, RET_NULL_PTR, "Create primitive_c return nullptr");
+
+  GruWeightInfo weight_info;
+  auto ret = ParseGruWeightInfo(inputs[THIRD_INPUT], &weight_info);
+  if (ret != RET_OK) {
+    return ret;
+  }
+  int batch_size = ParseGruBatchSize(inputs[SECOND_INPUT]);
+
+  auto onnx_pos_to_node = BuildGruOnnxPosMap(inputs, primitive_c);
+  primitive_c->EraseAttr("empty_input_indices");
+
+  GruOptionalInputs opt_inputs;
+  ret = BuildGruDefaultInputs(func_graph, cnode, weight_info.num_directions, batch_size, weight_info.hidden_size,
+                              onnx_pos_to_node, &opt_inputs);
+  if (ret != RET_OK) {
+    return ret;
+  }
+
+  // Build new inputs in ONNX order: [value_node, X, W, R, B, seq_lens, initial_h]
+  std::vector<AnfNodePtr> new_inputs;
+  new_inputs.push_back(inputs[0]);                // value_node
+  new_inputs.push_back(onnx_pos_to_node[0]);      // X
+  new_inputs.push_back(onnx_pos_to_node[1]);      // W
+  new_inputs.push_back(onnx_pos_to_node[C2NUM]);  // R
+  new_inputs.push_back(opt_inputs.bias_input);
+  new_inputs.push_back(opt_inputs.seq_lens_input);
+  new_inputs.push_back(opt_inputs.initial_h_input);
+
+  (void)primitive_c->AddAttr("has_bias", MakeValue(opt_inputs.has_bias));
+  (void)primitive_c->AddAttr("has_seq_lens", MakeValue(opt_inputs.has_seq_lens));
+  (void)primitive_c->AddAttr("has_initial_h", MakeValue(opt_inputs.has_initial_h));
+  cnode->set_inputs(new_inputs);
+  return RET_OK;
+}
+
 STATUS AdjustOneHot(const FuncGraphPtr &func_graph, const CNodePtr &cnode) {
   MS_CHECK_TRUE_RET(func_graph != nullptr && cnode != nullptr, RET_NULL_PTR);
   auto onehot_node = ops::GetOperator<ops::OneHot>(cnode->input(0));
@@ -798,58 +1243,57 @@ STATUS AdjustOneHot(const FuncGraphPtr &func_graph, const CNodePtr &cnode) {
   }
   return RET_OK;
 }
-
-int DispatchNode(const FuncGraphPtr &func_graph, const CNodePtr &cnode, const converter::ConverterParameters &flag,
-                 bool keep_origin_dtype, bool *need_update_manager) {
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimConstant)) {
-    return ReplaceConstant(func_graph, cnode, keep_origin_dtype);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimEltwise)) {
-    return SplitNarySum(func_graph, cnode);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimMaximum) || opt::CheckPrimitiveType(cnode, prim::kPrimMinimum)) {
-    return AdjustNaryMaxMin(func_graph, cnode);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimConstantOfShape)) {
-    return ResolveConstantOfShape(func_graph, cnode);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimTranspose) && flag.save_type != kMindIR) {
-    return ReplaceTransposeWithGraphInput(func_graph, cnode);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimStridedSlice)) {
-    return AdjustStridedSlice(func_graph, cnode, keep_origin_dtype);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimResize)) {
-    return AdjustResize(need_update_manager, cnode);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimRandomNormal)) {
-    return AdjustRandomNormal(func_graph, cnode);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimGatherD)) {
-    return AdjustGatherD(func_graph, cnode);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimUnsqueeze)) {
-    return AdjustUnsqueeze(need_update_manager, cnode);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimROIAlign)) {
-    return AdjustROIAlign(func_graph, cnode);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimMultinomial)) {
-    return AdjustMultinomial(func_graph, cnode, need_update_manager);
-  }
-  if (opt::CheckPrimitiveType(cnode, prim::kPrimOneHot)) {
-    return AdjustOneHot(func_graph, cnode);
-  }
-  return RET_OK;
-}
+using NodeHandler = std::function<int()>;
 }  // namespace
+
+void HandleCNode(HandleCNodeContext &ctx) {
+  // Transpose 有额外条件（NHWC 格式检查），单独处理
+  if (opt::CheckPrimitiveType(ctx.node, prim::kPrimTranspose) && ctx.flag.save_type != kMindIR) {
+    auto input_format = ctx.func_graph->get_attr(kInputFormat);
+    if (input_format != nullptr && GetValue<int>(input_format) == static_cast<int>(mindspore::NHWC)) {
+      ctx.status = ReplaceTransposeWithGraphInput(ctx.func_graph, ctx.cnode);
+      return;
+    }
+  }
+
+  // 调度表：将原始类型映射到对应的处理函数，由 lambda 统一各函数参数的差异
+  struct DispatchEntry {
+    PrimitivePtr prim;
+    NodeHandler handler;
+  };
+  const DispatchEntry dispatch_table[] = {
+    {prim::kPrimConstant, [&]() { return ReplaceConstant(ctx.func_graph, ctx.cnode, ctx.keep_origin_dtype); }},
+    {prim::kPrimStridedSlice, [&]() { return AdjustStridedSlice(ctx.func_graph, ctx.cnode, ctx.keep_origin_dtype); }},
+    {prim::kPrimResize, [&]() { return AdjustResize(&ctx.need_update_manager, ctx.cnode); }},
+    {prim::kPrimRandomNormal, [&]() { return AdjustRandomNormal(ctx.func_graph, ctx.cnode); }},
+    {prim::kPrimGatherD, [&]() { return AdjustGatherD(ctx.func_graph, ctx.cnode); }},
+    {prim::kPrimUnsqueeze, [&]() { return AdjustUnsqueeze(&ctx.need_update_manager, ctx.cnode); }},
+    {prim::kPrimROIAlign, [&]() { return AdjustROIAlign(ctx.func_graph, ctx.cnode); }},
+    {prim::kPrimMultinomial, [&]() { return AdjustMultinomial(ctx.func_graph, ctx.cnode, &ctx.need_update_manager); }},
+    {prim::kPrimOneHot, [&]() { return AdjustOneHot(ctx.func_graph, ctx.cnode); }},
+    {prim::kPrimLayerNormFusion, [&]() { return AdjustLayerNorm(ctx.func_graph, ctx.cnode); }},
+    {prim::kPrimClip, [&]() { return AdjustClip(ctx.func_graph, ctx.cnode); }},
+    {prim::kPrimReduceFusion, [&]() { return AdjustReduce(ctx.func_graph, ctx.cnode); }},
+    {prim::kPrimEltwise, [&]() { return SplitNarySum(ctx.func_graph, ctx.cnode); }},
+    {prim::kPrimMaximum, [&]() { return AdjustNaryMaxMin(ctx.func_graph, ctx.cnode); }},
+    {prim::kPrimMinimum, [&]() { return AdjustNaryMaxMin(ctx.func_graph, ctx.cnode); }},
+    {prim::kPrimConstantOfShape, [&]() { return ResolveConstantOfShape(ctx.func_graph, ctx.cnode); }},
+    {kPrimGRU, [&]() { return AdjustGru(ctx.func_graph, ctx.cnode); }},
+  };
+
+  for (const auto &entry : dispatch_table) {
+    if (opt::CheckPrimitiveType(ctx.node, entry.prim)) {
+      ctx.status = entry.handler();
+      return;
+    }
+  }
+}
 
 bool OnnxInputAdjust::Adjust(const FuncGraphPtr &func_graph, const converter::ConverterParameters &flag) {
   MS_CHECK_TRUE_RET(func_graph != nullptr, false);
   auto manager = Manage(func_graph, true);
   MS_CHECK_TRUE_MSG(manager != nullptr, lite::RET_NULL_PTR, "manager is nullptr!");
   auto node_list = TopoSort(func_graph->get_return());
-  int status = RET_OK;
   bool need_update_manager = false;
   bool keep_origin_dtype = false;
   auto env_var = std::getenv("KEEP_ORIGIN_DTYPE");
@@ -857,6 +1301,7 @@ bool OnnxInputAdjust::Adjust(const FuncGraphPtr &func_graph, const converter::Co
     std::string env_var_value(env_var);
     keep_origin_dtype = env_var_value == "1";
   }
+  int status = RET_OK;
   for (auto &node : node_list) {
     if (utils::isa<ParameterPtr>(node)) {
       auto param_node = node->cast<ParameterPtr>();
@@ -883,7 +1328,8 @@ bool OnnxInputAdjust::Adjust(const FuncGraphPtr &func_graph, const converter::Co
       MS_LOG(DEBUG) << "node is not cnode.";
       continue;
     }
-    status = DispatchNode(func_graph, cnode, flag, keep_origin_dtype, &need_update_manager);
+    HandleCNodeContext ctx{node, cnode, func_graph, flag, keep_origin_dtype, need_update_manager, status};
+    HandleCNode(ctx);
     if (status != lite::RET_OK && status != lite::RET_NO_CHANGE) {
       MS_LOG(ERROR) << "adjust input pass is failed.";
       return false;

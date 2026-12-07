@@ -54,7 +54,7 @@ PrimitiveCPtr OnnxPadParser::Parse(const onnx::GraphProto &onnx_graph, const onn
       } else if (mode == "reflect") {
         padding_mode = mindspore::PaddingMode::REFLECT;
       } else if (mode == "edge") {
-        padding_mode = mindspore::PaddingMode::SYMMETRIC;
+        padding_mode = mindspore::PaddingMode::EDGE;
       } else {
         MS_LOG(ERROR) << "Unsupported pad mode: " << mode;
         return nullptr;

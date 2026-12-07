@@ -32,6 +32,7 @@
 #include "tools/lite_exporter/fetch_content.h"
 #include "tools/optimizer/common/format_utils.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_a.h"
+#include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_b.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_e.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_l.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_m.h"
@@ -113,6 +114,10 @@ int PropagateQuantParamPass::ForwardTupleGetItem(const CNodePtr &cnode) {
                  << ", but index: " << index;
   }
   curr_quant_holder->set_quant_type(quant::QUANT_ALL);
+  auto curr_primitive = GetValueNode<PrimitivePtr>(cnode->input(0));
+  if (curr_primitive != nullptr) {
+    curr_primitive->AddAttr(quant::kQuantType, MakeValue(static_cast<int>(quant::QUANT_ALL)));
+  }
   return RET_OK;
 }
 

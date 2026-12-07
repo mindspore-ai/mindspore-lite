@@ -16,16 +16,8 @@
 
 #include "nnacl_c/fp32/reverse_sequence_fp32.h"
 
-int ReverseSequence(const float *input0, const void *input1, float *output, ReverseSequenceParameter *para) {
-  (void)memcpy(output, input0, para->total_data_size_);
-  int ret = ComputeStrides(para->input_shape0_, para->input_stride_, para->ndim_);
-  if (ret != NNACL_OK) {
-    return ret;
-  }
-  ret = ComputeStrides(para->output_shape_, para->output_stride_, para->ndim_);
-  if (ret != NNACL_OK) {
-    return ret;
-  }
+void ReverseSequence(const float *input0, const void *input1, float *output, ReverseSequenceParameter *para) {
+  int seq_stride = para->input_stride_[para->seq_axis_];
   for (int i = 0; i < para->outer_count_; ++i) {
     const float *in = input0 + i * para->outer_stride_;
     float *out = output + i * para->outer_stride_;
@@ -33,17 +25,24 @@ int ReverseSequence(const float *input0, const void *input1, float *output, Reve
       const float *in_batch = in + batch * para->input_stride_[para->batch_axis_];
       float *out_batch = out + batch * para->output_stride_[para->batch_axis_];
       int32_t seq_length = para->is_seq_length_int32_ ? *((int32_t *)input1 + batch) : *((int64_t *)input1 + batch);
-      if (seq_length > para->input_shape0_[para->seq_axis_]) {
-        return NNACL_ERR;
+      NNACL_CHECK_TRUE_RET_VOID(seq_length >= 0 && seq_length <= para->input_shape0_[para->seq_axis_]);
+      if (!seq_length) {
+        continue;
       }
       for (int n = 0; n < seq_length; ++n) {
-        const float *in_seq = in_batch + (seq_length - 1 - n) * para->input_stride_[para->seq_axis_];
-        float *out_seq = out_batch + n * para->output_stride_[para->seq_axis_];
+        const float *in_seq = in_batch + (seq_length - 1 - n) * seq_stride;
+        float *out_seq = out_batch + n * seq_stride;
+        for (int j = 0; j < para->inner_count_; ++j) {
+          (void)memcpy(out_seq + j * para->inner_stride_, in_seq + j * para->inner_stride_, para->copy_byte_size_);
+        }
+      }
+      for (int n = seq_length; n < para->input_shape0_[para->seq_axis_]; n++) {
+        const float *in_seq = in_batch + n * seq_stride;
+        float *out_seq = out_batch + n * seq_stride;
         for (int j = 0; j < para->inner_count_; ++j) {
           (void)memcpy(out_seq + j * para->inner_stride_, in_seq + j * para->inner_stride_, para->copy_byte_size_);
         }
       }
     }
   }
-  return NNACL_OK;
 }

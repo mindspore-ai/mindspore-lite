@@ -23,6 +23,17 @@
 using mindspore::schema::PrimitiveType_QuantDTypeCast;
 
 namespace mindspore::lite::micro {
+namespace {
+bool IsInt8ToFp32Dequant(TypeId src_dtype, TypeId dst_dtype) {
+  return src_dtype == TypeId::kNumberTypeInt8 && dst_dtype == TypeId::kNumberTypeFloat32;
+}
+
+lite::LiteQuantParam QuantArgForCast(const Tensor *input_tensor, const Tensor *output_tensor) {
+  return output_tensor->quant_params().empty() ? input_tensor->quant_params().at(0)
+                                               : output_tensor->quant_params().at(0);
+}
+}  // namespace
+
 int QuantDTypeCastCoder::Prepare(CoderContext *const context) {
   auto *param = reinterpret_cast<QuantDTypeCastParameter *>(parameter_);
   if (input_tensor_->data_type() != static_cast<TypeId>(param->srcT) ||
@@ -41,8 +52,7 @@ int QuantDTypeCastCoder::DoCode(CoderContext *const context) {
     MS_LOG(ERROR) << "QuantDTypeCast need quantization parameters which is not found.";
     return RET_ERROR;
   }
-  auto quant_arg = (output_tensor_->quant_params().empty()) ? input_tensor_->quant_params().at(0)
-                                                            : output_tensor_->quant_params().at(0);
+  auto quant_arg = QuantArgForCast(input_tensor_, output_tensor_);
   int num_unit_thread = input_tensor_->ElementsNum();
 
   Collect(context,
@@ -75,6 +85,50 @@ int QuantDTypeCastCoder::DoCode(CoderContext *const context) {
                  << ", dst: " << EnumNameDataType(dst_dtype);
     return RET_ERROR;
   }
+  context->AppendCode(code.str());
+  return RET_OK;
+}
+
+int QuantDTypeCastCoder::CollectTrainingInfo(TrainingMemoryPlan *plan) {
+  MS_CHECK_TRUE_MSG(plan != nullptr, RET_NULL_PTR, "training memory plan is nullptr.");
+  if (!IsInt8ToFp32Dequant(src_dtype, dst_dtype)) {
+    return RET_OK;
+  }
+  MS_CHECK_TRUE_MSG(input_tensor_->ElementsNum() == output_tensor_->ElementsNum(), RET_ERROR,
+                    "QuantDTypeCast training expects input/output elements to match.");
+  // Forward dequant is fp32 = scale * (int8 - zp). Its backward only multiplies the incoming fp32 gradient by scale,
+  // so dy and dx have the same float shape and can share the same training chain buffer slot.
+  const size_t grad_bytes = output_tensor_->ElementsNum() * sizeof(float);
+  TrainingTensorMemory tensor_memory(grad_bytes, grad_bytes, true);
+  TrainingMemoryInfo memory_info(name(), tensor_memory);
+  plan->RegisterMemory(memory_info);
+  return RET_OK;
+}
+
+int QuantDTypeCastCoder::DoTrainingCode(CoderContext *const context) {
+  MS_CHECK_TRUE_MSG(context != nullptr, RET_NULL_PTR, "context is nullptr.");
+  if (training_memory_ == nullptr) {
+    return RET_OK;
+  }
+  MS_CHECK_TRUE_MSG(IsInt8ToFp32Dequant(src_dtype, dst_dtype), RET_NOT_SUPPORT,
+                    "QuantDTypeCast training only supports int8 to fp32 dequant now.");
+  MS_CHECK_TRUE_MSG(input_tensor_->ElementsNum() == output_tensor_->ElementsNum(), RET_ERROR,
+                    "QuantDTypeCast training expects input/output elements to match.");
+  MS_CHECK_TRUE_MSG(!input_tensor_->quant_params().empty() || !output_tensor_->quant_params().empty(), RET_ERROR,
+                    "QuantDTypeCast training quant params is empty.");
+  const auto quant_arg = QuantArgForCast(input_tensor_, output_tensor_);
+  MS_CHECK_TRUE_MSG(quant_arg.scale > 0.0f, RET_ERROR, "QuantDTypeCast training scale is invalid.");
+
+  const auto dy_addr = TrainingDyAddr("float");
+  const auto dx_addr = TrainingDxAddr("float");
+  MS_CHECK_TRUE_MSG(!dy_addr.empty() && !dx_addr.empty(), RET_ERROR, "QuantDTypeCast training address is empty.");
+
+  Serializer code;
+  code.precision(kPrecision);
+  code << "    /* QuantDTypeCast backward: d(fp32)/d(int8) is the forward dequant scale. */\n";
+  code << "    for (int i = 0; i < " << output_tensor_->ElementsNum() << "; ++i) {\n";
+  code << "      " << dx_addr << "[i] *= " << quant_arg.scale << ";\n";
+  code << "    }\n";
   context->AppendCode(code.str());
   return RET_OK;
 }

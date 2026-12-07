@@ -25,6 +25,10 @@ namespace lite {
 PrimitiveCPtr OnnxTopkParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
   auto prim = std::make_unique<ops::TopKFusion>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
+  // Project policy: parse per opset 24 semantics regardless of model opset.
+  prim->set_axis(-1);
+  prim->set_largest(1);
+  prim->set_sorted(true);
   auto prim_c = prim->GetPrim();
   MS_CHECK_TRUE_RET(prim_c != nullptr, nullptr);
   for (const auto &onnx_node_attr : onnx_node.attribute()) {
