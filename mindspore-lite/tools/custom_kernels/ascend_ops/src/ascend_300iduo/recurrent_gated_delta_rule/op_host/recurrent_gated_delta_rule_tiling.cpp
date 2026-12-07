@@ -332,22 +332,32 @@ uint32_t GetBlockDim(const ShapeDims &dims, uint32_t coreNum) {
   return blockDim == 0 ? 1 : blockDim;
 }
 
+// Inputs shared by the tiling fill helpers below.
+struct TilingFillArgs {
+  const ShapeDims &dims;
+  const BufferProfile &profile;
+  const OptionalInputs &inputs;
+  const IndexTypes &indexTypes;
+  uint32_t coreNum;
+  int64_t ubSize;
+  int64_t ubRestBytes;
+};
+
 // Shape, UB and profile scalars of the tiling struct.
-void FillShapeTiling(RecurrentGatedDeltaRuleTilingData *tilingData, const ShapeDims &dims, const BufferProfile &profile,
-                     uint32_t coreNum, int64_t ubSize, int64_t ubRestBytes) {
-  tilingData->vectorCoreNum = coreNum;
-  tilingData->ubCalSize = static_cast<uint32_t>(ubSize);
-  tilingData->ubRestBytes = static_cast<uint32_t>(ubRestBytes);
-  tilingData->t = dims.t;
-  tilingData->nk = dims.nk;
-  tilingData->dk = dims.dk;
-  tilingData->nv = dims.nv;
-  tilingData->dv = dims.dv;
-  tilingData->sBlockNum = dims.sBlockNum;
-  tilingData->b = dims.b;
-  tilingData->vStep = profile.vStep;
-  tilingData->stateOutBufferNum = profile.stateOutBufferNum;
-  tilingData->attnOutBufferNum = profile.attnOutBufferNum;
+void FillShapeTiling(RecurrentGatedDeltaRuleTilingData *tilingData, const TilingFillArgs &args) {
+  tilingData->vectorCoreNum = args.coreNum;
+  tilingData->ubCalSize = static_cast<uint32_t>(args.ubSize);
+  tilingData->ubRestBytes = static_cast<uint32_t>(args.ubRestBytes);
+  tilingData->t = args.dims.t;
+  tilingData->nk = args.dims.nk;
+  tilingData->dk = args.dims.dk;
+  tilingData->nv = args.dims.nv;
+  tilingData->dv = args.dims.dv;
+  tilingData->sBlockNum = args.dims.sBlockNum;
+  tilingData->b = args.dims.b;
+  tilingData->vStep = args.profile.vStep;
+  tilingData->stateOutBufferNum = args.profile.stateOutBufferNum;
+  tilingData->attnOutBufferNum = args.profile.attnOutBufferNum;
 }
 
 // Optional-input and index-type flags of the tiling struct.
@@ -364,15 +374,13 @@ void FillOptionalTiling(RecurrentGatedDeltaRuleTilingData *tilingData, TilingCon
   tilingData->reserved = 0;
 }
 
-bool FillTilingData(TilingContext *context, const ShapeDims &dims, const OptionalInputs &inputs,
-                    const IndexTypes &indexTypes, const BufferProfile &profile, uint32_t coreNum, int64_t ubSize,
-                    int64_t ubRestBytes) {
+bool FillTilingData(TilingContext *context, const TilingFillArgs &args) {
   auto tilingData = context->GetTilingData<RecurrentGatedDeltaRuleTilingData>();
   if (tilingData == nullptr) {
     return false;
   }
-  FillShapeTiling(tilingData, dims, profile, coreNum, ubSize, ubRestBytes);
-  FillOptionalTiling(tilingData, context, inputs, indexTypes);
+  FillShapeTiling(tilingData, args);
+  FillOptionalTiling(tilingData, context, args.inputs, args.indexTypes);
   return true;
 }
 
@@ -393,8 +401,10 @@ static uint32_t RecurrentGatedDeltaRuleTilingFunc(TilingContext *context) {
   IndexTypes indexTypes = GetIndexTypes(context);
   BufferProfile selected = {0, 0, 0, 0, false};
   int64_t ubRestBytes = 0;
-  if (!SelectBufferProfile(ubSize, dims, optionalInputs, selected, ubRestBytes) ||
-      !FillTilingData(context, dims, optionalInputs, indexTypes, selected, coreNum, ubSize, ubRestBytes)) {
+  if (!SelectBufferProfile(ubSize, dims, optionalInputs, selected, ubRestBytes)) {
+    return GRAPH_FAILED;
+  }
+  if (!FillTilingData(context, {dims, selected, optionalInputs, indexTypes, coreNum, ubSize, ubRestBytes})) {
     return GRAPH_FAILED;
   }
   context->SetBlockDim(GetBlockDim(dims, coreNum));

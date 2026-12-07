@@ -107,7 +107,10 @@ AnfNodePtr CloneParameterAndValueNode(const CNodePtr &cnode, size_t index, const
     return nullptr;
   }
   if (opt::CheckPrimitiveType(cnode, prim::kPrimTupleGetItem) && data_info.data_.size() >= sizeof(int)) {
-    return NewValueNode(MakeValue<int64_t>(*reinterpret_cast<int *>(data_info.data_.data())));
+    int index_value = 0;
+    MS_CHECK_TRUE_MSG(memcpy_s(&index_value, sizeof(index_value), data_info.data_.data(), sizeof(int)) == EOK, nullptr,
+                      "memcpy_s failed");
+    return NewValueNode(MakeValue<int64_t>(index_value));
   }
   ShapeVector shape_vec(data_info.shape_.begin(), data_info.shape_.end());
   if (data_info.data_type_ == kObjectTypeTensorType) {
@@ -123,7 +126,7 @@ AnfNodePtr CloneParameterAndValueNode(const CNodePtr &cnode, size_t index, const
   }
   MS_CHECK_TRUE_RET(tensor_info != nullptr, nullptr);
   if (!data_info.data_.empty()) {
-    auto tensor_data = reinterpret_cast<uint8_t *>(tensor_info->data_c());
+    auto tensor_data = static_cast<uint8_t *>(tensor_info->data_c());
     if (tensor_data == nullptr || tensor_info->DataNBytes() < 0) {
       MS_LOG(ERROR) << "tensor info data is nullptr or the size is smaller than zero.";
       return nullptr;

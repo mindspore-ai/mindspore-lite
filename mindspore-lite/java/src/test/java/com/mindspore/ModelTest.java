@@ -16,6 +16,8 @@
 
 package com.mindspore;
 
+import static org.junit.Assert.*;
+
 import com.mindspore.config.*;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -30,8 +32,6 @@ import java.nio.channels.FileChannel;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-
-import static org.junit.Assert.*;
 
 @RunWith(JUnit4.class)
 public class ModelTest {

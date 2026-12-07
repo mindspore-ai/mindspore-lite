@@ -40,10 +40,14 @@ agreement number trustworthy.
         --rounds 3 --out x.npz
 """
 import argparse
+import logging
+import sys
 import time
 
 import numpy as np
 import torch
+
+logger = logging.getLogger(__name__)
 
 # Longer than PROMPT_LEN so the prompt is varied prose rather than a repeated
 # phrase: repetition makes the next token nearly certain and hides routing
@@ -136,15 +140,15 @@ def _write_reference(args):
         low_cpu_mem_usage=True,
     )
     model.eval()
-    print(f"reference: loaded on CPU in {time.time() - start:.1f}s "
-          f"({args.dtype})", flush=True)
+    logger.info("reference: loaded on CPU in %.1fs (%s)",
+                time.time() - start, args.dtype)
 
     input_ids = _load_input_ids(args)
     start = time.time()
     with torch.no_grad():
         logits = model(input_ids=input_ids, use_cache=False).logits.float()
-    print(f"reference: prefill {input_ids.shape[1]} tokens in "
-          f"{time.time() - start:.1f}s", flush=True)
+    logger.info("reference: prefill %d tokens in %.1fs",
+                input_ids.shape[1], time.time() - start)
 
     positions = torch.tensor(REFERENCE_POSITIONS)
     top2 = logits[0].topk(2, dim=-1).values
@@ -158,8 +162,8 @@ def _write_reference(args):
         model=np.asarray(args.model_dir),
         dtype=np.asarray(args.dtype),
     )
-    print(f"wrote {args.out}: logits {tuple(logits.shape)} at positions "
-          f"{list(REFERENCE_POSITIONS)}, top-1 for all positions", flush=True)
+    logger.info("wrote %s: logits %s at positions %s, top-1 for all positions",
+                args.out, tuple(logits.shape), list(REFERENCE_POSITIONS))
 
 
 def _run_fused(args):
@@ -196,13 +200,15 @@ def _run_fused(args):
             logits=logits.float().cpu().numpy()[0],
             round_top1=torch.stack([t.cpu() for t in round_top1]).numpy(),
         )
-        print(f"saved logits {tuple(logits.shape)} and top-1 of "
-              f"{args.rounds} round(s) from mode=fused to {args.out}", flush=True)
+        logger.info("saved logits %s and top-1 of %d round(s) from mode=fused "
+                    "to %s", tuple(logits.shape), args.rounds, args.out)
     torch.distributed.barrier()
     torch.distributed.destroy_process_group()
 
 
 def main():
+    """Write the reference fixture or dump the fused logits, per ``--mode``."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     args = _parse_args()
     if args.mode == "reference":
         _write_reference(args)

@@ -514,7 +514,7 @@ class TestChunkGatedDeltaRule:
                 2, 4, seq_len, 32, 64, lengths, self.device
             )
             out, final_state = _run_op(data, torch.float16)
-            torch.npu.synchronize()
+            _ = torch.npu.synchronize()
 
             def cpu_low(tensor):
                 return tensor.to(torch.float16).float().cpu()
@@ -669,12 +669,12 @@ class TestChunkGatedDeltaRule300IDuo:
         same FP32 CPU recurrence with a full 128-token sequence (two chunks).
         """
         if not _is_300iduo():
-            pytest.skip("300I Duo grouped-Cube bucket coverage")
-        torch.manual_seed(11)
+            _ = pytest.skip("300I Duo grouped-Cube bucket coverage")
+        _ = torch.manual_seed(11)
         for dk, dv, num_heads in ((64, 64, 4), (96, 96, 2), (128, 128, 2)):
             data = _generate_test_data(1, num_heads, 128, dk, dv, self.device)
             out, final_state = _run_op(data, torch.float16)
-            torch.npu.synchronize()
+            _ = torch.npu.synchronize()
 
             def cpu_low(tensor):
                 return tensor.to(torch.float16).float().cpu()

@@ -17,11 +17,14 @@
 
 import argparse
 import json
+import logging
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+
+logger = logging.getLogger(__name__)
 
 _SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx"}
 _HEADER_SUFFIXES = {".h", ".hh", ".hpp"}
@@ -46,18 +49,19 @@ def _report_diagnostics(stream, root, changed):
     missing_include = False
     for line in stream:
         if line.rstrip().endswith("[missingInclude]"):
-            sys.stderr.write(line.replace(": information:", ": error:", 1))
+            logger.error("%s", line.replace(": information:", ": error:", 1).rstrip("\n"))
             missing_include = True
             continue
         match = _DIAGNOSTIC.match(line)
         # Analysis errors must remain visible even in unchanged dependencies.
         if not match or match.group(2) == "error" or (root / match.group(1)).resolve() in changed:
-            sys.stderr.write(line)
+            logger.error("%s", line.rstrip("\n"))
     return missing_include
 
 
 def main():
     """Return cppcheck's status, keeping execution failures distinct from findings."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("file_list", type=Path)
@@ -84,10 +88,10 @@ def main():
             missing_include = _report_diagnostics(diagnostics, root, changed)
         return 1 if missing_include else result.returncode
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f"cppcheck configuration error: {error}", file=sys.stderr)
-        print("Set CPPCHECK_COMPILE_COMMANDS to a compilation database covering changed sources "
-              "and consumers of changed headers; generate it with CMAKE_EXPORT_COMPILE_COMMANDS=ON.",
-              file=sys.stderr)
+        logger.error("cppcheck configuration error: %s", error)
+        logger.error("Set CPPCHECK_COMPILE_COMMANDS to a compilation database covering changed "
+                     "sources and consumers of changed headers; generate it with "
+                     "CMAKE_EXPORT_COMPILE_COMMANDS=ON.")
         return 1
 
 

@@ -50,6 +50,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_mindspore_config_MSContext_createDef
   return (jlong)context;
 }
 
+namespace {
 /*
  * Parse provider from AscendDeviceInfo.
  */
@@ -378,6 +379,7 @@ std::map<int, std::vector<int>> ParseAscendDevInfoInputShapeMap(JNIEnv *env, jcl
 
   return res;
 }
+}  // namespace
 
 /*
  * Class:     com_mindspore_config_MSContext

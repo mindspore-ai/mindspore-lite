@@ -40,7 +40,7 @@ extern "C" JNIEXPORT jintArray JNICALL Java_com_mindspore_MSTensor_getShape(JNIE
     tmp[i] = static_cast<int>(local_shape.at(i));
   }
   env->SetIntArrayRegion(shape, 0, shape_size, tmp);
-  delete[](tmp);
+  delete[] (tmp);
   return shape;
 }
 
@@ -64,11 +64,11 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_mindspore_MSTensor_getByteData(
   auto *ms_tensor_ptr = static_cast<mindspore::MSTensor *>(pointer);
   auto *local_data = static_cast<jbyte *>(const_cast<void *>(ms_tensor_ptr->Data().get()));
   if (local_data == nullptr) {
-      MS_LOG(DEBUG) << "Tensor has no data";
-      if (ms_tensor_ptr->DataSize()) {
-          MS_LOG(WARNING) << "Tensor data size is not 0";
-      }
-      return env->NewByteArray(0);
+    MS_LOG(DEBUG) << "Tensor has no data";
+    if (ms_tensor_ptr->DataSize()) {
+      MS_LOG(WARNING) << "Tensor data size is not 0";
+    }
+    return env->NewByteArray(0);
   }
 
   auto local_size = ms_tensor_ptr->DataSize();
@@ -98,7 +98,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_mindspore_MSTensor_getLongData(
   if (local_data == nullptr) {
     MS_LOG(DEBUG) << "Tensor has no data";
     if (ms_tensor_ptr->DataSize()) {
-        MS_LOG(WARNING) << "Tensor data size is not 0";
+      MS_LOG(WARNING) << "Tensor data size is not 0";
     }
     return env->NewLongArray(0);
   }
@@ -133,11 +133,11 @@ extern "C" JNIEXPORT jintArray JNICALL Java_com_mindspore_MSTensor_getIntData(JN
 
   auto *local_data = static_cast<jint *>(const_cast<void *>(ms_tensor_ptr->Data().get()));
   if (local_data == nullptr) {
-      MS_LOG(DEBUG) << "Tensor has no data";
-      if (ms_tensor_ptr->DataSize()) {
-          MS_LOG(WARNING) << "Tensor data size is not 0";
-      }
-      return env->NewIntArray(0);
+    MS_LOG(DEBUG) << "Tensor has no data";
+    if (ms_tensor_ptr->DataSize()) {
+      MS_LOG(WARNING) << "Tensor data size is not 0";
+    }
+    return env->NewIntArray(0);
   }
   if (ms_tensor_ptr->DataType() != mindspore::DataType::kNumberTypeInt32) {
     MS_LOG(ERROR) << "data type is error : " << static_cast<int>(ms_tensor_ptr->DataType());
@@ -168,11 +168,11 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_com_mindspore_MSTensor_getFloatDat
   auto *ms_tensor_ptr = static_cast<mindspore::MSTensor *>(pointer);
   auto *local_data = static_cast<jfloat *>(const_cast<void *>(ms_tensor_ptr->Data().get()));
   if (local_data == nullptr) {
-      MS_LOG(DEBUG) << "Tensor has no data";
-      if (ms_tensor_ptr->DataSize()) {
-          MS_LOG(WARNING) << "Tensor data size is not 0";
-      }
-      return env->NewFloatArray(0);
+    MS_LOG(DEBUG) << "Tensor has no data";
+    if (ms_tensor_ptr->DataSize()) {
+      MS_LOG(WARNING) << "Tensor data size is not 0";
+    }
+    return env->NewFloatArray(0);
   }
 
   if (ms_tensor_ptr->DataType() != mindspore::DataType::kNumberTypeFloat32) {
@@ -465,8 +465,8 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_mindspore_MSTensor_tensorName(JNIE
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_com_mindspore_MSTensor_createTensorByNative(JNIEnv *env, jobject thiz,
-jstring tensor_name, jint data_type,
-jintArray tensor_shape,
+                                                                                    jstring tensor_name, jint data_type,
+                                                                                    jintArray tensor_shape,
                                                                                     jobject buffer) {
   // check inputs
   if (buffer == nullptr || tensor_name == nullptr || tensor_shape == nullptr) {
@@ -495,20 +495,21 @@ jintArray tensor_shape,
   return jlong(tensor);
 }
 
+namespace {
 bool WriteScalar(JNIEnv *env, jobject src, jint data_type, void *dst) {
-#define CASE(type, jtype, dtype, name, sig)            \
-  case mindspore::DataType::dtype: {                   \
-    jclass clazz = env->FindClass("java/lang/Number"); \
-    jmethodID id = env->GetMethodID(clazz, name, sig); \
-    jtype src_data = env->Call##type##Method(src, id); \
-    *static_cast<jtype *>(dst) = src_data;             \
-    break;                                             \
+#define CASE(type, jtype, dtype, name, sig, env_arg, src_arg, dst_arg) \
+  case mindspore::DataType::dtype: {                                   \
+    jclass clazz = (env_arg)->FindClass("java/lang/Number");           \
+    jmethodID id = (env_arg)->GetMethodID(clazz, name, sig);           \
+    jtype src_data = (env_arg)->Call##type##Method(src_arg, id);       \
+    *static_cast<jtype *>(dst_arg) = src_data;                         \
+    break;                                                             \
   }
   switch (static_cast<mindspore::DataType>(data_type)) {
-    CASE(Float, jfloat, kNumberTypeFloat32, "floatValue", "()F");
-    CASE(Int, jint, kNumberTypeInt32, "intValue", "()I");
-    CASE(Long, jlong, kNumberTypeInt64, "longValue", "()J");
-    CASE(Boolean, jboolean, kNumberTypeBool, "booleanValue", "()Z");
+    CASE(Float, jfloat, kNumberTypeFloat32, "floatValue", "()F", env, src, dst);
+    CASE(Int, jint, kNumberTypeInt32, "intValue", "()I", env, src, dst);
+    CASE(Long, jlong, kNumberTypeInt64, "longValue", "()J", env, src, dst);
+    CASE(Boolean, jboolean, kNumberTypeBool, "booleanValue", "()Z", env, src, dst);
 #undef CASE
     default:
       MS_LOG(ERROR) << "The dataType only support float32, int32, int64 and bool, but got " << data_type;
@@ -517,10 +518,26 @@ bool WriteScalar(JNIEnv *env, jobject src, jint data_type, void *dst) {
   return true;
 }
 
-bool Write1DArray(JNIEnv *env, jarray src, jint data_type, void *dst, size_t *offset, int require_len) {
-#define CASE(type, jtype, dtype)                                                                                      \
-  case mindspore::DataType::dtype:                                                                                    \
-    env->Get##type##ArrayRegion(static_cast<jtype##Array>(src), 0, element_num, static_cast<jtype *>(dst) + *offset); \
+struct Write1DArrayParams {
+  JNIEnv *env;
+  jarray src;
+  jint data_type;
+  void *dst;
+  size_t *offset;
+  int require_len;
+};
+
+bool Write1DArray(const Write1DArrayParams &params) {
+  JNIEnv *env = params.env;
+  jarray src = params.src;
+  jint data_type = params.data_type;
+  void *dst = params.dst;
+  size_t *offset = params.offset;
+  int require_len = params.require_len;
+#define CASE(type, jtype, dtype, env_arg, src_arg, element_num_arg, dst_arg, offset_arg)      \
+  case mindspore::DataType::dtype:                                                            \
+    (env_arg)->Get##type##ArrayRegion(static_cast<jtype##Array>(src_arg), 0, element_num_arg, \
+                                      static_cast<jtype *>(dst_arg) + *(offset_arg));         \
     break;
 
   int element_num = env->GetArrayLength(src);
@@ -529,10 +546,10 @@ bool Write1DArray(JNIEnv *env, jarray src, jint data_type, void *dst, size_t *of
     return false;
   }
   switch (static_cast<mindspore::DataType>(data_type)) {
-    CASE(Float, jfloat, kNumberTypeFloat32);
-    CASE(Int, jint, kNumberTypeInt32);
-    CASE(Long, jlong, kNumberTypeInt64);
-    CASE(Boolean, jboolean, kNumberTypeBool);
+    CASE(Float, jfloat, kNumberTypeFloat32, env, src, element_num, dst, offset);
+    CASE(Int, jint, kNumberTypeInt32, env, src, element_num, dst, offset);
+    CASE(Long, jlong, kNumberTypeInt64, env, src, element_num, dst, offset);
+    CASE(Boolean, jboolean, kNumberTypeBool, env, src, element_num, dst, offset);
 #undef CASE
     default:
       MS_LOG(ERROR) << "The dataType only support float32, int32, int64 and bool, but got " << data_type;
@@ -542,10 +559,26 @@ bool Write1DArray(JNIEnv *env, jarray src, jint data_type, void *dst, size_t *of
   return true;
 }
 
-bool WriteNDArray(JNIEnv *env, jarray src, jint data_type, void *dst, size_t *offset, const std::vector<int> &shape,
-                  size_t dim_index) {
+struct WriteNDArrayParams {
+  JNIEnv *env;
+  jarray src;
+  jint data_type;
+  void *dst;
+  size_t *offset;
+  const std::vector<int> *shape;
+  size_t dim_index;
+};
+
+bool WriteNDArray(const WriteNDArrayParams &params) {
+  JNIEnv *env = params.env;
+  jarray src = params.src;
+  jint data_type = params.data_type;
+  void *dst = params.dst;
+  size_t *offset = params.offset;
+  const std::vector<int> &shape = *params.shape;
+  size_t dim_index = params.dim_index;
   if (dim_index + 1 == shape.size()) {
-    return Write1DArray(env, src, data_type, dst, offset, shape.back());
+    return Write1DArray({env, src, data_type, dst, offset, shape.back()});
   } else {
     auto nd_src = static_cast<jobjectArray>(src);
     int len = env->GetArrayLength(nd_src);
@@ -555,7 +588,7 @@ bool WriteNDArray(JNIEnv *env, jarray src, jint data_type, void *dst, size_t *of
     }
     for (int i = 0; i < len; ++i) {
       auto row = static_cast<jarray>(env->GetObjectArrayElement(nd_src, i));
-      auto ret = WriteNDArray(env, row, data_type, dst, offset, shape, dim_index + 1);
+      auto ret = WriteNDArray({env, row, data_type, dst, offset, params.shape, dim_index + 1});
       if (!ret) {
         MS_LOG(ERROR) << "Write data failed.";
         return false;
@@ -564,6 +597,7 @@ bool WriteNDArray(JNIEnv *env, jarray src, jint data_type, void *dst, size_t *of
   }
   return true;
 }
+}  // namespace
 
 extern "C" JNIEXPORT jlong JNICALL Java_com_mindspore_MSTensor_createTensorByObject(JNIEnv *env, jobject thiz,
                                                                                     jstring tensor_name, jint data_type,
@@ -594,7 +628,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_mindspore_MSTensor_createTensorByObj
     ret = WriteScalar(env, value, data_type, local_data);
   } else {
     size_t offset = 0;
-    ret = WriteNDArray(env, static_cast<jarray>(value), data_type, local_data, &offset, shape, 0);
+    ret = WriteNDArray({env, static_cast<jarray>(value), data_type, local_data, &offset, &shape, 0});
   }
   if (!ret) {
     delete tensor;

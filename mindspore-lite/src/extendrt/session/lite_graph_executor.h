@@ -101,7 +101,7 @@ class LiteGraphExecutor {
  protected:
   MSKernelCallBack before_;
   MSKernelCallBack after_;
-  uint64_t sharable_handle_;
+  uint64_t sharable_handle_ = 0;
 };
 }  // namespace mindspore
 

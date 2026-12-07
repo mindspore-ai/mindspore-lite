@@ -64,12 +64,12 @@ class PredictTaskQueue {
  private:
   // use an array to save predict tasks, different numa nodes correspond to different arrays
 #ifdef USE_HQUEUE
-  HQueue<PredictTask> *predict_task_;
+  HQueue<PredictTask> *predict_task_ = nullptr;
 #else
-  std::queue<PredictTask *> *predict_task_;
+  std::queue<PredictTask *> *predict_task_ = nullptr;
 #endif
   size_t task_queue_num_ = -1;
-  std::atomic_int *idle_worker_num_;
+  std::atomic_int *idle_worker_num_ = nullptr;
   std::mutex mtx_predict_task_;
   std::condition_variable task_pop_cond_;
   std::condition_variable task_push_cond_;

@@ -70,12 +70,12 @@ class InitWorkerThread {
 
  private:
   std::shared_ptr<ModelWorker> model_worker_;
-  const char *model_buf_;
-  size_t size_;
+  const char *model_buf_ = nullptr;
+  size_t size_ = 0;
   std::shared_ptr<WorkerConfig> worker_config_;
   std::shared_ptr<PredictTaskQueue> predict_task_queue_;
-  bool *create_success_;
-  ModelType model_type_;
+  bool *create_success_ = nullptr;
+  ModelType model_type_ = ModelType::kMindIR;
 
   bool is_destroy_ = false;
   bool is_idle_ = true;

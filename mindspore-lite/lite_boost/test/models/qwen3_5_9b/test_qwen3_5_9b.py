@@ -65,6 +65,7 @@ checkpoint); without them they fail, unless a hand-run passes
 """
 import functools
 import json
+import logging
 import os
 import tempfile
 from typing import NamedTuple
@@ -73,6 +74,8 @@ import numpy as np
 import pytest
 
 from conftest import ACCURACY_RUNNER, run_torchrun
+
+logger = logging.getLogger(__name__)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 PERF_RUNNER = os.path.join(_HERE, "perf_runner.py")
@@ -131,13 +134,15 @@ def _judge_logits(label, reference, fused):
     decisive_agreement = int((sampled_top1[decisive]
                               == reference_sampled_top1[decisive]).sum())
     agreement = float((fused.top1 == reference.top1).mean())
-    print(f"{label} logits vs pre-LiteBoost reference at positions "
-          f"{positions.tolist()}: cosine={cos:.6f} "
-          f"(per position {[round(value, 6) for value in cosines]}), "
-          f"sampled top-1={sampled_agreement}/{len(positions)}, "
-          f"decisive top-1={decisive_agreement}/{int(decisive.sum())} "
-          f"(margins {[round(float(value), 3) for value in margins]}), "
-          f"all-position top-1 agreement={agreement:.4f}")
+    logger.info(
+        "%s logits vs pre-LiteBoost reference at positions %s: cosine=%.6f "
+        "(per position %s), sampled top-1=%d/%d, decisive top-1=%d/%d "
+        "(margins %s), all-position top-1 agreement=%.4f",
+        label, positions.tolist(), cos,
+        [round(value, 6) for value in cosines],
+        sampled_agreement, len(positions),
+        decisive_agreement, int(decisive.sum()),
+        [round(float(value), 3) for value in margins], agreement)
     assert cos >= E2E_COSINE_MIN
     # Sampled positions decide the next token, but only the decisive ones can
     # be required to agree: a near tie below DECISIVE_MARGIN may flip under
@@ -168,16 +173,17 @@ def _judge_decode(label, reference_tokens, reference_margins, fused_tokens):
         f"reference {reference_tokens.shape}")
     mismatch = np.flatnonzero(fused_tokens != reference_tokens)
     if mismatch.size == 0:
-        print(f"{label} decode vs reference: {reference_tokens.size}/"
-              f"{reference_tokens.size} tokens identical", flush=True)
+        logger.info("%s decode vs reference: %d/%d tokens identical",
+                    label, reference_tokens.size, reference_tokens.size)
         return
     step = int(mismatch[0])
     margin = float(reference_margins[step])
-    print(f"{label} decode vs reference: {step}/{reference_tokens.size} "
-          f"tokens identical, divergence at step {step} "
-          f"(reference {int(reference_tokens[step])}, boosted "
-          f"{int(fused_tokens[step])}, reference margin {margin:.3f}); later "
-          f"steps are incomparable and not judged", flush=True)
+    logger.info(
+        "%s decode vs reference: %d/%d tokens identical, divergence at step "
+        "%d (reference %d, boosted %d, reference margin %.3f); later steps "
+        "are incomparable and not judged",
+        label, step, reference_tokens.size, step,
+        int(reference_tokens[step]), int(fused_tokens[step]), margin)
     assert margin < DECISIVE_MARGIN, (
         f"{label}: decode diverges at step {step} on a decisive token "
         f"(reference {int(reference_tokens[step])}, boosted "
@@ -330,10 +336,10 @@ def test_prefill_decode_latency(model_dir, parallel_size, parallel_mode, shape):
     caps them itself.
     """
     row = _perf_report(model_dir, parallel_size, parallel_mode)["rows"][shape]
-    print(f"prefill {shape}: {row['prefill_ms']:.2f} ms, "
-          f"TTFT {row['first_token_ms']:.2f} ms, "
-          f"decode {row['decode_ms_per_tok']:.2f} ms/tok "
-          f"(bucket {row['prefill_bucket']})")
+    logger.info("prefill %d: %.2f ms, TTFT %.2f ms, decode %.2f ms/tok "
+                "(bucket %s)",
+                shape, row['prefill_ms'], row['first_token_ms'],
+                row['decode_ms_per_tok'], row['prefill_bucket'])
     assert row["decode_tokens"] == MAX_NEW_TOKENS
     assert row["prefill_ms"] > 0.0
     assert row["decode_ms_per_tok"] > 0.0
@@ -351,11 +357,11 @@ def test_image_prefill_decode_latency(model_dir, parallel_size, parallel_mode,
     deliverable and no latency threshold is applied.
     """
     row = _perf_report(model_dir, parallel_size, parallel_mode)["image_rows"][size]
-    print(f"image {size}x{size}: vision {row['vision_tokens']} tokens, "
-          f"prep {row['prep_ms']:.2f} ms, prefill {row['prefill_ms']:.2f} ms, "
-          f"TTFT {row['first_token_ms']:.2f} ms, "
-          f"decode {row['decode_ms_per_tok']:.2f} ms/tok "
-          f"(bucket {row['prefill_bucket']})")
+    logger.info(
+        "image %dx%d: vision %d tokens, prep %.2f ms, prefill %.2f ms, "
+        "TTFT %.2f ms, decode %.2f ms/tok (bucket %s)",
+        size, size, row['vision_tokens'], row['prep_ms'], row['prefill_ms'],
+        row['first_token_ms'], row['decode_ms_per_tok'], row['prefill_bucket'])
     assert row["prefill_tokens"] > row["vision_tokens"]
     assert row["prefill_bucket"] in SHAPES
     assert row["prefill_bucket"] >= row["prefill_tokens"]
@@ -372,8 +378,8 @@ def test_prefill_scales_with_length(model_dir, parallel_size, parallel_mode):
     """Prefill latency grows with the token count (graph replay of each bucket)."""
     rows = _perf_report(model_dir, parallel_size, parallel_mode)["rows"]
     small, mid, large = (rows[size]["prefill_ms"] for size in (128, 512, 2048))
-    print(f"prefill scaling: 128→{small:.2f} ms, 512→{mid:.2f} ms, "
-          f"2048→{large:.2f} ms")
+    logger.info("prefill scaling: 128→%.2f ms, 512→%.2f ms, 2048→%.2f ms",
+                small, mid, large)
     assert small < mid < large
 
 
@@ -385,8 +391,8 @@ def test_decode_latency_is_stable(model_dir, parallel_size, parallel_mode):
     rows = _perf_report(model_dir, parallel_size, parallel_mode)["rows"]
     values = [row["decode_ms_per_tok"] for row in rows.values()]
     spread = max(values) / min(values)
-    print(f"decode spread across buckets: {spread:.3f}x "
-          f"({min(values):.2f}..{max(values):.2f} ms/tok)")
+    logger.info("decode spread across buckets: %.3fx (%.2f..%.2f ms/tok)",
+                spread, min(values), max(values))
     assert spread <= DECODE_SPREAD_MAX
 
 
@@ -399,8 +405,8 @@ def test_graph_capture_completes(model_dir, parallel_size, parallel_mode):
     startup = report["startup"]
     captures = {key: value for key, value in startup.items()
                 if key.startswith("init_capture_")}
-    print(f"prefill graph capture ({report['parallel_mode']}, "
-          f"world={parallel_size}): {captures} s")
+    logger.info("prefill graph capture (%s, world=%d): %s s",
+                report['parallel_mode'], parallel_size, captures)
     # The benchmark must have run the scheme the suite asked for; otherwise a
     # --parallel-mode cp run would silently measure TP and pass.
     assert report["parallel_mode"] == parallel_mode

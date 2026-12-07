@@ -175,7 +175,7 @@ std::vector<int> GetIntParameterData(const ParameterPtr &param_ptr) {
     return result;
   }
 
-  auto ptr = reinterpret_cast<int *>(default_param_ptr->data_c());
+  auto ptr = static_cast<const int *>(default_param_ptr->data_c());
   MS_CHECK_TRUE_MSG(ptr != nullptr, result, "ptr is nullptr.");
   int shape_size =
     std::accumulate(default_param_ptr->shape().begin(), default_param_ptr->shape().end(), 1, std::multiplies<int>());
@@ -206,7 +206,7 @@ std::vector<int64_t> GetInt64ParameterData(const ParameterPtr &param_ptr) {
     return result;
   }
 
-  auto ptr = reinterpret_cast<int64_t *>(default_param_ptr->data_c());
+  auto ptr = static_cast<const int64_t *>(default_param_ptr->data_c());
   MS_CHECK_TRUE_MSG(ptr != nullptr, result, "ptr is nullptr.");
   int shape_size =
     std::accumulate(default_param_ptr->shape().begin(), default_param_ptr->shape().end(), 1, std::multiplies<int>());
@@ -237,7 +237,7 @@ std::vector<float> GetFloatParameterData(const ParameterPtr &param_ptr) {
     return result;
   }
 
-  auto ptr = reinterpret_cast<float *>(default_param_ptr->data_c());
+  auto ptr = static_cast<const float *>(default_param_ptr->data_c());
   MS_CHECK_TRUE_MSG(ptr != nullptr, result, "ptr is nullptr.");
   int shape_size =
     std::accumulate(default_param_ptr->shape().begin(), default_param_ptr->shape().end(), 1, std::multiplies<float>());

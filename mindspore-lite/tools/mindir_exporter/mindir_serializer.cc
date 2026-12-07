@@ -17,6 +17,7 @@
 #include "tools/mindir_exporter/mindir_serializer.h"
 #include <sys/stat.h>
 #include <dirent.h>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <set>
@@ -32,6 +33,7 @@
 #include "utils/file_utils.h"
 #include "utils/compile_config.h"
 #include "utils/label.h"
+#include "include/securec.h"
 #include "ir/quantization_param.h"
 #include "tools/converter/quantizer/quant_params.h"
 #include "tools/converter/quantizer/quantize_util.h"
@@ -48,8 +50,11 @@ constexpr const int64_t OFFSET = 64;
 
 bool IsSystemLittleEndian() {
   int check = 0x01;
-  auto address = reinterpret_cast<char *>(&check);
-  return *address == 0x01;
+  char first_byte = 0;
+  if (memcpy_s(&first_byte, sizeof(first_byte), &check, sizeof(first_byte)) != EOK) {
+    return false;
+  }
+  return first_byte == 0x01;
 }
 
 bool DeleteDirRecursively(const std::string &dir_name) {

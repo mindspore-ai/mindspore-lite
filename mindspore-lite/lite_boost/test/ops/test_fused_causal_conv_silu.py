@@ -114,7 +114,8 @@ class TestFusedCausalConvSilu:
             y[:, :real_len].float(), ref_y[:, :real_len].float(),
             rtol=BF16_RTOL, atol=BF16_ATOL)
 
-    def test_extra_input_channels_ignored(self):
+    @staticmethod
+    def test_extra_input_channels_ignored():
         """Trailing columns of ``x`` beyond ``channels`` are not convolved."""
         device = "npu:0"
         seq, channels, extra = 18, 512, 16
