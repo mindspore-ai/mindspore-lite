@@ -1158,7 +1158,7 @@ def _inline_postproc(path):
 # ---------------------------------------------------------------------------
 CP_SIZE = 1
 CP_RANK = 0
-PREFIX_LEN = 128
+PREFIX_LEN = 512
 SUFFIX_LEN = 384
 
 # Prefix-graph attention op: "pfa" = canonical PromptFlashAttention (default),
@@ -1652,7 +1652,7 @@ def main():
     parser.add_argument("--cp-size", type=int, default=2)
     parser.add_argument("--seq-len", type=int, default=512,
                         help="whole 图（--mode whole）的 dummy 全序列长度，须为 cp-size 倍数")
-    parser.add_argument("--prefix-len", type=int, default=128,
+    parser.add_argument("--prefix-len", type=int, default=512,
                         help="公共前缀桶（128 对齐；--mode prefix/both）")
     parser.add_argument("--suffix-len", type=int, default=384,
                         help="后缀 dummy 长度（--mode suffix/both）")

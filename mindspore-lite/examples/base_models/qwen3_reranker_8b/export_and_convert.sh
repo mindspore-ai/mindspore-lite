@@ -63,7 +63,6 @@ DTYPE=${2:-fp16}
 PREFIX_BUCKET=${3:-${PREFIX_BUCKET:-512}}
 SUFFIX_LEN=${4:-384}
 OUT=${5:-$OUT}
-DEVICES=${DEVICES:-2,3}                      # unused by export/convert; the inference stage shares it
 QUANT_MODE=${DSH_QUANT_MODE:-off}               # forwarded to --quant-mode
 export DSH_FUSE_SWIGLU=${DSH_FUSE_SWIGLU:-0}   # SwigluDual fusion (0 = built-in SwiGlu; 1 = quantized path only)
 
