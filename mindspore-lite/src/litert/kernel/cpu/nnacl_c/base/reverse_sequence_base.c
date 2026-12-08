@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "nnacl_c/int8/reverse_sequence_int8.h"
+#include "nnacl_c/base/reverse_sequence_base.h"
 
 const int32_t kInputDataInt8Min = -128;
 const int32_t kInputDataInt8Max = 127;
