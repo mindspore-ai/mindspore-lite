@@ -97,8 +97,8 @@ constexpr uint32_t kF32RepeatUnit = 64;       // plain-count fp32 op repeat unit
 class FusedQKNormRopeBSH {
  public:
   __aicore__ inline void Init(GM_ADDR q, GM_ADDR k, GM_ADDR gammaQ, GM_ADDR gammaK, GM_ADDR cos, GM_ADDR sin,
-                              GM_ADDR qOut, GM_ADDR kOut, const FusedQKNormRopeBSHTilingData *__restrict tiling,
-                              TPipe *pipe) {
+                              GM_ADDR qOut, GM_ADDR kOut,
+                              const fused_tiling_detail::FusedQKNormRopeBSHTilingData *__restrict tiling, TPipe *pipe) {
     blockIdx_ = GetBlockIdx();
     coreNum_ = tiling->coreNum;
     m_ = tiling->m;

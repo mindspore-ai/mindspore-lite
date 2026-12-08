@@ -153,7 +153,7 @@ uint32_t FusedAttnOutTransposeQuantTilingFunc(TilingContext *context) {
     return GRAPH_FAILED;
   }
 
-  auto td = context->GetTilingData<FusedAttnOutTransposeQuantTilingData>();
+  auto td = context->GetTilingData<fused_tiling_detail::FusedAttnOutTransposeQuantTilingData>();
   if (td == nullptr) {
     return GRAPH_FAILED;
   }
@@ -210,5 +210,5 @@ uint32_t FusedAttnOutTransposeQuantTilingFunc(TilingContext *context) {
 }
 }  // namespace
 
-IMPL_OP_OPTILING(FusedAttnOutTransposeQuant)
-  .Tiling(FusedAttnOutTransposeQuantTilingFunc, sizeof(FusedAttnOutTransposeQuantTilingData));
+static IMPL_OP_OPTILING(FusedAttnOutTransposeQuant)
+  .Tiling(FusedAttnOutTransposeQuantTilingFunc, sizeof(fused_tiling_detail::FusedAttnOutTransposeQuantTilingData));

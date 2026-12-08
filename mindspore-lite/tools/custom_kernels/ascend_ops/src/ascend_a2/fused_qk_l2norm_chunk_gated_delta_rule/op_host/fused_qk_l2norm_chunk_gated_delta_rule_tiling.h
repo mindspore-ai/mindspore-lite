@@ -53,6 +53,20 @@ struct FusedQkL2NormChunkGatedDeltaRuleCompileInfo {
   uint64_t aicNum{0UL};
 };
 
+// Bundles the input/output shapes validated by CheckExpectedShapes so the
+// checker stays within the recommended parameter count.
+struct FusedQkL2NormChunkGatedDeltaRuleShapeArgs {
+  const gert::Shape &query;
+  const gert::Shape &key;
+  const gert::Shape &value;
+  const gert::Shape &beta;
+  const gert::Shape &state;
+  const gert::Shape &actualSeqLengths;
+  const gert::Shape &out;
+  const gert::Shape &finalState;
+  const gert::Shape *g;
+};
+
 class FusedQkL2NormChunkGatedDeltaRuleTiling {
  public:
   explicit FusedQkL2NormChunkGatedDeltaRuleTiling(gert::TilingContext *context) : context_(context) {
@@ -132,11 +146,7 @@ class FusedQkL2NormChunkGatedDeltaRuleTiling {
   ge::graphStatus AnalyzeFormat();
   ge::graphStatus DoMatmulTiling();
   ge::graphStatus SetScheduleConfig();
-  ge::graphStatus CheckExpectedShapes(const gert::Shape &queryShape, const gert::Shape &keyShape,
-                                      const gert::Shape &valueShape, const gert::Shape &betaShape,
-                                      const gert::Shape &stateShape, const gert::Shape &actualSeqLengthsShape,
-                                      const gert::Shape &outShape, const gert::Shape &finalStateShape,
-                                      const gert::Shape *gShape);
+  ge::graphStatus CheckExpectedShapes(const FusedQkL2NormChunkGatedDeltaRuleShapeArgs &args);
   bool CheckDim(const gert::Shape &shape, const size_t dim, const std::string &dimDesc);
   bool CheckFormat(const gert::CompileTimeTensorDesc *desc, const std::string &name);
 
@@ -145,7 +155,7 @@ class FusedQkL2NormChunkGatedDeltaRuleTiling {
   uint64_t tilingKey_{0UL};
 
   FusedQkL2NormChunkGatedDeltaRuleCompileInfo compileInfo_;
-  FusedQkL2NormChunkGatedDeltaRuleTilingData tilingData_;
+  fused_tiling_detail::FusedQkL2NormChunkGatedDeltaRuleTilingData tilingData_;
   platform_ascendc::SocVersion socVersion_;
 };
 

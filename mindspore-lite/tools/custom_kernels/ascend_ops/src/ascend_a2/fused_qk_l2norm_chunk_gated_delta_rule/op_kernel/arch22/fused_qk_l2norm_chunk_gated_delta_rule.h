@@ -93,7 +93,8 @@ __aicore__ inline void CopyCast(const GlobalTensor<srcType> &src, const GlobalTe
 template <typename lowType, typename highType>
 class FusedCGDR {
  public:
-  __aicore__ inline FusedCGDR(TPipe *pipe, const FusedQkL2NormChunkGatedDeltaRuleTilingData *tilingData)
+  __aicore__ inline FusedCGDR(TPipe *pipe,
+                              const fused_tiling_detail::FusedQkL2NormChunkGatedDeltaRuleTilingData *tilingData)
       : stageOneOp_(stage1MT_) {
     pipe_ = pipe;
     tiling_ = tilingData;
@@ -317,7 +318,7 @@ class FusedCGDR {
 
  private:
   TPipe *pipe_;
-  const FusedQkL2NormChunkGatedDeltaRuleTilingData *tiling_;
+  const fused_tiling_detail::FusedQkL2NormChunkGatedDeltaRuleTilingData *tiling_;
   GlobalTensor<lowType> query_;
   GlobalTensor<lowType> key_;
   GlobalTensor<lowType> value_;

@@ -162,7 +162,8 @@ constexpr uint32_t kPingPongBuffers = 2;  // ping-pong staging buffers for x and
 
 class FusedGeluTanhNZ {
  public:
-  __aicore__ inline void Init(GM_ADDR x, GM_ADDR y, const FusedGeluTanhNZTilingData *__restrict tiling, TPipe *pipe) {
+  __aicore__ inline void Init(GM_ADDR x, GM_ADDR y,
+                              const fused_tiling_detail::FusedGeluTanhNZTilingData *__restrict tiling, TPipe *pipe) {
     blockIdx_ = GetBlockIdx();
     coreNum_ = tiling->coreNum;
     totalElems_ = tiling->totalElems;

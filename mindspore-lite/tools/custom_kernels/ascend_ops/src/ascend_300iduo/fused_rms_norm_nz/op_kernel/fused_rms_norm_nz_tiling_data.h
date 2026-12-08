@@ -19,10 +19,11 @@
 
 #include "kernel_operator.h"  // NOLINT(build/include_subdir)
 
-// FusedRmsNormNZTilingData MUST stay in the global namespace.
-// CANN's REGISTER_TILING_DEFAULT / GET_TILING_DATA autogen reference this
-// struct from global scope. Mirrored by
-// op_host/fused_rms_norm_nz_tiling.h (byte-identical).
+// FusedRmsNormNZTilingData lives in fused_tiling_detail and is preferred
+// through the fully qualified name by REGISTER_TILING_DEFAULT /
+// GET_TILING_DATA. Mirrored by op_host/fused_rms_norm_nz_tiling.h
+// (byte-identical).
+namespace fused_tiling_detail {
 constexpr int kFusedRmsNormNZTilingAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kFusedRmsNormNZTilingAlign) FusedRmsNormNZTilingData {
@@ -36,9 +37,10 @@ struct alignas(kFusedRmsNormNZTilingAlign) FusedRmsNormNZTilingData {
   uint32_t m1t;       // NZ fractal row blocks (storage dim d-3); 0 for ND
 };
 #pragma pack(pop)
+}  // namespace fused_tiling_detail
 // Mirror of the host-side assert in op_host/fused_rms_norm_nz_tiling.h: a
 // one-sided field change must fail here instead of silently shifting the
 // GET_TILING_DATA layout.
-static_assert(sizeof(FusedRmsNormNZTilingData) == 32, "tiling struct size");
+static_assert(sizeof(fused_tiling_detail::FusedRmsNormNZTilingData) == 32, "tiling struct size");
 
 #endif  // FUSED_RMS_NORM_NZ_TILING_DATA_H

@@ -69,16 +69,29 @@ namespace {
 constexpr CubeFormat FORMAT_X1_NZ = CubeFormat::NZ;
 constexpr CubeFormat FORMAT_X2_NZ = CubeFormat::NZ;
 constexpr CubeFormat FORMAT_Y_NZ = CubeFormat::NZ;
-}  // namespace
 
-#define INVOKE_INNER_QMM_PERTOKEN_ARCH20(swizzle, biasFlag, biasType)                                         \
-  do {                                                                                                        \
-    QuantBatchMatMulPertokenArch20<swizzle, biasFlag, FORMAT_X1_NZ, FORMAT_X2_NZ, FORMAT_Y_NZ, int8_t, float, \
-                                   biasType, half>                                                            \
-      op;                                                                                                     \
-    op.Init(x1, x2, bias, scale, pertokenScale, y, &tilingData);                                              \
-    op.Process();                                                                                             \
-  } while (0)
+// GM inputs of the vendored arch20 kernel, in its Init() order.
+struct QmmPertokenInputs {
+  GM_ADDR x1;
+  GM_ADDR x2;
+  GM_ADDR bias;
+  GM_ADDR scale;
+  GM_ADDR pertokenScale;
+  GM_ADDR y;
+};
+
+// Instantiate and run the vendored arch20 per-token kernel for one format/bias
+// combination (same dispatch the built-in's INVOKE macro performs).
+template <uint32_t SwizzleDir, bool BiasFlag, typename BiasType>
+__aicore__ inline void InvokeInnerQmmPertokenArch20(
+  const QmmPertokenInputs &in, const iqbmm_tiling_detail::QuantMatmulPertokenTilingDataArch20 &tilingData) {
+  QuantBatchMatMulPertokenArch20<SwizzleDir, BiasFlag, FORMAT_X1_NZ, FORMAT_X2_NZ, FORMAT_Y_NZ, int8_t, float, BiasType,
+                                 half>
+    op;
+  op.Init(in.x1, in.x2, in.bias, in.scale, in.pertokenScale, in.y, &tilingData);
+  op.Process();
+}
+}  // namespace
 
 extern "C" __global__ __aicore__ void inner_quant_batch_matmul_v3(GM_ADDR x1, GM_ADDR x2, GM_ADDR scale, GM_ADDR offset,
                                                                   GM_ADDR bias, GM_ADDR pertokenScale, GM_ADDR y,
@@ -102,24 +115,25 @@ extern "C" __global__ __aicore__ void inner_quant_batch_matmul_v3(GM_ADDR x1, GM
   // in the built-in op_host .so registry -- vendor ops are not, so the
   // vendor wrapper uses GET_TILING_DATA instead. Struct layout is untouched (hand-written,
   // byte-identical on both sides -- BSH discipline).
-  REGISTER_TILING_DEFAULT(QuantMatmulPertokenTilingDataArch20);
+  REGISTER_TILING_DEFAULT(iqbmm_tiling_detail::QuantMatmulPertokenTilingDataArch20);
   GET_TILING_DATA(tilingData, tiling);
   const bool isFp32Bias = (tilingData.biasDtype == static_cast<uint32_t>(DT_FLOAT));
   // offset is not consumed by the per-token path (built-in contract);
   // its presence is resolved on the host side (bias dropped).
   (void)offset;
   (void)user1;
+  const QmmPertokenInputs inputs{x1, x2, bias, scale, pertokenScale, y};
   if (tilingData.swizzleDirect == 0 && tilingData.withBias == false) {
-    INVOKE_INNER_QMM_PERTOKEN_ARCH20(0, false, int32_t);
+    InvokeInnerQmmPertokenArch20<0, false, int32_t>(inputs, tilingData);
   } else if (tilingData.swizzleDirect == 0 && tilingData.withBias == true && isFp32Bias) {
-    INVOKE_INNER_QMM_PERTOKEN_ARCH20(0, true, float);
+    InvokeInnerQmmPertokenArch20<0, true, float>(inputs, tilingData);
   } else if (tilingData.swizzleDirect == 0 && tilingData.withBias == true) {
-    INVOKE_INNER_QMM_PERTOKEN_ARCH20(0, true, int32_t);
+    InvokeInnerQmmPertokenArch20<0, true, int32_t>(inputs, tilingData);
   } else if (tilingData.swizzleDirect == 1 && tilingData.withBias == false) {
-    INVOKE_INNER_QMM_PERTOKEN_ARCH20(1, false, int32_t);
+    InvokeInnerQmmPertokenArch20<1, false, int32_t>(inputs, tilingData);
   } else if (tilingData.swizzleDirect == 1 && tilingData.withBias == true && isFp32Bias) {
-    INVOKE_INNER_QMM_PERTOKEN_ARCH20(1, true, float);
+    InvokeInnerQmmPertokenArch20<1, true, float>(inputs, tilingData);
   } else if (tilingData.swizzleDirect == 1 && tilingData.withBias == true) {
-    INVOKE_INNER_QMM_PERTOKEN_ARCH20(1, true, int32_t);
+    InvokeInnerQmmPertokenArch20<1, true, int32_t>(inputs, tilingData);
   }
 }

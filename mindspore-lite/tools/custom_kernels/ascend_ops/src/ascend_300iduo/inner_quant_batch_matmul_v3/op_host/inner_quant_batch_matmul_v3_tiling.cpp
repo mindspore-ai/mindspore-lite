@@ -51,6 +51,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include "register/op_def_registry.h"
 #include "tiling/platform/platform_ascendc.h"
@@ -64,26 +65,33 @@ namespace {
 
 // Parses up to maxCount comma-separated unsigned values (same acceptance as
 // the "%lu,%lu,..." scan previously used); returns how many were parsed.
-int ParseUint64List(const char *text, uint64_t *out, int maxCount) {
-  const char *cursor = text;
+constexpr uint64_t kDecimalBase = 10;
+
+int ParseUint64List(const std::string &text, uint64_t *out, int maxCount) {
+  size_t cursor = 0;
   int count = 0;
   while (count < maxCount) {
-    while (*cursor == ' ' || *cursor == '\t') {
+    while (cursor < text.size() && (text[cursor] == ' ' || text[cursor] == '\t')) {
       ++cursor;
     }
-    if (*cursor < '0' || *cursor > '9') {
+    if (cursor >= text.size() || text[cursor] < '0' || text[cursor] > '9') {
       break;
     }
-    char *end = nullptr;
-    const uint64_t value = std::strtoull(cursor, &end, 10);
-    if (end == cursor) {
-      break;
+    uint64_t value = 0;
+    bool overflow = false;
+    while (cursor < text.size() && text[cursor] >= '0' && text[cursor] <= '9') {
+      const uint64_t digit = static_cast<uint64_t>(text[cursor] - '0');
+      if (value > (std::numeric_limits<uint64_t>::max() - digit) / kDecimalBase) {
+        overflow = true;
+      } else if (!overflow) {
+        value = value * kDecimalBase + digit;
+      }
+      ++cursor;
     }
-    out[count] = value;
+    out[count] = overflow ? std::numeric_limits<uint64_t>::max() : value;
     ++count;
-    cursor = end;
     if (count < maxCount) {
-      if (*cursor != ',') {
+      if (cursor >= text.size() || text[cursor] != ',') {
         break;
       }
       ++cursor;
@@ -107,6 +115,12 @@ constexpr uint64_t kInt8NzBlock = 32;
 // IQBMM_FORCE_TILING: minimum (m0,n0,k0) and full (.., swizzleDirect, swizzleCount) field counts.
 constexpr int kForceTilingMinFields = 3;
 constexpr int kForceTilingFullFields = 5;
+// Field positions inside the parsed IQBMM_FORCE_TILING list.
+constexpr int kForceFieldM0 = 0;
+constexpr int kForceFieldN0 = 1;
+constexpr int kForceFieldK0 = 2;
+constexpr int kForceFieldSwDirect = 3;
+constexpr int kForceFieldSwCount = 4;
 // bias accepts [n] or [b, 1, n].
 constexpr size_t kBiasBatchRank = 3;
 // Non-zero workspace floor (see WriteTilingData).
@@ -172,12 +186,25 @@ struct TilingCalc {
   uint64_t swizzleCount = 1;
 };
 
+// Inputs of SetBaseOp below.
+struct BaseOpArgs {
+  uint64_t coreNum;
+  uint64_t l0cSize;
+  uint64_t mBase;
+  uint64_t nBase;
+  bool allowNSpread;
+};
+
 // Built-in SetBaseOp (pp_matmul_default.cpp:66-103) for the 310P path:
 // isNpuArch2002=true, so the !arch2002 m-spread branch never runs; the
 // quant-v3 n-spread branch is kept verbatim with its guards fixed by this
 // op's contract (isQuantBatchMatmulV3=true, tilingK=0, transB=true).
-void SetBaseOp(TilingCalc &t, uint64_t coreNum, uint64_t l0cSize, uint64_t mBase, uint64_t nBase,
-               bool allowNSpread = true) {
+void SetBaseOp(TilingCalc &t, const BaseOpArgs &args) {
+  const uint64_t coreNum = args.coreNum;
+  const uint64_t l0cSize = args.l0cSize;
+  const uint64_t mBase = args.mBase;
+  uint64_t nBase = args.nBase;
+  const bool allowNSpread = args.allowNSpread;
   t.m0 = mBase;
   t.n0 = nBase;
   t.mLoop = CeilDiv(t.m, t.m0);
@@ -306,7 +333,7 @@ void SearchTile(TilingCalc &t, uint64_t coreNum, uint64_t l2Size, uint64_t l0cSi
         continue;
       }
       costMin = cost;
-      SetBaseOp(t, coreNum, l0cSize, m0, n0);
+      SetBaseOp(t, {coreNum, l0cSize, m0, n0, true});
     }
   }
 }
@@ -336,8 +363,31 @@ enum class ForcedTiling { kNone, kApplied, kInvalid };
 // explicit or derived, then k0/kLoop. `desc` names the source in errors
 // (the env string or the table entry). Loud failure by design: an illegal
 // override must never silently measure the search's tiling instead.
-bool ApplyForcedTile(TilingCalc &t, uint64_t coreNum, uint64_t l0cSize, uint64_t m0, uint64_t n0, uint64_t k0,
-                     bool hasSwizzle, uint64_t swD, uint64_t swC, const char *desc, const char *opName) {
+// Arguments of ApplyForcedTile below (one forced tile plus its provenance).
+struct ForcedTileArgs {
+  uint64_t coreNum;
+  uint64_t l0cSize;
+  uint64_t m0;
+  uint64_t n0;
+  uint64_t k0;
+  bool hasSwizzle;
+  uint64_t swD;
+  uint64_t swC;
+  const char *desc;
+  const char *opName;
+};
+
+bool ApplyForcedTile(TilingCalc &t, const ForcedTileArgs &args) {
+  const uint64_t coreNum = args.coreNum;
+  const uint64_t l0cSize = args.l0cSize;
+  const uint64_t m0 = args.m0;
+  const uint64_t n0 = args.n0;
+  const uint64_t k0 = args.k0;
+  const bool hasSwizzle = args.hasSwizzle;
+  const uint64_t swD = args.swD;
+  const uint64_t swC = args.swC;
+  const char *desc = args.desc;
+  const char *opName = args.opName;
   const uint64_t axes0Cap = kAxesAlignSize / kInt8Size / 2;  // 256: int8 310P axes0Max (search parity)
   if (m0 < kBlockSize16 || n0 < kBlockSize16 || m0 % kBlockSize16 != 0 || n0 % kBlockSize16 != 0) {
     OP_LOGE(opName, "forced tiling '%s': m0/n0 must be multiples of 16 (>=16)", desc);
@@ -362,7 +412,7 @@ bool ApplyForcedTile(TilingCalc &t, uint64_t coreNum, uint64_t l0cSize, uint64_t
     return false;
   }
   // A forced tile must not be second-guessed by the N-spread heuristic.
-  SetBaseOp(t, coreNum, l0cSize, m0, n0, false);
+  SetBaseOp(t, {coreNum, l0cSize, m0, n0, false});
   if (hasSwizzle) {
     if (swD > 1 || swC < 1 || swC > t.blockDim) {
       OP_LOGE(opName, "forced tiling '%s': swizzle %lu/%lu out of range (direct<=1, 1<=count<=blockDim=%lu)", desc, swD,
@@ -391,16 +441,16 @@ ForcedTiling TryEnvForcedTiling(TilingCalc &t, uint64_t coreNum, uint64_t l0cSiz
   uint64_t swC = 0;
   uint64_t fields[kForceTilingFullFields] = {0, 0, 0, 0, 0};
   const int parsed = ParseUint64List(env, fields, static_cast<int>(kForceTilingFullFields));
-  m0 = fields[0];
-  n0 = fields[1];
-  k0 = fields[2];
-  swD = fields[3];
-  swC = fields[4];
+  m0 = fields[kForceFieldM0];
+  n0 = fields[kForceFieldN0];
+  k0 = fields[kForceFieldK0];
+  swD = fields[kForceFieldSwDirect];
+  swC = fields[kForceFieldSwCount];
   if (parsed < kForceTilingMinFields) {
     OP_LOGE(opName, "IQBMM_FORCE_TILING '%s' malformed (want m0,n0,k0[,swizzleDirect,swizzleCount])", env);
     return ForcedTiling::kInvalid;
   }
-  if (!ApplyForcedTile(t, coreNum, l0cSize, m0, n0, k0, parsed >= kForceTilingFullFields, swD, swC, env, opName)) {
+  if (!ApplyForcedTile(t, {coreNum, l0cSize, m0, n0, k0, parsed >= kForceTilingFullFields, swD, swC, env, opName})) {
     return ForcedTiling::kInvalid;
   }
   OP_LOGD(opName, "InnerQBMMV3 tiling FORCED (env): m0=%lu n0=%lu k0=%lu kLoop=%lu swizzle=%lu/%lu blockDim=%lu", m0,
@@ -413,8 +463,15 @@ ForcedTiling TryEnvForcedTiling(TilingCalc &t, uint64_t coreNum, uint64_t l0cSiz
 // guards where the built-in would read OOB silently (scale/pertoken/bias
 // element counts).
 
-static bool GetPlatformAndMem(TilingContext *context, const char *opName, uint64_t &coreNum, uint64_t &l2Size,
-                              uint64_t &l0cSize, size_t &sysWs) {
+// Core/memory limits of the target Atlas 300I Duo platform.
+struct PlatformMem {
+  uint64_t coreNum;
+  uint64_t l2Size;
+  uint64_t l0cSize;
+  size_t sysWs;
+};
+
+static bool GetPlatformAndMem(TilingContext *context, const char *opName, PlatformMem &mem) {
   auto platformInfo = context->GetPlatformInfo();
   if (platformInfo == nullptr) {
     OP_LOGE(opName, "platform info is nullptr");
@@ -425,22 +482,29 @@ static bool GetPlatformAndMem(TilingContext *context, const char *opName, uint64
     OP_LOGE(opName, "InnerQuantBatchMatmulV3 targets Ascend310P only (vendored dav-m200 kernel)");
     return GRAPH_FAILED;
   }
-  coreNum = static_cast<uint64_t>(platform.GetCoreNumAic());
-  l2Size = 0;
-  l0cSize = 0;
-  platform.GetCoreMemSize(platform_ascendc::CoreMemType::L2, l2Size);
-  platform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, l0cSize);
-  if (coreNum == 0 || l0cSize == 0) {
+  mem.coreNum = static_cast<uint64_t>(platform.GetCoreNumAic());
+  mem.l2Size = 0;
+  mem.l0cSize = 0;
+  platform.GetCoreMemSize(platform_ascendc::CoreMemType::L2, mem.l2Size);
+  platform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, mem.l0cSize);
+  if (mem.coreNum == 0 || mem.l0cSize == 0) {
     OP_LOGE(opName, "invalid platform: aic core num or L0_C size is zero");
     return GRAPH_FAILED;
   }
 
-  sysWs = platform.GetLibApiWorkSpaceSize();
+  mem.sysWs = platform.GetLibApiWorkSpaceSize();
   return true;
 }
 
-static bool ParseMatmulShapes(TilingContext *context, const char *opName, uint64_t &batch, uint64_t &m, uint64_t &k,
-                              uint64_t &n) {
+// Flattened matmul shape of x1/x2 (leading batch dims folded into `batch`).
+struct MatmulShapes {
+  uint64_t batch;
+  uint64_t m;
+  uint64_t k;
+  uint64_t n;
+};
+
+static bool ParseMatmulShapes(TilingContext *context, const char *opName, MatmulShapes &shapes) {
   // Shapes: x1 origin [.., M, K], x2 origin [.., N, K] (transpose_x2=true),
   // leading batch dims flattened (built-in GetShapeAttrsInfo semantics).
   auto x1Shape = context->GetInputShape(kX1);
@@ -462,13 +526,13 @@ static bool ParseMatmulShapes(TilingContext *context, const char *opName, uint64
     OP_LOGE(opName, "x1 and x2 must have the same batch dim count");
     return GRAPH_FAILED;
   }
-  batch = 1;
+  shapes.batch = 1;
   for (size_t d = 0; d < batchDims; ++d) {
     if (aOrigin.GetDim(d) != bOrigin.GetDim(d) || aOrigin.GetDim(d) <= 0) {
       OP_LOGE(opName, "x1/x2 batch dims must agree and be positive");
       return GRAPH_FAILED;
     }
-    batch *= static_cast<uint64_t>(aOrigin.GetDim(d));
+    shapes.batch *= static_cast<uint64_t>(aOrigin.GetDim(d));
   }
   int64_t mI = aOrigin.GetDim(aDims - 2);
   int64_t kI = aOrigin.GetDim(aDims - 1);
@@ -486,9 +550,9 @@ static bool ParseMatmulShapes(TilingContext *context, const char *opName, uint64
     OP_LOGE(opName, "k (%ld) must be a multiple of 32 (int8 NZ storage)", kI);
     return GRAPH_FAILED;
   }
-  m = static_cast<uint64_t>(mI);
-  k = static_cast<uint64_t>(kI);
-  n = static_cast<uint64_t>(nI);
+  shapes.m = static_cast<uint64_t>(mI);
+  shapes.k = static_cast<uint64_t>(kI);
+  shapes.n = static_cast<uint64_t>(nI);
   return true;
 }
 
@@ -718,7 +782,7 @@ static bool ApplyShapeKeyedOverride(TilingCalc &t, uint64_t coreNum, uint64_t l0
       }
       const std::string desc =
         "shape-keyed " + std::to_string(ov.m0) + "x" + std::to_string(ov.n0) + "x" + std::to_string(ov.k0);
-      if (!ApplyForcedTile(t, coreNum, l0cSize, ov.m0, ov.n0, ov.k0, swEntry, ov.swD, ov.swC, desc.c_str(), opName)) {
+      if (!ApplyForcedTile(t, {coreNum, l0cSize, ov.m0, ov.n0, ov.k0, swEntry, ov.swD, ov.swC, desc.c_str(), opName})) {
         return GRAPH_FAILED;
       }
     } else if (swEntry) {
@@ -746,9 +810,22 @@ static bool ApplyShapeKeyedOverride(TilingCalc &t, uint64_t coreNum, uint64_t l0
   return true;
 }
 
-static uint32_t WriteTilingData(TilingContext *context, const TilingCalc &t, uint32_t biasDtype, bool withBias,
-                                bool biasWithBatch, size_t sysWs, const char *opName) {
-  auto td = context->GetTilingData<QuantMatmulPertokenTilingDataArch20>();
+// Epilogue-configuration inputs of WriteTilingData below.
+struct WriteTilingArgs {
+  uint32_t biasDtype;
+  bool withBias;
+  bool biasWithBatch;
+  size_t sysWs;
+  const char *opName;
+};
+
+static uint32_t WriteTilingData(TilingContext *context, const TilingCalc &t, const WriteTilingArgs &args) {
+  const uint32_t biasDtype = args.biasDtype;
+  const bool withBias = args.withBias;
+  const bool biasWithBatch = args.biasWithBatch;
+  const size_t sysWs = args.sysWs;
+  const char *opName = args.opName;
+  auto td = context->GetTilingData<iqbmm_tiling_detail::QuantMatmulPertokenTilingDataArch20>();
   if (td == nullptr) {
     return GRAPH_FAILED;
   }
@@ -778,14 +855,12 @@ static uint32_t WriteTilingData(TilingContext *context, const TilingCalc &t, uin
   context->SetTilingKey(0);
   size_t *ws = context->GetWorkspaceSizes(1);
   if (ws != nullptr) {
-    // Mirror the built-in PostTiling (workspace = GetLibApiWorkSpaceSize);
-    // the 32 floor guards the CANN 9.2 GE quirk where a zero-size ws0 gets
-    // dropped from the opio and the first tensor parks at the feature-map
-    // base (~9x DMA degradation).
+    // Mirror the built-in PostTiling workspace size (GetLibApiWorkSpaceSize).
+    // The 32-byte floor guards the CANN 9.2 GE quirk where a zero-size ws0
+    // gets dropped from the opio and the first tensor parks at the
+    // feature-map base (~9x DMA degradation).
     ws[0] = sysWs != 0 ? sysWs : kMinWorkspaceBytes;
   }
-  return GRAPH_SUCCESS;
-
   return GRAPH_SUCCESS;
 }
 
@@ -794,20 +869,22 @@ uint32_t InnerQuantBatchMatmulV3TilingFunc(TilingContext *context) {
     return GRAPH_FAILED;
   }
   const char *opName = context->GetNodeName();
-  uint64_t coreNum = 0;
-  uint64_t l2Size = 0;
-  uint64_t l0cSize = 0;
-  size_t sysWs = 0;
-  if (!GetPlatformAndMem(context, opName, coreNum, l2Size, l0cSize, sysWs)) {
+  PlatformMem platformMem = {};
+  if (!GetPlatformAndMem(context, opName, platformMem)) {
     return GRAPH_FAILED;
   }
-  uint64_t batch = 0;
-  uint64_t m = 0;
-  uint64_t k = 0;
-  uint64_t n = 0;
-  if (!ParseMatmulShapes(context, opName, batch, m, k, n)) {
+  const uint64_t coreNum = platformMem.coreNum;
+  const uint64_t l2Size = platformMem.l2Size;
+  const uint64_t l0cSize = platformMem.l0cSize;
+  const size_t sysWs = platformMem.sysWs;
+  MatmulShapes shapes = {};
+  if (!ParseMatmulShapes(context, opName, shapes)) {
     return GRAPH_FAILED;
   }
+  const uint64_t batch = shapes.batch;
+  const uint64_t m = shapes.m;
+  const uint64_t k = shapes.k;
+  const uint64_t n = shapes.n;
   if (!CheckTensorContract(context, opName)) {
     return GRAPH_FAILED;
   }
@@ -841,9 +918,9 @@ uint32_t InnerQuantBatchMatmulV3TilingFunc(TilingContext *context) {
     return GRAPH_FAILED;
   }
 
-  return WriteTilingData(context, t, biasDtype, withBias, biasWithBatch, sysWs, opName);
+  return WriteTilingData(context, t, {biasDtype, withBias, biasWithBatch, sysWs, opName});
 }
 }  // namespace
 
-IMPL_OP_OPTILING(InnerQuantBatchMatmulV3)
-  .Tiling(InnerQuantBatchMatmulV3TilingFunc, sizeof(QuantMatmulPertokenTilingDataArch20));
+static IMPL_OP_OPTILING(InnerQuantBatchMatmulV3)
+  .Tiling(InnerQuantBatchMatmulV3TilingFunc, sizeof(iqbmm_tiling_detail::QuantMatmulPertokenTilingDataArch20));

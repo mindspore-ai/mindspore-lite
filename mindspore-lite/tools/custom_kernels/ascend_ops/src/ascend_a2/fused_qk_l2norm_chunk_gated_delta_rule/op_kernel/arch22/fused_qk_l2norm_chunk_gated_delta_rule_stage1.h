@@ -85,6 +85,19 @@ struct GDRStageOneInitParams {
   bool gOptional;
 };
 
+// Parameter bundle for GBKCompute. The former six-argument device helper exceeded the
+// parameter-count guideline; grouping the operands keeps their by-value types (the
+// function re-binds them to const aliases) and leaves the call site a single aggregate.
+template <typename lowType>
+struct GBKComputeParams {
+  GlobalTensor<lowType> gBKWsGm;
+  GlobalTensor<lowType> outKgGm;
+  LocalTensor<float> betaUbFloat;
+  LocalTensor<float> gCumSumUbFloat;
+  LocalTensor<float> gCumExpUbFloat;
+  GlobalTensor<lowType> keyContinousGm;
+};
+
 template <typename lowType>
 class Stage1 {
  public:
@@ -226,7 +239,7 @@ class Stage1 {
   }
 
   __aicore__ inline void Init(const GDRStageOneInitParams<lowType> &initParams, TPipe *pipe,
-                              const FusedQkL2NormChunkGatedDeltaRuleTilingData *tilingData) {
+                              const fused_tiling_detail::FusedQkL2NormChunkGatedDeltaRuleTilingData *tilingData) {
     pipe_ = pipe;
     tiling_ = tilingData;
     nk_ = tiling_->nk;
@@ -399,8 +412,9 @@ class Stage1 {
       // k_cumdecay = -1.0 * k * beta * g_cum_exp
       outKgGm_ = outKgBaseGm_[chunkRowBase_[i] * dk_];
       uint64_t wsOffset_ = i * ckOffset_ + subOffset_ * dk_;
-      GBKCompute(gBKWsGm_[i * ckOffset_], outKgGm_, betaUbFloat_[i * halfChunkSize_], gCumSumUbFloat_[i * chunkSize_],
-                 gCumExpUbFloat_[i * chunkSize_], keyConGm_[wsOffset_]);
+      GBKCompute(GBKComputeParams<lowType>{gBKWsGm_[i * ckOffset_], outKgGm_, betaUbFloat_[i * halfChunkSize_],
+                                           gCumSumUbFloat_[i * chunkSize_], gCumExpUbFloat_[i * chunkSize_],
+                                           keyConGm_[wsOffset_]});
     }
     AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(0x6);  // sync3
 
@@ -676,9 +690,13 @@ class Stage1 {
     }
   }
 
-  __aicore__ inline void GBKCompute(const GlobalTensor<lowType> gBKWsGm, const GlobalTensor<lowType> outKgGm,
-                                    LocalTensor<float> betaUbFloat, LocalTensor<float> gCumSumUbFloat,
-                                    LocalTensor<float> gCumExpUbFloat, const GlobalTensor<lowType> keyContinousGm) {
+  __aicore__ inline void GBKCompute(const GBKComputeParams<lowType> &params) {
+    const GlobalTensor<lowType> &gBKWsGm = params.gBKWsGm;
+    const GlobalTensor<lowType> &outKgGm = params.outKgGm;
+    const LocalTensor<float> &betaUbFloat = params.betaUbFloat;
+    const LocalTensor<float> &gCumSumUbFloat = params.gCumSumUbFloat;
+    const LocalTensor<float> &gCumExpUbFloat = params.gCumExpUbFloat;
+    const GlobalTensor<lowType> &keyContinousGm = params.keyContinousGm;
     if (gOptional_) {
       // tmp = -1.0 * beta * exp(g_cum)
       Mul(gBUbFloat_, betaUbFloat, gCumExpUbFloat[subOffset_], halfChunkSize_);
@@ -910,7 +928,7 @@ class Stage1 {
 
   TPipe *pipe_;
   StageOneMT<lowType> &mm;
-  const FusedQkL2NormChunkGatedDeltaRuleTilingData *tiling_;
+  const fused_tiling_detail::FusedQkL2NormChunkGatedDeltaRuleTilingData *tiling_;
   ChunkGroup cg_;
   uint32_t nk_;
   uint32_t nv_;

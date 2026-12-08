@@ -67,7 +67,7 @@ host 侧 `FusedCausalConvSiluTilingData`（`op_host/fused_causal_conv_silu_tilin
 | K | int64_t | 卷积核长度，固定 4 |
 | usedCoreNum | int64_t | 参与计算的 AIV 核数（= `GetCoreNumAiv()`，同时作为 `blockDim`） |
 
-编译期常量在 `fused_causal_conv_silu_tiling_data.h`：`FUSED_CONV_TILE_C = 512`（通道 tile 宽）、`FUSED_CONV_TR = 16`（token chunk 行数），kernel 侧窗口宽度为 `TR + K - 1 = 19`。
+编译期常量在 `fused_causal_conv_silu_tiling_data.h`：`fused_causal_conv_silu_tiling_detail::kFusedConvTileC = 512`（通道 tile 宽）、`fused_causal_conv_silu_tiling_detail::kFusedConvTileTR = 16`（token chunk 行数），kernel 侧窗口宽度为 `TR + K - 1 = 19`。
 
 ## 3 约束说明
 

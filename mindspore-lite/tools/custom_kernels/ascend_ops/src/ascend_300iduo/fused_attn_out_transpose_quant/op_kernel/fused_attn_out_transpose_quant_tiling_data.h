@@ -19,10 +19,11 @@
 
 #include "kernel_operator.h"  // NOLINT(build/include_subdir)
 
-// FusedAttnOutTransposeQuantTilingData MUST stay in the global namespace.
-// CANN's REGISTER_TILING_DEFAULT / GET_TILING_DATA autogen reference this
-// struct from global scope. Mirrored by
+// FusedAttnOutTransposeQuantTilingData lives in fused_tiling_detail and is
+// preferred through the fully qualified name by REGISTER_TILING_DEFAULT /
+// GET_TILING_DATA. Mirrored by
 // op_host/fused_attn_out_transpose_quant_tiling.h (byte-identical).
+namespace fused_tiling_detail {
 constexpr int kFusedAttnOutTransposeQuantTilingAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kFusedAttnOutTransposeQuantTilingAlign) FusedAttnOutTransposeQuantTilingData {
@@ -36,5 +37,6 @@ struct alignas(kFusedAttnOutTransposeQuantTilingAlign) FusedAttnOutTransposeQuan
   uint32_t fold2d;     // 1 = 2D DataCopyParams fold load (m <= 8192 at d=128)
 };
 #pragma pack(pop)
+}  // namespace fused_tiling_detail
 
 #endif  // FUSED_ATTN_OUT_TRANSPOSE_QUANT_TILING_DATA_H

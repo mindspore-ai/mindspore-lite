@@ -20,7 +20,7 @@
 #include "kernel_operator.h"  // NOLINT(build/include_subdir)
 
 // RecurrentGatedDeltaRuleTilingData is wrapped in namespace tiling_detail to
-// satisfy clangTidy G.INC.11-CPP; the using-declaration below re-exports the
+// keep the type out of the global scope; the using-declaration below re-exports the
 // type to global scope because the CANN tiling macros (REGISTER_TILING_DEFAULT
 // / GET_TILING_DATA) expanded in the kernel entry require a globally-visible
 // tiling-data type (see the NOTE in recurrent_gated_delta_rule.h).

@@ -19,11 +19,12 @@
 
 #include <stdint.h>
 
-// The tiling struct must live in the global namespace and stay byte-identical
-// to op_kernel/fused_qk_norm_rope_bsh_tiling_data.h (REGISTER_TILING_DEFAULT
-// maps the GM tiling block onto it verbatim). Same 40-byte layout as
-// fused_qk_norm_rope: keeping the field set identical makes cross-op tiling
-// audits diffable.
+// FusedQKNormRopeBSHTilingData lives in fused_tiling_detail and stays
+// byte-identical to op_kernel/fused_qk_norm_rope_bsh_tiling_data.h
+// (REGISTER_TILING_DEFAULT maps the GM tiling block onto it verbatim). Same
+// 40-byte layout as fused_qk_norm_rope: keeping the field set identical makes
+// cross-op tiling audits diffable.
+namespace fused_tiling_detail {
 #pragma pack(push, 8)
 struct FusedQKNormRopeBSHTilingData {
   uint32_t coreNum = 0;   // block dim actually launched
@@ -38,6 +39,7 @@ struct FusedQKNormRopeBSHTilingData {
   uint32_t reserved1 = 0;
 };
 #pragma pack(pop)
-static_assert(sizeof(FusedQKNormRopeBSHTilingData) == 40, "tiling struct size");
+}  // namespace fused_tiling_detail
+static_assert(sizeof(fused_tiling_detail::FusedQKNormRopeBSHTilingData) == 40, "tiling struct size");
 
 #endif  // OP_TILING_FUSED_QK_NORM_ROPE_BSH_TILING_H

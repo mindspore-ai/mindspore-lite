@@ -141,7 +141,8 @@ constexpr float kQuantEpsilon = 1e-12f;  // DynamicQuant 310P epsilon
 class FusedAttnOutTransposeQuant {
  public:
   __aicore__ inline void Init(GM_ADDR attn, GM_ADDR smooth, GM_ADDR y, GM_ADDR tokenScale,
-                              const FusedAttnOutTransposeQuantTilingData *__restrict tiling, TPipe *pipe) {
+                              const fused_tiling_detail::FusedAttnOutTransposeQuantTilingData *__restrict tiling,
+                              TPipe *pipe) {
     blockIdx_ = GetBlockIdx();
     coreNum_ = tiling->coreNum;
     m_ = tiling->m;

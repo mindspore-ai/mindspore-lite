@@ -21,13 +21,16 @@
 
 #include "kernel_tiling/kernel_tiling.h"
 
-constexpr int64_t FUSED_CONV_TILE_C = 512;
-
-constexpr int64_t FUSED_CONV_TR = 16;
-
-constexpr uint64_t FUSED_CAUSAL_CONV_SILU_STRUCT_ALIGNAS = 8;
+// Tile constants and the host/device tiling-data struct live in a named namespace
+// (to keep the type out of the global scope). The header is shared by the host tiling and the device
+// kernel; CANN's REGISTER_TILING_DEFAULT / GET_TILING_DATA accept the qualified type
+// (see the kernel entry).
+namespace fused_causal_conv_silu_tiling_detail {
+constexpr int64_t kFusedConvTileC = 512;
+constexpr int64_t kFusedConvTileTR = 16;
+constexpr uint64_t kFusedCausalConvSiluAlign = 8;
 #pragma pack(push, 8)
-struct alignas(FUSED_CAUSAL_CONV_SILU_STRUCT_ALIGNAS) FusedCausalConvSiluTilingData {
+struct alignas(kFusedCausalConvSiluAlign) FusedCausalConvSiluTilingData {
   int64_t T;
   int64_t C;
   int64_t S;
@@ -35,5 +38,7 @@ struct alignas(FUSED_CAUSAL_CONV_SILU_STRUCT_ALIGNAS) FusedCausalConvSiluTilingD
   int64_t usedCoreNum;
 };
 #pragma pack(pop)
+}  // namespace fused_causal_conv_silu_tiling_detail
+static_assert(sizeof(fused_causal_conv_silu_tiling_detail::FusedCausalConvSiluTilingData) == 40, "tiling struct size");
 
 #endif

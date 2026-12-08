@@ -82,7 +82,7 @@ extern "C" __global__ __aicore__ void quant_matmul_w4a8(
 
   // V5 Init: x1, x2, v5_bias, x1_scale, x2_scale, y_scale, x1_offset, x2_offset,
   //           y_offset, outputBias, y, workspace, tilingData, pipe
-  op.Init(act, weight, nullptr, x_scale, scale, nullptr, nullptr, nullptr, bias, output_bias, output, userWS, &td,
-          &pipe);
+  op.Init(w4a8::MsdInitParams{act, weight, nullptr, x_scale, scale, nullptr, nullptr, nullptr, bias, output_bias,
+                              output, userWS, &td, &pipe});
   op.Process();
 }

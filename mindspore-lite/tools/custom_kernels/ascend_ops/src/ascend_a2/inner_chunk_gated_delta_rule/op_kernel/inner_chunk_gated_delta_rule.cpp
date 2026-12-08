@@ -24,9 +24,9 @@
  * MatmulImpl) and the Vector units, synchronised with CrossCore flags. The op-def input
  * order is query, key, value, beta, initial_state, actual_seq_lengths, g(optional),
  * out, final_state. The entry is kept at global scope with NO `using namespace
- * InnerChunkGatedDeltaRule` — the CANN tiling macros below must expand against the globally
- * scoped InnerChunkGatedDeltaRuleTilingData, and an open user namespace around them makes the
- * autogen emit <ns>::-qualified tiling symbols that fail to resolve.
+ * InnerChunkGatedDeltaRule` (an open user namespace around the macros makes the autogen emit
+ * unqualified tiling symbols that fail to resolve). The tiling-data type is named with its
+ * tiling_detail:: qualifier in the macros below, which the autogen accepts.
  */
 
 #include "arch22/inner_chunk_gated_delta_rule.h"
@@ -39,7 +39,7 @@ extern "C" __global__ __aicore__ void inner_chunk_gated_delta_rule(GM_ADDR query
                                                                    GM_ADDR beta, GM_ADDR initialState, GM_ADDR seqlens,
                                                                    GM_ADDR gOptional, GM_ADDR out, GM_ADDR finalState,
                                                                    GM_ADDR workspaceGM, GM_ADDR tilingGM) {
-  REGISTER_TILING_DEFAULT(InnerChunkGatedDeltaRuleTilingData);
+  REGISTER_TILING_DEFAULT(tiling_detail::InnerChunkGatedDeltaRuleTilingData);
   GET_TILING_DATA(tilingData, tilingGM);
   KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
   TPipe pipe;

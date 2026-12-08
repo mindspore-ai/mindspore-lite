@@ -21,7 +21,7 @@ extern "C" __global__ __aicore__ void fused_add_rms_norm_smooth_quant(GM_ADDR x1
                                                                       GM_ADDR smoothScale, GM_ADDR resOut, GM_ADDR y,
                                                                       GM_ADDR tokenScale, GM_ADDR workspaceGM,
                                                                       GM_ADDR tilingGM) {
-  REGISTER_TILING_DEFAULT(FusedAddRmsNormSmoothQuantTilingData);
+  REGISTER_TILING_DEFAULT(fused_tiling_detail::FusedAddRmsNormSmoothQuantTilingData);
   GET_TILING_DATA(tilingData, tilingGM);
   // Atlas 300I Duo (dav_m200) runs pure-vector kernels as unified AICore
   // tasks; AIV-only task metadata is not a supported inference launch mode.

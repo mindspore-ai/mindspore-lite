@@ -19,10 +19,11 @@
 
 #include "kernel_operator.h"  // NOLINT(build/include_subdir)
 
-// FusedGeluTanhNZTilingData MUST stay in the global namespace. CANN's
-// REGISTER_TILING_DEFAULT / GET_TILING_DATA autogen reference this struct from
-// global scope. Mirrored by op_host/fused_gelu_tanh_nz_tiling.h
-// (byte-identical, locked by the same static_assert on both sides).
+// FusedGeluTanhNZTilingData is declared under fused_tiling_detail and referenced
+// by its qualified name from the REGISTER_TILING_DEFAULT / GET_TILING_DATA
+// sites. Mirrored by op_host/fused_gelu_tanh_nz_tiling.h (byte-identical,
+// locked by the same static_assert on both sides).
+namespace fused_tiling_detail {
 constexpr int kFusedGeluTanhNZTilingAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kFusedGeluTanhNZTilingAlign) FusedGeluTanhNZTilingData {
@@ -34,6 +35,7 @@ struct alignas(kFusedGeluTanhNZTilingAlign) FusedGeluTanhNZTilingData {
   uint32_t reserved2;   // reserved
 };
 #pragma pack(pop)
-static_assert(sizeof(FusedGeluTanhNZTilingData) == 32, "tiling struct size");
+}  // namespace fused_tiling_detail
+static_assert(sizeof(fused_tiling_detail::FusedGeluTanhNZTilingData) == 32, "tiling struct size");
 
 #endif  // FUSED_GELU_TANH_NZ_TILING_DATA_H

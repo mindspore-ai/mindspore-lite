@@ -29,7 +29,7 @@
 #include "kernel_tiling/kernel_tiling.h"
 
 // QuantMatmulW4a8TilingData is wrapped in namespace tiling_detail to satisfy
-// clangTidy G.INC.11-CPP; the using-declaration below re-exports the type to
+// keep the type out of the global scope; the using-declaration below re-exports the type to
 // global scope so that CANN tiling macros (REGISTER_TILING_DEFAULT /
 // GET_TILING_DATA) expanded in the kernel entry can resolve it unqualified.
 namespace tiling_detail {

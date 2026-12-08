@@ -20,7 +20,7 @@
 extern "C" __global__ __aicore__ void fused_attn_out_transpose_quant(GM_ADDR attn, GM_ADDR smoothScale, GM_ADDR y,
                                                                      GM_ADDR tokenScale, GM_ADDR workspaceGM,
                                                                      GM_ADDR tilingGM) {
-  REGISTER_TILING_DEFAULT(FusedAttnOutTransposeQuantTilingData);
+  REGISTER_TILING_DEFAULT(fused_tiling_detail::FusedAttnOutTransposeQuantTilingData);
   GET_TILING_DATA(tilingData, tilingGM);
   // Atlas 300I Duo (dav_m200) runs pure-vector kernels as unified AICore
   // tasks; AIV-only task metadata is not a supported inference launch mode.

@@ -19,12 +19,13 @@
 
 #include <cstdint>
 
-// InnerChunkGatedDeltaRuleTilingData MUST stay global (mirror of the kernel-side
-// inner_chunk_gated_delta_rule_tiling_data.h): the two structs must be byte-identical
-// and the CANN tiling macros require a global struct. The byte stream the host
-// writes here is read by the device via GET_TILING_DATA.
-// kTilingDataAlign mirrors the device-side constant; both #pragma pack and
-// alignas must use the same value.
+// Host-side mirror of the kernel tiling-data contract
+// (op_kernel/inner_chunk_gated_delta_rule_tiling_data.h): the two structs must stay
+// byte-identical. Both live in namespace inner_cgdr_tiling_detail so the type
+// is not declared at global scope; host/device references use the qualified name.
+// kTilingDataAlign mirrors the device-side constant; both #pragma pack and alignas
+// must use the same value.
+namespace inner_cgdr_tiling_detail {
 constexpr int kTilingDataAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kTilingDataAlign) InnerChunkGatedDeltaRuleTilingData {
@@ -46,5 +47,7 @@ struct alignas(kTilingDataAlign) InnerChunkGatedDeltaRuleTilingData {
   uint32_t debug;
 };
 #pragma pack(pop)
+}  // namespace inner_cgdr_tiling_detail
+static_assert(sizeof(inner_cgdr_tiling_detail::InnerChunkGatedDeltaRuleTilingData) == 64, "tiling struct size");
 
 #endif  // INNER_CHUNK_GATED_DELTA_RULE_TILING_H

@@ -58,7 +58,7 @@ y[m,n]        = fp16( fp32(acc[m,n]) * scale[n] * pertoken_scale[m] )
 
 ### 2.4 Tiling 数据结构
 
-host 侧 `QuantMatmulPertokenTilingDataArch20`（`op_host/inner_quant_batch_matmul_v3_tiling.h`）与 device 侧镜像结构体（`op_kernel/inner_quant_batch_matmul_v3_tiling_data.h`）必须**字节一致**，且与 CANN 内置逐字段对齐；二者位于全局命名空间（CANN tiling 宏要求），采用 `#pragma pack(8)` + `alignas(8)`，共 `16 × uint32 + 2 × bool = 68` 字节（对齐到 72）。内核经 `GET_TILING_DATA` 逐字读取该结构体，布局不可漂移。
+host 侧 `QuantMatmulPertokenTilingDataArch20`（`op_host/inner_quant_batch_matmul_v3_tiling.h`）与 device 侧镜像结构体（`op_kernel/inner_quant_batch_matmul_v3_tiling_data.h`）必须**字节一致**，且与 CANN 内置逐字段对齐；二者声明于 `iqbmm_tiling_detail` 命名空间并以限定名引用（CANN 注册宏接受限定名），采用 `#pragma pack(8)` + `alignas(8)`，共 `15 × uint32 + 2 × bool = 62` 字节（按 8 对齐到 64）。内核经 `GET_TILING_DATA` 逐字读取该结构体，布局不可漂移。
 
 | 字段 | 类型 | 含义 |
 |------|------|------|

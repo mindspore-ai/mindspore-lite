@@ -21,8 +21,8 @@
 using namespace ge;    // NOLINT(build/namespaces)
 using namespace gert;  // NOLINT(build/namespaces)
 
-// InnerChunkGatedDeltaRuleTilingData is global (see inner_chunk_gated_delta_rule_tiling.h),
-// so no using-declaration is needed here.
+// The tiling-data struct lives in namespace inner_cgdr_tiling_detail; all
+// references below use the qualified name (see inner_chunk_gated_delta_rule_tiling.h).
 
 namespace {
 
@@ -245,31 +245,56 @@ uint32_t SelectCubeDk(uint32_t dk) {
   return 0;
 }
 
+// Scalar fields written into the device-visible tiling struct.
+struct TilingFillArgs {
+  const ShapeDims &dims;
+  uint32_t aivNum;
+  int64_t ubSize;
+  uint32_t chunkSize;
+  uint32_t numChunks;
+  uint32_t padSize;
+  float scaleValue;
+  uint32_t vStepVal;
+  uint32_t restBytes;
+  bool hasGamma;
+};
+
 // Write the resolved scalar parameters into the device-visible tiling struct.
-void FillTilingData(InnerChunkGatedDeltaRuleTilingData *td, const ShapeDims &dims, uint32_t aivNum, int64_t ubSize,
-                    uint32_t chunkSize, uint32_t numChunks, uint32_t padSize, float scaleValue, uint32_t vStepVal,
-                    uint32_t restBytes, bool hasGamma) {
-  td->vectorCoreNum = aivNum;
-  td->ubCalSize = static_cast<uint32_t>(ubSize);
-  td->ubRestBytes = restBytes;
-  td->t = dims.t;
-  td->hqk = dims.hqk;
-  td->dk = dims.dk;
-  td->hv = dims.hv;
-  td->dv = dims.dv;
-  td->chunkSize = chunkSize;
-  td->numChunks = numChunks;
-  td->b = dims.batch;
-  td->padSize = padSize;
-  td->hasGamma = hasGamma ? 1 : 0;
-  td->scaleValue = scaleValue;
-  td->vStep = vStepVal;
+void FillTilingData(inner_cgdr_tiling_detail::InnerChunkGatedDeltaRuleTilingData *td, const TilingFillArgs &args) {
+  td->vectorCoreNum = args.aivNum;
+  td->ubCalSize = static_cast<uint32_t>(args.ubSize);
+  td->ubRestBytes = args.restBytes;
+  td->t = args.dims.t;
+  td->hqk = args.dims.hqk;
+  td->dk = args.dims.dk;
+  td->hv = args.dims.hv;
+  td->dv = args.dims.dv;
+  td->chunkSize = args.chunkSize;
+  td->numChunks = args.numChunks;
+  td->b = args.dims.batch;
+  td->padSize = args.padSize;
+  td->hasGamma = args.hasGamma ? 1 : 0;
+  td->scaleValue = args.scaleValue;
+  td->vStep = args.vStepVal;
   td->debug = 0;
 }
 
+// Fields dumped by the optional stderr trace below.
+struct LogTilingArgs {
+  const ShapeDims &dims;
+  uint32_t chunkSize;
+  uint32_t numChunks;
+  float scaleValue;
+  int64_t ubSize;
+  uint32_t vStepVal;
+  uint32_t blockDim;
+  uint32_t outQueueMax;
+  uint32_t tbufTotal;
+  uint32_t restBytes;
+};
+
 // Optional stderr dump, gated by CGDR_DEBUG_LOG=1. No-op otherwise.
-void LogTiling(const ShapeDims &dims, uint32_t chunkSize, uint32_t numChunks, float scaleValue, int64_t ubSize,
-               uint32_t vStepVal, uint32_t blockDim, uint32_t outQueueMax, uint32_t tbufTotal, uint32_t restBytes) {
+void LogTiling(const LogTilingArgs &args) {
   const char *tilingDbg = std::getenv("CGDR_DEBUG_LOG");
   if (tilingDbg == nullptr || tilingDbg[0] != '1') {
     return;
@@ -277,8 +302,8 @@ void LogTiling(const ShapeDims &dims, uint32_t chunkSize, uint32_t numChunks, fl
   fprintf(stderr,
           "InnerChunkGatedDeltaRule tiling: T=%u, chunkSize=%u, numChunks=%u, hqk=%u, dk=%u, hv=%u, dv=%u, "
           "scaleValue=%f, ubSize=%ld, vStep=%u, blockDim=%u, outQueue=%u, tbuf=%u, restBytes=%u\n",
-          dims.t, chunkSize, numChunks, dims.hqk, dims.dk, dims.hv, dims.dv, scaleValue, ubSize, vStepVal, blockDim,
-          outQueueMax, tbufTotal, restBytes);
+          args.dims.t, args.chunkSize, args.numChunks, args.dims.hqk, args.dims.dk, args.dims.hv, args.dims.dv,
+          args.scaleValue, args.ubSize, args.vStepVal, args.blockDim, args.outQueueMax, args.tbufTotal, args.restBytes);
   fflush(stderr);
 }
 
@@ -326,12 +351,12 @@ static uint32_t InnerChunkGatedDeltaRuleTilingFunc(TilingContext *context) {
   uint32_t vStepVal = vStepBudget.vStep;
   uint32_t restBytes = vStepBudget.restBytes;
 
-  auto td = context->GetTilingData<InnerChunkGatedDeltaRuleTilingData>();
+  auto td = context->GetTilingData<inner_cgdr_tiling_detail::InnerChunkGatedDeltaRuleTilingData>();
   if (td == nullptr) {
     return GRAPH_FAILED;
   }
-  FillTilingData(td, dims, aivNum, ubSize, chunkSize, numChunks, padSize, scaleValueAttr, vStepVal, restBytes,
-                 hasGamma);
+  FillTilingData(td,
+                 {dims, aivNum, ubSize, chunkSize, numChunks, padSize, scaleValueAttr, vStepVal, restBytes, hasGamma});
 
   // One work item is one (batch, value-head, V-tile) tuple. V tiles write
   // disjoint output/state ranges, and exposing batch here also fills all cores
@@ -356,8 +381,8 @@ static uint32_t InnerChunkGatedDeltaRuleTilingFunc(TilingContext *context) {
   }
   context->SetTilingKey(tilingKey);
 
-  LogTiling(dims, chunkSize, numChunks, scaleValueAttr, ubSize, vStepVal, blockDim, vStepBudget.outQueueMax,
-            vStepBudget.tbufTotal, restBytes);
+  LogTiling({dims, chunkSize, numChunks, scaleValueAttr, ubSize, vStepVal, blockDim, vStepBudget.outQueueMax,
+             vStepBudget.tbufTotal, restBytes});
 
   size_t *ws = context->GetWorkspaceSizes(kWorkspaceCount);
   if (ws != nullptr) {
@@ -372,5 +397,5 @@ static uint32_t InnerChunkGatedDeltaRuleTilingFunc(TilingContext *context) {
 }
 }  // namespace
 
-IMPL_OP_OPTILING(InnerChunkGatedDeltaRule)
-  .Tiling(InnerChunkGatedDeltaRuleTilingFunc, sizeof(InnerChunkGatedDeltaRuleTilingData));
+static IMPL_OP_OPTILING(InnerChunkGatedDeltaRule)
+  .Tiling(InnerChunkGatedDeltaRuleTilingFunc, sizeof(inner_cgdr_tiling_detail::InnerChunkGatedDeltaRuleTilingData));

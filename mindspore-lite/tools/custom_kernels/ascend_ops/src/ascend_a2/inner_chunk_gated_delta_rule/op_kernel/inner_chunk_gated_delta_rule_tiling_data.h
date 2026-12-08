@@ -21,11 +21,9 @@
  *
  * Ported from ops-transformer attention/chunk_gated_delta_rule/op_kernel. The one structural
  * change required by this repo's CANN "customize" build: the InnerChunkGatedDeltaRuleTilingData
- * struct is wrapped in namespace tiling_detail with a using-declaration that re-exports it
- * to global scope. REGISTER_TILING_DEFAULT / GET_TILING_DATA expanded inside the device-kernel
- * entry require a globally-visible tiling-data type here (a namespace-qualified struct makes
- * the CANN autogen emit <ns>::-qualified tiling symbols that fail to resolve); the upstream
- * ops-transformer module framework does not have this constraint.
+ * struct is wrapped in namespace tiling_detail. REGISTER_TILING_DEFAULT / GET_TILING_DATA
+ * expanded inside the device-kernel entry accept the namespace-qualified type (see the kernel
+ * entry); no global using-declaration is needed.
  * ChunkGroup stays in the InnerChunkGatedDeltaRule namespace (only the kernel classes reference it).
  */
 
@@ -34,11 +32,10 @@
 
 #include "kernel_tiling/kernel_tiling.h"
 
-// Tiling-data struct alignment (bytes) and the struct itself are wrapped in
-// namespace tiling_detail to satisfy clangTidy G.INC.11-CPP; the using-declaration
-// below re-exports the type to global scope because the CANN tiling macros
-// (REGISTER_TILING_DEFAULT / GET_TILING_DATA) expanded in the device-kernel entry
-// require a globally-visible tiling-data type (see file header).
+// Tiling-data struct alignment (bytes) and the struct itself live in namespace
+// tiling_detail so the type is not declared at global scope. All references use the qualified
+// name; the CANN tiling macros (REGISTER_TILING_DEFAULT / GET_TILING_DATA) expanded in
+// the device-kernel entry accept it (see file header).
 namespace tiling_detail {
 constexpr uint64_t kTilingDataAlign = 8;
 #pragma pack(push, 8)
@@ -66,7 +63,6 @@ struct alignas(kTilingDataAlign) InnerChunkGatedDeltaRuleTilingData {
 };
 #pragma pack(pop)
 }  // namespace tiling_detail
-using tiling_detail::InnerChunkGatedDeltaRuleTilingData;
 
 namespace InnerChunkGatedDeltaRule {
 

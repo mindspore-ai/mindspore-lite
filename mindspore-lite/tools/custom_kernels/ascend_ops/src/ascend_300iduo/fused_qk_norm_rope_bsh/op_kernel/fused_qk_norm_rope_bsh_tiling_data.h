@@ -19,10 +19,11 @@
 
 #include "kernel_operator.h"  // NOLINT(build/include_subdir)
 
-// FusedQKNormRopeBSHTilingData MUST stay in the global namespace. CANN's
-// REGISTER_TILING_DEFAULT / GET_TILING_DATA autogen references this struct
-// from global scope. Mirrored by op_host/fused_qk_norm_rope_bsh_tiling.h
+// FusedQKNormRopeBSHTilingData lives in fused_tiling_detail and is preferred
+// through the fully qualified name by REGISTER_TILING_DEFAULT /
+// GET_TILING_DATA. Mirrored by op_host/fused_qk_norm_rope_bsh_tiling.h
 // (byte-identical).
+namespace fused_tiling_detail {
 constexpr int kFusedQKNormRopeBSHTilingAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kFusedQKNormRopeBSHTilingAlign) FusedQKNormRopeBSHTilingData {
@@ -38,5 +39,6 @@ struct alignas(kFusedQKNormRopeBSHTilingAlign) FusedQKNormRopeBSHTilingData {
   uint32_t reserved1;  // reserved
 };
 #pragma pack(pop)
+}  // namespace fused_tiling_detail
 
 #endif  // FUSED_QK_NORM_ROPE_BSH_TILING_DATA_H
