@@ -23,12 +23,18 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import NamedTuple
 
 import torch
 import torch_npu  # noqa: F401
 from transformers import StaticCache
 
 logger = logging.getLogger(__name__)
+
+
+def _sync_npu():
+    """Block until all pending NPU work on all streams has completed."""
+    torch_npu.npu.synchronize()
 
 
 def _make_static_cache(model, input_ids, max_cache_len):
@@ -524,691 +530,6 @@ def _reset_cache_for_prefill(model, cache, real_len, bucket, device):
     _reset_static_decode_mask(model, cache, real_len, device)
 
 
-def _build_multi_round_mask(new_bucket, past_len, new_real_len, max_cache_len, device):
-    """Build [1, 1, new_bucket, max_cache_len] float16 mask for multi-round prefill."""
-    mask = torch.zeros(new_bucket, max_cache_len, dtype=torch.float16, device=device)
-
-    col_idx = torch.arange(max_cache_len, device=device)
-    row_idx = torch.arange(new_bucket, device=device)
-    causal_boundary = past_len + row_idx + 1
-    future_new = (col_idx.unsqueeze(0) >= causal_boundary.unsqueeze(1)) & \
-                 (col_idx.unsqueeze(0) < past_len + new_real_len)
-    mask = torch.where(future_new, torch.full_like(mask, -1e4), mask)
-
-    if past_len + new_real_len < max_cache_len:
-        mask[:, past_len + new_real_len:] = -1e4
-
-    if new_real_len < new_bucket:
-        mask[new_real_len:, :] = -1e4
-
-    return mask.unsqueeze(0).unsqueeze(0)
-
-
-def _prepare_multi_round_prefill(
-    model, input_ids, attention_mask, past_len, mm_token_type_ids,
-    new_bucket, device,
-):
-    """Prepare inputs for multi-round prefill (no vision, just new text tokens)."""
-    import torch.nn.functional as F
-    text_model = model.model if hasattr(model, "model") else model
-
-    inputs_embeds = text_model.get_input_embeddings()(input_ids)
-    new_real_len = input_ids.shape[1]
-
-    inner_model = _get_inner_model(model)
-    rope_deltas = getattr(inner_model, "rope_deltas", None)
-    if rope_deltas is None:
-        rope_deltas_val = 0
-    else:
-        rope_deltas_val = int(rope_deltas.item())
-    pos_text = torch.arange(
-        past_len, past_len + new_real_len, dtype=torch.long, device=device,
-    )
-    pos_text = pos_text + rope_deltas_val
-    position_ids = pos_text.view(1, 1, new_real_len).expand(3, 1, new_real_len).contiguous()
-
-    pad_len = new_bucket - new_real_len
-    if pad_len > 0:
-        inputs_embeds = F.pad(inputs_embeds, (0, 0, 0, pad_len), value=0)
-        attention_mask_padded = F.pad(attention_mask, (0, pad_len), value=0)
-        position_ids_padded = F.pad(position_ids, (0, pad_len), value=0)
-    else:
-        attention_mask_padded = attention_mask
-        position_ids_padded = position_ids
-
-    return inputs_embeds, attention_mask_padded, position_ids_padded, new_real_len
-
-
-def _reset_cache_for_multi_round_prefill(
-    model, cache, past_len, new_real_len, new_bucket, max_cache_len, device,
-):
-    """Prepare StaticCache + per-layer buffers for multi-round prefill replay."""
-    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
-
-    text_model = model.model if hasattr(model, "model") else model
-    inner = text_model.language_model if hasattr(text_model, "language_model") else text_model
-
-    with torch.inference_mode():
-        for i, layer in enumerate(inner.layers):
-            attn = getattr(layer, "self_attn", None)
-            if attn is not None and getattr(attn, "_bucketed_prefill", False):
-                layer_cache = cache.layers[i] if hasattr(cache, "layers") else None
-                if layer_cache is not None and hasattr(layer_cache, "cumulative_length"):
-                    cl = layer_cache.cumulative_length
-                    if torch.is_tensor(cl):
-                        cl.fill_(past_len)
-                    else:
-                        layer_cache.cumulative_length = past_len
-
-    mr_mask_key = ("mr_mask", new_bucket, max_cache_len, str(device))
-    if not hasattr(model, "_mr_mask_buffers"):
-        model._mr_mask_buffers = {}
-    static_mr_mask = model._mr_mask_buffers.get(mr_mask_key)
-    new_mask = _build_multi_round_mask(new_bucket, past_len, new_real_len, max_cache_len, device)
-    if static_mr_mask is None:
-        static_mr_mask = new_mask.clone()
-        model._mr_mask_buffers[mr_mask_key] = static_mr_mask
-    else:
-        with torch.inference_mode():
-            static_mr_mask.copy_(new_mask)
-
-    with torch.inference_mode():
-        for _, layer in enumerate(inner.layers):
-            attn = getattr(layer, "self_attn", None)
-            if attn is not None and getattr(attn, "_bucketed_prefill", False):
-                attn._prefill_mask = static_mr_mask
-            la = getattr(layer, "linear_attn", None)
-            if la is not None and isinstance(la, Qwen3_5GatedDeltaNet):
-                if la._static_actual_seq_len is None or \
-                   la._static_actual_seq_len.device.type != torch.device(device).type:
-                    la._static_actual_seq_len = torch.tensor(
-                        [new_real_len], dtype=torch.int32, device=device,
-                    )
-                else:
-                    la._static_actual_seq_len.copy_(
-                        torch.tensor([new_real_len], dtype=torch.int32, device=device)
-                    )
-                la._lb_prefill_exact = False
-                la._multi_round_prefill = True
-                la._static_pad_rows = None
-                base = max(0, new_real_len - 4)
-                idx = torch.tensor(
-                    [base, base + 1, base + 2, base + 3],
-                    dtype=torch.int64, device=device,
-                )
-                idx = idx.clamp(max=3 + new_bucket - 1)
-                if not hasattr(la, "_static_conv_state_idx") or \
-                   la._static_conv_state_idx is None or \
-                   la._static_conv_state_idx.device.type != torch.device(device).type:
-                    la._static_conv_state_idx = idx.clone()
-                else:
-                    la._static_conv_state_idx.copy_(idx)
-
-    _reset_static_decode_mask(model, cache, past_len + new_real_len, device)
-
-
-def _clear_multi_round_flags(model):
-    """Clear `_multi_round_prefill` flag on linear-attn layers after round 2+."""
-    text_model = model.model if hasattr(model, "model") else model
-    inner = text_model.language_model if hasattr(text_model, "language_model") else text_model
-    for layer in inner.layers:
-        la = getattr(layer, "linear_attn", None)
-        if la is not None:
-            la._multi_round_prefill = False
-
-
-def multi_round_graph_generate(
-    model,
-    input_ids,
-    attention_mask,
-    past_key_values,
-    past_len,
-    mm_token_type_ids=None,
-    new_buckets=(128, 512, 1024, 1050, 2048),
-    max_new_tokens: int = 256,
-    device: str = "npu:0",
-    num_warmup: int = 3,
-    num_priming: int = 1,
-    capture_graph: bool = True,
-    stream=None,
-    timing: dict | None = None,
-    use_chunk: bool = True,
-):
-    """Multi-round decode for round 2+ (Opt 15: chunk kernel path)."""
-    _ = input_ids.shape[1]
-
-    if not use_chunk:
-        return _multi_round_prefill_as_decode(
-            model, input_ids, attention_mask, past_key_values, past_len,
-            mm_token_type_ids, max_new_tokens, device,
-            num_warmup, num_priming, capture_graph, stream, timing,
-        )
-
-    return _multi_round_chunk_generate(
-        model, input_ids, attention_mask, past_key_values, past_len,
-        mm_token_type_ids, new_buckets, max_new_tokens, device,
-        num_warmup, num_priming, capture_graph, stream, timing,
-    )
-
-
-def _multi_round_chunk_generate(
-    model, input_ids, attention_mask, past_key_values, past_len,
-    mm_token_type_ids, new_buckets, max_new_tokens, device,
-    num_warmup, num_priming, capture_graph, stream, timing,
-):
-    """Opt 15: multi-round chunk kernel prefill with conv context injection."""
-    def _sync():
-        torch_npu.npu.synchronize()
-
-    new_real_len = input_ids.shape[1]
-
-    if timing is not None:
-        timing["new_real_len"] = new_real_len
-        timing["past_len"] = past_len
-
-    cache = past_key_values
-    _, inner = _get_text_model_and_inner(model)
-
-    inner_model = _get_inner_model(model)
-    rope_deltas = getattr(inner_model, "rope_deltas", None)
-    if rope_deltas is None:
-        rope_deltas_val = 0
-    else:
-        rope_deltas_val = int(rope_deltas.item())
-
-    eligible = [b for b in new_buckets if b >= new_real_len]
-    if not eligible:
-        if timing is not None:
-            timing["new_bucket"] = -1
-            timing["fallback"] = "prefill_as_decode"
-        return _multi_round_prefill_as_decode(
-            model, input_ids, attention_mask, past_key_values, past_len,
-            mm_token_type_ids, max_new_tokens, device,
-            num_warmup, num_priming, capture_graph, stream, timing,
-        )
-    new_bucket = min(eligible)
-    if timing is not None:
-        timing["new_bucket"] = new_bucket
-
-    max_cache_len = 0
-    for i, layer in enumerate(inner.layers):
-        attn = getattr(layer, "self_attn", None)
-        if attn is not None and getattr(attn, "_bucketed_prefill", False):
-            layer_cache = cache.layers[i] if hasattr(cache, "layers") else None
-            if layer_cache is not None:
-                kc = getattr(layer_cache, "keys", None)
-                if torch.is_tensor(kc) and kc.dim() >= 3:
-                    max_cache_len = max(max_cache_len, kc.shape[-2])
-                kc = getattr(layer_cache, "key_cache", None)
-                if torch.is_tensor(kc) and kc.dim() >= 3:
-                    max_cache_len = max(max_cache_len, kc.shape[-2])
-            break
-    if max_cache_len == 0:
-        max_cache_len = past_len + new_bucket + max_new_tokens + 16
-
-    _sync()
-    t_prep_0 = time.time()
-    inputs_embeds, attn_mask_padded, position_ids_padded, _ = \
-        _prepare_multi_round_prefill(
-            model, input_ids, attention_mask, past_len, mm_token_type_ids,
-            new_bucket, device,
-        )
-    _sync()
-    t_prep = time.time() - t_prep_0
-    if timing is not None:
-        timing["multi_round_prep"] = t_prep
-
-    if not hasattr(model, "_mr_bucket_buffers"):
-        model._mr_bucket_buffers = {}
-    mr_buffers = model._mr_bucket_buffers.get(new_bucket)
-    if mr_buffers is None:
-        static_inputs_embeds = torch.zeros(
-            1, new_bucket, inputs_embeds.shape[-1],
-            dtype=inputs_embeds.dtype, device=device,
-        )
-        static_attn_mask = torch.zeros(1, new_bucket, dtype=attention_mask.dtype, device=device)
-        static_position_ids = torch.zeros(3, 1, new_bucket, dtype=torch.long, device=device)
-        mr_buffers = {
-            "inputs_embeds": static_inputs_embeds,
-            "attn_mask": static_attn_mask,
-            "position_ids": static_position_ids,
-        }
-        model._mr_bucket_buffers[new_bucket] = mr_buffers
-    static_inputs_embeds = mr_buffers["inputs_embeds"]
-    static_attn_mask = mr_buffers["attn_mask"]
-    static_position_ids = mr_buffers["position_ids"]
-
-    if not hasattr(model, "_mr_prefill_graphs"):
-        model._mr_prefill_graphs = {}
-    g_prefill_mr = model._mr_prefill_graphs.get(new_bucket)
-    capture_stream = stream or torch_npu.npu.Stream(device=device)
-
-    if g_prefill_mr is None:
-        _reset_cache_for_multi_round_prefill(
-            model, cache, past_len, new_real_len, new_bucket, max_cache_len, device,
-        )
-        static_inputs_embeds.copy_(inputs_embeds)
-        static_attn_mask.copy_(attn_mask_padded)
-        static_position_ids.copy_(position_ids_padded)
-
-        prev_internal_fmt = getattr(torch.npu.config, "allow_internal_format", True)
-        try:
-            torch.npu.config.allow_internal_format = False
-
-            _sync()
-            t_warmup_0 = time.time()
-            with torch_npu.npu.stream(capture_stream):
-                for _ in range(num_warmup):
-                    _reset_cache_for_multi_round_prefill(
-                        model, cache, past_len, new_real_len, new_bucket, max_cache_len, device,
-                    )
-                    with torch.inference_mode():
-                        inner_out = inner(
-                            inputs_embeds=static_inputs_embeds,
-                            attention_mask=static_attn_mask,
-                            position_ids=static_position_ids,
-                            past_key_values=cache,
-                            use_cache=True,
-                        )
-            capture_stream.synchronize()
-            _sync()
-            if timing is not None:
-                timing["multi_round_warmup"] = time.time() - t_warmup_0
-
-            _sync()
-            t_capture_0 = time.time()
-            g_prefill_mr = torch_npu.npu.NPUGraph()
-            with torch_npu.npu.graph(g_prefill_mr, stream=capture_stream):
-                with torch.inference_mode():
-                    inner_out = inner(
-                        inputs_embeds=static_inputs_embeds,
-                        attention_mask=static_attn_mask,
-                        position_ids=static_position_ids,
-                        past_key_values=cache,
-                        use_cache=True,
-                    )
-                    static_mr_prefill_out = inner_out.last_hidden_state
-            _sync()
-            if timing is not None:
-                timing["multi_round_capture"] = time.time() - t_capture_0
-            model._mr_prefill_graphs[new_bucket] = g_prefill_mr
-            model._mr_prefill_static_out = static_mr_prefill_out
-        finally:
-            torch.npu.config.allow_internal_format = prev_internal_fmt
-    else:
-        static_mr_prefill_out = model._mr_prefill_static_out
-
-    _sync()
-    t_prefill_0 = time.time()
-    _reset_cache_for_multi_round_prefill(
-        model, cache, past_len, new_real_len, new_bucket, max_cache_len, device,
-    )
-    static_inputs_embeds.copy_(inputs_embeds)
-    static_attn_mask.copy_(attn_mask_padded)
-    static_position_ids.copy_(position_ids_padded)
-    g_prefill_mr.replay()
-    capture_stream.synchronize()
-    _sync()
-    t_prefill = time.time() - t_prefill_0
-    if timing is not None:
-        timing["multi_round_prefill"] = t_prefill
-        timing["multi_round_prefill_per_tok_ms"] = (
-            t_prefill / max(1, new_real_len) * 1000
-        )
-
-    last_hidden = static_mr_prefill_out[:, new_real_len - 1:new_real_len, :]
-    with torch.no_grad():
-        logits = model.lm_head(last_hidden)
-    next_tok = logits.argmax(dim=-1)
-    generated = [next_tok.item()]
-
-    with torch.inference_mode():
-        for i, layer in enumerate(inner.layers):
-            attn = getattr(layer, "self_attn", None)
-            if attn is not None and getattr(attn, "_bucketed_prefill", False):
-                layer_cache = cache.layers[i] if hasattr(cache, "layers") else None
-                if layer_cache is not None and hasattr(layer_cache, "cumulative_length"):
-                    cl = layer_cache.cumulative_length
-                    if torch.is_tensor(cl):
-                        cl.fill_(past_len + new_real_len)
-                    else:
-                        layer_cache.cumulative_length = past_len + new_real_len
-
-    _clear_multi_round_flags(model)
-
-    _sync()
-    t_prime_0 = time.time()
-    for _ in range(num_priming):
-        past_len_now = int(cache.get_seq_length())
-        position_ids = _decode_position_ids(model, past_len_now, 1, device)
-        with torch.inference_mode():
-            out = model(
-                input_ids=next_tok,
-                attention_mask=None,
-                position_ids=position_ids,
-                past_key_values=cache,
-                use_cache=True,
-            )
-        next_tok = out.logits[:, -1:, :].argmax(dim=-1)
-        generated.append(next_tok.item())
-    _sync()
-    if timing is not None:
-        timing["multi_round_prime"] = time.time() - t_prime_0
-
-    remaining = max_new_tokens - 1 - num_priming
-    if remaining <= 0:
-        return generated[:max_new_tokens]
-
-    if hasattr(model, "_decode_graph") and model._decode_graph is not None:
-        g_decode = model._decode_graph
-        static_input_ids = model._decode_static_input_ids
-        static_decode_position_ids = model._decode_static_position_ids
-        static_decode_out = model._decode_static_out
-    else:
-        static_input_ids = torch.zeros(1, 1, dtype=input_ids.dtype, device=device)
-        static_input_ids.copy_(next_tok)
-        static_decode_position_ids = torch.zeros(3, 1, 1, dtype=torch.long, device=device)
-        past_len_now = int(cache.get_seq_length())
-        static_decode_position_ids.copy_(
-            _decode_position_ids(model, past_len_now, 1, device)
-        )
-
-        saved_state = _save_cache_state(cache)
-        _sync()
-        t_dwarmup_0 = time.time()
-        with torch_npu.npu.stream(capture_stream):
-            for _ in range(num_warmup):
-                with torch.inference_mode():
-                    _ = model(
-                        input_ids=static_input_ids,
-                        attention_mask=None,
-                        position_ids=static_decode_position_ids,
-                        past_key_values=cache,
-                        use_cache=True,
-                    )
-        capture_stream.synchronize()
-        _sync()
-        if timing is not None:
-            timing["multi_round_decode_warmup"] = time.time() - t_dwarmup_0
-        _rewind_cache_state(cache, saved_state)
-        _sync()
-
-        _sync()
-        t_dcapture_0 = time.time()
-        g_decode = torch_npu.npu.NPUGraph()
-        with torch_npu.npu.graph(g_decode, stream=capture_stream):
-            with torch.inference_mode():
-                static_decode_out = model(
-                    input_ids=static_input_ids,
-                    attention_mask=None,
-                    position_ids=static_decode_position_ids,
-                    past_key_values=cache,
-                    use_cache=True,
-                )
-        _sync()
-        if timing is not None:
-            timing["multi_round_decode_capture"] = time.time() - t_dcapture_0
-        model._decode_graph = g_decode
-        model._decode_static_input_ids = static_input_ids
-        model._decode_static_position_ids = static_decode_position_ids
-        model._decode_static_out = static_decode_out
-
-    if not capture_graph:
-        _sync()
-        t_loop_0 = time.time()
-        for _ in range(remaining):
-            past_len_now = int(cache.get_seq_length())
-            position_ids = _decode_position_ids(model, past_len_now, 1, device)
-            with torch.inference_mode():
-                out = model(
-                    input_ids=next_tok,
-                    attention_mask=None,
-                    position_ids=position_ids,
-                    past_key_values=cache,
-                    use_cache=True,
-                )
-            next_tok = out.logits[:, -1:, :].argmax(dim=-1)
-            generated.append(next_tok.item())
-        _sync()
-        t_loop = time.time() - t_loop_0
-        if timing is not None:
-            timing["multi_round_decode_loop"] = t_loop
-            timing["multi_round_decode_per_tok_ms"] = t_loop / remaining * 1000
-        return generated
-
-    _sync()
-    t_replay_0 = time.time()
-    past_len_host = int(cache.get_seq_length())
-    static_pos_value = past_len_host + rope_deltas_val
-    for _ in range(remaining):
-        static_input_ids.copy_(next_tok)
-        static_decode_position_ids.fill_(static_pos_value)
-        g_decode.replay()
-        capture_stream.synchronize()
-        next_tok = static_decode_out.logits[:, -1:, :].argmax(dim=-1)
-        generated.append(next_tok.item())
-        past_len_host += 1
-        static_pos_value += 1
-    _sync()
-    t_replay = time.time() - t_replay_0
-    if timing is not None:
-        timing["multi_round_decode_replay"] = t_replay
-        timing["multi_round_decode_per_tok_ms"] = t_replay / remaining * 1000
-
-    return generated
-
-
-def _multi_round_prefill_as_decode(
-    model, input_ids, attention_mask, past_key_values, past_len,
-    mm_token_type_ids, max_new_tokens, device,
-    num_warmup, num_priming, capture_graph, stream, timing,
-):
-    """Opt 14 fallback: prefill-as-decode recurrent path (N ms/tok)."""
-    def _sync():
-        torch_npu.npu.synchronize()
-
-    new_real_len = input_ids.shape[1]
-
-    if timing is not None:
-        timing["new_real_len"] = new_real_len
-        timing["past_len"] = past_len
-
-    cache = past_key_values
-
-    inner_model = _get_inner_model(model)
-    rope_deltas = getattr(inner_model, "rope_deltas", None)
-    if rope_deltas is None:
-        rope_deltas_val = 0
-    else:
-        rope_deltas_val = int(rope_deltas.item())
-
-    _sync()
-    t_prime_0 = time.time()
-    next_tok = None
-    prime_count = min(num_priming, new_real_len)
-    for i in range(prime_count):
-        cur_input = input_ids[:, i:i+1]
-        past_len_now = past_len + i
-        position_ids = _decode_position_ids(model, past_len_now, 1, device)
-        with torch.inference_mode():
-            out = model(
-                input_ids=cur_input,
-                attention_mask=None,
-                position_ids=position_ids,
-                past_key_values=cache,
-                use_cache=True,
-            )
-        next_tok = out.logits[:, -1:, :].argmax(dim=-1)
-    _sync()
-    t_prime = time.time() - t_prime_0
-    if timing is not None:
-        timing["multi_round_prime"] = t_prime
-        timing["multi_round_prime_per_tok_ms"] = (
-            t_prime / max(1, prime_count) * 1000
-        )
-
-    capture_stream = stream or torch_npu.npu.Stream(device=device)
-    if hasattr(model, "_decode_graph") and model._decode_graph is not None:
-        g_decode = model._decode_graph
-        static_input_ids = model._decode_static_input_ids
-        static_decode_position_ids = model._decode_static_position_ids
-        static_decode_out = model._decode_static_out
-    else:
-        if prime_count < new_real_len:
-            capture_tok = input_ids[:, prime_count:prime_count+1]
-            capture_past_len = past_len + prime_count
-        else:
-            capture_tok = next_tok
-            capture_past_len = past_len + prime_count
-        static_input_ids = torch.zeros(1, 1, dtype=input_ids.dtype, device=device)
-        static_input_ids.copy_(capture_tok)
-        static_decode_position_ids = torch.zeros(3, 1, 1, dtype=torch.long, device=device)
-        static_decode_position_ids.copy_(
-            _decode_position_ids(model, capture_past_len, 1, device)
-        )
-
-        saved_state = _save_cache_state(cache)
-        _sync()
-        t_dwarmup_0 = time.time()
-        with torch_npu.npu.stream(capture_stream):
-            for _ in range(num_warmup):
-                with torch.inference_mode():
-                    _ = model(
-                        input_ids=static_input_ids,
-                        attention_mask=None,
-                        position_ids=static_decode_position_ids,
-                        past_key_values=cache,
-                        use_cache=True,
-                    )
-        capture_stream.synchronize()
-        _sync()
-        if timing is not None:
-            timing["multi_round_decode_warmup"] = time.time() - t_dwarmup_0
-        _rewind_cache_state(cache, saved_state)
-        _sync()
-
-        _sync()
-        t_dcapture_0 = time.time()
-        g_decode = torch_npu.npu.NPUGraph()
-        with torch_npu.npu.graph(g_decode, stream=capture_stream):
-            with torch.inference_mode():
-                static_decode_out = model(
-                    input_ids=static_input_ids,
-                    attention_mask=None,
-                    position_ids=static_decode_position_ids,
-                    past_key_values=cache,
-                    use_cache=True,
-                )
-        _sync()
-        if timing is not None:
-            timing["multi_round_decode_capture"] = time.time() - t_dcapture_0
-        model._decode_graph = g_decode
-        model._decode_static_input_ids = static_input_ids
-        model._decode_static_position_ids = static_decode_position_ids
-        model._decode_static_out = static_decode_out
-
-    remaining_new = new_real_len - prime_count
-    generated = []
-
-    if remaining_new > 0:
-        if not capture_graph:
-            _sync()
-            t_loop_0 = time.time()
-            for i in range(remaining_new):
-                idx = prime_count + i
-                cur_input = input_ids[:, idx:idx+1]
-                past_len_now = past_len + idx
-                position_ids = _decode_position_ids(model, past_len_now, 1, device)
-                with torch.inference_mode():
-                    out = model(
-                        input_ids=cur_input,
-                        attention_mask=None,
-                        position_ids=position_ids,
-                        past_key_values=cache,
-                        use_cache=True,
-                    )
-                next_tok = out.logits[:, -1:, :].argmax(dim=-1)
-            _sync()
-            t_loop = time.time() - t_loop_0
-            if timing is not None:
-                timing["multi_round_prefill_loop"] = t_loop
-                timing["multi_round_prefill_per_tok_ms"] = (
-                    t_loop / remaining_new * 1000
-                )
-        else:
-            _sync()
-            t_prefill_0 = time.time()
-            past_len_host = past_len + prime_count
-            static_pos_value = past_len_host + rope_deltas_val
-            for i in range(remaining_new):
-                idx = prime_count + i
-                cur_input = input_ids[:, idx:idx+1]
-                static_input_ids.copy_(cur_input)
-                static_decode_position_ids.fill_(static_pos_value)
-                g_decode.replay()
-                capture_stream.synchronize()
-                next_tok = static_decode_out.logits[:, -1:, :].argmax(dim=-1)
-                past_len_host += 1
-                static_pos_value += 1
-            _sync()
-            t_prefill = time.time() - t_prefill_0
-            if timing is not None:
-                timing["multi_round_prefill_loop"] = t_prefill
-                timing["multi_round_prefill_per_tok_ms"] = (
-                    t_prefill / remaining_new * 1000
-                )
-
-    generated.append(next_tok.item())
-
-    remaining = max_new_tokens - 1
-    if remaining <= 0:
-        return generated[:max_new_tokens]
-
-    if not capture_graph:
-        _sync()
-        t_loop_0 = time.time()
-        for _ in range(remaining):
-            past_len_now = int(cache.get_seq_length())
-            position_ids = _decode_position_ids(model, past_len_now, 1, device)
-            with torch.inference_mode():
-                out = model(
-                    input_ids=next_tok,
-                    attention_mask=None,
-                    position_ids=position_ids,
-                    past_key_values=cache,
-                    use_cache=True,
-                )
-            next_tok = out.logits[:, -1:, :].argmax(dim=-1)
-            generated.append(next_tok.item())
-        _sync()
-        t_loop = time.time() - t_loop_0
-        if timing is not None:
-            timing["multi_round_decode_loop"] = t_loop
-            timing["multi_round_decode_per_tok_ms"] = t_loop / remaining * 1000
-        return generated
-
-    _sync()
-    t_replay_0 = time.time()
-    past_len_host = int(cache.get_seq_length())
-    static_pos_value = past_len_host + rope_deltas_val
-    for _ in range(remaining):
-        static_input_ids.copy_(next_tok)
-        static_decode_position_ids.fill_(static_pos_value)
-        g_decode.replay()
-        capture_stream.synchronize()
-        next_tok = static_decode_out.logits[:, -1:, :].argmax(dim=-1)
-        generated.append(next_tok.item())
-        past_len_host += 1
-        static_pos_value += 1
-    _sync()
-    t_replay = time.time() - t_replay_0
-    if timing is not None:
-        timing["multi_round_decode_replay"] = t_replay
-        timing["multi_round_decode_per_tok_ms"] = t_replay / remaining * 1000
-
-    return generated
-
-
 def init_bucket_pipelines(
     model,
     buckets=(128, 256, 512, 1024, 2048, 4096),
@@ -1398,10 +719,6 @@ def pooled_prefill(
     t_reset_0 = time.time()
     _reset_cache_for_prefill(model, model._pool_cache, real_len, bucket, device)
     _, inner = _get_text_model_and_inner(model)
-    for layer in inner.layers:
-        la = getattr(layer, "linear_attn", None)
-        if la is not None:
-            la._multi_round_prefill = False
     torch_npu.npu.synchronize()
     t_reset = time.time() - t_reset_0
 
@@ -1424,7 +741,7 @@ def pooled_prefill(
             la._lb_bucketed_exec = False
 
     t_lm_0 = time.time()
-    prefill_out = model._pool_outs[bucket]
+    prefill_out = pooled_prefill_output(model, bucket)
     last_hidden = prefill_out[:, real_len - 1:real_len, :]
     with torch.no_grad():
         logits = model.lm_head(last_hidden)
@@ -1441,6 +758,16 @@ def pooled_prefill(
     return next_tok, logits
 
 
+def pooled_prefill_output(model, bucket):
+    """Static prefill output tensor captured for ``bucket`` by ``pooled_prefill``.
+
+    Public accessor for callers outside this module (e.g. the serving runner);
+    ``pooled_prefill`` fills ``model._pool_outs[bucket]`` during graph capture
+    and the buffer is reused (overwritten) by every replay of that bucket.
+    """
+    return model._pool_outs[bucket]
+
+
 def _set_cache_seq_length(cache, length):
     """Set the logical sequence length of every cache layer in place."""
     with torch.inference_mode():
@@ -1452,31 +779,14 @@ def _set_cache_seq_length(cache, length):
                 layer_cache.cumulative_length = length
 
 
-def init_decode_pipeline(model, device="npu:0", num_warmup: int = 3,
-                         stream=None, timing: dict | None = None):
-    """Capture the decode NPU graph once, on the post-prefill pooled cache.
+def _prepare_decode_state(model, cache):
+    """Validate linear-attention state and clear prefill-only trace flags.
 
     ``init_bucket_pipelines`` must run first: each bucket capture executes a
     real prefill, which allocates the KV / GDN state buffers the decode graph
     bakes in and leaves ``has_previous_state`` true so the trace takes the
-    incremental linear-attention branch.  The capture executes one real decode
-    step, so its cache mutation is rewound afterwards.
+    incremental linear-attention branch.
     """
-    def _sync():
-        torch_npu.npu.synchronize()
-
-    cache = getattr(model, "_pool_cache", None)
-    if cache is None or not getattr(model, "_pool_graphs", None):
-        raise RuntimeError(
-            "init_decode_pipeline: init_bucket_pipelines(model, buckets, device) "
-            "must run first")
-    if getattr(model, "_pool_decode_graph", None) is not None:
-        return model._pool_decode_graph
-
-    capture_stream = stream or getattr(model, "_pool_stream", None)
-    if capture_stream is None:
-        capture_stream = torch_npu.npu.Stream(device=device)
-
     _, inner = _get_text_model_and_inner(model)
     for layer_idx, layer in enumerate(inner.layers):
         if getattr(layer, "linear_attn", None) is None:
@@ -1489,16 +799,14 @@ def init_decode_pipeline(model, device="npu:0", num_warmup: int = 3,
                 "before capturing decode")
         # Prefill-only trace flags must not leak into the decode graph.
         layer.linear_attn._lb_bucketed_exec = False
-        layer.linear_attn._multi_round_prefill = False
 
-    _sync()
-    t_init_0 = time.time()
-    saved_state = _save_cache_state(cache)
-    past_len = int(cache.get_seq_length())
-    static_input_ids = torch.zeros(1, 1, dtype=torch.long, device=device)
-    static_decode_position_ids = torch.zeros(3, 1, 1, dtype=torch.long, device=device)
-    static_decode_position_ids.copy_(_decode_position_ids(model, past_len, 1, device))
 
+def _warmup_decode(model, static_input_ids, static_position_ids,
+                   capture_stream, num_warmup):
+    """Run ``num_warmup`` real decode steps on the capture stream.
+
+    Returns the wall-clock warmup duration in seconds.
+    """
     t_warmup_0 = time.time()
     with torch_npu.npu.stream(capture_stream):
         for _ in range(num_warmup):
@@ -1506,17 +814,22 @@ def init_decode_pipeline(model, device="npu:0", num_warmup: int = 3,
                 _ = model(
                     input_ids=static_input_ids,
                     attention_mask=None,
-                    position_ids=static_decode_position_ids,
-                    past_key_values=cache,
+                    position_ids=static_position_ids,
+                    past_key_values=model._pool_cache,
                     use_cache=True,
                 )
     capture_stream.synchronize()
-    _sync()
-    t_warmup = time.time() - t_warmup_0
+    _sync_npu()
+    return time.time() - t_warmup_0
 
-    _rewind_cache_state(cache, saved_state)
-    _sync()
 
+def _capture_decode_graph(model, static_input_ids, static_position_ids,
+                          capture_stream, step_times):
+    """Capture one decode step as an NPU graph; returns (graph, static output).
+
+    ``step_times["capture"]`` receives the wall-clock capture duration
+    (including the trailing synchronization).
+    """
     t_capture_0 = time.time()
     g_decode = torch_npu.npu.NPUGraph()
     with torch_npu.npu.graph(g_decode, stream=capture_stream):
@@ -1524,12 +837,65 @@ def init_decode_pipeline(model, device="npu:0", num_warmup: int = 3,
             static_decode_out = model(
                 input_ids=static_input_ids,
                 attention_mask=None,
-                position_ids=static_decode_position_ids,
-                past_key_values=cache,
+                position_ids=static_position_ids,
+                past_key_values=model._pool_cache,
                 use_cache=True,
             )
-    _sync()
-    t_capture = time.time() - t_capture_0
+    _sync_npu()
+    step_times["capture"] = time.time() - t_capture_0
+    return g_decode, static_decode_out
+
+
+def _record_decode_init_timing(timing, t_init_0, step_times):
+    """Fill the decode-capture timing entries and log the latency summary."""
+    if timing is not None:
+        timing["decode_warmup"] = step_times["warmup"]
+        timing["decode_capture"] = step_times["capture"]
+        timing["decode_init_total"] = time.time() - t_init_0
+    logger.info("%s", f"[decode-init] warmup={step_times['warmup'] * 1000:.0f}ms "
+          f"capture={step_times['capture'] * 1000:.0f}ms")
+
+
+def init_decode_pipeline(model, device="npu:0", num_warmup: int = 3,
+                         stream=None, timing: dict | None = None):
+    """Capture the decode NPU graph once, on the post-prefill pooled cache.
+
+    ``init_bucket_pipelines`` must run first: each bucket capture executes a
+    real prefill, which allocates the KV / GDN state buffers the decode graph
+    bakes in and leaves ``has_previous_state`` true so the trace takes the
+    incremental linear-attention branch.  The capture executes one real decode
+    step, so its cache mutation is rewound afterwards.
+    """
+    cache = getattr(model, "_pool_cache", None)
+    if cache is None or not getattr(model, "_pool_graphs", None):
+        raise RuntimeError(
+            "init_decode_pipeline: init_bucket_pipelines(model, buckets, device) "
+            "must run first")
+    if getattr(model, "_pool_decode_graph", None) is not None:
+        return model._pool_decode_graph
+
+    capture_stream = stream or getattr(model, "_pool_stream", None)
+    if capture_stream is None:
+        capture_stream = torch_npu.npu.Stream(device=device)
+
+    _prepare_decode_state(model, cache)
+
+    _sync_npu()
+    t_init_0 = time.time()
+    saved_state = _save_cache_state(cache)
+    static_input_ids = torch.zeros(1, 1, dtype=torch.long, device=device)
+    static_position_ids = torch.zeros(3, 1, 1, dtype=torch.long, device=device)
+    static_position_ids.copy_(
+        _decode_position_ids(model, int(cache.get_seq_length()), 1, device))
+
+    step_times = {"warmup": _warmup_decode(model, static_input_ids,
+                                           static_position_ids, capture_stream,
+                                           num_warmup)}
+    _rewind_cache_state(cache, saved_state)
+    _sync_npu()
+
+    g_decode, static_decode_out = _capture_decode_graph(
+        model, static_input_ids, static_position_ids, capture_stream, step_times)
 
     # Warmup and capture advanced the cache and unlocked extra mask rows; undo
     # both so the first request replays from its own post-prefill state.
@@ -1538,24 +904,194 @@ def init_decode_pipeline(model, device="npu:0", num_warmup: int = 3,
 
     model._pool_decode_graph = g_decode
     model._pool_decode_static_input_ids = static_input_ids
-    model._pool_decode_static_position_ids = static_decode_position_ids
+    model._pool_decode_static_position_ids = static_position_ids
     model._pool_decode_static_out = static_decode_out
     model._pool_decode_stream = capture_stream
     model._pool_decode_max_cache_len = cache.get_max_length()
     model._pool_decode_device = str(static_input_ids.device)
 
-    if timing is not None:
-        timing["decode_warmup"] = t_warmup
-        timing["decode_capture"] = t_capture
-        timing["decode_init_total"] = time.time() - t_init_0
-    logger.info("%s", f"[decode-init] warmup={t_warmup * 1000:.0f}ms "
-          f"capture={t_capture * 1000:.0f}ms")
+    _record_decode_init_timing(timing, t_init_0, step_times)
     return g_decode
 
 
 # Stop tokens are only checked once per block in the non-synchronizing loop;
 # a block is at most this many steps, so a hit wastes at most the rest of it.
 _STOP_CHECK_BLOCK = 8
+
+
+class _DecodePipeline(NamedTuple):
+    """Static buffers and metadata captured by ``init_decode_pipeline``."""
+
+    graph: object
+    cache: object
+    input_ids: object
+    position_ids: object
+    out: object
+    stream: object
+    max_cache_len: int
+
+
+class _DecodeReplay(NamedTuple):
+    """Outcome of one pooled-decode replay pass.
+
+    ``t_copy`` / ``t_replay`` / ``t_argmax`` accumulate the per-stage seconds
+    (zero for the non-synchronizing pass, which cannot observe them per step);
+    ``t_total`` is the whole replay duration.
+    """
+
+    generated: object
+    executed: int
+    stop_token: object
+    finish_reason: str
+    t_copy: float
+    t_replay: float
+    t_argmax: float
+    t_total: float
+
+
+def _fetch_decode_pipeline(model):
+    """Load the captured decode pipeline, validating the pooled cache matches."""
+    g_decode = getattr(model, "_pool_decode_graph", None)
+    if g_decode is None:
+        raise RuntimeError(
+            "pooled_decode: init_bucket_pipelines + init_decode_pipeline "
+            "must run first")
+    cache = model._pool_cache
+    max_cache_len = getattr(model, "_pool_decode_max_cache_len", None)
+    if max_cache_len is None or cache.get_max_length() != max_cache_len:
+        raise RuntimeError(
+            "pooled_decode: the pooled cache no longer matches the captured "
+            "decode graph; do not mix pooled paths with graph_generate "
+            "in the same process")
+    return _DecodePipeline(
+        graph=g_decode,
+        cache=cache,
+        input_ids=model._pool_decode_static_input_ids,
+        position_ids=model._pool_decode_static_position_ids,
+        out=model._pool_decode_static_out,
+        stream=getattr(model, "_pool_decode_stream", None),
+        max_cache_len=max_cache_len,
+    )
+
+
+def _resolve_stop_ids(stop_token_ids):
+    """Normalize ``stop_token_ids`` (None / int / iterable) into a frozenset."""
+    if stop_token_ids is None:
+        return frozenset()
+    if isinstance(stop_token_ids, int):
+        return frozenset((stop_token_ids,))
+    return frozenset(int(tok) for tok in stop_token_ids)
+
+
+def _decode_pos_offset(model):
+    """Return the mRoPE delta to add to the next decode position."""
+    inner_model = _get_inner_model(model)
+    rope_deltas = getattr(inner_model, "rope_deltas", None)
+    return 0 if rope_deltas is None else int(rope_deltas.item())
+
+
+def _fill_zero_decode_timing(timing, finish_reason, stop_token):
+    """Fill zeroed decode timing entries for a zero-step request."""
+    if timing is not None:
+        timing["decode_replay"] = 0.0
+        timing["decode_per_tok_ms"] = 0.0
+        timing["decode_copy_ms"] = 0.0
+        timing["decode_replay_only_ms"] = 0.0
+        timing["decode_argmax_ms"] = 0.0
+        timing["decode_steps"] = 0
+        timing["finish_reason"] = finish_reason
+        timing["stop_token"] = stop_token
+
+
+def _replay_decode_no_sync(pipeline, next_tok, static_pos_value, remaining,
+                           stop_ids):
+    """Replay the decode graph in blocks without per-step host sync.
+
+    The generated ids are only visible on the host once a block completes, so
+    stop tokens are checked every ``_STOP_CHECK_BLOCK`` steps; a hit wastes at
+    most the rest of that block.
+    """
+    generated = torch.zeros(
+        remaining, dtype=torch.long, device=pipeline.input_ids.device)
+    executed = remaining
+    stop_token = None
+    finish_reason = "length"
+    t_total_0 = time.time()
+    with torch_npu.npu.stream(pipeline.stream):
+        if stop_ids:
+            for block_0 in range(0, remaining, _STOP_CHECK_BLOCK):
+                block_len = min(_STOP_CHECK_BLOCK, remaining - block_0)
+                for step in range(block_0, block_0 + block_len):
+                    pipeline.input_ids.copy_(next_tok)
+                    pipeline.position_ids.fill_(static_pos_value)
+                    pipeline.graph.replay()
+                    next_tok = pipeline.out.logits[:, -1:, :].argmax(dim=-1)
+                    generated[step] = next_tok.view(-1)
+                    static_pos_value += 1
+                pipeline.stream.synchronize()
+                block_tokens = generated[
+                    block_0:block_0 + block_len].cpu().tolist()
+                hit = next(
+                    (idx for idx, tok in enumerate(block_tokens)
+                     if tok in stop_ids), None)
+                if hit is not None:
+                    executed = block_0 + hit + 1
+                    stop_token = int(block_tokens[hit])
+                    finish_reason = "stop"
+                    break
+                executed = block_0 + block_len
+        else:
+            for step in range(remaining):
+                pipeline.input_ids.copy_(next_tok)
+                pipeline.position_ids.fill_(static_pos_value)
+                pipeline.graph.replay()
+                next_tok = pipeline.out.logits[:, -1:, :].argmax(dim=-1)
+                generated[step] = next_tok.view(-1)
+                static_pos_value += 1
+    _sync_npu()
+    return _DecodeReplay(generated, executed, stop_token, finish_reason,
+                         0.0, 0.0, 0.0, time.time() - t_total_0)
+
+
+def _replay_decode_sync(pipeline, next_tok, static_pos_value, remaining,
+                        stop_ids):
+    """Replay the decode graph step-by-step with per-step synchronization.
+
+    The three ``marks`` entries accumulate the copy / graph-replay / argmax
+    wall-clock seconds so per-stage latencies can be reported per token.
+    """
+    generated = torch.zeros(
+        remaining, dtype=torch.long, device=pipeline.input_ids.device)
+    executed = remaining
+    stop_token = None
+    finish_reason = "length"
+    marks = [0.0, 0.0, 0.0]
+    t_total_0 = time.time()
+    for step in range(remaining):
+        t_stage_0 = time.time()
+        pipeline.input_ids.copy_(next_tok)
+        pipeline.position_ids.fill_(static_pos_value)
+        marks[0] += time.time() - t_stage_0
+        t_stage_0 = time.time()
+        pipeline.graph.replay()
+        if pipeline.stream is not None:
+            pipeline.stream.synchronize()
+        marks[1] += time.time() - t_stage_0
+        t_stage_0 = time.time()
+        next_tok = pipeline.out.logits[:, -1:, :].argmax(dim=-1)
+        generated[step] = next_tok.view(-1)
+        marks[2] += time.time() - t_stage_0
+        static_pos_value += 1
+        executed = step + 1
+        if stop_ids:
+            token = int(next_tok.item())
+            if token in stop_ids:
+                stop_token = token
+                finish_reason = "stop"
+                break
+    _sync_npu()
+    return _DecodeReplay(generated, executed, stop_token, finish_reason,
+                         marks[0], marks[1], marks[2], time.time() - t_total_0)
 
 
 def pooled_decode(model, first_token, real_len: int, max_new_tokens: int,
@@ -1572,146 +1108,45 @@ def pooled_decode(model, first_token, real_len: int, max_new_tokens: int,
     steps actually run, and ``timing["decode_steps"]`` counts them.  The
     pooled cache is left advanced; the next ``pooled_prefill`` resets it.
     """
-    def _sync():
-        torch_npu.npu.synchronize()
-
-    g_decode = getattr(model, "_pool_decode_graph", None)
-    if g_decode is None:
-        raise RuntimeError(
-            "pooled_decode: init_bucket_pipelines + init_decode_pipeline "
-            "must run first")
-    cache = model._pool_cache
-    static_input_ids = model._pool_decode_static_input_ids
-    static_decode_position_ids = model._pool_decode_static_position_ids
-    static_decode_out = model._pool_decode_static_out
-    capture_stream = getattr(model, "_pool_decode_stream", None)
-    max_cache_len = getattr(model, "_pool_decode_max_cache_len", None)
-    if max_cache_len is None or cache.get_max_length() != max_cache_len:
-        raise RuntimeError(
-            "pooled_decode: the pooled cache no longer matches the captured "
-            "decode graph; do not mix pooled paths with graph_generate / "
-            "multi_round in the same process")
-
+    pipeline = _fetch_decode_pipeline(model)
     first_token = int(first_token)
-    if stop_token_ids is None:
-        stop_ids = frozenset()
-    elif isinstance(stop_token_ids, int):
-        stop_ids = frozenset((stop_token_ids,))
-    else:
-        stop_ids = frozenset(int(tok) for tok in stop_token_ids)
-    remaining = int(max_new_tokens) - 1
-    finish_reason = "length"
-    stop_token = None
+    stop_ids = _resolve_stop_ids(stop_token_ids)
     if first_token in stop_ids:
-        finish_reason = "stop"
-        stop_token = first_token
-        remaining = 0
-    if remaining <= 0:
-        if timing is not None:
-            timing["decode_replay"] = 0.0
-            timing["decode_per_tok_ms"] = 0.0
-            timing["decode_copy_ms"] = 0.0
-            timing["decode_replay_only_ms"] = 0.0
-            timing["decode_argmax_ms"] = 0.0
-            timing["decode_steps"] = 0
-            timing["finish_reason"] = finish_reason
-            timing["stop_token"] = stop_token
+        _fill_zero_decode_timing(timing, "stop", first_token)
         return [first_token]
-
-    if real_len + remaining > max_cache_len:
+    remaining = int(max_new_tokens) - 1
+    if remaining <= 0:
+        _fill_zero_decode_timing(timing, "length", None)
+        return [first_token]
+    if real_len + remaining > pipeline.max_cache_len:
         raise ValueError(
             f"pooled_decode: real_len={real_len} + {remaining} decode steps "
-            f"exceeds pooled cache capacity {max_cache_len}; call "
+            f"exceeds pooled cache capacity {pipeline.max_cache_len}; call "
             f"init_bucket_pipelines(..., max_new_tokens={max_new_tokens})")
 
     # pooled_prefill leaves cumulative_length at the padded bucket; the decode
     # graph writes at the logical end of the real prompt.
-    _set_cache_seq_length(cache, real_len)
-    inner_model = _get_inner_model(model)
-    rope_deltas = getattr(inner_model, "rope_deltas", None)
-    rope_deltas_val = 0 if rope_deltas is None else int(rope_deltas.item())
-    static_pos_value = real_len + rope_deltas_val
-
+    _set_cache_seq_length(pipeline.cache, real_len)
+    static_pos_value = real_len + _decode_pos_offset(model)
     next_tok = torch.tensor(
-        [[first_token]], dtype=static_input_ids.dtype, device=static_input_ids.device)
-    static_generated_npu = torch.zeros(
-        remaining, dtype=torch.long, device=static_input_ids.device)
-    executed = remaining
-    t_replay_0 = time.time()
-    t_copy_total = 0.0
-    t_replay_only = 0.0
-    t_argmax_total = 0.0
-    if opt_no_decode_sync:
-        with torch_npu.npu.stream(capture_stream):
-            if stop_ids:
-                # Without per-step synchronization the stop token is only
-                # visible once a block completes, so check every
-                # _STOP_CHECK_BLOCK steps.
-                for block_0 in range(0, remaining, _STOP_CHECK_BLOCK):
-                    block_len = min(_STOP_CHECK_BLOCK, remaining - block_0)
-                    for step in range(block_0, block_0 + block_len):
-                        static_input_ids.copy_(next_tok)
-                        static_decode_position_ids.fill_(static_pos_value)
-                        g_decode.replay()
-                        next_tok = static_decode_out.logits[:, -1:, :].argmax(dim=-1)
-                        static_generated_npu[step] = next_tok.view(-1)
-                        static_pos_value += 1
-                    capture_stream.synchronize()
-                    block_tokens = static_generated_npu[
-                        block_0:block_0 + block_len].cpu().tolist()
-                    hit = next(
-                        (idx for idx, tok in enumerate(block_tokens)
-                         if tok in stop_ids), None)
-                    if hit is not None:
-                        executed = block_0 + hit + 1
-                        stop_token = int(block_tokens[hit])
-                        finish_reason = "stop"
-                        break
-                    executed = block_0 + block_len
-            else:
-                for step in range(remaining):
-                    static_input_ids.copy_(next_tok)
-                    static_decode_position_ids.fill_(static_pos_value)
-                    g_decode.replay()
-                    next_tok = static_decode_out.logits[:, -1:, :].argmax(dim=-1)
-                    static_generated_npu[step] = next_tok.view(-1)
-                    static_pos_value += 1
-        _sync()
-    else:
-        for step in range(remaining):
-            t_copy_0 = time.time()
-            static_input_ids.copy_(next_tok)
-            static_decode_position_ids.fill_(static_pos_value)
-            t_copy_total += time.time() - t_copy_0
-            t_replay_only_0 = time.time()
-            g_decode.replay()
-            if capture_stream is not None:
-                capture_stream.synchronize()
-            t_replay_only += time.time() - t_replay_only_0
-            t_argmax_0 = time.time()
-            next_tok = static_decode_out.logits[:, -1:, :].argmax(dim=-1)
-            static_generated_npu[step] = next_tok.view(-1)
-            t_argmax_total += time.time() - t_argmax_0
-            static_pos_value += 1
-            executed = step + 1
-            if stop_ids:
-                token = int(next_tok.item())
-                if token in stop_ids:
-                    stop_token = token
-                    finish_reason = "stop"
-                    break
-        _sync()
-    t_replay = time.time() - t_replay_0
+        [[first_token]], dtype=pipeline.input_ids.dtype,
+        device=pipeline.input_ids.device)
+
+    replay = (_replay_decode_no_sync(pipeline, next_tok, static_pos_value,
+                                     remaining, stop_ids)
+              if opt_no_decode_sync else
+              _replay_decode_sync(pipeline, next_tok, static_pos_value,
+                                  remaining, stop_ids))
 
     generated = [first_token]
-    generated.extend(static_generated_npu[:executed].cpu().tolist())
+    generated.extend(replay.generated[:replay.executed].cpu().tolist())
     if timing is not None:
-        timing["decode_replay"] = t_replay
-        timing["decode_per_tok_ms"] = t_replay / executed * 1000
-        timing["decode_copy_ms"] = t_copy_total / executed * 1000
-        timing["decode_replay_only_ms"] = t_replay_only / executed * 1000
-        timing["decode_argmax_ms"] = t_argmax_total / executed * 1000
-        timing["decode_steps"] = executed
-        timing["finish_reason"] = finish_reason
-        timing["stop_token"] = stop_token
+        timing["decode_replay"] = replay.t_total
+        timing["decode_per_tok_ms"] = replay.t_total / replay.executed * 1000
+        timing["decode_copy_ms"] = replay.t_copy / replay.executed * 1000
+        timing["decode_replay_only_ms"] = replay.t_replay / replay.executed * 1000
+        timing["decode_argmax_ms"] = replay.t_argmax / replay.executed * 1000
+        timing["decode_steps"] = replay.executed
+        timing["finish_reason"] = replay.finish_reason
+        timing["stop_token"] = replay.stop_token
     return generated

@@ -211,10 +211,10 @@ GDN 的 q/k L2 归一化默认在 Python 侧完成，再调用
 `fuse_vision_attn` **不在任何预设里**，需要时显式传 `True`。
 
 标「仅 1P」的融合在 `world_size > 1` 时会打印 warning 并自动跳过，多卡走参考路径。
-适配层还提供未进预设的实验开关（`opt_w8a16_down_proj` / `opt_w8a16_gate_up` /
-`opt_inproj_4way` / `opt_recurrent_op_f2` 等），默认关闭。其中
-`opt_inproj_4way` 在 1P 上 decode 约 −0.12 ms/tok，但 2048 prefill 回退
-约 46 ms；`opt_recurrent_op_f2` 在 decode 进图后测不到收益，二者都不进预设。
+适配层还提供未进预设的实验开关（`opt_inproj_4way` / `opt_recurrent_op_f2` 等），
+默认关闭。其中 `opt_inproj_4way` 在 1P 上 decode 约 −0.12 ms/tok，但 2048
+prefill 回退约 46 ms；`opt_recurrent_op_f2` 在 decode 进图后测不到收益，
+二者都不进预设。
 
 ### 4.4 图模式与服务化路径
 
@@ -292,5 +292,5 @@ rank 完整跑一遍，所以三套配置的 `prep` 基本相同。下表为合�
 预期行为。
 
 **一个进程里混用不同推理路径**
-decode 图捕获后不能再走 `graph_generate` / multi-round 等使用不同 `max_cache_len`
+decode 图捕获后不能再走 `graph_generate` 等使用不同 `max_cache_len`
 的路径，否则全局 decode mask 指针失效；服务路径只允许 pooled prefill/decode。

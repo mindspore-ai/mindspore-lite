@@ -19,7 +19,6 @@ import importlib
 import json
 import logging
 import os
-import sys
 import time
 
 import torch
@@ -77,7 +76,7 @@ def _collect_dit_ffn_module_targets(transformer):
 
 def _validate_fused_ffn_targets(targets):
     """Fast-fail structure checks for the fused swap (pre-calibration)."""
-    for unused_block, unused_ffn_name, path, ffn in targets:
+    for _, _, path, ffn in targets:
         linear_1, linear_3 = ffn.linear_1, ffn.linear_3
         if linear_1.weight.shape != linear_3.weight.shape:
             raise ValueError(
@@ -224,10 +223,12 @@ class _ActAbsmaxCollector:
             self._absmax[id(module)] = torch.maximum(previous, current)
 
     def attach(self, modules):
+        """Register the absmax pre-hook on every calibration module."""
         for module in modules:
             self._handles.append(module.register_forward_pre_hook(self._hook))
 
     def detach(self):
+        """Remove every registered hook."""
         for handle in self._handles:
             handle.remove()
         self._handles.clear()
@@ -342,9 +343,17 @@ class _BuildResult:
         self.tensors.update({f"{path}#{key}": tensor for key, tensor in tensors.items()})
 
 
+def _quantize_ffn_down(ffn, act_down, recipe, tensors, meta):
+    """Quantize the down projection and record its shapes in the module meta."""
+    down = quantize_linear(ffn.linear_2, act_down, recipe["alpha"])
+    tensors.update({f"linear_2.{key}": value for key, value in down.items()})
+    meta["l2_out_features"] = ffn.linear_2.out_features
+    meta["l2_in_features"] = ffn.linear_2.in_features
+
+
 def _quantize_ffn(target, collector, recipe, result):
     """Quantize a complete gate/up FFN and optionally its down projection."""
-    unused_parent, unused_attr, path, ffn = target
+    _, _, path, ffn = target
     act = collector.get(ffn)
     if act is None:
         result.stats["kept_bf16_paths"].append(path)
@@ -358,10 +367,7 @@ def _quantize_ffn(target, collector, recipe, result):
         down_act = collector.get(ffn.linear_2)
         if down_act is None:
             raise ValueError(f"{path}: missing linear_2 calibration statistics")
-        down = quantize_linear(ffn.linear_2, down_act, recipe["alpha"])
-        tensors.update({f"linear_2.{key}": value for key, value in down.items()})
-        meta["l2_out_features"] = ffn.linear_2.out_features
-        meta["l2_in_features"] = ffn.linear_2.in_features
+        _quantize_ffn_down(ffn, down_act, recipe, tensors, meta)
     result.add(target, meta, tensors)
     leaves = (ffn.linear_1, ffn.linear_3, ffn.linear_2) if full else (ffn.linear_1, ffn.linear_3)
     for linear in leaves:
@@ -404,15 +410,25 @@ def _build_result(targets, collector, recipe):
     return result
 
 
-def _load_pipeline(model_path, device, boogu_path):
+def _load_pipeline(model_path, device):
     """Load the source model and apply the same NPU patches used by inference."""
     importlib.import_module("torch_npu")
     if not device.startswith("npu:") or not torch.npu.is_available():
         raise ValueError("Offline quantization requires an available npu:<index> device")
-    if boogu_path:
-        sys.path.insert(0, os.path.abspath(os.path.expanduser(boogu_path)))
     os.environ["device"] = device
-    pipeline_module = importlib.import_module("boogu.pipelines.boogu.pipeline_boogu_turbo")
+    try:
+        pipeline_module = importlib.import_module(
+            "boogu.pipelines.boogu.pipeline_boogu_turbo")
+    except ImportError as exc:
+        # Same contract as inference: boogu comes from the environment (its
+        # source repo installed with `pip install -e .`), never injected into
+        # sys.path here — a prepended tree would shadow the installed package
+        # and any same-named module below it.
+        raise ImportError(
+            "The 'boogu' package is required for offline quantization; install "
+            "Boogu-Image (branch 'npu') from "
+            "https://github.com/boogu-project/Boogu-Image"
+        ) from exc
     pipe = pipeline_module.BooguImageTurboPipeline.from_pretrained(
         model_path, torch_dtype=torch.bfloat16, trust_remote_code=True)
     pipe.to(device)
@@ -425,9 +441,11 @@ class BooguImageQuantizer:
     """Public offline entry point; no test scripts or user orchestration required."""
 
     @staticmethod
-    def quantize(model_path, output, config, device="npu:0", boogu_path=None):
+    def quantize(model_path, output, config, device="npu:0"):
         """Calibrate, quantize and write a standalone package; return its manifest.
 
+        Requires the boogu package in the environment (install the Boogu-Image
+        npu branch with `pip install -e .`, same as inference).
         Config is a YAML path with Quant.alg, Quant.alpha and Quant.calib_prompts.
         Model and output directories must be separate; existing packages are refused.
         """
@@ -441,7 +459,7 @@ class BooguImageQuantizer:
             raise ValueError("Model and output directories must not overlap")
         if os.path.exists(output) and (not os.path.isdir(output) or os.listdir(output)):
             raise ValueError(f"Output must be a new or empty directory: {output}")
-        pipe = _load_pipeline(model_path, device, boogu_path)
+        pipe = _load_pipeline(model_path, device)
         targets = _collect_targets(pipe, recipe["alg"])
         hooks = [entry[3] for group in targets.values() for entry in group]
         if recipe["alg"] == "W8A8SQFusedFFNFull":

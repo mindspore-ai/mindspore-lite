@@ -370,11 +370,12 @@ def merge_result(result, line):
 
 def run_worker(args):
     """One boosted case inside a torchrun worker process."""
-    _ = load_torch_npu()  # registers the NPU backend and device patches
+    torch_npu = load_torch_npu()  # registers the NPU backend and device patches
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     rank = int(os.getenv("RANK", os.getenv("LOCAL_RANK", "0")))
     world = int(os.getenv("WORLD_SIZE", "1"))
     device = f"npu:{rank}"
+    logger.info("rank %d/%d: torch_npu loaded from %s", rank, world, torch_npu.__file__)
     # Mirrors the official inference_npu.py: boogu picks its NPU-fused kernels
     # from this env var while the modules are imported (flash-2-varlen
     # attention processors, NpuRMSNorm, npu_swiglu, float32 RoPE tables) --
@@ -387,9 +388,12 @@ def run_worker(args):
         args.out_dir, f"booguimage_{args.mode}_{args.resolution}.png"
     )
     call_device = None if world > 1 else device
+    warmup_seconds = 0.0
     for _ in range(args.warmup):
-        _ = generate_and_save(pipe, args, args.resolution, out_path, call_device, rank)
+        warmup_seconds = generate_and_save(
+            pipe, args, args.resolution, out_path, call_device, rank)
     if rank == 0:
+        logger.info("rank 0: last warmup %.3fs", warmup_seconds)
         torch.npu.reset_peak_memory_stats()
 
     times = [

@@ -13,10 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""BooguImage boost package: TP in ``tp.py``, Ulysses SP in
+"""
+BooguImage boost package: TP in ``tp.py``, Ulysses SP in
 ``usp_single_stream.py`` / ``usp_double_stream.py``, comm-compute overlap in
 ``comm_compute_overlap.py`` (async primitives in ``async_collectives.py``),
-BSND attention in ``attention_bsnd.py``."""
+BSND attention in ``attention_bsnd.py``.
+"""
 
 __all__ = [
     "boost_booguimage",

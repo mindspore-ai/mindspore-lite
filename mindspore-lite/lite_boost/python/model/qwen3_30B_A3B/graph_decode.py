@@ -16,7 +16,7 @@
 """Graph-mode greedy decode for Qwen3-30B-A3B (Qwen3MoeForCausalLM, 1p / TP).
 
 Load: load_qwen3_moe_bf16 -> boost_qwen3_30B_A3B(world_size, mode="tp",
-    fuse_rms_norm/fuse_ffn/fuse_moe/fuse_moe_router=True, use_eager=False) BEFORE
+    fuse_rms_norm/fuse_ffn/fuse_moe/fuse_moe_router=True) BEFORE
     model.to(device).
 Env: LB_PREFILL_GRAPH=1 LB_IFA_MASK=2 (not 0), LB_TP_SEPARATE_MM_AR=1 for the TP graph path;
     never set LB_GRAPH_PFA_V2=4 with a session.
@@ -29,6 +29,7 @@ import logging
 import os
 import time
 import types
+from typing import Optional
 
 import torch
 import torch_npu
@@ -1448,6 +1449,18 @@ def _capture_prefill_graph_inner(model, bucket_size, device, cache, pad_token_id
     }
 
 
+def _log_prefill_replay_timing(stamps):
+    """Print per-stage prefill-replay timings to stderr when LB_PREFILL_TIMING=1."""
+    if os.environ.get("LB_PREFILL_TIMING", "0") != "1":
+        return
+    import sys as _sys_rp
+    stages = ["copy_ids+wait", "replay_launch", "post_fix", "sync", "lm_head"]
+    per_stage = " | ".join(f"{stages[i]}={(stamps[i+1]-stamps[i])*1000:.2f}ms"
+                           for i in range(len(stages)))
+    print(f"[prefill-replay] total={(stamps[-1]-stamps[0])*1000:.2f}ms  {per_stage}",
+          file=_sys_rp.stderr)
+
+
 def _replay_prefill_graph(prefill_graph_entry, input_ids, prompt_len, cache):
     """Replay a captured prefill graph for the given input."""
     bucket_size = prefill_graph_entry["bucket_size"]
@@ -1455,7 +1468,6 @@ def _replay_prefill_graph(prefill_graph_entry, input_ids, prompt_len, cache):
     static_ids = prefill_graph_entry["static_ids"]
     g = prefill_graph_entry["graph"]
     stream = prefill_graph_entry["stream"]
-    _timing_on = os.environ.get("LB_PREFILL_TIMING", "0") == "1"
 
     _t = [time.time()]
     static_ids[:, :prompt_len] = input_ids[0, :prompt_len]
@@ -1484,11 +1496,7 @@ def _replay_prefill_graph(prefill_graph_entry, input_ids, prompt_len, cache):
             logits = prefill_graph_entry["lm_head"](hidden_last)
     _t.append(time.time())
 
-    if _timing_on:
-        import sys as _sys_rp
-        _lbl = ["copy_ids+wait", "replay_launch", "post_fix", "sync", "lm_head"]
-        _s = " | ".join(f"{_lbl[i]}={(_t[i+1]-_t[i])*1000:.2f}ms" for i in range(len(_lbl)))
-        print(f"[prefill-replay] total={(_t[-1]-_t[0])*1000:.2f}ms  {_s}", file=_sys_rp.stderr)
+    _log_prefill_replay_timing(_t)
     return logits
 
 

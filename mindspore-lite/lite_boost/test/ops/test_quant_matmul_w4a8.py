@@ -80,20 +80,14 @@ def _cosine_similarity(a, b):
     return F.cosine_similarity(a_f32.unsqueeze(0), b_f32.unsqueeze(0)).item()
 
 
-def _pack_weight_int4(w_npu, k, n):
-    """Per-channel absmax/7 quantise BF16 weight → int4, pack to int32 [n, k/8].
+def _quantize_weight_int4_host(w_fp32):
+    """Per-channel absmax/7 quantise + int32 bit-pack, all on the host.
 
-    Returns (w_packed, w_scale, w_scale_f32, bias, w_int4_i8) on NPU, where
-    w_scale is the uint64 deqScale consumed by the Cube (fp32 bit pattern in
-    the low 32 bits, high 32 bits zero), w_scale_f32 is the truncated f32
-    value (hardware keeps only the high 19 bits ≈ fp16 precision) used by the
-    A8W8 reference, and bias is the -8 shift compensation pre-multiplied by
-    w_scale (host-side y_offset, computed here once instead of per-call in
-    the wrapper); w_int4_i8 is the same int4 weight widened to int8 [k, n].
+    Returns (w_packed, w_scale_u64, w_scale_trunc_f32, bias_np, w_int4) numpy
+    arrays; see :func:`_pack_weight_int4` for the semantics of each output.
     """
-    k8 = k // 8
-    w_fp32 = w_npu.cpu().float().numpy()
-
+    n = w_fp32.shape[1]
+    k8 = w_fp32.shape[0] // 8
     w_scale = np.abs(w_fp32).max(axis=0).clip(min=1e-8) / 7.0
     w_int4 = np.round(w_fp32 / w_scale).clip(-8, 7).astype(np.int8)
 
@@ -116,8 +110,28 @@ def _pack_weight_int4(w_npu, k, n):
     # w_scale at pack time (one-off), so the Python wrapper only forwards
     # the bias tensor — no per-call bit recovery or multiply.
     bias_np = (bias_np * w_scale_trunc_f32).astype(np.float32)
+    return w_packed, w_scale_u64, w_scale_trunc_f32, bias_np, w_int4
 
-    w_packed_t = torch.from_numpy(w_packed).to(torch.int32).reshape(n, k8).npu()
+
+def _pack_weight_int4(w_npu, k, n):
+    """Per-channel absmax/7 quantise BF16 weight → int4, pack to int32 [n, k/8].
+
+    Returns (w_packed, w_scale, w_scale_f32, bias, w_int4_i8) on NPU, where
+    w_scale is the uint64 deqScale consumed by the Cube (fp32 bit pattern in
+    the low 32 bits, high 32 bits zero), w_scale_f32 is the truncated f32
+    value (hardware keeps only the high 19 bits ≈ fp16 precision) used by the
+    A8W8 reference, and bias is the -8 shift compensation pre-multiplied by
+    w_scale (host-side y_offset, computed here once instead of per-call in
+    the wrapper); w_int4_i8 is the same int4 weight widened to int8 [k, n].
+    """
+    if tuple(w_npu.shape) != (k, n):
+        raise ValueError(
+            f"declared k/n {(k, n)} do not match the weight shape "
+            f"{tuple(w_npu.shape)}")
+    w_packed, w_scale_u64, w_scale_trunc_f32, bias_np, w_int4 = (
+        _quantize_weight_int4_host(w_npu.cpu().float().numpy()))
+
+    w_packed_t = torch.from_numpy(w_packed).to(torch.int32).reshape(n, k // 8).npu()
     w_scale_t = torch.from_numpy(w_scale_u64.copy()).to(torch.uint64).npu()
     w_scale_f32_t = torch.from_numpy(w_scale_trunc_f32.copy()).float().npu()
     bias_t = torch.from_numpy(bias_np.copy()).float().npu()

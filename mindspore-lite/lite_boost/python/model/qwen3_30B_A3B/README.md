@@ -129,8 +129,10 @@ Device: npu:0, world_size=4, graph=True, lengths=[128, 256, 512, 1024, 2048]
 
 精度基线沿用 boogu-image 的 `reference.npz` 做法：`accuracy_reference.npz` 是
 **免 LiteBoost** 的原始 `Qwen3MoeForCausalLM`（float32 / CPU / 不切分）对固定
-256-token prompt 的输出，随用例一起入库；用例只跑融合路径，读这份数据判定，不会
-再去加载一遍未加速的模型。文件里存：
+256-token prompt 的输出。参考数据是数 MB 的二进制，不随用例入库，由
+`accuracy_runner.py --mode reference` 离线生成（见下），生成后放在用例目录，或用
+`QWEN3_30B_A3B_ACCURACY_REFERENCE` 指向已有副本；用例只跑融合路径，读这份数据
+判定，不会再去加载一遍未加速的模型。文件里存：
 
 - `input_ids`：两边共用同一串 token，不受 tokenizer 版本影响；
 - 4 个采样位置（63/127/191/255）的完整 logits：算 cosine；
@@ -147,7 +149,7 @@ bf16 + TP 的 all-reduce 归约顺序本身不确定（与随机种子无关，�
 否则一次运行的 0.9xxx 无法区分是稳定结果还是舍入抖动。开启后实测同进程内与
 跨进程的 logits 均逐位一致。
 
-换 checkpoint 时才需要重新生成（CPU，约数分钟）：
+首次使用或换 checkpoint 时生成一次（CPU，约数分钟；文件不随用例入库）：
 
 ```bash
 cd mindspore-lite/lite_boost/test/models/qwen3_30b_a3b
@@ -175,9 +177,11 @@ python -m pytest models/qwen3_30b_a3b/test_qwen3_30b_a3b.py --mode all -s
 ```
 
 用例都带 `L1 + ascend_a2` 标记，接入 CI 时按原有约定加 `-m "L1 and ascend_a2"`；
-`--mode` 与 `-m` 可以叠加。缺少权重或卡数不足时用例会 **skip** 而不是 fail
-（`QWEN3_30B_A3B_MODEL_DIR` 未设置、`ASCEND_RT_VISIBLE_DEVICES` 少于
-`QWEN3_30B_A3B_TP` 都算）。
+`--mode` 与 `-m` 可以叠加。缺少权重、卡数不足或参考数据未生成时用例会 **skip**
+而不是 fail（`QWEN3_30B_A3B_MODEL_DIR` 未设置、`ASCEND_RT_VISIBLE_DEVICES` 少于
+`QWEN3_30B_A3B_TP`、`accuracy_reference.npz` 缺失都算）。因此接入 CI 时必须预置
+或缓存参考数据（把 `QWEN3_30B_A3B_ACCURACY_REFERENCE` 指向固定路径），否则精度
+用例会静默 skip，数值门禁形同虚设。
 
 期望结果：
 

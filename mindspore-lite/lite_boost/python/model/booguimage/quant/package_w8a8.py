@@ -105,7 +105,7 @@ def _pkg_dropped_state_keys(pipe, records, modules):
     l2_int8 = {meta["path"]: meta.get("has_int8_l2", False)
                for meta in modules}
     dropped, orphan = {}, []
-    for unused_parent, unused_attr, original, kind, path in records:
+    for _, _, original, kind, path in records:
         hits = _pkg_component_of(pipe, path)
         if not hits:
             orphan.append(path)
@@ -234,7 +234,7 @@ def _pkg_drop_from_component(comp_dir, drop, api):
     is rewritten.
     """
     bytes_by_key, index_files, n_dropped = {}, [], 0
-    for root, unused_dirs, files in os.walk(comp_dir):
+    for root, _, files in os.walk(comp_dir):
         for fname in sorted(files):
             fpath = os.path.join(root, fname)
             if fname.endswith(_PKG_WEIGHT_SUFFIXES):
@@ -250,7 +250,7 @@ def _pkg_drop_from_component(comp_dir, drop, api):
 def _pkg_checkpoint_keys(comp_dir, api):
     """Read actual checkpoint names without loading safetensors payloads."""
     keys = set()
-    for root, unused_dirs, files in os.walk(comp_dir):
+    for root, _, files in os.walk(comp_dir):
         for filename in sorted(files):
             path = os.path.join(root, filename)
             if filename.endswith(".safetensors"):
@@ -287,6 +287,48 @@ def _pkg_resolve_drop_keys(component, comp_dir, drop, api):
     return resolved
 
 
+def _pkg_link_tree(src, dst):
+    """Mirror the source directory tree into the package via link-or-copy."""
+    for root, _, files in os.walk(src):
+        rel = os.path.relpath(root, src)
+        dst_dir = dst if rel == "." else os.path.join(dst, rel)
+        os.makedirs(dst_dir, exist_ok=True)
+        for fname in sorted(files):
+            _pkg_link_or_copy(os.path.join(root, fname),
+                              os.path.join(dst_dir, fname))
+
+
+def _pkg_snapshot_component(name, dst, keys, api, src):
+    """Drop one component's quantized tensors from its weight files.
+
+    Returns the manifest entry describing what was dropped; raises when the
+    component has no own subfolder or its weight files miss expected tensors.
+    ``src`` is only reported in the layout error, which blames the source
+    checkpoint the package mirrors.
+    """
+    comp_dir = os.path.join(dst, name)
+    if not os.path.isdir(comp_dir):
+        raise ValueError(
+            f"{src} does not store pipeline component '{name}' as its "
+            f"own subfolder, so the snapshot cannot drop the tensors "
+            f"that int8 replaces")
+    drop = _pkg_resolve_drop_keys(name, comp_dir, keys, api)
+    n_dropped, bytes_by_key, index_files = _pkg_drop_from_component(
+        comp_dir, drop, api)
+    missing = sorted(drop - bytes_by_key.keys())
+    if missing:
+        raise ValueError(
+            f"W8A8 snapshot: component '{name}' did not find "
+            f"{len(missing)}/{len(drop)} expected quantized tensor(s) "
+            f"in its weight files: {missing[:5]}")
+    for index_path in sorted(index_files):
+        _pkg_update_index(index_path, drop, bytes_by_key)
+    return {"dropped_tensors": n_dropped,
+            "dropped_bytes": sum(bytes_by_key.values()),
+            "requested_keys": len(drop),
+            "keys": sorted(drop)}
+
+
 def _pkg_snapshot_model_dir(pipe, source_model, out_dir, records, modules):
     """Copy the source model directory into the package minus quantized BF16.
 
@@ -306,36 +348,10 @@ def _pkg_snapshot_model_dir(pipe, source_model, out_dir, records, modules):
             f"W8A8 snapshot cannot attribute quantized paths to a model "
             f"component: {orphan[:5]}")
     api = _pkg_safetensors() if drop_by_component else None
-    for root, unused_dirs, files in os.walk(src):
-        rel = os.path.relpath(root, src)
-        dst_dir = dst if rel == "." else os.path.join(dst, rel)
-        os.makedirs(dst_dir, exist_ok=True)
-        for fname in sorted(files):
-            _pkg_link_or_copy(os.path.join(root, fname),
-                              os.path.join(dst_dir, fname))
+    _pkg_link_tree(src, dst)
     components = {}
     for name, keys in sorted(drop_by_component.items()):
-        comp_dir = os.path.join(dst, name)
-        if not os.path.isdir(comp_dir):
-            raise ValueError(
-                f"{src} does not store pipeline component '{name}' as its "
-                f"own subfolder, so the snapshot cannot drop the tensors "
-                f"that int8 replaces")
-        drop = _pkg_resolve_drop_keys(name, comp_dir, set(keys), api)
-        n_dropped, bytes_by_key, index_files = _pkg_drop_from_component(
-            comp_dir, drop, api)
-        missing = sorted(drop - bytes_by_key.keys())
-        if missing:
-            raise ValueError(
-                f"W8A8 snapshot: component '{name}' did not find "
-                f"{len(missing)}/{len(drop)} expected quantized tensor(s) "
-                f"in its weight files: {missing[:5]}")
-        for index_path in sorted(index_files):
-            _pkg_update_index(index_path, drop, bytes_by_key)
-        components[name] = {"dropped_tensors": n_dropped,
-                            "dropped_bytes": sum(bytes_by_key.values()),
-                            "requested_keys": len(drop),
-                            "keys": sorted(drop)}
+        components[name] = _pkg_snapshot_component(name, dst, set(keys), api, src)
     return {"path": src, "components": components}
 
 

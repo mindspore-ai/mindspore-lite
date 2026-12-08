@@ -132,9 +132,9 @@ TORCH_LIBRARY(lite_boost, m) {
 TORCH_LIBRARY_IMPL(lite_boost, PrivateUse1, m) {
   m.impl("rain_fusion_attention", &RainFusionAttentionLiteBoostImplNPU);
   m.impl("recurrent_gated_delta_rule", &RecurrentGatedDeltaRuleLiteBoostImplNPU);
-  m.impl("chunk_gated_delta_rule", &lite_boost::ChunkGatedDeltaRuleLiteBoostImplNPU);
+  m.impl("chunk_gated_delta_rule", &lite_boost::InnerChunkGatedDeltaRuleLiteBoostImplNPU);
   m.impl("fused_qk_l2norm_chunk_gated_delta_rule", &lite_boost::FusedQkL2NormChunkGatedDeltaRuleLiteBoostImplNPU);
   m.impl("fused_causal_conv_silu", &lite_boost::FusedCausalConvSiluLiteBoostImplNPU);
   m.impl("quant_matmul_w4a8", &lite_boost::QuantMatmulW4a8LiteBoostImplNPU);
-  m.impl("qkv_rms_norm_rope_cache", &QkvRmsNormRopeCacheLiteBoostImplNPU);
+  m.impl("qkv_rms_norm_rope_cache", &lite_boost::QkvRmsNormRopeCacheLiteBoostImplNPU);
 }

@@ -233,29 +233,41 @@ def _generate_varlen_test_data(batch_size, num_heads, seq_len, dk, dv, lengths, 
     }
 
 
-def _run_op(data, dtype, g=_DEFAULT_G, beta=None):
+def _op_inputs(data, dtype, g=_DEFAULT_G, beta=None):
+    """Return the op argument tuple and kwargs converted to ``dtype`` (no invocation)."""
     g_input = data["g"] if g is _DEFAULT_G else g
     beta_input = data["beta"] if beta is None else beta
-    return lite_ops.chunk_gated_delta_rule(
+    args = (
         data["query"].to(dtype),
         data["key"].to(dtype),
         data["value"].to(dtype),
         beta_input.to(dtype),
         data["state"].to(dtype),
         data["actual_seq_lengths"],
-        g=g_input,
-        scale_value=data["scale"],
     )
+    return args, {"g": g_input, "scale_value": data["scale"]}
+
+
+def _run_op(data, dtype, g=_DEFAULT_G, beta=None):
+    """Invoke the chunked op and return ``(out, final_state)`` for accuracy checks."""
+    args, kwargs = _op_inputs(data, dtype, g, beta)
+    return lite_ops.chunk_gated_delta_rule(*args, **kwargs)
+
+
+def _invoke_op(data, dtype, g=_DEFAULT_G, beta=None):
+    """Invoke the chunked op for side effects only (latency / exception paths)."""
+    args, kwargs = _op_inputs(data, dtype, g, beta)
+    lite_ops.chunk_gated_delta_rule(*args, **kwargs)
 
 
 def _measure_latency_ms(data, dtype, warmup=5, repeats=20):
     """Measure op latency (ms per call) after warm-up; op outputs are unused."""
     for _ in range(warmup):
-        _ = _run_op(data, dtype)
+        _invoke_op(data, dtype)
     torch.npu.synchronize()
     start = time.perf_counter()
     for _ in range(repeats):
-        _ = _run_op(data, dtype)
+        _invoke_op(data, dtype)
     torch.npu.synchronize()
     return (time.perf_counter() - start) * 1000 / repeats
 
@@ -514,7 +526,7 @@ class TestChunkGatedDeltaRule:
                 2, 4, seq_len, 32, 64, lengths, self.device
             )
             out, final_state = _run_op(data, torch.float16)
-            _ = torch.npu.synchronize()
+            torch.npu.synchronize()
 
             def cpu_low(tensor):
                 return tensor.to(torch.float16).float().cpu()
@@ -566,7 +578,7 @@ class TestChunkGatedDeltaRule:
             [8], dtype=torch.int32, device=self.device
         )
         with pytest.raises(RuntimeError):
-            _ = _run_op(data, torch.float16)
+            _invoke_op(data, torch.float16)
         torch.npu.synchronize()
 
     @pytest.mark.L0
@@ -669,12 +681,13 @@ class TestChunkGatedDeltaRule300IDuo:
         same FP32 CPU recurrence with a full 128-token sequence (two chunks).
         """
         if not _is_300iduo():
-            _ = pytest.skip("300I Duo grouped-Cube bucket coverage")
-        _ = torch.manual_seed(11)
+            pytest.skip("300I Duo grouped-Cube bucket coverage")
+        torch.manual_seed(11)
         for dk, dv, num_heads in ((64, 64, 4), (96, 96, 2), (128, 128, 2)):
             data = _generate_test_data(1, num_heads, 128, dk, dv, self.device)
-            out, final_state = _run_op(data, torch.float16)
-            _ = torch.npu.synchronize()
+            args, kwargs = _op_inputs(data, torch.float16)
+            out, final_state = lite_ops.chunk_gated_delta_rule(*args, **kwargs)
+            torch.npu.synchronize()
 
             def cpu_low(tensor):
                 return tensor.to(torch.float16).float().cpu()

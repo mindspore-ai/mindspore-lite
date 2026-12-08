@@ -183,7 +183,7 @@ def _run_fused(args):
     boost_qwen3_30B_A3B(
         model, world_size=world, mode="tp",
         fuse_rms_norm=True, fuse_ffn=True, fuse_moe=True,
-        fuse_moe_router=True, use_eager=False,
+        fuse_moe_router=True,
     )
     model.to(device)
 

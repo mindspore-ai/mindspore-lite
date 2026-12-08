@@ -59,12 +59,10 @@ namespace lite_boost {
  *
  * @returns (out [T,Nv,Dv] bf16, final_state [B,Nv,Dv,Dk] bf16)
  */
-std::tuple<at::Tensor, at::Tensor> ChunkGatedDeltaRuleLiteBoostImplNPU(const at::Tensor &query, const at::Tensor &key,
-                                                                       const at::Tensor &value, const at::Tensor &beta,
-                                                                       const at::Tensor &initial_state,
-                                                                       const at::Tensor &actual_seq_lengths,
-                                                                       const c10::optional<at::Tensor> &g,
-                                                                       double scale_value);
+std::tuple<at::Tensor, at::Tensor> InnerChunkGatedDeltaRuleLiteBoostImplNPU(
+  const at::Tensor &query, const at::Tensor &key, const at::Tensor &value, const at::Tensor &beta,
+  const at::Tensor &initial_state, const at::Tensor &actual_seq_lengths, const c10::optional<at::Tensor> &g,
+  double scale_value);
 
 }  // namespace lite_boost
 

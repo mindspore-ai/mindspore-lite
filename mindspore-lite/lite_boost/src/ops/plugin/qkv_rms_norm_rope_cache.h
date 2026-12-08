@@ -23,9 +23,13 @@
 #include "c10/util/Optional.h"
 
 // aclnnQkvRmsNormRopeCache: fused q_norm + k_norm + rotate-half RoPE + paged KV cache
+namespace lite_boost {
+
 std::tuple<at::Tensor, at::Tensor, at::Tensor> QkvRmsNormRopeCacheLiteBoostImplNPU(
   const at::Tensor &qkv, const at::Tensor &q_gamma, const at::Tensor &k_gamma, const at::Tensor &cos,
   const at::Tensor &sin, const at::Tensor &index, at::IntArrayRef qkv_size, at::IntArrayRef head_nums, double epsilon,
   std::string cache_mode);
+
+}  // namespace lite_boost
 
 #endif

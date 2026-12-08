@@ -28,6 +28,7 @@ from .graph_decode import (
     init_decode_pipeline,
     pooled_decode,
     pooled_prefill,
+    pooled_prefill_output,
 )
 
 logger = logging.getLogger(__name__)
@@ -134,7 +135,7 @@ class Qwen35GraphRunner:
             timing=timing,
         )
         self.last_bucket = self._bucket_for(input_ids.shape[1])
-        self.last_prefill_hidden = self.model._pool_outs[self.last_bucket]
+        self.last_prefill_hidden = pooled_prefill_output(self.model, self.last_bucket)
         if timing is not None:
             timing["first_token_ms"] = timing.get("prefill_total", 0.0) * 1e3
         return next_tok, logits
