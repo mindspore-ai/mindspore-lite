@@ -97,9 +97,9 @@ __aicore__ inline void DataCopyTranspose(const GlobalTensor<T> &dstGlobal, const
   int startAddr = transposeParams.bIndex * (tiling.shapeSHValue) + transposeParams.nIndex * tiling.dstShapeHN +
                   transposeParams.sIndex * tiling.dstShapeH + transposeParams.hNIndex;
 
-  for (int i = 0; i < (int)tiling.srcShapeB; i++) {
-    for (int j = 0; j < (int)tiling.srcShapeN; j++) {
-      for (int k = 0; k < (int)tiling.srcShapeS; k++) {
+  for (int i = 0; i < static_cast<int>(tiling.srcShapeB); i++) {
+    for (int j = 0; j < static_cast<int>(tiling.srcShapeN); j++) {
+      for (int k = 0; k < static_cast<int>(tiling.srcShapeS); k++) {
         DataCopyUB2GMAlign(
           dstGlobal[startAddr + i * (tiling.shapeSHValue) + j * tiling.dstShapeHN + k * tiling.dstShapeH],
           srcLocal[k * tiling.srcShapeHN + j * (tiling.shapeNsValue) + i * (tiling.shapeNsnValue)], 1,
@@ -123,9 +123,9 @@ __aicore__ inline void DataCopyTranspose2(const GlobalTensor<T> &dstGlobal, cons
   int64_t startAddr = multi_seq_offset + transposeParams.nIndex * tiling.dstShapeHN +
                       transposeParams.sIndex * tiling.dstShapeH + transposeParams.hNIndex;
 
-  for (int i = 0; i < (int)tiling.srcShapeB; i++) {
-    for (int j = 0; j < (int)tiling.srcShapeN; j++) {
-      for (int k = 0; k < (int)tiling.srcShapeS; k++) {
+  for (int i = 0; i < static_cast<int>(tiling.srcShapeB); i++) {
+    for (int j = 0; j < static_cast<int>(tiling.srcShapeN); j++) {
+      for (int k = 0; k < static_cast<int>(tiling.srcShapeS); k++) {
         DataCopyUB2GMAlign(
           dstGlobal[startAddr + i * (tiling.shapeSHValue) + j * tiling.dstShapeHN + k * tiling.dstShapeH],
           srcLocal[k * tiling.srcShapeHN + j * (tiling.shapeNsValue) + i * (tiling.shapeNsnValue)], 1,

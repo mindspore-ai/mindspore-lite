@@ -89,12 +89,15 @@
 // every call site, compiler-enforced). The 1st argument may be a const char*
 // or a std::string (fia_tiling_templates_registry.h), so it is normalized to a
 // C string first: passing a std::string through '...' is not allowed.
+namespace pfa_host_utils {
 inline std::string InnerPfaOpsDesc(const char *desc) { return desc == nullptr ? std::string() : std::string(desc); }
 inline std::string InnerPfaOpsDesc(const std::string &desc) { return desc; }
+}  // namespace pfa_host_utils
 
 #define OPS_REPORT_VECTOR_INNER_ERR(OPS_DESC, fmt, ...)                                                    \
   do {                                                                                                     \
-    fprintf(stderr, "[InnerPFA][ERROR] [%s] " fmt "\n", InnerPfaOpsDesc(OPS_DESC).c_str(), ##__VA_ARGS__); \
+    fprintf(stderr, "[InnerPFA][ERROR] [%s] " fmt "\n", pfa_host_utils::InnerPfaOpsDesc(OPS_DESC).c_str(), \
+            ##__VA_ARGS__);                                                                                \
   } while (0)
 
 #endif  // INNER_INNER_PROMPT_FLASH_ATTENTION_UTILS_H

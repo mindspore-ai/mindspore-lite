@@ -483,13 +483,11 @@ __aicore__ inline void SoftmaxFlashV2NZNoUpdateImplHalfF32NZ(
   uint64_t mask[2] = {0, 0};
   CreateSpecialFormatMask(mask[0], lastBlockMaskLen, FLOAT_REPEAT_SIZE / SOFTMAX_SHAPE_NZ_BASIC_COUNT);
 
-  uint32_t offset1 = 0;
-  uint32_t offset2 = 0;
   uint32_t splitCount = tiling.splitM * SOFTMAX_SHAPE_NZ_BASIC_COUNT;
   uint32_t paddingTailCount = (tiling.srcM - originalSrcShape.m) * SOFTMAX_SHAPE_NZ_BASIC_COUNT;
   for (uint32_t i = 0; i < tiling.rangeM; i++) {
-    offset1 = i * splitCount;
-    offset2 = i * tiling.reduceSize;
+    uint32_t offset1 = i * splitCount;
+    uint32_t offset2 = i * tiling.reduceSize;
     if (tiling.tailM == 0 && i == tiling.rangeM - 1 && splitCount > paddingTailCount) {
       splitCount -= paddingTailCount;
     }
@@ -498,8 +496,8 @@ __aicore__ inline void SoftmaxFlashV2NZNoUpdateImplHalfF32NZ(
   }
   PipeBarrier<PIPE_V>();
   if (tiling.tailM != 0) {
-    offset1 = tiling.rangeM * splitCount;
-    offset2 = tiling.rangeM * tiling.reduceSize;
+    uint32_t offset1 = tiling.rangeM * splitCount;
+    uint32_t offset2 = tiling.rangeM * tiling.reduceSize;
     splitCount = tiling.tailM * SOFTMAX_SHAPE_NZ_BASIC_COUNT;
     if (splitCount > paddingTailCount) {
       splitCount -= paddingTailCount;
@@ -524,13 +522,11 @@ __aicore__ inline void SoftmaxFlashV2NZUpdateImplHalfF32NZ(
   uint64_t mask[2] = {0, 0};
   CreateSpecialFormatMask(mask[0], lastBlockMaskLen, FLOAT_REPEAT_SIZE / SOFTMAX_SHAPE_NZ_BASIC_COUNT);
 
-  uint32_t offset1 = 0;
-  uint32_t offset2 = 0;
   uint32_t splitCount = tiling.splitM * SOFTMAX_SHAPE_NZ_BASIC_COUNT;
   uint32_t paddingTailCount = (tiling.srcM - originalSrcShape.m) * SOFTMAX_SHAPE_NZ_BASIC_COUNT;
   for (uint32_t i = 0; i < tiling.rangeM; i++) {
-    offset1 = i * splitCount;
-    offset2 = i * tiling.reduceSize;
+    uint32_t offset1 = i * splitCount;
+    uint32_t offset2 = i * tiling.reduceSize;
     if (tiling.tailM == 0 && i == tiling.rangeM - 1 && splitCount > paddingTailCount) {
       splitCount -= paddingTailCount;
     }
@@ -540,8 +536,8 @@ __aicore__ inline void SoftmaxFlashV2NZUpdateImplHalfF32NZ(
   }
   PipeBarrier<PIPE_V>();
   if (tiling.tailM != 0) {
-    offset1 = tiling.rangeM * splitCount;
-    offset2 = tiling.rangeM * tiling.reduceSize;
+    uint32_t offset1 = tiling.rangeM * splitCount;
+    uint32_t offset2 = tiling.rangeM * tiling.reduceSize;
     splitCount = tiling.tailM * SOFTMAX_SHAPE_NZ_BASIC_COUNT;
     if (splitCount > paddingTailCount) {
       splitCount -= paddingTailCount;
@@ -592,7 +588,7 @@ __aicore__ inline void SoftmaxFlashV2HalfF32NZ(const LocalTensor<half> &dst, con
       // from reduceParam.srcM (= tiling.splitM), not from the per-chunk valid rows,
       // so a partial tail (srcM % splitM != 0) over-reads uninitialized work-buffer
       // rows and mis-reduces the last tailM rows of every SOuter block. Observed on
-      // 310P for D=256 (bool mask, inner_precise 1/3 - the half/float NZ path):
+      // Atlas 300I Duo for D=256 (bool mask, inner_precise 1/3 - the half/float NZ path):
       // rows [112,128) of each 128-row block turn wrong while rows [0,112) stay
       // correct. Rows are independent and the K-reduction order is unchanged, so
       // shrinking splitM to a divisor of srcM only regroups rows: every already

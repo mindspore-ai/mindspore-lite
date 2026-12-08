@@ -143,7 +143,7 @@ class FiaTilingBase {
   [[nodiscard]] std::string GetTilingDataDebugStr() const {
     auto rawTilingData = context_->GetRawTilingData();
     auto rawTilingDataSize = rawTilingData->GetDataSize();
-    auto data = reinterpret_cast<const int32_t *>(rawTilingData->GetData());
+    auto data = static_cast<const int32_t *>(rawTilingData->GetData());
     size_t len = rawTilingDataSize / sizeof(int32_t);
     std::ostringstream oss;
     for (size_t i = 0; i < len; i++) {

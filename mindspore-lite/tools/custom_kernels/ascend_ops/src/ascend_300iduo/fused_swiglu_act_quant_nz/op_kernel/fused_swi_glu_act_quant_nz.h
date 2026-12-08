@@ -85,7 +85,7 @@ namespace FusedSwiGLUActQuantNZ {
 //   - The ONLY f32 work left is the exp head: n16 = -g16 (exact fp16 sign
 //     flip), Cast-up (f16->f32 exact), in-place Exp<f32> -- e32 is
 //     BIT-IDENTICAL to v3's (v3 built -g32 via an exact f32 negation of
-//     f32(g16); v4a's f32(f16(-g16)) is the same value), so the 310P
+//     f32(g16); v4a's f32(f16(-g16)) is the same value), so the
 //     exp-floor signature carries over -- then Cast-down to e16.
 //   - Everything after runs fp16: d16 = 1+e16, r16 = vrec(d16), s16 = g*r,
 //     t16 = s*u, act16 = t*smooth (or act16 = s*u without smooth; the
@@ -177,7 +177,7 @@ constexpr uint32_t kMaxRowBlock = 8;     // R upper bound (divides 8)
 constexpr uint32_t kSlotStrideF16 = 16;  // 32B slot stride (fp16)
 constexpr uint32_t kAlignBytes = 32;     // DataCopy alignment unit
 constexpr float kQuantMaxValue = 127.0f;
-constexpr float kQuantEpsilon = 1e-12;  // DynamicQuant 310P epsilon
+constexpr float kQuantEpsilon = 1e-12;  // DynamicQuant epsilon
 constexpr float kNegOne = -1.0f;
 constexpr float kOne = 1.0f;
 constexpr uint32_t kMte3Gate = 4;  // K2-safe descriptors per MTE3 drain
@@ -369,9 +369,17 @@ class FusedSwiGLUActQuantNZ {
       // chunkLen/16 segments of 32B, srcStride m1t*16-1) -- the ND 2D gapped
       // form cannot express the fractal layout. Covers both the single-
       // chunk and ping-pong paths uniformly.
-      DataCopyParams seg(static_cast<uint16_t>(chunkLen / kNzF16FractalCols), 1,
-                         static_cast<uint16_t>(m1t_ * kNzFractalBlocks32B - 1), 0);
+      //
+      // NOTE: this branch only runs when isNz_ is 1, i.e. when the tiling saw
+      // a FRACTAL_NZ port. An earlier tiling detected NZ from the storage-shape
+      // suffix only, which the aclnn front end hides (it collapses StorageShape
+      // onto the view shape), so the kernel used to fall into the ND branch and
+      // read fractal bytes as row-major (fractal-level token_scale, permuted y).
+      // Detection now keys off the declared format; the gather below is the
+      // form verified correct on dav_m200 / CANN 9.0.1.
       uint32_t jc = c0 / kNzF16FractalCols;
+      uint32_t segs = chunkLen / kNzF16FractalCols;
+      DataCopyParams seg(static_cast<uint16_t>(segs), 1, static_cast<uint16_t>(m1t_ * kNzFractalBlocks32B - 1), 0);
       for (uint32_t r = 0; r < rows; ++r) {
         DataCopy(gateDst[r * colChunk_], gateGm_[NzRowBase(m0 + r, jc)], seg);
       }
@@ -403,7 +411,7 @@ class FusedSwiGLUActQuantNZ {
   // Pass 1 on one (row, chunk): act = silu(gate) * up (* smooth) into the
   // row-resident actRow tile (fp16). v4a fp16 tail: the f32 stage is just
   // the exact negation Cast-up + in-place Exp -- e32 is bit-identical to
-  // v3's (the 310P exp-floor signature carries over) -- then the
+  // v3's (the exp-floor signature carries over) -- then the
   // reciprocal + product chain runs on the fp16 pipe with native vrec<half>
   // (gelu v4h tail, measured native ~1 unit). tmpH_ is the fp16 staging
   // (n16 -> e16 -> d16 -> r16 -> s16 -> t16, each in-place beat's sources
@@ -510,7 +518,7 @@ class FusedSwiGLUActQuantNZ {
   }
 
   // Pass 3 on one (row, chunk): y = int8(act * 127/absmax) - fp16 Muls +
-  // CAST_ROUND (the 310P DynamicQuant quant tail, v1 verbatim). tmpH_
+  // CAST_ROUND (the DynamicQuant quant tail, v1 verbatim). tmpH_
   // doubles as the fp16 staging (the absmax trees are done by then);
   // gate/up tiles may already hold prefetched data, so they must NOT be
   // used as staging.
@@ -642,7 +650,7 @@ class FusedSwiGLUActQuantNZ {
   // Batched MTE3 out. ND: the whole [rows, n] y block is ONE contiguous
   // copy, plus the current 8-row scale group whenever it completes (R <= 8
   // -> at most one group per block; the ragged final group is written with
-  // 4B scalar stores instead) -- at most 2 copies per gate (310P MTE3
+  // 4B scalar stores instead) -- at most 2 copies per gate (MTE3
   // copy-loss law: <= 4 descriptors per burst, all 1D, never at queue
   // head -- the first MTE3 work follows the first block's compute).
   // NZ: per-row strided scatters (the rms-v3 inverse of the gather); with

@@ -22,13 +22,9 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "ir/tensor.h"
 
 namespace mindspore {
-namespace tensor {
-class Tensor;
-using TensorPtr = std::shared_ptr<Tensor>;
-}  // namespace tensor
-
 namespace lite {
 /**
  * SharedWeightStore collects the weight data of multiple models into ONE external data file

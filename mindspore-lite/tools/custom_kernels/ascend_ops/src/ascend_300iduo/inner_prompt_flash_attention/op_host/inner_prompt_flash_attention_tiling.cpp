@@ -1,6 +1,6 @@
 /**
  * adapted from
- * https://github.com/hicann/ops-transformer
+ * https://gitcode.com/cann/ops-transformer
  *   (attention/prompt_flash_attention/op_host/prompt_flash_attention_tiling.cpp)
  * Copyright (c) 2025 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
@@ -1525,7 +1525,7 @@ void InnerPromptFlashAttentionTiling::InnerPromptFlashAttentionSetTensorSize(
   } else {
     tensorSize.set_spmTmpSize(tensorSize.get_bmm2ResUbSize());
   }
-  // 310P needs tscm buf
+  // Atlas 300I Duo needs tscm buf
   if (curShortSocName == platform_ascendc::SocVersion::ASCEND310P) {
     tensorSize.set_scmTmpSize(tilingData.promptAttentionBaseParams.get_headSize() *
                               std::max(sOuterFactor, sInnerFactor));
@@ -2051,7 +2051,7 @@ bool InnerPromptFlashAttentionTiling::CheckPseShiftTypeAndShape(const ContextPar
 
   // An empty (zero-element) pse tensor means "no pse": release it before the SoC/dtype
   // checks below. GE dynamic-shape graphs feed optional inputs as zero-size tensors
-  // (not nullptr), so checking emptiness first is required for them to build on 310P.
+  // (not nullptr), so checking emptiness first is required for them to build on this port.
   if (((pseShiftShape != nullptr) && (pseShiftShape->GetStorageShape().GetShapeSize() == 0)) ||
       (pseShiftShape == nullptr)) {
     usePseShift = 0U;
@@ -4287,10 +4287,9 @@ ge::graphStatus InnerPromptFlashAttentionTiling::RunBigKernelTilingWithParams(
 
   const int64_t *innerPrecisePtr = contextKeyParams.innerPrecisePtr;
 
-  innerPrecise = innerPrecisePtr
-                   ? *innerPrecisePtr
-                   : HIGH_PERFORMANCE;  // 910B defaults to high-performance, while 310P's high performance refers to
-                                        // high accuracy (without using approximate calculations).
+  innerPrecise = innerPrecisePtr ? *innerPrecisePtr
+                                 : HIGH_PERFORMANCE;  // 910B defaults to high-performance; this port's high-performance
+                                                      // mode means high accuracy (without approximate calculations).
 
   if (innerPrecise > 4U) {  // 0: Invalid plural number; 4: Invalid if greater than or equal to 4; 0,1,2,3 are effective
                             // values for innerPrecise; 4 for approximate
@@ -5574,7 +5573,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::RunBigKernelTilingWithParams(
   tilingData.promptAttentionSingleCoreParams.set_singleProcessSOuterSize(sOuterFactor);
   tilingData.promptAttentionSingleCoreParams.set_singleProcessSInnerSize(sInnerFactor);
 
-  // [p0/p2 built-in float softmax guard] On 310P, inner_precise 0/2 selects the CANN built-in
+  // [p0/p2 built-in float softmax guard] On this port, inner_precise 0/2 selects the CANN built-in
   // float NZ SoftmaxFlashV2 (tiling key 12888). When a bool mask is present it shrinks the
   // softmax tmp buffer, which makes the device-side M split smaller than the SOuter tile. For
   // an outer block that is *partial* (a batch length spans >=1 full SOuter tile plus a
@@ -5627,7 +5626,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::RunBigKernelTilingWithParams(
                 return ge::GRAPH_FAILED);
   }
 
-  // [p4 small-tile guard] The compute_nz path (inner_precise=4 on 310P) is fully in-place on
+  // [p4 small-tile guard] The compute_nz path (inner_precise=4 on this port) is fully in-place on
   // the half NZ tile. Measured across D=64/96/128/192/256, S1 in {32,64,128,256}, S2 in
   // {16..512} and every bool-mask kind (PERFORMANCE_ANALYSIS §16): the softmax tile must hold
   // more than 2048 elements (2048 is additionally unsafe when a mask is added). Tiles at or
@@ -5744,8 +5743,8 @@ ge::graphStatus InnerPromptFlashAttentionTiling::RunBigKernelTilingWithParams(
                 return ge::GRAPH_FAILED);
   }
 
-  // [310P D>256] The exact (inner_precise=0/1/2/3) paths are only validated up to D=256
-  // on this port. Measured on the 310P build: D=288 passes, but D=320 already loses rows
+  // [D>256] The exact (inner_precise=0/1/2/3) paths are only validated up to D=256
+  // on this port. Measured on this port: D=288 passes, but D=320 already loses rows
   // with a causal mask (finite=0.9375), and D>=384 fails broadly (D=384/448/512, mask and
   // no-mask, finite 0.30~1.0 and/or run-to-run different output). The boundary is
   // load-dependent, so reject rather than emit silently wrong data. The p4 path keeps its
@@ -7041,7 +7040,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::AdjustCVTiling(uint64_t hDivN, 
   uint32_t rectangleFactor = 128U;  // Sinner
   uint32_t seqFactorThreshold = 128U;
   uint32_t dSplitFactor = hDivN;
-  // 310P involves nz2nd conversion, and currently cannot arbitrarily increase the basic block size
+  // This port involves NZ-to-ND conversion, and currently cannot arbitrarily increase the basic block size
   if (curShortSocName != platform_ascendc::SocVersion::ASCEND310P) {
     const uint32_t littleDLimit = 64;
     if ((tilingData.promptAttentionBaseParams.get_useMask() == 0) && (hDivN <= littleDLimit)) {
@@ -7090,8 +7089,8 @@ ge::graphStatus InnerPromptFlashAttentionTiling::AdjustCVTiling(uint64_t hDivN, 
   }
   sOuterFactor = minFactor;
   sInnerFactor = rectangleFactor;
-  // [300IDUO small-S1 single-block tiling] S1 = 32/64 (admitted by the gate in GetBasic-
-  // Shape310P) must get an sOuterFactor that divides S1 exactly, so the whole query is
+  // [300IDUO small-S1 single-block tiling] S1 = 32/64 (admitted by the basic-shape gate)
+  // must get an sOuterFactor that divides S1 exactly, so the whole query is
   // one full outer block (tail == block). The legality pop loop above promotes the next
   // ladder candidate (128, 112, ...) without re-applying the seqSize clamp, which would
   // exceed S1 and re-create the partial-tail hazard — fail fast instead. Unreachable in

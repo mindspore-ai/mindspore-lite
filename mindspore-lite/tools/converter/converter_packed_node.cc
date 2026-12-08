@@ -111,9 +111,10 @@ int ReplaceMatMulFusionToCustom(schema::MetaGraphT *meta_graph, const std::uniqu
   int b_batch;
   const void *pack_b_ptr = nullptr;
   size_t pack_b_size;
-  auto kernel_base = (reinterpret_cast<const mindspore::nnacl::NNACLKernel *>(lite_kernel))->Kernel();
+  auto kernel_base = (static_cast<const mindspore::nnacl::NNACLKernel *>(lite_kernel))->Kernel();
 
   if (data_type == kNumberTypeFloat32) {
+    // KernelBase -> concrete matmul struct is type punning; keep reinterpret_cast.
     const MatmulStruct *matmul = reinterpret_cast<const MatmulStruct *>(kernel_base);
     if (matmul->matmul_type_ == kMatmulFp32BaseCpu || matmul->matmul_type_ == kMatmulFp32Arm64Cpu) {
       b_batch = matmul->b_batch_;
@@ -124,7 +125,7 @@ int ReplaceMatMulFusionToCustom(schema::MetaGraphT *meta_graph, const std::uniqu
 
   if (matmul_param->matmul_type_ == kMatmulDynamicSdotInt8Cpu) {
     // replace packed data
-    auto matmul_kernel = reinterpret_cast<const mindspore::kernel::MatmulDynamicBaseInt8CPUKernel *>(lite_kernel);
+    auto matmul_kernel = static_cast<const mindspore::kernel::MatmulDynamicBaseInt8CPUKernel *>(lite_kernel);
     b_batch = matmul_kernel->GetBBatch();
     pack_b_size = static_cast<size_t>(b_batch * matmul_param->col_align_ * matmul_param->deep_align_) * sizeof(int8_t);
     pack_b_ptr = static_cast<const void *>(matmul_kernel->GetPackBPtr());

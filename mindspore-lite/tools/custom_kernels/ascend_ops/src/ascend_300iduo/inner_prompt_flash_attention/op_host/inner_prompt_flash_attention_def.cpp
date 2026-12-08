@@ -16,7 +16,7 @@
 
 /*!
  * \file inner_prompt_flash_attention_def.cpp
- * \brief Enhanced PFA fusion operator for Ascend 310P (FP16-only).
+ * \brief Enhanced PFA fusion operator for Atlas 300I Duo (FP16-only).
  *
  * Compared to the CANN built-in PFA, this version supports:
  *   - attenMask when S1 != S2

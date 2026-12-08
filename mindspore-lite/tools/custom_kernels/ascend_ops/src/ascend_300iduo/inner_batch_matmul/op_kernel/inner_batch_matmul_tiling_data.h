@@ -62,7 +62,7 @@ struct alignas(kTilingPackAlign) InnerBatchMatMulParams {
   // 2x2 path only: K depth of one L1 "slab" that A and B are prefetched in (0 = disabled, the
   // per-chunk kL1 prefetch is kept). A slab must divide K exactly and be a multiple of the kernel
   // kL1, so the 2x2 K loop stays tail-free. The GM->L1 copies then become 4x longer bursts
-  // (2 KB -> 8 KB per DataCopy block), which is what the 310P MTE2 pipe needs to reach its peak
+  // (2 KB -> 8 KB per DataCopy block), which is what the MTE2 pipe needs to reach its peak
   // per-core rate; the per-chunk L0 fill / Mmad cadence is unchanged.
   uint32_t bSlabK;
   // A-stationary schedule (grpSched = 2): the cores are split into coreGroups groups, each owning a
