@@ -21,10 +21,12 @@
 #include <algorithm>
 #include <deque>
 #include <limits>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "op_proto/inc/array_ops.h"
+#include "op_proto/inc/cache_management_ops.h"
 #include "op_proto/inc/elewise_calculation_ops.h"
 #include "op_proto/inc/save_ops.h"
 #include "op_proto/inc/state_ops.h"
@@ -497,6 +499,43 @@ bool IsMonadOrTupleParameter(const AnfNodePtr &node) {
     return true;
   }
   return false;
+}
+
+constexpr size_t kMatMulX2Idx = 2;  // index of the matmul weight input (x2) in real_input_idx
+
+bool IsMatmulWeightPrefetchTarget(const CNodePtr &cnode) {
+  MS_EXCEPTION_IF_NULL(cnode);
+  auto prim_name = lite::common::AnfAlgo::GetCNodeName(cnode);
+  // Matmul ops involved in matmul_fusion_mapper.cc: the original MatMul/MatMulFusion/BatchMatMul,
+  // and the MatMulV2/BatchMatMulV2 produced by the mapper before graph building. All of them get
+  // weight prefetch.
+  return prim_name == "MatMul" || prim_name == "MatMulFusion" || prim_name == "BatchMatMul" ||
+         prim_name == "MatMulV2" || prim_name == "BatchMatMulV2";
+}
+
+// The weight must be a constant (Parameter with default / ValueNode tensor), otherwise it cannot
+// be prefetched offline. Non-constant weights (e.g. produced by Cast/Reshape at runtime) return 0
+// and are skipped by TrySetCmoWeightPrefetch.
+int64_t GetWeightTensorSize(const AnfNodePtr &weight_node) {
+  MS_EXCEPTION_IF_NULL(weight_node);
+  tensor::TensorPtr tensor = nullptr;
+  if (weight_node->isa<Parameter>()) {
+    auto para = weight_node->cast<ParameterPtr>();
+    if (para != nullptr && para->has_default() && para->default_param() != nullptr) {
+      tensor = para->default_param()->cast<tensor::TensorPtr>();
+    }
+  } else if (weight_node->isa<ValueNode>()) {
+    auto value = weight_node->cast<ValueNodePtr>()->value();
+    if (value != nullptr && value->isa<tensor::Tensor>()) {
+      tensor = value->cast<tensor::TensorPtr>();
+    }
+  }
+  if (tensor != nullptr) {
+    // Note: DataSize() returns the number of elements while DataNBytes() returns the byte size;
+    // the byte size is required here.
+    return static_cast<int64_t>(tensor->DataNBytes());
+  }
+  return 0;
 }
 }  // namespace
 
@@ -2383,6 +2422,9 @@ DfGraphConvertor &DfGraphConvertor::BuildGraph(const std::string &name) {
     SetGraphOutputs(true);
     MS_LOG(INFO) << "set graph outptus";
   }
+  // Insert Cmo after SetGraphOutputs (graph_outputs_ filled, so Cmo output control edge can
+  // attach to the whole-graph output nodes) and before SetOutputs (so the graph collects Cmo).
+  InsertCmoForWeightPrefetch();
   (void)df_graph_->SetOutputs(graph_outputs_);
 
   IdentityOptimization();
@@ -3092,20 +3134,57 @@ void DfGraphConvertor::SetOpInput(const OpAdapterPtr &adpt, const CNodePtr &node
           << "Input handles size " << handles.size() << " is not equal to 1, " << node->fullname_with_scope()
           << ", input node: " << pred->fullname_with_scope() << ", index: " << real_input_idx;
       }
+      TrySetCmoWeightPrefetch(node, pred, real_input_idx);
       ret = adpt->setInput(src, SizeToInt(real_input_idx), handles[0]);
       input_idx += 1;
     }
-    if (ret != SUCCESS) {
-      MS_LOG(DEBUG) << "Set node input handle failed, node:" << node->fullname_with_scope()
-                    << ", input node: " << pred->fullname_with_scope() << ", index: " << real_input_idx;
-    } else {
-      DrawOpInput(node, pred, real_input_idx);
-      AddGraphConstInput(handles[0].op);
-    }
+    SetOpInputResult(node, pred, real_input_idx, ret, handles[0].op);
     real_input_idx += 1;
   }
   // Set input from attr.
   SetOpAttrToInput(adpt, node);
+}
+
+void DfGraphConvertor::SetOpInputResult(const CNodePtr &node, const AnfNodePtr &pred, size_t real_input_idx, int ret,
+                                        const OperatorPtr &op) {
+  if (ret != SUCCESS) {
+    MS_LOG(DEBUG) << "Set node input handle failed, node:" << node->fullname_with_scope()
+                  << ", input node: " << pred->fullname_with_scope() << ", index: " << real_input_idx;
+  } else {
+    DrawOpInput(node, pred, real_input_idx);
+    AddGraphConstInput(op);
+  }
+}
+
+void DfGraphConvertor::TrySetCmoWeightPrefetch(const CNodePtr &node, const AnfNodePtr &pred, size_t real_input_idx) {
+  // The only switch: ascend_context.enable_weight_prefetch in the config file. Check it before
+  // creating the Cmo, so the disabled path neither converts the weight early nor keeps any Cmo.
+  if (!enable_weight_prefetch_) {
+    return;
+  }
+  // Cmo weight prefetch: only eligible MatMuls need a CMO.
+  if (!IsMatmulWeightPrefetchTarget(node) || real_input_idx != kMatMulX2Idx || cmo_map_.find(node) != cmo_map_.end()) {
+    return;
+  }
+  // Only constant weights can be prefetched offline; skip anything else before converting it.
+  auto weight_size = GetWeightTensorSize(pred);
+  if (weight_size <= 0) {
+    return;
+  }
+  auto weight_op = Convert(pred);
+  if (weight_op == nullptr) {
+    return;
+  }
+  // Pure control-edge Cmo: data input = weight; input control edge = the previous matmul of
+  // the current matmul in topological order, output control edge = graph outputs (both control
+  // edges are connected in InsertCmoForWeightPrefetch). The Cmo is held by a shared_ptr to
+  // keep the GE control edges valid.
+  auto cmo = std::make_shared<ge::op::Cmo>(node->fullname_with_scope() + "_cmo");
+  cmo->set_input_src(*weight_op);
+  constexpr int64_t kCmoMaxSize = 10LL * 1024LL * 1024LL;  // 10485760 = 10MB
+  cmo->set_attr_max_size(kCmoMaxSize);
+  cmo_map_[node] = cmo;
+  MS_LOG(INFO) << "Cmo weight prefetch: matmul " << node->fullname_with_scope() << ", weight size: " << weight_size;
 }
 
 void DfGraphConvertor::SetOpAttrToInput(const OpAdapterPtr &adpt, const CNodePtr &node) {
@@ -4202,6 +4281,89 @@ OperatorPtr DfGraphConvertor::ConvertParameter(const AnfNodePtr node) {
   op_draw_name_[node.get()] = ss.str();
   compute_sout_ << ss.str() << "[shape=octagon, label=\"" << name << "\"]" << endl;
   return op_cache_[node.get()];
+}
+
+void DfGraphConvertor::InsertCmoForWeightPrefetch() {
+  /* Insert the Cmo ops that prefetch matmul weights into L2 after the whole graph is converted.
+   *  1. Every Cmo's data input is the constant weight of one eligible matmul (the Cmo op itself
+   *     is created in TrySetCmoWeightPrefetch), so GE loads the weight into L2 ahead of use.
+   *  2. The input control edge comes from the previous matmul of the owning matmul in topological
+   *     order: the prefetch starts once that matmul finishes and overlaps with the computation in
+   *     between, so it does not delay the owning matmul. The first matmul has no such edge.
+   *  3. The output control edge is added to every graph output except the owning matmul, so the
+   *     prefetch completes before the graph outputs are returned while the matmul never waits for
+   *     its own prefetch (otherwise the prefetch would be serialized onto the critical path).
+   *
+   *      weight const
+   *           | (data input)
+   *           v
+   *      +-----------+   (control)   +---------------+
+   *      |    Cmo    |-------------> | graph outputs |
+   *      +-----------+               +---------------+
+   *           ^
+   *           | (control)
+   *    matmul(i-1) ---> ... compute ... ---> matmul(i)
+   *                                          (not connected to this Cmo)
+   */
+  // The only switch: ascend_context.enable_weight_prefetch in the config file.
+  if (!enable_weight_prefetch_) {
+    MS_LOG(INFO) << "Skip inserting Cmo for weight prefetch, enable_weight_prefetch not enabled";
+    return;
+  }
+  if (df_graph_ == nullptr) {
+    return;
+  }
+  // Collect all matmul target nodes of the current graph (excluding subgraphs) in topological
+  // order, to determine the preceding matmul of each matmul.
+  auto ordered_nodes = GetOrderedCNodes(anf_graph_);
+  std::vector<AnfNodePtr> matmul_nodes;
+  std::copy_if(ordered_nodes.begin(), ordered_nodes.end(), std::back_inserter(matmul_nodes),
+               [](const AnfNodePtr &node) {
+                 return node != nullptr && node->isa<CNode>() && IsMatmulWeightPrefetchTarget(node->cast<CNodePtr>());
+               });
+  // matmul -> the immediately preceding matmul in topological order (the first matmul has no
+  // predecessor, so its Cmo gets no input control edge).
+  std::unordered_map<AnfNodePtr, AnfNodePtr> matmul_prev_map;
+  for (size_t i = 1; i < matmul_nodes.size(); ++i) {
+    matmul_prev_map[matmul_nodes[i]] = matmul_nodes[i - 1];
+  }
+
+  for (auto &item : cmo_map_) {
+    auto &cmo = item.second;
+    if (cmo == nullptr) {
+      continue;
+    }
+    auto matmul_op = Convert(item.first);
+    // Input control edge = the preceding matmul of the current matmul: the prefetch starts after
+    // that matmul finishes and runs in parallel with the computation in between, hiding the
+    // prefetch cost without blocking the current matmul itself.
+    auto prev_iter = matmul_prev_map.find(item.first);
+    if (prev_iter != matmul_prev_map.end()) {
+      auto prev_matmul_op = Convert(prev_iter->second);
+      if (prev_matmul_op != nullptr) {
+        cmo->AddControlInput(*prev_matmul_op);
+      }
+    }
+    (void)df_graph_->AddOp(*cmo);
+    // Output control edge = graph output nodes: the Cmo is a control dependency of the graph
+    // outputs, ensuring that prefetch completes before the graph outputs are returned. It is not
+    // connected to the matmul directly, so the matmul does not wait for the prefetch and block the
+    // computation. If a graph output node is exactly the matmul that owns this cmo, skip this
+    // control edge; otherwise that matmul would wait for its own weight prefetch and the prefetch
+    // time would be serialized onto the critical path, defeating the purpose above.
+    if (graph_outputs_.empty()) {
+      MS_LOG(WARNING) << "Cmo output control edge skipped, graph outputs is empty for " << cmo->GetName();
+    } else {
+      for (auto &graph_output : graph_outputs_) {
+        if (matmul_op != nullptr && graph_output.first.GetName() == matmul_op->GetName()) {
+          continue;
+        }
+        graph_output.first.AddControlInput(*cmo);
+      }
+    }
+    MS_LOG(INFO) << "Insert Cmo op " << cmo->GetName() << " for matmul " << item.first->fullname_with_scope()
+                 << ", input control: " << (prev_iter != matmul_prev_map.end() ? "prev matmul" : "none");
+  }
 }
 
 void DfGraphConvertor::SaveParamFormat(const CNodePtr node) {

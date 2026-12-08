@@ -981,6 +981,7 @@ STATUS AclPassImpl::ConvertGraphToOm(const FuncGraphPtr &func_graph, Buffer *om_
   model_converter.set_update_graph(param_->update_graph);
   model_converter.set_variable_node_names(param_->variable_node_names);
   model_converter.set_options(options_);
+  model_converter.set_enable_weight_prefetch(param_->enable_weight_prefetch);
   *om_data = model_converter.LoadMindIR(func_graph);
   if (om_data->Data() == nullptr || om_data->DataSize() == 0) {
     MS_LOG(ERROR) << "Model converter load mindir failed.";

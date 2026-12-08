@@ -87,6 +87,9 @@ struct ConverterPara {
   bool is_runtime_converter = false;
   bool enable_memory_offload = false;
   bool enable_const_fold = true;
+  // ascend_context.enable_weight_prefetch: insert Cmo ops in the ACL flow to prefetch matmul weights
+  // into L2 before use. Parsed from the config file, consumed by the ACL pass.
+  bool enable_weight_prefetch = false;
   std::set<std::string> fusion_blacklists;
 
   // inner

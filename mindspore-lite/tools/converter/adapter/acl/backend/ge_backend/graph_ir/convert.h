@@ -21,10 +21,10 @@
 
 #define DRAW_GE_GRAPH
 
-#include <cstdlib>
 #include <memory>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <string>
@@ -221,6 +221,7 @@ class BACKEND_EXPORT DfGraphConvertor {
 
   bool export_air() const { return export_air_; }
   void set_export_air(bool export_air) { export_air_ = export_air; }
+  void set_enable_weight_prefetch(bool enable_weight_prefetch) { enable_weight_prefetch_ = enable_weight_prefetch; }
   bool dynamic_shape_inputs() const { return dynamic_shape_inputs_; }
   std::vector<ShapeVector> input_shapes() { return input_shapes_; }
 
@@ -241,6 +242,11 @@ class BACKEND_EXPORT DfGraphConvertor {
   OperatorPtr Convert(AnfNodePtr node);
   OperatorPtr ConvertCNode(CNodePtr node);
   OperatorPtr ConvertParameter(AnfNodePtr node);
+  void InsertCmoForWeightPrefetch();
+  // matmul cnode -> Cmo op map (weight prefetch). The Cmo is created in SetNodeInput (data input =
+  // weight); its input control edge (previous matmul) and output control edges (graph outputs) are
+  // connected in InsertCmoForWeightPrefetch.
+  std::unordered_map<AnfNodePtr, ge::OperatorPtr> cmo_map_;
   void SetNodeAbstract(const CNodePtr &node) const;
   Status TryConvertValueNodeToMultiConst(const ValueNodePtr node);
   OperatorPtr ConvertValueNode(ValueNodePtr node);
@@ -326,6 +332,9 @@ class BACKEND_EXPORT DfGraphConvertor {
                                         const std::vector<AnfNodePtr> &inputs, const int &ge_input_size,
                                         const mindspore::HashMap<int, int> &ge_input_to_ms_input,
                                         std::vector<int64_t> *dyn_input_sizes);
+  void SetOpInputResult(const CNodePtr &node, const AnfNodePtr &pred, size_t real_input_idx, int ret,
+                        const OperatorPtr &op);
+  void TrySetCmoWeightPrefetch(const CNodePtr &node, const AnfNodePtr &pred, size_t real_input_idx);
 
   // Identity Optimization
   void IdentityOptimization();
@@ -419,6 +428,8 @@ class BACKEND_EXPORT DfGraphConvertor {
 
   std::string phase_prefix_;
   bool offline_convert_ = false;
+  // ascend_context.enable_weight_prefetch: insert Cmo ops to prefetch matmul weights into L2.
+  bool enable_weight_prefetch_ = false;
   void AddInputInDataSink(std::vector<Operator> *inputs);
   void GenBranchToParentNodeMap(const size_t &index, const size_t &branch_call_input_size, const CNodePtr &bnode,
                                 const CNodePtr &cnode, size_t *node_input_index,
