@@ -19,9 +19,10 @@
 
 #include <stdint.h>
 
-// The tiling struct must live in the global namespace and stay byte-identical
-// to op_kernel/fused_attn_out_transpose_quant_tiling_data.h
+// FusedAttnOutTransposeQuantTilingData lives in fused_tiling_detail and stays
+// byte-identical to op_kernel/fused_attn_out_transpose_quant_tiling_data.h
 // (REGISTER_TILING_DEFAULT maps the GM tiling block onto it verbatim).
+namespace fused_tiling_detail {
 constexpr int kFusedAttnOutTransposeQuantTilingAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kFusedAttnOutTransposeQuantTilingAlign) FusedAttnOutTransposeQuantTilingData {
@@ -35,5 +36,6 @@ struct alignas(kFusedAttnOutTransposeQuantTilingAlign) FusedAttnOutTransposeQuan
   uint32_t fold2d = 0;     // 1 = 2D DataCopyParams fold load (m <= 8192 at d=128)
 };
 #pragma pack(pop)
-static_assert(sizeof(FusedAttnOutTransposeQuantTilingData) == 32, "tiling struct size");
+}  // namespace fused_tiling_detail
+static_assert(sizeof(fused_tiling_detail::FusedAttnOutTransposeQuantTilingData) == 32, "tiling struct size");
 #endif  // OP_TILING_FUSED_ATTN_OUT_TRANSPOSE_QUANT_TILING_H

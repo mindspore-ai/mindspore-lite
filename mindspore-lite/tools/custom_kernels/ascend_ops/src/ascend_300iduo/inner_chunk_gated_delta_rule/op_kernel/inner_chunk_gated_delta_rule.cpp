@@ -25,7 +25,7 @@ extern "C" __global__ __aicore__ void inner_chunk_gated_delta_rule(GM_ADDR query
                                                                    GM_ADDR actualSeqLengths, GM_ADDR gOptional,
                                                                    GM_ADDR out, GM_ADDR finalState, GM_ADDR workspaceGM,
                                                                    GM_ADDR tilingGM) {
-  REGISTER_TILING_DEFAULT(InnerChunkGatedDeltaRuleTilingData);
+  REGISTER_TILING_DEFAULT(inner_cgdr_tiling_detail::InnerChunkGatedDeltaRuleTilingData);
   GET_TILING_DATA(tilingData, tilingGM);
   KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIC_ONLY);
   GM_ADDR userWorkspace = GetUserWorkspace(workspaceGM);

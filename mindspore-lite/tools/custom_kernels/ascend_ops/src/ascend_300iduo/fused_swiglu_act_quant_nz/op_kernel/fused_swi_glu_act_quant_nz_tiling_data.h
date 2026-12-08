@@ -19,10 +19,11 @@
 
 #include "kernel_operator.h"  // NOLINT(build/include_subdir)
 
-// FusedSwiGLUActQuantNZTilingData MUST stay in the global namespace. CANN's
-// REGISTER_TILING_DEFAULT / GET_TILING_DATA autogen reference this struct from
-// global scope. Mirrored by op_host/fused_swi_glu_act_quant_nz_tiling.h
+// FusedSwiGLUActQuantNZTilingData lives in fused_tiling_detail and is
+// preferred through the fully qualified name by REGISTER_TILING_DEFAULT /
+// GET_TILING_DATA. Mirrored by op_host/fused_swi_glu_act_quant_nz_tiling.h
 // (byte-identical).
+namespace fused_tiling_detail {
 constexpr int kFusedSwiGLUActQuantNZTilingAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kFusedSwiGLUActQuantNZTilingAlign) FusedSwiGLUActQuantNZTilingData {
@@ -40,7 +41,9 @@ struct alignas(kFusedSwiGLUActQuantNZTilingAlign) FusedSwiGLUActQuantNZTilingDat
                   // guarded by the uint16 stride limit m1t*16-1 <= 65535)
 };
 #pragma pack(pop)
+}  // namespace fused_tiling_detail
 
-static_assert(sizeof(FusedSwiGLUActQuantNZTilingData) == 32, "tiling data must stay 32B to match the host-side struct");
+static_assert(sizeof(fused_tiling_detail::FusedSwiGLUActQuantNZTilingData) == 32,
+              "tiling data must stay 32B to match the host-side struct");
 
 #endif  // FUSED_SWI_GLU_ACT_QUANT_NZ_TILING_DATA_H

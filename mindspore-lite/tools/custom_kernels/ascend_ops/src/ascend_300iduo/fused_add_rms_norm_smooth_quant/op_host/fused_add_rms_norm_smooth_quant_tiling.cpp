@@ -320,7 +320,7 @@ uint32_t FusedAddRmsNormSmoothQuantTilingFunc(TilingContext *context) {
   float epsilon = kDefaultEpsilon;
   ParseEpsilon(context, epsilon);
 
-  auto td = context->GetTilingData<FusedAddRmsNormSmoothQuantTilingData>();
+  auto td = context->GetTilingData<fused_tiling_detail::FusedAddRmsNormSmoothQuantTilingData>();
   if (td == nullptr) {
     return GRAPH_FAILED;
   }
@@ -363,5 +363,5 @@ uint32_t FusedAddRmsNormSmoothQuantTilingFunc(TilingContext *context) {
 }
 }  // namespace
 
-IMPL_OP_OPTILING(FusedAddRmsNormSmoothQuant)
-  .Tiling(FusedAddRmsNormSmoothQuantTilingFunc, sizeof(FusedAddRmsNormSmoothQuantTilingData));
+static IMPL_OP_OPTILING(FusedAddRmsNormSmoothQuant)
+  .Tiling(FusedAddRmsNormSmoothQuantTilingFunc, sizeof(fused_tiling_detail::FusedAddRmsNormSmoothQuantTilingData));

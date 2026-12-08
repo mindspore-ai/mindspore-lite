@@ -255,7 +255,7 @@ uint32_t FusedQKNormRopeBSHTilingFunc(TilingContext *context) {
   float epsilon = kDefaultEpsilon;
   ParseEpsilon(context, epsilon);
 
-  auto td = context->GetTilingData<FusedQKNormRopeBSHTilingData>();
+  auto td = context->GetTilingData<fused_tiling_detail::FusedQKNormRopeBSHTilingData>();
   if (td == nullptr) {
     return GRAPH_FAILED;
   }
@@ -295,4 +295,5 @@ uint32_t FusedQKNormRopeBSHTilingFunc(TilingContext *context) {
 }
 }  // namespace
 
-IMPL_OP_OPTILING(FusedQKNormRopeBSH).Tiling(FusedQKNormRopeBSHTilingFunc, sizeof(FusedQKNormRopeBSHTilingData));
+static IMPL_OP_OPTILING(FusedQKNormRopeBSH)
+  .Tiling(FusedQKNormRopeBSHTilingFunc, sizeof(fused_tiling_detail::FusedQKNormRopeBSHTilingData));

@@ -71,9 +71,27 @@ __aicore__ inline void DataCopyPad2DW4A8(const LocalTensor<T> dst, const GlobalT
   DataCopyPad(dst, src, params, padParams);
 }
 
+// Arguments of the UB->GM copy below. The former six-argument helper
+// exceeded the parameter-count guideline; the bundle keeps the tensors
+// and sizes with their original types and the call site stays one aggregate.
 template <typename T>
-__aicore__ inline void DataCopyPad2DW4A8(const GlobalTensor<T> dst, const LocalTensor<T> src, uint32_t dim1,
-                                         uint32_t dim0, uint32_t srcDim0, uint32_t dstDim0) {
+struct DataCopyPad2DW4A8OutParams {
+  GlobalTensor<T> dst;
+  LocalTensor<T> src;
+  uint32_t dim1;
+  uint32_t dim0;
+  uint32_t srcDim0;
+  uint32_t dstDim0;
+};
+
+template <typename T>
+__aicore__ inline void DataCopyPad2DW4A8(const DataCopyPad2DW4A8OutParams<T> &p) {
+  const GlobalTensor<T> dst = p.dst;
+  const LocalTensor<T> src = p.src;
+  const uint32_t dim1 = p.dim1;
+  const uint32_t dim0 = p.dim0;
+  const uint32_t srcDim0 = p.srcDim0;
+  const uint32_t dstDim0 = p.dstDim0;
   DataCopyExtParams params;
   params.blockCount = dim1;
   params.blockLen = dim0 * sizeof(T);
@@ -230,15 +248,36 @@ __aicore__ inline void QuantBatchMatmulV4MsdPre::VectorCompute() {
 }
 
 // ── Phase 2: Matmul + dequant (V5 exact copy, +output_bias) ──
+
+// Arguments of QuantBatchMatmulV4Msd::Init below. The former fourteen-argument
+// signature exceeded the parameter-count guideline; the bundle keeps the
+// original types (GM_ADDR by value, tiling/pipe by pointer) and the call site
+// stays one aggregate. The unused V5 compatibility slots (bias, y_scale,
+// x1_offset, x2_offset) are carried through unchanged.
+struct MsdInitParams {
+  GM_ADDR x1;
+  GM_ADDR x2;
+  GM_ADDR bias;
+  GM_ADDR x1_scale;
+  GM_ADDR x2_scale;
+  GM_ADDR y_scale;
+  GM_ADDR x1_offset;
+  GM_ADDR x2_offset;
+  GM_ADDR y_offset;
+  GM_ADDR outputBias;
+  GM_ADDR y;
+  GM_ADDR workspace;
+  const QuantMatmulW4a8TilingData *tilingData;
+  TPipe *tPipe;
+};
+
 template <typename xType, typename wType, typename scaleType, typename yType, QuantType quantType, bool bTrans = false,
           bool weightNz = false>
 class QuantBatchMatmulV4Msd {
  public:
   __aicore__ inline QuantBatchMatmulV4Msd() {}
   // w4a8: added outputBias parameter after y_offset
-  __aicore__ inline void Init(GM_ADDR x1, GM_ADDR x2, GM_ADDR bias, GM_ADDR x1_scale, GM_ADDR x2_scale, GM_ADDR y_scale,
-                              GM_ADDR x1_offset, GM_ADDR x2_offset, GM_ADDR y_offset, GM_ADDR outputBias, GM_ADDR y,
-                              GM_ADDR workspace, const QuantMatmulW4a8TilingData *tilingData, TPipe *tPipe);
+  __aicore__ inline void Init(const MsdInitParams &params);
   __aicore__ inline void Process();
   __aicore__ inline void InitUbBuffer();
   __aicore__ inline void MMCompute(uint32_t mIdx, uint32_t nIdx, uint64_t workSpaceOffset);
@@ -314,9 +353,17 @@ class QuantBatchMatmulV4Msd {
 template <typename xType, typename wType, typename scaleType, typename yType, QuantType quantType, bool bTrans,
           bool weightNz>
 __aicore__ inline void QuantBatchMatmulV4Msd<xType, wType, scaleType, yType, quantType, bTrans, weightNz>::Init(
-  GM_ADDR x1, GM_ADDR x2, GM_ADDR bias, GM_ADDR x1_scale, GM_ADDR x2_scale, GM_ADDR y_scale, GM_ADDR x1_offset,
-  GM_ADDR x2_offset, GM_ADDR y_offset, GM_ADDR outputBias, GM_ADDR y, GM_ADDR workspace,
-  const QuantMatmulW4a8TilingData *tilingData, TPipe *tPipe) {
+  const MsdInitParams &params) {
+  GM_ADDR x1 = params.x1;
+  GM_ADDR x2 = params.x2;
+  GM_ADDR x1_scale = params.x1_scale;
+  GM_ADDR x2_scale = params.x2_scale;
+  GM_ADDR y_offset = params.y_offset;
+  GM_ADDR outputBias = params.outputBias;
+  GM_ADDR y = params.y;
+  GM_ADDR workspace = params.workspace;
+  const QuantMatmulW4a8TilingData *tilingData = params.tilingData;
+  TPipe *tPipe = params.tPipe;
   x1Global_.SetGlobalBuffer(reinterpret_cast<__gm__ xType *>(x1));
   x2Global_.SetGlobalBuffer(reinterpret_cast<__gm__ wType *>(x2));
   mmOutGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ half *>(workspace));
@@ -518,8 +565,8 @@ __aicore__ inline void QuantBatchMatmulV4Msd<xType, wType, scaleType, yType, qua
       vecInQueue_.EnQue(mmOutLocal);
       ComputeDequant(mIdx, curVecBaseM, alignBaseN, curVecBaseN, offsetM);
       LocalTensor<yType> yLocal = vecOutQueue_.DeQue<yType>();
-      DataCopyPad2DW4A8(yGlobal_[outOffset + offsetM * nSize_ + offsetN], yLocal, curVecBaseM, curVecBaseN, alignBaseN,
-                        nSize_);
+      DataCopyPad2DW4A8(DataCopyPad2DW4A8OutParams<yType>{yGlobal_[outOffset + offsetM * nSize_ + offsetN], yLocal,
+                                                          curVecBaseM, curVecBaseN, alignBaseN, nSize_});
       vecOutQueue_.FreeTensor(yLocal);
     }
     yOffsetInQueue_.FreeTensor(yOffsetInUb_);

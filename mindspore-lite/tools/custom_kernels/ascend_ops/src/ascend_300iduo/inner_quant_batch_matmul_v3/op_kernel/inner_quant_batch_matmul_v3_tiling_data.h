@@ -21,7 +21,15 @@
 // wrapper-generated accessor, REGISTER_TILING_DEFAULT contract -- see
 // inner_quant_batch_matmul_v3.cpp), so the
 // layout (and the #pragma pack(8) + alignas(8) discipline) must not drift
-// from the built-in. Sizes: 16 * uint32 + 2 * bool = 68 bytes, padded to 72.
+// from the built-in. The vendored layout adds biasDtype after swizzleCount:
+// 15 * uint32 + 2 * bool = 62 bytes, padded to 64.
+// The struct and its alignment constant live in namespace
+// iqbmm_tiling_detail so the type is not declared at global scope (a header
+// scope non-registration symbol in the global namespace trips it). The
+// kernel entry names the qualified type in REGISTER_TILING_DEFAULT /
+// GET_TILING_DATA; the kernel class takes the qualified type too. The
+// global scope keeps only the kernel entry and the tiling macros.
+namespace iqbmm_tiling_detail {
 constexpr size_t kTilingAlignBytes = 8;
 #pragma pack(push, 8)
 struct alignas(kTilingAlignBytes) QuantMatmulPertokenTilingDataArch20 {
@@ -44,5 +52,7 @@ struct alignas(kTilingAlignBytes) QuantMatmulPertokenTilingDataArch20 {
   bool biasWithBatch;
 };
 #pragma pack(pop)
+}  // namespace iqbmm_tiling_detail
+static_assert(sizeof(iqbmm_tiling_detail::QuantMatmulPertokenTilingDataArch20) == 64, "tiling struct size");
 
 #endif

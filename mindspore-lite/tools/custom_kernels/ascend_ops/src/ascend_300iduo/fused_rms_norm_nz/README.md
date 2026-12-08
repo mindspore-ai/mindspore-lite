@@ -57,7 +57,7 @@ y = x * rsqrt(mean(x^2) + epsilon) * gamma
 
 ### 2.4 Tiling 数据结构
 
-host 侧 `FusedRmsNormNZTilingData`（[fused_rms_norm_nz_tiling.h](op_host/fused_rms_norm_nz_tiling.h)，与 [op_kernel/fused_rms_norm_nz_tiling_data.h](op_kernel/fused_rms_norm_nz_tiling_data.h) 字节镜像；必须驻留全局命名空间，CANN tiling 宏要求）：
+host 侧 `FusedRmsNormNZTilingData`（[fused_rms_norm_nz_tiling.h](op_host/fused_rms_norm_nz_tiling.h)，与 [op_kernel/fused_rms_norm_nz_tiling_data.h](op_kernel/fused_rms_norm_nz_tiling_data.h) 字节镜像；声明于 `fused_tiling_detail` 命名空间，注册宏使用限定名）：
 
 | 字段 | 类型 | 含义 |
 |------|------|------|

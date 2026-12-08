@@ -19,7 +19,7 @@
 // The kernel entry and tiling macros must remain in the global namespace.
 extern "C" __global__ __aicore__ void fused_rms_norm_nz(GM_ADDR x, GM_ADDR gamma, GM_ADDR y, GM_ADDR workspaceGM,
                                                         GM_ADDR tilingGM) {
-  REGISTER_TILING_DEFAULT(FusedRmsNormNZTilingData);
+  REGISTER_TILING_DEFAULT(fused_tiling_detail::FusedRmsNormNZTilingData);
   GET_TILING_DATA(tilingData, tilingGM);
   // Atlas 300I Duo (dav_m200) runs pure-vector kernels as unified AICore
   // tasks; AIV-only task metadata is not a supported inference launch mode.

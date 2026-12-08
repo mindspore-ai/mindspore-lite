@@ -119,7 +119,7 @@ uint32_t FusedGeluTanhNZTilingFunc(TilingContext *context) {
   }
   const uint64_t totalChunks = CeilDiv(total, chunkElems);
 
-  auto td = context->GetTilingData<FusedGeluTanhNZTilingData>();
+  auto td = context->GetTilingData<fused_tiling_detail::FusedGeluTanhNZTilingData>();
   if (td == nullptr) {
     return GRAPH_FAILED;
   }
@@ -149,4 +149,5 @@ uint32_t FusedGeluTanhNZTilingFunc(TilingContext *context) {
 }
 }  // namespace
 
-IMPL_OP_OPTILING(FusedGeluTanhNZ).Tiling(FusedGeluTanhNZTilingFunc, sizeof(FusedGeluTanhNZTilingData));
+static IMPL_OP_OPTILING(FusedGeluTanhNZ)
+  .Tiling(FusedGeluTanhNZTilingFunc, sizeof(fused_tiling_detail::FusedGeluTanhNZTilingData));

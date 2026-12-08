@@ -19,15 +19,20 @@
 
 #include <cstdint>
 
-// QuantMatmulPertokenTilingDataArch20 MUST stay in the global namespace and
-// MUST stay byte-identical to the kernel-side mirror in
-// op_kernel/inner_quant_batch_matmul_v3_tiling_data.h (itself a copy of the
-// CANN built-in struct, cann_ops/ops-nn/matmul/quant_batch_matmul_v3/
-// op_kernel/quant_batch_matmul_v3_kernel_tiling_data.h:94-112): the host
-// writes the byte stream here, the device reads it via
+// QuantMatmulPertokenTilingDataArch20 MUST stay byte-identical to the
+// kernel-side mirror in op_kernel/inner_quant_batch_matmul_v3_tiling_data.h
+// (itself a copy of the CANN built-in struct, cann_ops/ops-nn/matmul/
+// quant_batch_matmul_v3/op_kernel/quant_batch_matmul_v3_kernel_tiling_data.h:
+// 94-112): the host writes the byte stream here, the device reads it via
 // GET_TILING_DATA (vendor-op wrapper-generated; the built-in's
 // GET_TILING_DATA_WITH_STRUCT form is not generated for vendor ops), and
-// the vendored arch20 kernel class reads the fields verbatim. 16 * uint32 + 2 * bool = 68 bytes padded to 72.
+// the vendored arch20 kernel class reads the fields verbatim.
+// The vendored layout adds biasDtype after swizzleCount:
+// 15 * uint32 + 2 * bool = 62 bytes, padded to 64. The struct and its
+// alignment constant live in namespace iqbmm_tiling_detail (same namespace
+// as the kernel-side mirror) so the type is not declared at global scope; the
+// host tiling references the qualified name.
+namespace iqbmm_tiling_detail {
 constexpr int kInnerQuantBatchMatmulV3TilingAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kInnerQuantBatchMatmulV3TilingAlign) QuantMatmulPertokenTilingDataArch20 {
@@ -50,5 +55,7 @@ struct alignas(kInnerQuantBatchMatmulV3TilingAlign) QuantMatmulPertokenTilingDat
   bool biasWithBatch;      // bias origin is [b, 1, n]
 };
 #pragma pack(pop)
+}  // namespace iqbmm_tiling_detail
+static_assert(sizeof(iqbmm_tiling_detail::QuantMatmulPertokenTilingDataArch20) == 64, "tiling struct size");
 
 #endif  // INNER_QUANT_BATCH_MATMUL_V3_TILING_H

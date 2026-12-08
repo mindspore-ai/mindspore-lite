@@ -64,7 +64,7 @@ ge::graphStatus TilingFunc(gert::TilingContext *context) {
   if (K != K_TAPS) {
     return ge::GRAPH_FAILED;
   }
-  if (C < ALIGN16 || C % ALIGN16 != 0 || C % FUSED_CONV_TILE_C != 0) {
+  if (C < ALIGN16 || C % ALIGN16 != 0 || C % fused_causal_conv_silu_tiling_detail::kFusedConvTileC != 0) {
     return ge::GRAPH_FAILED;
   }
   if (S < C || S % ALIGN16 != 0) {
@@ -105,7 +105,7 @@ ge::graphStatus TilingFunc(gert::TilingContext *context) {
   }
   int64_t usedCoreNum = static_cast<int64_t>(aivNum);
 
-  auto td = context->GetTilingData<FusedCausalConvSiluTilingData>();
+  auto td = context->GetTilingData<fused_causal_conv_silu_tiling_detail::FusedCausalConvSiluTilingData>();
   if (td == nullptr) {
     return ge::GRAPH_FAILED;
   }
@@ -128,6 +128,7 @@ ge::graphStatus TilingFunc(gert::TilingContext *context) {
 
 ge::graphStatus FusedCausalConvSiluTilingFunc(gert::TilingContext *context) { return TilingFunc(context); }
 
-IMPL_OP_OPTILING(FusedCausalConvSilu).Tiling(FusedCausalConvSiluTilingFunc, sizeof(FusedCausalConvSiluTilingData));
+IMPL_OP_OPTILING(FusedCausalConvSilu)
+  .Tiling(FusedCausalConvSiluTilingFunc, sizeof(fused_causal_conv_silu_tiling_detail::FusedCausalConvSiluTilingData));
 
 }  // namespace optiling

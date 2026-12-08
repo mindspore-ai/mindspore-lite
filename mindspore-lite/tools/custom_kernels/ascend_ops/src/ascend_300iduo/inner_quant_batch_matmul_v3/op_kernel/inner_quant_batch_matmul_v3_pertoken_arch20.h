@@ -71,7 +71,8 @@ class QuantBatchMatMulPertokenArch20 {
   }
 
   __aicore__ FORCE_INLINE void Init(GM_ADDR A, GM_ADDR B, GM_ADDR bias, GM_ADDR scale, GM_ADDR pertoken_scale,
-                                    GM_ADDR C, const QuantMatmulPertokenTilingDataArch20 *tilingData) {
+                                    GM_ADDR C,
+                                    const iqbmm_tiling_detail::QuantMatmulPertokenTilingDataArch20 *tilingData) {
     gm_a.SetGlobalBuffer(reinterpret_cast<__gm__ IN_DTYPE *>(A));
     gm_b.SetGlobalBuffer(reinterpret_cast<__gm__ IN_DTYPE *>(B));
     gm_c.SetGlobalBuffer(reinterpret_cast<__gm__ OUT_TYPE *>(C));

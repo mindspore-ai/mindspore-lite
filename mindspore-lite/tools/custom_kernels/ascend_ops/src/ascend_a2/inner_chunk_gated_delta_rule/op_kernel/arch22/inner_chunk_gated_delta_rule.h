@@ -93,7 +93,8 @@ __aicore__ inline void CopyCast(const GlobalTensor<srcType> &src, const GlobalTe
 template <typename lowType, typename highType>
 class CGDR {
  public:
-  __aicore__ inline CGDR(TPipe *pipe, const InnerChunkGatedDeltaRuleTilingData *tilingData) : stageOneOp_(stage1MT_) {
+  __aicore__ inline CGDR(TPipe *pipe, const tiling_detail::InnerChunkGatedDeltaRuleTilingData *tilingData)
+      : stageOneOp_(stage1MT_) {
     pipe_ = pipe;
     tiling_ = tilingData;
   }
@@ -273,7 +274,7 @@ class CGDR {
 
  private:
   TPipe *pipe_;
-  const InnerChunkGatedDeltaRuleTilingData *tiling_;
+  const tiling_detail::InnerChunkGatedDeltaRuleTilingData *tiling_;
   GlobalTensor<lowType> query_;
   GlobalTensor<lowType> key_;
   GlobalTensor<lowType> value_;

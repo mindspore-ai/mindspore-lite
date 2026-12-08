@@ -19,14 +19,13 @@
 
 #include "kernel_operator.h"  // NOLINT(build/include_subdir)
 
-// InnerChunkGatedDeltaRuleTilingData MUST stay in the global namespace (not under a
-// user namespace). CANN's REGISTER_TILING_DEFAULT / GET_TILING_DATA autogen emit
-// the tiling key and reference this struct from global scope; namespacing it makes
-// those symbols <ns>::-qualified ("cgdr::InnerChunkGatedDeltaRuleTilingData",
-// "cgdr::inner_chunk_gated_delta_rule_0_tilingkey") and they fail to resolve, aborting
-// the device-kernel compile. Mirrored by op_host/inner_chunk_gated_delta_rule_tiling.h.
+// Device-side tiling-data contract, mirrored byte-for-byte by
+// op_host/inner_chunk_gated_delta_rule_tiling.h. Both live in namespace
+// inner_cgdr_tiling_detail so the type is not declared at global scope; the kernel
+// entry passes the qualified type to REGISTER_TILING_DEFAULT / GET_TILING_DATA.
 // kTilingDataAlign is the 8-byte packing CANN assumes for the host->device tiling
 // byte stream; both #pragma pack and alignas must use the same value.
+namespace inner_cgdr_tiling_detail {
 constexpr int kTilingDataAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kTilingDataAlign) InnerChunkGatedDeltaRuleTilingData {
@@ -48,5 +47,7 @@ struct alignas(kTilingDataAlign) InnerChunkGatedDeltaRuleTilingData {
   uint32_t debug;  // debug print flag
 };
 #pragma pack(pop)
+}  // namespace inner_cgdr_tiling_detail
+static_assert(sizeof(inner_cgdr_tiling_detail::InnerChunkGatedDeltaRuleTilingData) == 64, "tiling struct size");
 
 #endif  // INNER_CHUNK_GATED_DELTA_RULE_TILING_DATA_H

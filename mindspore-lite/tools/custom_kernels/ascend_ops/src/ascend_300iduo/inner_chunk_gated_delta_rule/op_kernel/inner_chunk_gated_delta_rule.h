@@ -23,16 +23,14 @@
 using namespace AscendC;  // NOLINT(build/namespaces)
 
 // NOTE: only the kernel ENTRY (in inner_chunk_gated_delta_rule.cpp) must stay in the
-// global namespace: on some CANN toolchains the op-kernel autogen expands the
-// tiling macros (REGISTER_TILING_DEFAULT / GET_TILING_DATA) and, when a user
-// namespace is open around them, emits the tiling-data type / tiling-key as
-// <ns>::-qualified symbols that then fail to resolve ("unknown type
-// 'InnerChunkGatedDeltaRuleTilingData'", "undeclared identifier '..._tilingkey'")
-// and aborts the device-kernel compile. The kernel class, its helpers and the
+// global namespace: on some CANN toolchains an OPEN user namespace around the tiling
+// macros (REGISTER_TILING_DEFAULT / GET_TILING_DATA) makes the autogen emit unqualified
+// tiling symbols that fail to resolve ("unknown type 'InnerChunkGatedDeltaRuleTilingData'",
+// "undeclared identifier '..._tilingkey'"). The kernel class, its helpers and the
 // constants live in the InnerChunkGatedDeltaRule namespace (mirroring the ascend_a2
 // arch22 port); the entry refers to them with explicit qualification, which the
-// autogen tolerates (it is only an OPEN user namespace around the macros that
-// breaks symbol resolution). Each op is its own translation unit.
+// autogen tolerates. The tiling-data type lives in inner_cgdr_tiling_detail and is
+// named with that qualifier in the macros. Each op is its own translation unit.
 namespace InnerChunkGatedDeltaRule {
 
 constexpr uint64_t BUFFER_NUM = 1;
@@ -110,7 +108,8 @@ struct CGDRInitParams {
 template <typename inType, typename outType, uint32_t kSpecializedDk>
 class InnerChunkGatedDeltaRule {
  public:
-  __aicore__ inline explicit InnerChunkGatedDeltaRule(const InnerChunkGatedDeltaRuleTilingData *tilingData) {
+  __aicore__ inline explicit InnerChunkGatedDeltaRule(
+    const inner_cgdr_tiling_detail::InnerChunkGatedDeltaRuleTilingData *tilingData) {
     B_ = tilingData->b;
     T_ = tilingData->t;
     NK_ = tilingData->hqk;

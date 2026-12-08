@@ -199,7 +199,8 @@ constexpr uint32_t kFusedChainMinRows = 2;
 class FusedSwiGLUActQuantNZ {
  public:
   __aicore__ inline void Init(GM_ADDR gate, GM_ADDR up, GM_ADDR smooth, GM_ADDR y, GM_ADDR tokenScale,
-                              const FusedSwiGLUActQuantNZTilingData *__restrict tiling, TPipe *pipe) {
+                              const fused_tiling_detail::FusedSwiGLUActQuantNZTilingData *__restrict tiling,
+                              TPipe *pipe) {
     blockIdx_ = GetBlockIdx();
     coreNum_ = tiling->coreNum;
     m_ = tiling->m;

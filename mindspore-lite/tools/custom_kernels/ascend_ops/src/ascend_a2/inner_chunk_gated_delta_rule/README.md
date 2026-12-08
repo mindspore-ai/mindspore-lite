@@ -79,7 +79,7 @@ state       = kg^T @ v_new + exp(g_last) * state          # 跨 chunk 携带
 
 ### 2.4 Tiling 数据结构
 
-host 侧 `InnerChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_host/inner_chunk_gated_delta_rule_tiling.h` 与 `op_kernel/inner_chunk_gated_delta_rule_tiling_data.h`），二者必须**字节一致**且位于全局命名空间（CANN tiling 宏 `REGISTER_TILING_DEFAULT` / `GET_TILING_DATA` 在本 repo 的 customize 构建下要求全局作用域，命名空间限定会使 autogen emit 的 tiling 符号无法解析），`#pragma pack(8)` + `alignas(8)`。
+host 侧 `InnerChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_host/inner_chunk_gated_delta_rule_tiling.h` 与 `op_kernel/inner_chunk_gated_delta_rule_tiling_data.h`），二者必须**字节一致**并声明于对应 tiling 命名空间，注册宏与 autogen 均以限定名引用，`#pragma pack(8)` + `alignas(8)`。
 
 | 字段 | 类型 | 含义 |
 |------|------|------|

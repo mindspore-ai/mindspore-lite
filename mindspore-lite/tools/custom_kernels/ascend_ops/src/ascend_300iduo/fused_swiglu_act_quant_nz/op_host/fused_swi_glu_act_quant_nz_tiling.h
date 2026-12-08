@@ -19,11 +19,12 @@
 
 #include <cstdint>
 
-// FusedSwiGLUActQuantNZTilingData MUST stay in the global namespace (mirror of
-// the kernel-side fused_swi_glu_act_quant_nz_tiling_data.h): the two structs
-// must be byte-identical and the CANN tiling macros require a global struct.
-// The byte stream the host writes here is read by the device via
-// GET_TILING_DATA.
+// FusedSwiGLUActQuantNZTilingData lives in fused_tiling_detail (mirror of the
+// kernel-side fused_swi_glu_act_quant_nz_tiling_data.h): the two structs must
+// be byte-identical and the CANN tiling macros are referenced through the
+// fully qualified name. The byte stream the host writes here is read by the
+// device via GET_TILING_DATA.
+namespace fused_tiling_detail {
 constexpr int kFusedSwiGLUActQuantNZTilingAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kFusedSwiGLUActQuantNZTilingAlign) FusedSwiGLUActQuantNZTilingData {
@@ -42,8 +43,9 @@ struct alignas(kFusedSwiGLUActQuantNZTilingAlign) FusedSwiGLUActQuantNZTilingDat
                   // guarded by the uint16 stride limit m1t*16-1 <= 65535)
 };
 #pragma pack(pop)
+}  // namespace fused_tiling_detail
 
-static_assert(sizeof(FusedSwiGLUActQuantNZTilingData) == 32,
+static_assert(sizeof(fused_tiling_detail::FusedSwiGLUActQuantNZTilingData) == 32,
               "tiling data must stay 32B to match the kernel-side struct");
 
 #endif  // FUSED_SWI_GLU_ACT_QUANT_NZ_TILING_H

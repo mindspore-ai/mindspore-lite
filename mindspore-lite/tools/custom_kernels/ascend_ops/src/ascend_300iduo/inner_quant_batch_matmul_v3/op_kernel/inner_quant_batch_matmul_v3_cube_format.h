@@ -12,8 +12,8 @@
 #ifndef INNER_QUANT_BATCH_MATMUL_V3_CUBE_FORMAT_H
 #define INNER_QUANT_BATCH_MATMUL_V3_CUBE_FORMAT_H
 
-// CubeFormat, vendored VERBATIM (global scope, every enumerator, comments
-// included) from CANN 9.2.0:
+// CubeFormat, vendored VERBATIM (every enumerator, comments included) from
+// CANN 9.2.0:
 //   aarch64-linux/asc/include/adv_api/matmul/matmul_config.h:23-37
 //
 // The vendored arch20 pertoken kernel (inner_quant_batch_matmul_v3_
@@ -26,10 +26,17 @@
 // matmul_config.h is referenced by the kernel (matmul_config.h itself
 // pulls kernel_tiling/kernel_tiling.h, which is not needed here).
 //
-// Collision note: if a future CANN kernel_operator.h chain starts
-// defining CubeFormat at global scope, this header redefines it and the
-// build fails loudly -- the fix is then to delete this vendored include
-// (and the include line in the arch header).
+// The enum lives in namespace PpMatMulNS (same namespace as the vendored
+// kernel class that consumes it) so the enum is not declared at global scope.
+// The arch20 header's unqualified CubeFormat uses resolve inside its own
+// PpMatMulNS scope; the kernel entry file has a using-directive for the
+// namespace.
+//
+// Collision note: the CANN adv_api matmul_config.h defines CubeFormat at
+// global scope, so including both that header and this one in a build would
+// make unqualified lookups ambiguous/fail loudly -- the fix is then to drop
+// this vendored include (and the include line in the arch header).
+namespace PpMatMulNS {
 /**
  * @enum class CubeFormat
  * @brief physical data layout formats
@@ -46,5 +53,6 @@ enum class CubeFormat {
   ROW_MAJOR = ND,    // Row-major format (equivalent to ND format)
   COLUMN_MAJOR = 8,  // Column-major format (DN format)
 };
+}  // namespace PpMatMulNS
 
 #endif  // INNER_QUANT_BATCH_MATMUL_V3_CUBE_FORMAT_H

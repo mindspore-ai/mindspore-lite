@@ -192,7 +192,7 @@ uint32_t FusedRmsNormNZTilingFunc(TilingContext *context) {
   float epsilon = kDefaultEpsilon;
   ParseEpsilon(context, epsilon);
 
-  auto td = context->GetTilingData<FusedRmsNormNZTilingData>();
+  auto td = context->GetTilingData<fused_tiling_detail::FusedRmsNormNZTilingData>();
   if (td == nullptr) {
     return GRAPH_FAILED;
   }
@@ -249,4 +249,5 @@ uint32_t FusedRmsNormNZTilingFunc(TilingContext *context) {
 }
 }  // namespace
 
-IMPL_OP_OPTILING(FusedRmsNormNZ).Tiling(FusedRmsNormNZTilingFunc, sizeof(FusedRmsNormNZTilingData));
+static IMPL_OP_OPTILING(FusedRmsNormNZ)
+  .Tiling(FusedRmsNormNZTilingFunc, sizeof(fused_tiling_detail::FusedRmsNormNZTilingData));

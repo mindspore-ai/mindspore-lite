@@ -19,15 +19,17 @@
 
 #include <cstdint>
 
-// FusedGeluTanhNZTilingData MUST stay in the global namespace (mirror of the
+// FusedGeluTanhNZTilingData is declared under fused_tiling_detail (mirror of the
 // kernel-side fused_gelu_tanh_nz_tiling_data.h): the two structs must be
-// byte-identical and the CANN tiling macros require a global struct. The byte
-// stream the host writes here is read by the device via GET_TILING_DATA.
+// byte-identical and are referenced by their qualified name; the CANN tiling
+// macros accept the qualified name. The byte stream written here is read by
+// the device via GET_TILING_DATA.
 // totalElems is 64-bit on purpose: it is the product of ALL storage dims and
 // every chunk / GM offset the kernel derives from it must stay in the 64-bit
 // domain -- a 32-bit field would silently truncate past ~4.29e9 fp16 elements
 // (the tiling rejects products that do not fit, but the field itself must not
 // be the weak link).
+namespace fused_tiling_detail {
 constexpr int kFusedGeluTanhNZTilingAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kFusedGeluTanhNZTilingAlign) FusedGeluTanhNZTilingData {
@@ -39,6 +41,7 @@ struct alignas(kFusedGeluTanhNZTilingAlign) FusedGeluTanhNZTilingData {
   uint32_t reserved2;   // reserved
 };
 #pragma pack(pop)
-static_assert(sizeof(FusedGeluTanhNZTilingData) == 32, "tiling struct size");
+}  // namespace fused_tiling_detail
+static_assert(sizeof(fused_tiling_detail::FusedGeluTanhNZTilingData) == 32, "tiling struct size");
 
 #endif  // FUSED_GELU_TANH_NZ_TILING_H

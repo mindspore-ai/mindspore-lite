@@ -19,10 +19,11 @@
 
 #include "kernel_operator.h"  // NOLINT(build/include_subdir)
 
-// FusedAddRmsNormSmoothQuantTilingData MUST stay in the global namespace.
-// CANN's REGISTER_TILING_DEFAULT / GET_TILING_DATA autogen reference this
-// struct from global scope. Mirrored by
+// FusedAddRmsNormSmoothQuantTilingData lives in fused_tiling_detail and is
+// preferred through the fully qualified name by REGISTER_TILING_DEFAULT /
+// GET_TILING_DATA. Mirrored by
 // op_host/fused_add_rms_norm_smooth_quant_tiling.h (byte-identical).
+namespace fused_tiling_detail {
 constexpr int kFusedAddRmsNormSmoothQuantTilingAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kFusedAddRmsNormSmoothQuantTilingAlign) FusedAddRmsNormSmoothQuantTilingData {
@@ -40,7 +41,8 @@ struct alignas(kFusedAddRmsNormSmoothQuantTilingAlign) FusedAddRmsNormSmoothQuan
   uint32_t nzInfo;
 };
 #pragma pack(pop)
+}  // namespace fused_tiling_detail
 
-static_assert(sizeof(FusedAddRmsNormSmoothQuantTilingData) == 32, "tiling struct size");
+static_assert(sizeof(fused_tiling_detail::FusedAddRmsNormSmoothQuantTilingData) == 32, "tiling struct size");
 
 #endif  // FUSED_ADD_RMS_NORM_SMOOTH_QUANT_TILING_DATA_H

@@ -138,7 +138,8 @@ constexpr uint32_t kTreeFold2 = kTreeLandF32 / 4;
 class FusedAddRmsNormSmoothQuant {
  public:
   __aicore__ inline void Init(GM_ADDR x1, GM_ADDR x2, GM_ADDR gamma, GM_ADDR smooth, GM_ADDR resOut, GM_ADDR y,
-                              GM_ADDR tokenScale, const FusedAddRmsNormSmoothQuantTilingData *__restrict tiling,
+                              GM_ADDR tokenScale,
+                              const fused_tiling_detail::FusedAddRmsNormSmoothQuantTilingData *__restrict tiling,
                               TPipe *pipe) {
     blockIdx_ = GetBlockIdx();
     coreNum_ = tiling->coreNum;

@@ -55,7 +55,7 @@ y = x / (1 + exp(-sqrt(8/pi) * (x + 0.044715 * x^3)))
 
 ### 2.4 Tiling 数据结构
 
-host 侧 `FusedGeluTanhNZTilingData`（[fused_gelu_tanh_nz_tiling.h](op_host/fused_gelu_tanh_nz_tiling.h)，与 [op_kernel/fused_gelu_tanh_nz_tiling_data.h](op_kernel/fused_gelu_tanh_nz_tiling_data.h) 字节镜像；必须驻留全局命名空间，CANN tiling 宏要求；32 字节，host/kernel 两侧 static_assert 锁定）：
+host 侧 `FusedGeluTanhNZTilingData`（[fused_gelu_tanh_nz_tiling.h](op_host/fused_gelu_tanh_nz_tiling.h)，与 [op_kernel/fused_gelu_tanh_nz_tiling_data.h](op_kernel/fused_gelu_tanh_nz_tiling_data.h) 字节镜像；声明于 `fused_tiling_detail` 命名空间，注册宏使用限定名；32 字节，host/kernel 两侧 static_assert 锁定）：
 
 | 字段 | 类型 | 含义 |
 |------|------|------|

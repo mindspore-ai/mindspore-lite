@@ -287,7 +287,7 @@ ge::graphStatus InnerChunkGatedDeltaRuleTiling::SetScheduleConfig() {
 ge::graphStatus InnerChunkGatedDeltaRuleTiling::PostTiling() {
   context_->SetBlockDim(tilingData_.aiCoreNum);
 
-  auto td = context_->GetTilingData<InnerChunkGatedDeltaRuleTilingData>();
+  auto td = context_->GetTilingData<tiling_detail::InnerChunkGatedDeltaRuleTilingData>();
   if (td == nullptr) {
     return ge::GRAPH_FAILED;
   }
@@ -458,10 +458,7 @@ bool InnerChunkGatedDeltaRuleTiling::CheckDim(const gert::Shape &shape, const si
 }
 
 // Uniformly validate that all input/output shapes match the expected shapes
-ge::graphStatus InnerChunkGatedDeltaRuleTiling::CheckExpectedShapes(
-  const gert::Shape &queryShape, const gert::Shape &keyShape, const gert::Shape &valueShape,
-  const gert::Shape &betaShape, const gert::Shape &stateShape, const gert::Shape &actualSeqLengthsShape,
-  const gert::Shape &outShape, const gert::Shape &finalStateShape, const gert::Shape *gShape) {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::CheckExpectedShapes(const InnerChunkGatedDeltaRuleShapeArgs &args) {
   const gert::Shape expectQueryShape = gert::Shape({tilingData_.t, tilingData_.nk, tilingData_.dk});
   const gert::Shape expectKeyShape = gert::Shape({tilingData_.t, tilingData_.nk, tilingData_.dk});
   const gert::Shape expectValueShape = gert::Shape({tilingData_.t, tilingData_.nv, tilingData_.dv});
@@ -472,34 +469,34 @@ ge::graphStatus InnerChunkGatedDeltaRuleTiling::CheckExpectedShapes(
   const gert::Shape expectFinalStateShape =
     gert::Shape({tilingData_.b, tilingData_.nv, tilingData_.dv, tilingData_.dk});
 
-  if (queryShape != expectQueryShape) {
+  if (args.query != expectQueryShape) {
     return ge::GRAPH_FAILED;
   }
-  if (keyShape != expectKeyShape) {
+  if (args.key != expectKeyShape) {
     return ge::GRAPH_FAILED;
   }
-  if (valueShape != expectValueShape) {
+  if (args.value != expectValueShape) {
     return ge::GRAPH_FAILED;
   }
-  if (betaShape != expectBetaShape) {
+  if (args.beta != expectBetaShape) {
     return ge::GRAPH_FAILED;
   }
-  if (stateShape != expectStateShape) {
+  if (args.state != expectStateShape) {
     return ge::GRAPH_FAILED;
   }
-  if (actualSeqLengthsShape != expectActualSeqLengthsShape) {
+  if (args.actualSeqLengths != expectActualSeqLengthsShape) {
     return ge::GRAPH_FAILED;
   }
-  if (outShape != expectOutShape) {
+  if (args.out != expectOutShape) {
     return ge::GRAPH_FAILED;
   }
-  if (finalStateShape != expectFinalStateShape) {
+  if (args.finalState != expectFinalStateShape) {
     return ge::GRAPH_FAILED;
   }
 
-  if (gShape != nullptr) {
+  if (args.g != nullptr) {
     const gert::Shape expectGShape = gert::Shape({tilingData_.t, tilingData_.nv});
-    if (*gShape != expectGShape) {
+    if (*args.g != expectGShape) {
       return ge::GRAPH_FAILED;
     }
   }
@@ -558,8 +555,9 @@ ge::graphStatus InnerChunkGatedDeltaRuleTiling::AnalyzeShapes() {
     gShape = &context_->GetOptionalInputShape(G_INDEX)->GetOriginShape();
   }
 
-  if (CheckExpectedShapes(queryShape, keyShape, valueShape, betaShape, stateShape, actualSeqLengthsShape, outShape,
-                          finalStateShape, gShape) != ge::GRAPH_SUCCESS) {
+  const InnerChunkGatedDeltaRuleShapeArgs shapeArgs{
+    queryShape, keyShape, valueShape, betaShape, stateShape, actualSeqLengthsShape, outShape, finalStateShape, gShape};
+  if (CheckExpectedShapes(shapeArgs) != ge::GRAPH_SUCCESS) {
     return ge::GRAPH_FAILED;
   }
   return ge::GRAPH_SUCCESS;
@@ -644,6 +642,6 @@ static ge::graphStatus InnerChunkGatedDeltaRuleTilingFunc(gert::TilingContext *c
 // Registration: standalone IMPL_OP_OPTILING (replaces upstream REGISTER_OPS_TILING_TEMPLATE + TilingRegistry).
 // The second parameter is the tiling-data size, by which the framework reserves the buffer for GetTilingData<>.
 IMPL_OP_OPTILING(InnerChunkGatedDeltaRule)
-  .Tiling(InnerChunkGatedDeltaRuleTilingFunc, sizeof(InnerChunkGatedDeltaRuleTilingData));
+  .Tiling(InnerChunkGatedDeltaRuleTilingFunc, sizeof(tiling_detail::InnerChunkGatedDeltaRuleTilingData));
 
 }  // namespace optiling

@@ -300,7 +300,7 @@ uint32_t FusedSwiGLUActQuantNZTilingFunc(TilingContext *context) {
   // A full row (fp16) must stay resident in UB: the per-token absmax needs
   // the whole row before any y element can be emitted. The selection below
   // enforces this implicitly (it fails when even (R=1, cc=32) overflows).
-  auto td = context->GetTilingData<FusedSwiGLUActQuantNZTilingData>();
+  auto td = context->GetTilingData<fused_tiling_detail::FusedSwiGLUActQuantNZTilingData>();
   if (td == nullptr) {
     return GRAPH_FAILED;
   }
@@ -346,5 +346,5 @@ uint32_t FusedSwiGLUActQuantNZTilingFunc(TilingContext *context) {
 }
 }  // namespace
 
-IMPL_OP_OPTILING(FusedSwiGLUActQuantNZ)
-  .Tiling(FusedSwiGLUActQuantNZTilingFunc, sizeof(FusedSwiGLUActQuantNZTilingData));
+static IMPL_OP_OPTILING(FusedSwiGLUActQuantNZ)
+  .Tiling(FusedSwiGLUActQuantNZTilingFunc, sizeof(fused_tiling_detail::FusedSwiGLUActQuantNZTilingData));

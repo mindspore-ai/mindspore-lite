@@ -94,8 +94,8 @@ constexpr uint32_t kMaxFlatCount = 16384;  // verified counter-mode ceiling
 
 class FusedRmsNormNZ {
  public:
-  __aicore__ inline void Init(GM_ADDR x, GM_ADDR gamma, GM_ADDR y, const FusedRmsNormNZTilingData *__restrict tiling,
-                              TPipe *pipe) {
+  __aicore__ inline void Init(GM_ADDR x, GM_ADDR gamma, GM_ADDR y,
+                              const fused_tiling_detail::FusedRmsNormNZTilingData *__restrict tiling, TPipe *pipe) {
     blockIdx_ = GetBlockIdx();
     coreNum_ = tiling->coreNum;
     m_ = tiling->m;

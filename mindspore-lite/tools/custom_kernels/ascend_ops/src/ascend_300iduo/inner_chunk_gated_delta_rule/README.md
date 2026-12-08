@@ -69,7 +69,7 @@ state       = exp_g_last * state + (K * exp(g_last - g))^T @ v_new   # 跨 chunk
 
 ### 2.4 Tiling 数据结构
 
-host 侧 `InnerChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_host/inner_chunk_gated_delta_rule_tiling.h` 与 `op_kernel/inner_chunk_gated_delta_rule_tiling_data.h`），二者必须**字节一致**且位于全局命名空间（CANN tiling 宏要求），`#pragma pack(8)` + `alignas(8)`。
+host 侧 `InnerChunkGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op_host/inner_chunk_gated_delta_rule_tiling.h` 与 `op_kernel/inner_chunk_gated_delta_rule_tiling_data.h`）必须**字节一致**，二者声明于 `inner_cgdr_tiling_detail` 命名空间并以限定名引用，采用 `#pragma pack(8)` + `alignas(8)`。
 
 | 字段 | 类型 | 含义 |
 |------|------|------|

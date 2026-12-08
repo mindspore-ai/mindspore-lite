@@ -19,9 +19,10 @@
 
 #include <stdint.h>
 
-// The tiling struct must live in the global namespace and stay byte-identical
-// to op_kernel/fused_add_rms_norm_smooth_quant_tiling_data.h
+// FusedAddRmsNormSmoothQuantTilingData lives in fused_tiling_detail and stays
+// byte-identical to op_kernel/fused_add_rms_norm_smooth_quant_tiling_data.h
 // (REGISTER_TILING_DEFAULT maps the GM tiling block onto it verbatim).
+namespace fused_tiling_detail {
 constexpr int kFusedAddRmsNormSmoothQuantTilingAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kFusedAddRmsNormSmoothQuantTilingAlign) FusedAddRmsNormSmoothQuantTilingData {
@@ -42,5 +43,6 @@ struct alignas(kFusedAddRmsNormSmoothQuantTilingAlign) FusedAddRmsNormSmoothQuan
   uint32_t nzInfo = 0;
 };
 #pragma pack(pop)
-static_assert(sizeof(FusedAddRmsNormSmoothQuantTilingData) == 32, "tiling struct size");
+}  // namespace fused_tiling_detail
+static_assert(sizeof(fused_tiling_detail::FusedAddRmsNormSmoothQuantTilingData) == 32, "tiling struct size");
 #endif  // OP_TILING_FUSED_ADD_RMS_NORM_SMOOTH_QUANT_TILING_H

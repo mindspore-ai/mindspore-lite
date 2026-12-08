@@ -23,8 +23,8 @@ using namespace AscendC;  // NOLINT(build/namespaces): AscendC kernels are writt
 
 namespace {
 
-constexpr int64_t TILE_C = FUSED_CONV_TILE_C;
-constexpr int64_t TR = FUSED_CONV_TR;
+constexpr int64_t TILE_C = fused_causal_conv_silu_tiling_detail::kFusedConvTileC;
+constexpr int64_t TR = fused_causal_conv_silu_tiling_detail::kFusedConvTileTR;
 constexpr int64_t WIN = TR + 3;
 constexpr int64_t ALIGN = 32;
 constexpr int64_t BYTES_BF16 = 2;    // sizeof(bfloat16) as int64_t to keep offset arithmetic
@@ -171,7 +171,7 @@ __aicore__ inline void InitScratch(TPipe *pipe, UbScratch &ub) {
 extern "C" __global__ __aicore__ void fused_causal_conv_silu(GM_ADDR x, GM_ADDR weight, GM_ADDR bias, GM_ADDR seq_len,
                                                              GM_ADDR y, GM_ADDR conv_state, GM_ADDR workspaceGM,
                                                              GM_ADDR tilingGM) {
-  REGISTER_TILING_DEFAULT(FusedCausalConvSiluTilingData);
+  REGISTER_TILING_DEFAULT(fused_causal_conv_silu_tiling_detail::FusedCausalConvSiluTilingData);
   GET_TILING_DATA(tiling, tilingGM);
   KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
   if ASCEND_IS_AIV {

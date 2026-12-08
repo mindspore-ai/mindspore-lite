@@ -301,7 +301,7 @@ ge::graphStatus FusedQkL2NormChunkGatedDeltaRuleTiling::SetScheduleConfig() {
 ge::graphStatus FusedQkL2NormChunkGatedDeltaRuleTiling::PostTiling() {
   context_->SetBlockDim(tilingData_.aiCoreNum);
 
-  auto td = context_->GetTilingData<FusedQkL2NormChunkGatedDeltaRuleTilingData>();
+  auto td = context_->GetTilingData<fused_tiling_detail::FusedQkL2NormChunkGatedDeltaRuleTilingData>();
   if (td == nullptr) {
     return ge::GRAPH_FAILED;
   }
@@ -474,9 +474,7 @@ bool FusedQkL2NormChunkGatedDeltaRuleTiling::CheckDim(const gert::Shape &shape, 
 
 // Uniformly validate that all input/output shapes match the expected shapes
 ge::graphStatus FusedQkL2NormChunkGatedDeltaRuleTiling::CheckExpectedShapes(
-  const gert::Shape &queryShape, const gert::Shape &keyShape, const gert::Shape &valueShape,
-  const gert::Shape &betaShape, const gert::Shape &stateShape, const gert::Shape &actualSeqLengthsShape,
-  const gert::Shape &outShape, const gert::Shape &finalStateShape, const gert::Shape *gShape) {
+  const FusedQkL2NormChunkGatedDeltaRuleShapeArgs &args) {
   const gert::Shape expectQueryShape = gert::Shape({tilingData_.t, tilingData_.nk, tilingData_.dk});
   const gert::Shape expectKeyShape = gert::Shape({tilingData_.t, tilingData_.nk, tilingData_.dk});
   const gert::Shape expectValueShape = gert::Shape({tilingData_.t, tilingData_.nv, tilingData_.dv});
@@ -487,34 +485,34 @@ ge::graphStatus FusedQkL2NormChunkGatedDeltaRuleTiling::CheckExpectedShapes(
   const gert::Shape expectFinalStateShape =
     gert::Shape({tilingData_.b, tilingData_.nv, tilingData_.dv, tilingData_.dk});
 
-  if (queryShape != expectQueryShape) {
+  if (args.query != expectQueryShape) {
     return ge::GRAPH_FAILED;
   }
-  if (keyShape != expectKeyShape) {
+  if (args.key != expectKeyShape) {
     return ge::GRAPH_FAILED;
   }
-  if (valueShape != expectValueShape) {
+  if (args.value != expectValueShape) {
     return ge::GRAPH_FAILED;
   }
-  if (betaShape != expectBetaShape) {
+  if (args.beta != expectBetaShape) {
     return ge::GRAPH_FAILED;
   }
-  if (stateShape != expectStateShape) {
+  if (args.state != expectStateShape) {
     return ge::GRAPH_FAILED;
   }
-  if (actualSeqLengthsShape != expectActualSeqLengthsShape) {
+  if (args.actualSeqLengths != expectActualSeqLengthsShape) {
     return ge::GRAPH_FAILED;
   }
-  if (outShape != expectOutShape) {
+  if (args.out != expectOutShape) {
     return ge::GRAPH_FAILED;
   }
-  if (finalStateShape != expectFinalStateShape) {
+  if (args.finalState != expectFinalStateShape) {
     return ge::GRAPH_FAILED;
   }
 
-  if (gShape != nullptr) {
+  if (args.g != nullptr) {
     const gert::Shape expectGShape = gert::Shape({tilingData_.t, tilingData_.nv});
-    if (*gShape != expectGShape) {
+    if (*args.g != expectGShape) {
       return ge::GRAPH_FAILED;
     }
   }
@@ -573,8 +571,9 @@ ge::graphStatus FusedQkL2NormChunkGatedDeltaRuleTiling::AnalyzeShapes() {
     gShape = &context_->GetOptionalInputShape(G_INDEX)->GetOriginShape();
   }
 
-  if (CheckExpectedShapes(queryShape, keyShape, valueShape, betaShape, stateShape, actualSeqLengthsShape, outShape,
-                          finalStateShape, gShape) != ge::GRAPH_SUCCESS) {
+  const FusedQkL2NormChunkGatedDeltaRuleShapeArgs shapeArgs{
+    queryShape, keyShape, valueShape, betaShape, stateShape, actualSeqLengthsShape, outShape, finalStateShape, gShape};
+  if (CheckExpectedShapes(shapeArgs) != ge::GRAPH_SUCCESS) {
     return ge::GRAPH_FAILED;
   }
   return ge::GRAPH_SUCCESS;
@@ -664,6 +663,7 @@ static ge::graphStatus FusedQkL2NormChunkGatedDeltaRuleTilingFunc(gert::TilingCo
 // Registration: standalone IMPL_OP_OPTILING (replaces upstream REGISTER_OPS_TILING_TEMPLATE + TilingRegistry).
 // The second parameter is the tiling-data size, by which the framework reserves the buffer for GetTilingData<>.
 IMPL_OP_OPTILING(FusedQkL2NormChunkGatedDeltaRule)
-  .Tiling(FusedQkL2NormChunkGatedDeltaRuleTilingFunc, sizeof(FusedQkL2NormChunkGatedDeltaRuleTilingData));
+  .Tiling(FusedQkL2NormChunkGatedDeltaRuleTilingFunc,
+          sizeof(fused_tiling_detail::FusedQkL2NormChunkGatedDeltaRuleTilingData));
 
 }  // namespace optiling

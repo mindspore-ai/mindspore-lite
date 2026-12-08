@@ -20,7 +20,7 @@
 extern "C" __global__ __aicore__ void fused_qk_norm_rope_bsh(GM_ADDR q, GM_ADDR k, GM_ADDR gammaQ, GM_ADDR gammaK,
                                                              GM_ADDR cos, GM_ADDR sin, GM_ADDR qOut, GM_ADDR kOut,
                                                              GM_ADDR workspaceGM, GM_ADDR tilingGM) {
-  REGISTER_TILING_DEFAULT(FusedQKNormRopeBSHTilingData);
+  REGISTER_TILING_DEFAULT(fused_tiling_detail::FusedQKNormRopeBSHTilingData);
   GET_TILING_DATA(tilingData, tilingGM);
   // Atlas 300I Duo (dav_m200) runs pure-vector kernels as unified AICore
   // tasks; AIV-only task metadata is not a supported inference launch mode.

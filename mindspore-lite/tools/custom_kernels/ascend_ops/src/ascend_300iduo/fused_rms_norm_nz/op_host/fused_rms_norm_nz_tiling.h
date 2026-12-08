@@ -19,9 +19,10 @@
 
 #include <stdint.h>
 
-// The tiling struct must live in the global namespace and stay byte-identical
-// to op_kernel/fused_rms_norm_nz_tiling_data.h
+// FusedRmsNormNZTilingData lives in fused_tiling_detail and stays
+// byte-identical to op_kernel/fused_rms_norm_nz_tiling_data.h
 // (REGISTER_TILING_DEFAULT maps the GM tiling block onto it verbatim).
+namespace fused_tiling_detail {
 #pragma pack(push, 8)
 struct FusedRmsNormNZTilingData {
   uint32_t coreNum = 0;   // block dim actually launched
@@ -35,6 +36,7 @@ struct FusedRmsNormNZTilingData {
   uint32_t m1t = 0;       // NZ fractal row blocks (storage dim d-3); 0 for ND
 };
 #pragma pack(pop)
-static_assert(sizeof(FusedRmsNormNZTilingData) == 32, "tiling struct size");
+}  // namespace fused_tiling_detail
+static_assert(sizeof(fused_tiling_detail::FusedRmsNormNZTilingData) == 32, "tiling struct size");
 
 #endif  // OP_TILING_FUSED_RMS_NORM_NZ_TILING_H
