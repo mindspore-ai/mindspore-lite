@@ -124,6 +124,7 @@ static const char *const kAoeMode = "aoe_mode";
 static const char *const kProvider = "provider";
 static const char *const kAscendProviderGe = "ge";
 static const char *const kParameterAsRefData = "parameter_as_refdata";
+static const char *const kEnableWeightPrefetch = "enable_weight_prefetch";
 static const char *const kModelCacheMode = "model_cache_mode";
 static const char *const kVariableWeightsFile = "variable_weights_file";
 static const char *const kMaxWeightBatch = "max_weight_batch";

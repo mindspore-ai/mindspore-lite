@@ -54,6 +54,7 @@
 #include "tools/common/meta_graph_serializer.h"
 #include "tools/common/parse_config_utils.h"
 #include "tools/common/string_util.h"
+#include "src/common/common.h"
 #include "tools/common/tensor_util.h"
 #include "tools/converter/config_parser/acl_option_param_parser.h"
 #include "tools/converter/config_parser/cpu_option_param_parser.h"
@@ -119,6 +120,23 @@ static std::vector<std::shared_ptr<DynamicLibraryLoader>> dl_loaders;
 bool FileExists(const std::string &path) {
   std::ifstream file(path);
   return file.good();
+}
+
+// Parse a switch option that only accepts "on" or "off". Returns false for any other value so the
+// caller can report an explicit error instead of silently treating it as disabled.
+bool ParseOnOffConfigOption(const std::string &value, bool *enabled) {
+  if (enabled == nullptr) {
+    return false;
+  }
+  if (value == kEnableValue) {
+    *enabled = true;
+    return true;
+  }
+  if (value == kDisableValue) {
+    *enabled = false;
+    return true;
+  }
+  return false;
 }
 
 int InitModelFmk(const std::string &value, const std::shared_ptr<ConverterPara> &param) {
@@ -481,6 +499,19 @@ int ConverterImpl::ParseParam(lite::ConfigFileParser *config_parser, const std::
                               const std::map<int, std::map<std::string, std::string>> *model_param_infos,
                               const std::map<std::string, std::map<std::string, std::string>> maps) {
   param->config_infos = maps;
+  // ascend_context.enable_weight_prefetch is consumed by the ACL pass. Parse and validate it here so
+  // that an invalid value fails the conversion before any graph conversion happens.
+  auto ascend_config = param->config_infos.find(lite::kAscendContextSection);
+  if (ascend_config != param->config_infos.end()) {
+    auto prefetch_config = ascend_config->second.find(lite::kEnableWeightPrefetch);
+    if (prefetch_config != ascend_config->second.end()) {
+      if (!ParseOnOffConfigOption(prefetch_config->second, &param->enable_weight_prefetch)) {
+        MS_LOG(ERROR) << "Invalid value \"" << prefetch_config->second << "\" for \"" << lite::kEnableWeightPrefetch
+                      << "\" in [" << lite::kAscendContextSection << "], only \"on\" or \"off\" is supported.";
+        return RET_ERROR;
+      }
+    }
+  }
   auto ret = RET_OK;
   if (model_param_infos->empty()) {
     ret =

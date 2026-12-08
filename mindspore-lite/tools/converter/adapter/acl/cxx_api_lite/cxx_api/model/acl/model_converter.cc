@@ -197,11 +197,13 @@ backend::ge_backend::DfGraphPtr ModelConverter::ConvertFuncGraphToAIR(const Func
     auto converter = std::make_shared<backend::ge_backend::DfGraphConvertor>(
       anf_graph, "", backend::ge_backend::RefModeFlag::kRefModeNone, std::vector<std::string>{}, nullptr, true);
     MS_CHECK_TRUE_MSG(converter != nullptr, nullptr, "Create converter failed.");
+    converter->set_enable_weight_prefetch(enable_weight_prefetch_);
     converter->ConvertAllNode().InitParam(GetParams(anf_graph)).BuildGraph(compute_graph_name);
     return converter->GetComputeGraph();
   }
   auto converter =
     backend::ge_backend::NewConverter(anf_graph, "", backend::ge_backend::RefModeFlag::kRefModeNone, true);
+  converter->set_enable_weight_prefetch(enable_weight_prefetch_);
   backend::ge_backend::SetTraining(converter, false);
   backend::ge_backend::BuildGraph(compute_graph_name, converter, GetParams(anf_graph));
   return backend::ge_backend::GetComputeGraph(converter);

@@ -40,6 +40,7 @@ class MS_API ModelConverter {
   void set_variable_node_names(const std::vector<string> variable_node_names) {
     variable_node_names_ = variable_node_names;
   }
+  void set_enable_weight_prefetch(bool enable_weight_prefetch) { enable_weight_prefetch_ = enable_weight_prefetch; }
 
  private:
   backend::ge_backend::DfGraphPtr ConvertFuncGraphToAIR(const FuncGraphPtr &anf_graph) const;
@@ -57,6 +58,7 @@ class MS_API ModelConverter {
   std::weak_ptr<AclModelOptions> options_;
   std::vector<std::string> variable_node_names_;
   FuncGraphPtr update_func_graph_ = nullptr;
+  bool enable_weight_prefetch_ = false;
 };
 }  // namespace mindspore
 #endif  // MINDSPORE_CCSRC_CXXAPI_SESSION_ACL_MODEL_CONVERTER_H
