@@ -3762,7 +3762,10 @@ void DfGraphConvertor::ConvertReshape(const CNodePtr &node) {
     auto value = primitive->GetAttr("allowzero");
     auto list = CastToInt(value);
     if (list.size() == 1) {
+      // CANN packages after 9.3 read the "_allowzero" attr, while packages before 9.3 read the "allowzero" attr,
+      // so set both to keep the attr effective across versions.
       (void)op->SetAttr("allowzero", list[0]);
+      (void)op->SetAttr("_allowzero", list[0]);
     }
   }
   op_cache_[node.get()] = op;
