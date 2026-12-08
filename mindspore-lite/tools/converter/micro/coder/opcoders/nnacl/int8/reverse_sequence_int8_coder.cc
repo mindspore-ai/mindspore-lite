@@ -97,10 +97,10 @@ int ReverseSequenceInt8Coder::DoCode(CoderContext *const context) {
   Tensor *input_seq_len = input_tensors_.at(1);
   Collect(context,
           {
-            "nnacl_c/int8/reverse_sequence_int8.h",
+            "nnacl_c/base/reverse_sequence_base.h",
           },
           {
-            "reverse_sequence_int8.c",
+            "reverse_sequence_base.c",
           });
   NNaclInt8Serializer code;
   std::string param_name = "reverse_sequence_parameter";

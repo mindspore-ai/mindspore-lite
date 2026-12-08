@@ -20,7 +20,7 @@
 #include "src/litert/lite_kernel.h"
 #include "nnacl_c/int8/quantize.h"
 #include "nnacl_c/fp32/reverse_sequence_fp32.h"
-#include "nnacl_c/int8/reverse_sequence_int8.h"
+#include "nnacl_c/base/reverse_sequence_base.h"
 
 namespace mindspore::kernel {
 class ReverseSequenceCPUKernel : public LiteKernel {

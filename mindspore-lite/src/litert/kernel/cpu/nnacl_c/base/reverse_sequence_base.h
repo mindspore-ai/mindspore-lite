@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef MINDSPORE_NNACL_INT8_REVERSE_SEQUENCE_H_
-#define MINDSPORE_NNACL_INT8_REVERSE_SEQUENCE_H_
+#ifndef NNACL_BASE_REVERSE_SEQUENCE_BASE_H_
+#define NNACL_BASE_REVERSE_SEQUENCE_BASE_H_
 
 #include <string.h>
 #include "nnacl_c/common_func.h"
@@ -32,4 +32,4 @@ void ReverseSequenceInt8(const int8_t *input0, const void *input1, int8_t *outpu
 }
 #endif
 
-#endif  // MINDSPORE_NNACL_INT8_REVERSE_SEQUENCE_H_
+#endif  // NNACL_BASE_REVERSE_SEQUENCE_BASE_H_
