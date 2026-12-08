@@ -18,6 +18,7 @@
 #include <vector>
 #include "gtest/gtest.h"
 #include "nnacl_c/fp32/arithmetic_self_fp32.h"
+#include "nnacl_c/fp32/arithmetic_self_kernel_fp32.h"
 
 namespace mindspore {
 class ErfFp32Test : public ::testing::Test {

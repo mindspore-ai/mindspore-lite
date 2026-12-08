@@ -26,27 +26,47 @@ void ScaleInner(const float *in_data, float *out_data, const float *scale, const
       int in_index = 0;
 #ifdef ENABLE_AVX
       MS_FLOAT32X8 scale_8 = MS_MOV256_F32(scale[i]);
-      MS_FLOAT32X8 offset_8 = MS_MOV256_F32(offset[i]);
-      for (; in_index <= inner_size - C8NUM; in_index += C8NUM) {
-        int in_offset = axis_offset + in_index;
-        MS_FLOAT32X8 data = MS_LD256_F32(in_data + in_offset);
-        MS_FLOAT32X8 result = MS_MLA256_F32(offset_8, data, scale_8);
-        MS_ST256_F32(out_data + in_offset, result);
+      if (offset != NULL) {
+        MS_FLOAT32X8 offset_8 = MS_MOV256_F32(offset[i]);
+        for (; in_index <= inner_size - C8NUM; in_index += C8NUM) {
+          int in_offset = axis_offset + in_index;
+          MS_FLOAT32X8 data = MS_LD256_F32(in_data + in_offset);
+          MS_FLOAT32X8 result = MS_MLA256_F32(offset_8, data, scale_8);
+          MS_ST256_F32(out_data + in_offset, result);
+        }
+      } else {
+        for (; in_index <= inner_size - C8NUM; in_index += C8NUM) {
+          int in_offset = axis_offset + in_index;
+          MS_FLOAT32X8 data = MS_LD256_F32(in_data + in_offset);
+          MS_ST256_F32(out_data + in_offset, MS_MUL256_F32(data, scale_8));
+        }
       }
 #endif
 #if defined(ENABLE_ARM64) || defined(ENABLE_SSE)
       MS_FLOAT32X4 scale_4 = MS_MOVQ_F32(scale[i]);
-      MS_FLOAT32X4 offset_4 = MS_MOVQ_F32(offset[i]);
-      for (; in_index <= inner_size - C4NUM; in_index += C4NUM) {
-        int in_offset = axis_offset + in_index;
-        MS_FLOAT32X4 data = MS_LDQ_F32(in_data + in_offset);
-        MS_FLOAT32X4 result = MS_MLAQ_F32(offset_4, data, scale_4);
-        MS_STQ_F32(out_data + in_offset, result);
+      if (offset != NULL) {
+        MS_FLOAT32X4 offset_4 = MS_MOVQ_F32(offset[i]);
+        for (; in_index <= inner_size - C4NUM; in_index += C4NUM) {
+          int in_offset = axis_offset + in_index;
+          MS_FLOAT32X4 data = MS_LDQ_F32(in_data + in_offset);
+          MS_FLOAT32X4 result = MS_MLAQ_F32(offset_4, data, scale_4);
+          MS_STQ_F32(out_data + in_offset, result);
+        }
+      } else {
+        for (; in_index <= inner_size - C4NUM; in_index += C4NUM) {
+          int in_offset = axis_offset + in_index;
+          MS_FLOAT32X4 data = MS_LDQ_F32(in_data + in_offset);
+          MS_STQ_F32(out_data + in_offset, MS_MULQ_F32(data, scale_4));
+        }
       }
 #endif
       for (; in_index < inner_size; in_index++) {
         int in_offset = axis_offset + in_index;
-        out_data[in_offset] = in_data[in_offset] * scale[i] + offset[i];
+        if (offset != NULL) {
+          out_data[in_offset] = in_data[in_offset] * scale[i] + offset[i];
+        } else {
+          out_data[in_offset] = in_data[in_offset] * scale[i];
+        }
       }
     }
   }
@@ -58,28 +78,50 @@ void ScaleAxis(const float *in_data, float *out_data, const float *scale, const 
     int out_offset = out * axis_size;
     int index = 0;
 #if defined(ENABLE_AVX)
-    for (; index <= axis_size - C8NUM; index += C8NUM) {
-      int in_offset = out_offset + index;
-      MS_FLOAT32X8 scale_8 = MS_LD256_F32(scale + index);
-      MS_FLOAT32X8 offset_8 = MS_LD256_F32(offset + index);
-      MS_FLOAT32X8 data = MS_LD256_F32(in_data + in_offset);
-      MS_FLOAT32X8 result = MS_MLA256_F32(offset_8, data, scale_8);
-      MS_ST256_F32(out_data + in_offset, result);
+    if (offset != NULL) {
+      for (; index <= axis_size - C8NUM; index += C8NUM) {
+        int in_offset = out_offset + index;
+        MS_FLOAT32X8 scale_8 = MS_LD256_F32(scale + index);
+        MS_FLOAT32X8 offset_8 = MS_LD256_F32(offset + index);
+        MS_FLOAT32X8 data = MS_LD256_F32(in_data + in_offset);
+        MS_FLOAT32X8 result = MS_MLA256_F32(offset_8, data, scale_8);
+        MS_ST256_F32(out_data + in_offset, result);
+      }
+    } else {
+      for (; index <= axis_size - C8NUM; index += C8NUM) {
+        int in_offset = out_offset + index;
+        MS_FLOAT32X8 scale_8 = MS_LD256_F32(scale + index);
+        MS_FLOAT32X8 data = MS_LD256_F32(in_data + in_offset);
+        MS_ST256_F32(out_data + in_offset, MS_MUL256_F32(data, scale_8));
+      }
     }
 #endif
 #if defined(ENABLE_ARM64) || defined(ENABLE_SSE)
-    for (; index <= axis_size - C4NUM; index += C4NUM) {
-      MS_FLOAT32X4 scale_4 = MS_LDQ_F32(scale + index);
-      MS_FLOAT32X4 offset_4 = MS_LDQ_F32(offset + index);
-      int in_offset = out_offset + index;
-      MS_FLOAT32X4 data = MS_LDQ_F32(in_data + in_offset);
-      MS_FLOAT32X4 result = MS_MLAQ_F32(offset_4, data, scale_4);
-      MS_STQ_F32(out_data + in_offset, result);
+    if (offset != NULL) {
+      for (; index <= axis_size - C4NUM; index += C4NUM) {
+        MS_FLOAT32X4 scale_4 = MS_LDQ_F32(scale + index);
+        MS_FLOAT32X4 offset_4 = MS_LDQ_F32(offset + index);
+        int in_offset = out_offset + index;
+        MS_FLOAT32X4 data = MS_LDQ_F32(in_data + in_offset);
+        MS_FLOAT32X4 result = MS_MLAQ_F32(offset_4, data, scale_4);
+        MS_STQ_F32(out_data + in_offset, result);
+      }
+    } else {
+      for (; index <= axis_size - C4NUM; index += C4NUM) {
+        MS_FLOAT32X4 scale_4 = MS_LDQ_F32(scale + index);
+        int in_offset = out_offset + index;
+        MS_FLOAT32X4 data = MS_LDQ_F32(in_data + in_offset);
+        MS_STQ_F32(out_data + in_offset, MS_MULQ_F32(data, scale_4));
+      }
     }
 #endif
     for (; index < axis_size; index++) {
       int in_offset = out_offset + index;
-      out_data[in_offset] = in_data[in_offset] * scale[index] + offset[index];
+      if (offset != NULL) {
+        out_data[in_offset] = in_data[in_offset] * scale[index] + offset[index];
+      } else {
+        out_data[in_offset] = in_data[in_offset] * scale[index];
+      }
     }
   }
 }

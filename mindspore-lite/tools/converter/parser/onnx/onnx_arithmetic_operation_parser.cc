@@ -263,6 +263,12 @@ PrimitiveCPtr OnnxReciprocalParser::Parse(const onnx::GraphProto &onnx_graph, co
 PrimitiveCPtr OnnxModParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
   auto prim = std::make_unique<ops::Mod>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
+  // Project policy: parse per opset 13 semantics regardless of model opset.
+  for (const auto &onnx_node_attr : onnx_node.attribute()) {
+    if (onnx_node_attr.name() == "fmod") {
+      prim->AddAttr("fmod", api::MakeValue<int64_t>(onnx_node_attr.i()));
+    }
+  }
   return prim->GetPrim();
 }
 

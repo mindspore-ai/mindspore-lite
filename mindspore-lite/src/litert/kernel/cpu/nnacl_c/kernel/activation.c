@@ -58,7 +58,12 @@ int activation_fp32_run(ActivationStruct *activation, int task_id, int count, in
     case ActType_Tanh:
       return Tanh(input + task_id * stride, count, output + task_id * stride);
     case ActType_Swish:
-      return Swish(input + task_id * stride, count, output + task_id * stride);
+      // ONNX opset 24 Swish is Y = X * sigmoid(alpha * X). The lite schema leaves alpha at 0 when the graph does
+      // not carry an explicit value, so treat 0 (unset) and 1 as the standard SiLU and keep the SIMD path.
+      if (param->alpha_ == 0.0f || param->alpha_ == 1.0f) {
+        return Swish(input + task_id * stride, count, output + task_id * stride);
+      }
+      return SwishWithAlpha(input + task_id * stride, count, param->alpha_, output + task_id * stride);
     case ActType_HSwish:
       return HSwish(input + task_id * stride, count, output + task_id * stride);
     case ActType_HSigmoid:
@@ -72,8 +77,7 @@ int activation_fp32_run(ActivationStruct *activation, int task_id, int count, in
     case ActType_Elu:
       return Elu(input + task_id * stride, count, output + task_id * stride, param->alpha_);
     case ActType_Celu:
-      Celu(input + task_id * stride, count, output + task_id * stride, param->alpha_);
-      return NNACL_OK;
+      return Celu(input + task_id * stride, count, output + task_id * stride, param->alpha_);
     default:
       return NNACL_ACTIVATION_TYPE_INVALID;
   }

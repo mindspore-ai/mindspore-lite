@@ -596,4 +596,101 @@ TEST_F(TestMulInt8, Mul_quant_nchw_hw_broadcast_in0) {
   delete kernel;
 }
 
+// NHWC fast-broadcast regression with ASYMMETRIC zero points: [2,4,5,3] * [2,1,1,3] under NHWC.
+// input1 is the broadcast source (input1_hw_broadcast_ == true), so FastMulNHWC receives original
+// input1's data in its input0 parameter and MUST swap the zero points (zp of the broadcast source is
+// in1's, zp of the full side is in0's). A zp swap no-op passes only when in0zp == in1zp, which is
+// why the symmetric-zp tests above cannot catch it: this test pins the swap with zp0=0 != zp1=5.
+TEST_F(TestMulInt8, Mul_quant_nhwc_hw_broadcast_in1_zp) {
+  const int N = 2, H = 4, W = 5, C = 3;
+  const int full_num = N * H * W * C;
+  // full [N,H,W,C]: 1..8 cycling; src [N,1,1,C] per-channel constants
+  std::vector<int8_t> input0(full_num);
+  for (int i = 0; i < full_num; ++i) {
+    input0[i] = (i % C8NUM) + 1;
+  }
+  std::vector<int8_t> input1 = {10, 12, 8, 11, 9, 13};
+  // expect[idx] = (full - zp0) * (src - zp1) * s0 * s1 / s_out + zp_out, all scales 1.0
+  std::vector<int8_t> expect(full_num);
+  for (int idx = 0; idx < full_num; ++idx) {
+    const int n = idx / (H * W * C);
+    const int c = idx % C;
+    expect[idx] = static_cast<int8_t>(input0[idx] * (input1[n * C + c] - 5));
+  }
+  int8_t output[full_num] = {0};
+
+  std::vector<int> shape1 = {N, H, W, C};
+  std::vector<int> shape2 = {N, 1, 1, C};
+  std::vector<int> output_shape = {N, H, W, C};
+
+  lite::LiteQuantParam input0_quant_arg;
+  input0_quant_arg.scale = 1.0;
+  input0_quant_arg.zeroPoint = 0;
+  lite::LiteQuantParam input1_quant_arg;
+  input1_quant_arg.scale = 1.0;
+  input1_quant_arg.zeroPoint = 5;
+  lite::LiteQuantParam output_quant_arg;
+  output_quant_arg.scale = 1.0;
+  output_quant_arg.zeroPoint = 0;
+
+  lite::Tensor *input_tensor1 = new lite::Tensor;
+  TypeId tid_int8 = kNumberTypeInt8;
+  input_tensor1->set_data(input0.data());
+  input_tensor1->set_shape(shape1);
+  input_tensor1->AddQuantParam(input0_quant_arg);
+  input_tensor1->set_data_type(tid_int8);
+  input_tensor1->set_format(NHWC);
+
+  lite::Tensor *input_tensor2 = new lite::Tensor;
+  input_tensor2->set_data(input1.data());
+  input_tensor2->set_shape(shape2);
+  input_tensor2->AddQuantParam(input1_quant_arg);
+  input_tensor2->set_data_type(tid_int8);
+  input_tensor2->set_format(NHWC);
+
+  std::vector<lite::Tensor *> inputs_tensor(2);
+  inputs_tensor[0] = input_tensor1;
+  inputs_tensor[1] = input_tensor2;
+
+  std::vector<lite::Tensor *> outputs_tensor(1);
+  lite::Tensor *output0_tensor = new lite::Tensor;
+  output0_tensor->set_data(output);
+  output0_tensor->set_shape(output_shape);
+  output0_tensor->AddQuantParam(output_quant_arg);
+  output0_tensor->set_data_type(tid_int8);
+  output0_tensor->set_format(NHWC);
+  outputs_tensor[0] = output0_tensor;
+
+  ArithmeticParameter op_param;
+  op_param.op_parameter_.type_ = schema::PrimitiveType_MulFusion;
+  op_param.op_parameter_.thread_num_ = 1;
+  lite::InnerContext *ctx = new lite::InnerContext;
+  ctx->thread_num_ = 1;
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+  kernel::KernelKey desc = {kernel::KERNEL_ARCH::kCPU, kNumberTypeInt8, NHWC, schema::PrimitiveType_MulFusion};
+  auto creator = lite::KernelRegistry::GetInstance()->GetCreator(desc);
+  ASSERT_NE(creator, nullptr);
+  auto *kernel = creator(inputs_tensor, outputs_tensor, reinterpret_cast<OpParameter *>(&op_param), ctx, desc);
+  ASSERT_NE(kernel, nullptr);
+  auto output_tensor_shape = output0_tensor->shape();
+  ASSERT_EQ(output_tensor_shape, output_shape);
+  auto ret = kernel->Prepare();
+  EXPECT_EQ(0, ret);
+  ret = kernel->Run();
+  EXPECT_EQ(0, ret);
+
+  PrintData("output data", output, full_num);
+  ASSERT_EQ(0, CompareOutputData(output, expect.data(), full_num, 0.000001));
+  input_tensor1->set_data(nullptr);
+  input_tensor2->set_data(nullptr);
+  output0_tensor->set_data(nullptr);
+  delete input_tensor1;
+  delete input_tensor2;
+  delete output0_tensor;
+  delete ctx;
+  // op_param is a stack object: ~LiteKernel frees op_parameter_, so freeing a stack address aborts
+  kernel->set_parameter(nullptr);
+  delete kernel;
+}
+
 }  // namespace mindspore

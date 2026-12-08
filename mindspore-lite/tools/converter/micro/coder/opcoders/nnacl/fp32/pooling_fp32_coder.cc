@@ -33,25 +33,24 @@ int PoolingFP32Coder::DoCode(CoderContext *const context) {
   int thread_num = pooling_parameter->op_parameter_.thread_num_;
 
   // init struct PoolingComputeParam
-  // 3D positional mapping NCW: kDim0=N, kDim1=C (occupies the H slot), kDim2=W.
-  if (input_tensor_->shape().size() == DIMENSION_3D) {
-    // 3D (1D pooling) NCW [N, C, W]: Tensor::Batch/Height/Width only serve 2D/4D,
-    // fill positionally — the channel dim takes the H slot, channel is 1.
-    auto in_shape = input_tensor_->shape();
-    auto out_shape = output_tensor_->shape();
-    compute_param_.input_batch_ = in_shape[kDim0];
-    compute_param_.input_channel_ = 1;
-    compute_param_.input_h_ = in_shape[kDim1];
-    compute_param_.input_w_ = in_shape[kDim2];
-    compute_param_.output_batch_ = out_shape[kDim0];
-    compute_param_.output_channel_ = 1;
-    compute_param_.output_h_ = out_shape[kDim1];
-    compute_param_.output_w_ = out_shape[kDim2];
+  // if MaxPool1D and fmky_type is ONNX and with NWC Input
+  if (input_tensor_->shape().size() == C3NUM) {
+    compute_param_.input_batch_ = input_tensor_->shape()[0];
+    compute_param_.input_channel_ = input_tensor_->shape()[C2NUM];
+    compute_param_.input_h_ = 1;
+    compute_param_.input_w_ = input_tensor_->shape()[1];
   } else {
     compute_param_.input_batch_ = input_tensor_->Batch();
     compute_param_.input_channel_ = input_tensor_->Channel();
     compute_param_.input_h_ = input_tensor_->Height();
     compute_param_.input_w_ = input_tensor_->Width();
+  }
+  if (output_tensor_->shape().size() == C3NUM) {
+    compute_param_.output_batch_ = output_tensor_->shape()[0];
+    compute_param_.output_channel_ = output_tensor_->shape()[C2NUM];
+    compute_param_.output_h_ = 1;
+    compute_param_.output_w_ = output_tensor_->shape()[1];
+  } else {
     compute_param_.output_batch_ = output_tensor_->Batch();
     compute_param_.output_channel_ = output_tensor_->Channel();
     compute_param_.output_h_ = output_tensor_->Height();

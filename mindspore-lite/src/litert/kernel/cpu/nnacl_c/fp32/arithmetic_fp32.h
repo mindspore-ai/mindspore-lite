@@ -19,14 +19,14 @@
 #ifdef ENABLE_NEON
 #include <arm_neon.h>
 #endif
-#include "nnacl_c/op_base.h"
 #include "nnacl_c/base/arithmetic_base.h"
 #include "nnacl_c/errorcode.h"
 #include "nnacl_c/fp32/add_fp32.h"
-#include "nnacl_c/fp32/mul_fp32.h"
 #include "nnacl_c/fp32/div_fp32.h"
-#include "nnacl_c/fp32/sub_fp32.h"
+#include "nnacl_c/fp32/mul_fp32.h"
 #include "nnacl_c/fp32/squared_difference.h"
+#include "nnacl_c/fp32/sub_fp32.h"
+#include "nnacl_c/op_base.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,6 +48,9 @@ int ElementLogicalOr(const float *in0, const float *in1, float *out, int size);
 int ElementOptLogicalOr(const float *in0, const float *in1, float *out, int size, bool first_scalar);
 int ElementLogicalOrBool(const bool *in0, const bool *in1, bool *out, int size);
 int ElementOptLogicalOrBool(const bool *in0, const bool *in1, bool *out, int size, bool first_scalar);
+
+/* logical xor */
+int ElementLogicalXorBool(const bool *in0, const bool *in1, bool *out, int size);
 
 /* max min */
 int ElementMaximum(const float *in0, const float *in1, float *out, int size);
@@ -76,6 +79,9 @@ int ElementMod(const float *in0, const float *in1, float *out, int size);
 int ElementOptMod(const float *in0, const float *in1, float *out, int size, bool first_scalar);
 int ElementModInt(const int32_t *in0, const int32_t *in1, int32_t *out, int size);
 int ElementOptModInt(const int32_t *in0, const int32_t *in1, int32_t *out, int size, bool first_scalar);
+// fmod=0: remainder sign follows divisor (ONNX Mod default)
+int ElementModInt0(const int32_t *in0, const int32_t *in1, int32_t *out, int size);
+int ElementOptModInt0(const int32_t *in0, const int32_t *in1, int32_t *out, int size, bool first_scalar);
 
 void AssignSubOpt(float *in0, const float *in1, size_t size);
 

@@ -145,6 +145,17 @@ int Swish(const float *src, int length, float *dst) {
   return NNACL_OK;
 }
 
+// ONNX opset 24 Swish: Y = X * sigmoid(alpha * X). Falls back to scalar; alpha=1 callers
+// should keep using Swish() above for SIMD speedup.
+int SwishWithAlpha(const float *src, int length, float alpha, float *dst) {
+  for (int i = 0; i < length; ++i) {
+    float exp_val;
+    simd_exp32(-alpha * src[i], &exp_val);
+    dst[i] = src[i] / (1.0f + exp_val);
+  }
+  return NNACL_OK;
+}
+
 int HSwish(const float *src, int length, float *dst) {
   int i = 0;
 
@@ -193,6 +204,16 @@ int HardTanh(const float *src, int length, float *dst, float min_val, float max_
       dst[i] = src[i] < min_val ? min_val : (src[i] > max_val ? max_val : src[i]);
     }
   }
+  return NNACL_OK;
+}
+
+int DynamicHardTanh(const float *src, int length, float *dst, float *min_val, float *max_val) {
+  float tmp_min = min_val[0];
+  float tmp_max = max_val[0];
+  if (tmp_min > tmp_max) {
+    tmp_min = tmp_max;
+  }
+  HardTanh(src, length, dst, tmp_min, tmp_max);
   return NNACL_OK;
 }
 

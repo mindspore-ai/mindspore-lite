@@ -21,6 +21,7 @@
 #include "nnacl_c/fp32/arithmetic_fp32.h"
 #include "nnacl_c/fp32/mul_fp32.h"
 #include "nnacl_c/tensor_c_utils.h"
+#include "nnacl_c/fp32/arithmetic_compare_fp32.h"
 #ifdef ENABLE_FP16
 #include "nnacl_c/fp16/arithmetic_fp16.h"
 #endif
@@ -49,6 +50,9 @@ void InitArithmeticRunFunction(KernelBase *self) {
     {PrimType_LogicalAnd, ActType_No, ElementLogicalAnd, ElementLogicalAndInt, ElementLogicalAndBool,
      ElementOptLogicalAnd, ElementOptLogicalAndInt, ElementOptLogicalAndBool},
     {PrimType_LogicalOr, ActType_No, ElementLogicalOr, NULL, ElementLogicalOrBool, NULL, NULL, ElementOptLogicalOrBool},
+#ifdef MSLITE_ENABLE_MICRO
+    {PrimType_LogicalXor, ActType_No, NULL, NULL, ElementLogicalXorBool, NULL, NULL, NULL},
+#endif
     {PrimType_Maximum, ActType_No, ElementMaximum, ElementMaximumInt, NULL, ElementOptMaximum, ElementOptMaximumInt,
      NULL},
     {PrimType_Minimum, ActType_No, ElementMinimum, ElementMinimumInt, NULL, ElementOptMinimum, ElementOptMinimumInt,
@@ -66,6 +70,13 @@ void InitArithmeticRunFunction(KernelBase *self) {
     if (fun_table[i].primitive_type_ == arithmetic->primitive_type_ &&
         fun_table[i].activation_type_ == ((ArithmeticParameter *)(arithmetic->base_.param_))->activation_type_) {
       arithmetic->functions_ = fun_table[i];
+      if (arithmetic->primitive_type_ == PrimType_Mod) {
+        ArithmeticParameter *arith_param = (ArithmeticParameter *)(arithmetic->base_.param_);
+        if (arith_param->fmod_ == 0) {
+          arithmetic->functions_.compute_int_ = ElementModInt0;
+          arithmetic->functions_.optimzie_int_ = ElementOptModInt0;
+        }
+      }
       return;
     }
   }
@@ -714,6 +725,9 @@ REG_KERNEL_CREATOR(PrimType_LogicalAnd, kNumberTypeBool, CreateArithmetic)
 REG_KERNEL_CREATOR(PrimType_LogicalAnd, kNumberTypeInt32, CreateArithmetic)
 REG_KERNEL_CREATOR(PrimType_LogicalOr, kNumberTypeFloat32, CreateArithmetic)
 REG_KERNEL_CREATOR(PrimType_LogicalOr, kNumberTypeBool, CreateArithmetic)
+#ifdef MSLITE_ENABLE_MICRO
+REG_KERNEL_CREATOR(PrimType_LogicalXor, kNumberTypeBool, CreateArithmetic)
+#endif
 REG_KERNEL_CREATOR(PrimType_Maximum, kNumberTypeFloat32, CreateArithmetic)
 REG_KERNEL_CREATOR(PrimType_Minimum, kNumberTypeFloat32, CreateArithmetic)
 REG_KERNEL_CREATOR(PrimType_Maximum, kNumberTypeInt32, CreateArithmetic)

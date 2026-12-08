@@ -24,29 +24,30 @@
 using mindspore::schema::PrimitiveType_PowFusion;
 
 namespace mindspore::lite::micro::nnacl {
+int PowerFP32Coder::Prepare(CoderContext *const context) {
+  if (input_tensors_.size() == DIMENSION_2D) {
+    exp_tensor_ = input_tensors_.at(kWeightIndex);
+    MS_CHECK_PTR(exp_tensor_);
+  }
+  return RET_OK;
+}
+
 int PowerFP32Coder::DoCode(CoderContext *const context) {
-  scale_ = reinterpret_cast<PowParameter *>(parameter_)->scale_;
-  shift_ = reinterpret_cast<PowParameter *>(parameter_)->shift_;
-  int size = input_tensor_->ElementsNum();
+  PowParameter *pow_param = reinterpret_cast<PowParameter *>(parameter_);
+  scale_ = pow_param->scale_;
+  shift_ = pow_param->shift_;
+  int size = output_tensor_->ElementsNum();
   if (support_parallel_) {
     thread_num_ = 1;
   }
   MS_CHECK_TRUE(thread_num_ > 0, "thread_num_ <= 0");
   int stride = UP_DIV(size, thread_num_);
   int len = MSMIN(stride, size - stride * kDefaultTaskId);
-  std::string exp_addr;
-  bool broadcast = true;
-  if (input_tensors_.size() == DIMENSION_2D) {
-    Tensor *filter_tensor = input_tensors_.at(kWeightIndex);
-    MS_CHECK_PTR(filter_tensor);
-    exp_addr = allocator_->GetRuntimeAddr(filter_tensor, true);
-    broadcast = !(input_tensor_->shape() == filter_tensor->shape());
-  }
-  std::string cur_exp_str;
-  if (broadcast) {
-    cur_exp_str = input_tensors_.size() == DIMENSION_2D ? exp_addr : "&power";
-  } else {
-    cur_exp_str = exp_addr;
+  bool broadcast = false;
+  bool is_scalar_broadcast = false;
+  if (exp_tensor_ != NULL) {
+    broadcast = !(input_tensor_->shape() == exp_tensor_->shape());
+    is_scalar_broadcast = broadcast && (exp_tensor_->ElementsNum() == 1);
   }
   // generate code .h .c
   Collect(context,
@@ -58,7 +59,13 @@ int PowerFP32Coder::DoCode(CoderContext *const context) {
             "power_fp32.c",
           });
   NNaclFp32Serializer code;
-  code.CodeFunction("Power", input_tensor_, cur_exp_str, output_tensor_, len, scale_, shift_, broadcast);
+  if (broadcast && !is_scalar_broadcast) {
+    code.CodeStruct("pow_parameter", *pow_param);
+    code.CodeFunction("PowerWithBroadcast", input_tensor_, exp_tensor_, output_tensor_, len, scale_, shift_,
+                      "&pow_parameter");
+  } else {
+    code.CodeFunction("Power", input_tensor_, exp_tensor_, output_tensor_, len, scale_, shift_, broadcast);
+  }
   context->AppendCode(code.str());
   return RET_OK;
 }

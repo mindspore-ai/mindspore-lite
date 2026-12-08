@@ -23,6 +23,11 @@ extern "C" {
 #endif
 void PRelu(const float *input, float *output, const float *slope, int start, int end, int channel);
 
+// Applies PReLU with generic unidirectional broadcasting from slope to input.
+// This kernel supports ONNX-style right-aligned broadcasting, slope must be broadcastable to input shape.
+void PReluWithBroadcastSlope(const float *input, float *output, const float *slope, const int *input_shape,
+                             const int *slope_shape, const int *slope_strides, int rank, int element_num);
+
 void PReluShareChannel(const float *input, float *output, float slope, int start, int end);
 #ifdef __cplusplus
 }

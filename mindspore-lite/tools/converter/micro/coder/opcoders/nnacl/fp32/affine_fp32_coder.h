@@ -37,6 +37,8 @@ class AffineFP32Coder final : public OperatorCoder {
     free(matmul_primitive_);
     delete matmul_node_;
     matmul_node_ = nullptr;
+    delete splice_param_;
+    splice_param_ = nullptr;
   }
 
   int Prepare(CoderContext *const context) override;

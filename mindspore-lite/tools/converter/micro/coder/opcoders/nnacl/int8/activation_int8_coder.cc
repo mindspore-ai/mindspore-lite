@@ -23,9 +23,12 @@
 #include "schema/model_generated.h"
 #include "src/common/version_manager.h"
 #include "coder/opcoders/nnacl/int8/leaky_relu_int8_coder.h"
-#include "coder/opcoders/nnacl/int8/celu_int8_coder.h"
 #include "coder/opcoders/nnacl/int8/elu_int8_coder.h"
+#include "coder/opcoders/nnacl/int8/celu_int8_coder.h"
 #include "coder/opcoders/nnacl/int8/gelu_int8_coder.h"
+#include "coder/opcoders/nnacl/int8/hswish_int8_coder.h"
+#include "coder/opcoders/nnacl/int8/swish_int8_coder.h"
+#include "coder/opcoders/nnacl/int8/hard_tanh_int8_coder.h"
 
 using mindspore::schema::PrimitiveType_Activation;
 
@@ -83,12 +86,22 @@ std::unique_ptr<OperatorCoder> CPUActivationINT8CoderCreator(const std::vector<T
     case schema::ActivationType_CELU:
       coder = CPUOpCoderCreator<CeluInt8Coder>(in_tensors, out_tensors, node, node_index, target, schema_version);
       break;
+    case schema::ActivationType_SWISH:
+      coder = CPUOpCoderCreator<SwishInt8Coder>(in_tensors, out_tensors, node, node_index, target, schema_version);
+      break;
+    case schema::ActivationType_HSWISH:
+      coder = CPUOpCoderCreator<HswishInt8Coder>(in_tensors, out_tensors, node, node_index, target, schema_version);
+      break;
+    case schema::ActivationType_HARD_TANH:
+      coder = CPUOpCoderCreator<HardTanhInt8Coder>(in_tensors, out_tensors, node, node_index, target, schema_version);
+      break;
     default:
+      MS_LOG(ERROR) << "Activation type error";
       break;
   }
 
   if (coder == nullptr) {
-    MS_LOG(ERROR) << "create conv2d int8 coder failed";
+    MS_LOG(ERROR) << "create activation int8 coder failed";
     return nullptr;
   }
   return coder;

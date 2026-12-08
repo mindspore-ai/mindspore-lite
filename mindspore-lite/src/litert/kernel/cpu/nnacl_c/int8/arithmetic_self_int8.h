@@ -56,6 +56,8 @@ int Int8ElementReciprocal(const int8_t *input, int8_t *output, int element_size,
 
 int Int8ElementErf(const int8_t *input, int8_t *output, int element_size, ArithSelfQuantArg para);
 
+int Int8ElementNegative(const int8_t *input, int8_t *output, int element_size, ArithSelfQuantArg para);
+
 #ifdef __cplusplus
 }
 #endif

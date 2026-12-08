@@ -46,9 +46,6 @@ class OnnxPReluParser : public OnnxNodeParser {
   ~OnnxPReluParser() override = default;
 
   PrimitiveCPtr Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) override;
-
- private:
-  bool SetSlopeFromTensor(const std::unique_ptr<ops::PReLUFusion> &prim, const onnx::TensorProto &slope_data);
 };
 
 class OnnxEluParser : public OnnxNodeParser {
@@ -111,6 +108,14 @@ class OnnxCeluParser : public OnnxNodeParser {
  public:
   OnnxCeluParser() : OnnxNodeParser("Celu") {}
   ~OnnxCeluParser() override = default;
+
+  PrimitiveCPtr Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) override;
+};
+
+class OnnxSwishParser : public OnnxNodeParser {
+ public:
+  OnnxSwishParser() : OnnxNodeParser("Swish") {}
+  ~OnnxSwishParser() override = default;
 
   PrimitiveCPtr Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) override;
 };

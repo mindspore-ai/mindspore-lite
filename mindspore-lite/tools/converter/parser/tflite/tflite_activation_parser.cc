@@ -65,9 +65,25 @@ PrimitiveCPtr TfliteLeakyReluParser::Parse(const std::unique_ptr<tflite::Operato
 PrimitiveCPtr TflitePReLUParser::Parse(const std::unique_ptr<tflite::OperatorT> &tflite_op,
                                        const std::unique_ptr<tflite::SubGraphT> &tflite_subgraph,
                                        const std::unique_ptr<tflite::ModelT> &tflite_model) {
+  MS_CHECK_GE(tflite_op->inputs.size(), C2NUM, nullptr);
+
   auto prim = std::make_unique<ops::PReLUFusion>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
-  prim->set_channel_shared(true);
+  MS_CHECK_TRUE_RET(static_cast<size_t>(tflite_op->inputs.at(SECOND_INPUT)) < tflite_subgraph->tensors.size(), nullptr);
+  const auto &slope_tensor = tflite_subgraph->tensors.at(tflite_op->inputs.at(SECOND_INPUT));
+  if (slope_tensor == nullptr) {
+    MS_LOG(ERROR) << "slope tensor is nullptr";
+    return nullptr;
+  }
+
+  size_t slope_count = 1;
+  for (const auto &dim : slope_tensor->shape) {
+    MS_CHECK_TRUE_RET(dim >= 0, nullptr);
+    const size_t dim_size = static_cast<size_t>(dim);
+    MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(slope_count, dim_size), nullptr);
+    slope_count *= dim_size;
+  }
+  prim->set_channel_shared(slope_count == 1);
 
   return prim->GetPrim();
 }

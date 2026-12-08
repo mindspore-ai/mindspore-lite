@@ -20,6 +20,7 @@
 #include "nnacl_c/common_func.h"
 #include "nnacl_c/tensor_c_utils.h"
 #include "nnacl_c/fp32/where_fp32.h"
+#include "nnacl_c/int8/where_int8.h"
 #ifdef ENABLE_FP16
 #include "nnacl_c/fp16/where_fp16.h"
 #endif
@@ -39,6 +40,12 @@ int WhereExcute(WhereStruct *where, int task_id) {
   return NNACL_OK;
 }
 
+int WhereExcuteInt8(WhereStruct *where, int task_id) {
+  WhereWithTripleInputsInt8((int8_t *)where->x_, (int8_t *)where->y_, (int8_t *)where->output_, &where->args_, task_id,
+                            where->base_.thread_nr_, (const WhereQuantArg *)where->args_.quant_arg_);
+  return NNACL_OK;
+}
+
 int WhereRun(void *cdata, int task_id, float l, float r) {
   WhereStruct *where = (WhereStruct *)cdata;
   NNACL_CHECK_NULL_RETURN_ERR(where);
@@ -50,6 +57,9 @@ int WhereRun(void *cdata, int task_id, float l, float r) {
 
   if (where->data_type_ == kNumberTypeFloat16) {
     return WhereExcuteFp16(where, task_id);
+  }
+  if (where->base_.out_[Index0]->data_type_ == kNumberTypeInt8) {
+    return WhereExcuteInt8(where, task_id);
   }
   return WhereExcute(where, task_id);
 }
@@ -210,21 +220,6 @@ int WhereBroadCastForInput(WhereStruct *where, TensorC *condition, TensorC *x, T
   return NNACL_OK;
 }
 
-static bool WhereCanBroadcast(const TensorC *input, const TensorC *output) {
-  if (input->shape_size_ > output->shape_size_) {
-    return false;
-  }
-  const size_t offset = output->shape_size_ - input->shape_size_;
-  for (size_t i = 0; i < input->shape_size_; ++i) {
-    const int in_dim = input->shape_[i];
-    const int out_dim = output->shape_[i + offset];
-    if (in_dim != out_dim && in_dim != 1) {
-      return false;
-    }
-  }
-  return true;
-}
-
 int WhereRunWithTripleInputs(WhereStruct *where) {
   TensorC *condition = where->base_.in_[Index0];
   NNACL_CHECK_NULL_RETURN_ERR(condition);
@@ -246,7 +241,7 @@ int WhereRunWithTripleInputs(WhereStruct *where) {
   where->output_ = output->data_;
 
   WhereArgs *args = &where->args_;
-  args->condition_ = (bool *)condition->data_;
+  args->condition_ = (const bool *)condition->data_;
   args->condition_num_ = condition_nums;
   args->x_num_ = x_num;
   args->y_num_ = y_num;
@@ -259,9 +254,124 @@ int WhereRunWithTripleInputs(WhereStruct *where) {
   if (out_num < num_max) {
     return NNACL_WHERE_INVALID_OUT_NUM;
   }
+  /* Determine element size for x/y broadcast buffers from output dtype */
+  int data_elem_size;
+  if (output->data_type_ == kNumberTypeInt8) {
+    data_elem_size = sizeof(int8_t);
+  } else {
+    data_elem_size = sizeof(float);
+  }
   if (((condition_nums != 1) && (condition_nums != num_max)) || ((x_num != 1) && (x_num != num_max)) ||
       ((y_num != 1) && (y_num != num_max))) {
-    if (!WhereCanBroadcast(condition, output) || !WhereCanBroadcast(x, output) || !WhereCanBroadcast(y, output)) {
+    if (condition_nums != out_num || x_num != out_num || y_num != out_num) {
+      /* Broadcast condition (bool) to output shape using NumPy-style broadcast rules */
+      if (condition_nums != out_num && condition_nums != 1) {
+        condition_broadcast_buf =
+          where->base_.env_->Alloc(where->base_.env_->allocator_, (size_t)out_num * sizeof(bool));
+        if (condition_broadcast_buf == NULL) {
+          return NNACL_WHERE_BROAD_CAST_FAILED;
+        }
+        const bool *cond_src = (const bool *)condition->data_;
+        bool *cond_dst = (bool *)condition_broadcast_buf;
+        int o_rank_bc = output->shape_size_;
+        int c_rank = condition->shape_size_;
+        for (int i = 0; i < out_num; i++) {
+          int remaining = i;
+          int cond_idx = 0;
+          int cond_stride = 1;
+          for (int d = o_rank_bc - 1; d >= 0; d--) {
+            int out_dim_val = remaining % output->shape_[d];
+            remaining /= output->shape_[d];
+            int cd = d - (o_rank_bc - c_rank);
+            if (cd >= 0 && condition->shape_[cd] != 1) {
+              cond_idx += out_dim_val * cond_stride;
+            }
+            if (cd >= 0) {
+              cond_stride *= condition->shape_[cd];
+            }
+          }
+          cond_dst[i] = cond_src[cond_idx];
+        }
+        args->condition_ = (const bool *)condition_broadcast_buf;
+      }
+      /* Broadcast x (data tensor) to output shape when x_num differs from out_num */
+      if (x_num != out_num && x_num != 1) {
+        x_broadcast_buf = where->base_.env_->Alloc(where->base_.env_->allocator_, (size_t)out_num * data_elem_size);
+        if (x_broadcast_buf == NULL) {
+          if (condition_broadcast_buf != NULL) {
+            where->base_.env_->Free(where->base_.env_->allocator_, condition_broadcast_buf);
+            condition_broadcast_buf = NULL;
+          }
+          return NNACL_WHERE_BROAD_CAST_FAILED;
+        }
+        char *x_dst = (char *)x_broadcast_buf;
+        const char *x_src = (const char *)x->data_;
+        int o_rank_x = output->shape_size_;
+        int x_rank = x->shape_size_;
+        for (int i = 0; i < out_num; i++) {
+          int remaining = i;
+          int x_idx = 0;
+          int x_stride = 1;
+          for (int d = o_rank_x - 1; d >= 0; d--) {
+            int out_dim_val = remaining % output->shape_[d];
+            remaining /= output->shape_[d];
+            int xd = d - (o_rank_x - x_rank);
+            if (xd >= 0 && x->shape_[xd] != 1) {
+              x_idx += out_dim_val * x_stride;
+            }
+            if (xd >= 0) {
+              x_stride *= x->shape_[xd];
+            }
+          }
+          memcpy(x_dst + (size_t)i * data_elem_size, x_src + (size_t)x_idx * data_elem_size, data_elem_size);
+        }
+      }
+      /* Broadcast y (data tensor) to output shape when y_num differs from out_num */
+      if (y_num != out_num && y_num != 1) {
+        y_broadcast_buf = where->base_.env_->Alloc(where->base_.env_->allocator_, (size_t)out_num * data_elem_size);
+        if (y_broadcast_buf == NULL) {
+          if (condition_broadcast_buf != NULL) {
+            where->base_.env_->Free(where->base_.env_->allocator_, condition_broadcast_buf);
+            condition_broadcast_buf = NULL;
+          }
+          if (x_broadcast_buf != NULL) {
+            where->base_.env_->Free(where->base_.env_->allocator_, x_broadcast_buf);
+            x_broadcast_buf = NULL;
+          }
+          return NNACL_WHERE_BROAD_CAST_FAILED;
+        }
+        char *y_dst = (char *)y_broadcast_buf;
+        const char *y_src = (const char *)y->data_;
+        int o_rank_y = output->shape_size_;
+        int y_rank = y->shape_size_;
+        for (int i = 0; i < out_num; i++) {
+          int remaining = i;
+          int y_idx = 0;
+          int y_stride = 1;
+          for (int d = o_rank_y - 1; d >= 0; d--) {
+            int out_dim_val = remaining % output->shape_[d];
+            remaining /= output->shape_[d];
+            int yd = d - (o_rank_y - y_rank);
+            if (yd >= 0 && y->shape_[yd] != 1) {
+              y_idx += out_dim_val * y_stride;
+            }
+            if (yd >= 0) {
+              y_stride *= y->shape_[yd];
+            }
+          }
+          memcpy(y_dst + (size_t)i * data_elem_size, y_src + (size_t)y_idx * data_elem_size, data_elem_size);
+        }
+      }
+      /* Set effective pointers and sizes to output size after broadcasting */
+      where->x_ = (x_broadcast_buf != NULL) ? x_broadcast_buf : x->data_;
+      where->y_ = (y_broadcast_buf != NULL) ? y_broadcast_buf : y->data_;
+      where->output_ = output->data_;
+      args->condition_num_ = out_num;
+      args->x_num_ = out_num;
+      args->y_num_ = out_num;
+      args->max_num_ = out_num;
+    } else {
+      /* The length of three inputs are not equal to 1 or length of output, which is unacceptable */
       return NNACL_WHERE_CONDITION_NUM_INVALID;
     }
     int ret = WhereBroadCastForInput(where, condition, x, y, &condition_broadcast_buf, &x_broadcast_buf,
@@ -280,8 +390,8 @@ int WhereRunWithTripleInputs(WhereStruct *where) {
     args->max_num_ = max_num;
   }
   if (num_max <= 0) {
-    /* Error, inputs' length are zero */
-    return NNACL_WHERE_NUM_MAX_INVALID;
+    /* No elements to process — calibration/reshape may pass through with zero-size tensors */
+    return NNACL_OK;
   }
   int ret =
     where->base_.env_->ParallelLaunch(where->base_.env_->thread_pool_, WhereRun, where, where->base_.thread_nr_);

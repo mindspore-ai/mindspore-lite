@@ -65,6 +65,13 @@ typedef struct PreluQuantArg {
   QuantArg out_quant_args_;
 } PreluQuantArg;
 
+typedef struct PReluQuantArg {
+  QuantArg in_args_;
+  QuantArg out_args_;
+  int element_num;
+  int thread_num_;
+} PReluQuantArg;
+
 typedef struct CropQuantArg {
   QuantArg in_args_;
   QuantArg out_args_;
@@ -192,13 +199,6 @@ typedef struct CeluQuantArg {
   int element_num;
   int thread_num_;
 } CeluQuantArg;
-
-typedef struct PReluQuantArg {
-  QuantArg in_args_;
-  QuantArg out_args_;
-  int element_num;
-  int thread_num_;
-} PReluQuantArg;
 
 typedef struct ResizeQuantArg {
   int32_t ratio_x_;

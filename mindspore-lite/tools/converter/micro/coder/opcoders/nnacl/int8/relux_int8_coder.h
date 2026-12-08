@@ -38,6 +38,10 @@ class ReluxInt8Coder : public OperatorCoder {
 
   int DoCode(CoderContext *const context) override;
 
+  int CollectTrainingInfo(TrainingMemoryPlan *plan) override;
+
+  int DoTrainingCode(CoderContext *const context) override;
+
  protected:
   ReluXQuantArg quant_arg_{};
 

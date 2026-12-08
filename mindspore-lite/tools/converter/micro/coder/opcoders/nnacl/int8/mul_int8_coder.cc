@@ -1,5 +1,5 @@
 /**
- * Copyright 2026 Huawei Technologies Co., Ltd
+ * Copyright 2025 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,7 +21,6 @@
 #include "coder/opcoders/file_collector.h"
 #include "coder/utils/common.h"
 #include "nnacl_c/mul_parameter.h"
-#include "nnacl_c/arithmetic_parameter.h"
 
 using mindspore::schema::PrimitiveType_MulFusion;
 
@@ -37,12 +36,9 @@ int MulInt8Coder::Prepare(CoderContext *const context) {
   // check if need to broadcast
   arith_para_ = reinterpret_cast<ArithmeticParameter *>(parameter_);
   MS_CHECK_PTR(arith_para_);
-
-  // Set broadcasting flag based on shape comparison
   auto input1_shape = input1_->shape();
   auto input2_shape = input2_->shape();
   arith_para_->broadcasting_ = (input1_shape != input2_shape);
-
   need_broadcast_ = arith_para_->broadcasting_;
   if (!need_broadcast_) {
     block_size_ = input1_->ElementsNum();
@@ -57,6 +53,7 @@ int MulInt8Coder::Prepare(CoderContext *const context) {
   const double input1_scale = input1_->quant_params().at(0).scale;
   const double input2_scale = input2_->quant_params().at(0).scale;
   const double output_scale = output_tensor_->quant_params().at(0).scale;
+
   const double real_multiplier = input1_scale * input2_scale / output_scale;
 
   QuantizeMultiplierSmallerThanOne(real_multiplier, &out_mult_, &right_shift);

@@ -17,6 +17,7 @@
 #include "src/litert/kernel/cpu/fp32/arithmetic_fp32.h"
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/fp32/arithmetic_fp32.h"
+#include "nnacl_c/fp32/arithmetic_compare_fp32.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -25,14 +26,23 @@ using mindspore::lite::RET_OK;
 using mindspore::schema::PrimitiveType_AddFusion;
 using mindspore::schema::PrimitiveType_DivFusion;
 using mindspore::schema::PrimitiveType_Eltwise;
+using mindspore::schema::PrimitiveType_Equal;
 using mindspore::schema::PrimitiveType_FloorDiv;
 using mindspore::schema::PrimitiveType_FloorMod;
+using mindspore::schema::PrimitiveType_Greater;
+using mindspore::schema::PrimitiveType_GreaterEqual;
+using mindspore::schema::PrimitiveType_Less;
+using mindspore::schema::PrimitiveType_LessEqual;
 using mindspore::schema::PrimitiveType_LogicalAnd;
 using mindspore::schema::PrimitiveType_LogicalOr;
+#ifdef MSLITE_ENABLE_MICRO
+using mindspore::schema::PrimitiveType_LogicalXor;
+#endif
 using mindspore::schema::PrimitiveType_Maximum;
 using mindspore::schema::PrimitiveType_Minimum;
 using mindspore::schema::PrimitiveType_Mod;
 using mindspore::schema::PrimitiveType_MulFusion;
+using mindspore::schema::PrimitiveType_NotEqual;
 using mindspore::schema::PrimitiveType_RealDiv;
 using mindspore::schema::PrimitiveType_SquaredDifference;
 using mindspore::schema::PrimitiveType_SubFusion;
@@ -101,6 +111,11 @@ void ArithmeticCPUKernel::InitRunFunction(int primitive_type) {
      ElementLogicalAndBool, ElementOptLogicalAnd, ElementOptLogicalAndInt, ElementOptLogicalAndBool},
     {PrimitiveType_LogicalOr, schema::ActivationType_NO_ACTIVATION, ElementLogicalOr, nullptr, ElementLogicalOrBool,
      nullptr, nullptr, ElementOptLogicalOrBool},
+#ifdef MSLITE_ENABLE_MICRO
+    {PrimitiveType_LogicalXor, schema::ActivationType_NO_ACTIVATION, nullptr, nullptr, ElementLogicalXorBool, nullptr,
+     nullptr, nullptr},
+#endif
+
     {PrimitiveType_Maximum, schema::ActivationType_NO_ACTIVATION, ElementMaximum, ElementMaximumInt, nullptr,
      ElementOptMaximum, ElementOptMaximumInt, nullptr},
     {PrimitiveType_Minimum, schema::ActivationType_NO_ACTIVATION, ElementMinimum, ElementMinimumInt, nullptr,
@@ -195,6 +210,9 @@ REG_KERNEL(kCPU, kNumberTypeBool, PrimitiveType_LogicalAnd, LiteKernelCreator<Ar
 REG_KERNEL(kCPU, kNumberTypeInt32, PrimitiveType_LogicalAnd, LiteKernelCreator<ArithmeticCPUKernel>)
 REG_KERNEL(kCPU, kNumberTypeFloat32, PrimitiveType_LogicalOr, LiteKernelCreator<ArithmeticCPUKernel>)
 REG_KERNEL(kCPU, kNumberTypeBool, PrimitiveType_LogicalOr, LiteKernelCreator<ArithmeticCPUKernel>)
+#ifdef MSLITE_ENABLE_MICRO
+REG_KERNEL(kCPU, kNumberTypeBool, PrimitiveType_LogicalXor, LiteKernelCreator<ArithmeticCPUKernel>)
+#endif
 REG_KERNEL(kCPU, kNumberTypeFloat32, PrimitiveType_Maximum, LiteKernelCreator<ArithmeticCPUKernel>)
 REG_KERNEL(kCPU, kNumberTypeFloat32, PrimitiveType_Minimum, LiteKernelCreator<ArithmeticCPUKernel>)
 REG_KERNEL(kCPU, kNumberTypeInt32, PrimitiveType_Maximum, LiteKernelCreator<ArithmeticCPUKernel>)

@@ -430,4 +430,9 @@ void NNaclInt8Serializer::CodeStruct(const std::string &name,
                  reverse_sequence_quant_parameter.zp_in_, reverse_sequence_quant_parameter.zp_out_);
 }
 
+void NNaclInt8Serializer::CodeStruct(const std::string &name, const ModQuantArg &mod_quant_arg) {
+  CodeBaseStruct<false>("ModQuantArg", name, mod_quant_arg.in0_args_, mod_quant_arg.in1_args_, mod_quant_arg.out_args_,
+                        mod_quant_arg.output_activation_min_, mod_quant_arg.output_activation_max_,
+                        mod_quant_arg.output_multiplier_, mod_quant_arg.output_shift_, mod_quant_arg.fmod_);
+}
 }  // namespace mindspore::lite::micro::nnacl

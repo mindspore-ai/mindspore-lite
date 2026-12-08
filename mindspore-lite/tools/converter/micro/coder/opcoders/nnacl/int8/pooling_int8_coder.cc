@@ -124,9 +124,6 @@ int PoolingInt8Coder::DoCode(CoderContext *const context) {
   return lite::RET_OK;
 }
 
-REG_OPERATOR_CODER(kAllTargets, kNumberTypeInt8, PrimitiveType_AvgPoolFusion, CPUOpCoderCreator<PoolingInt8Coder>)
-REG_OPERATOR_CODER(kAllTargets, kNumberTypeInt8, PrimitiveType_MaxPoolFusion, CPUOpCoderCreator<PoolingInt8Coder>)
-
 int PoolingInt8Coder::CollectTrainingInfo(TrainingMemoryPlan *plan) {
   MS_CHECK_TRUE_MSG(plan != nullptr, RET_NULL_PTR, "training memory plan is nullptr.");
   const size_t dy_bytes = output_tensor_->ElementsNum() * sizeof(float);
@@ -141,7 +138,7 @@ int PoolingInt8Coder::DoTrainingCode(CoderContext *const context) {
   MS_CHECK_TRUE_MSG(context != nullptr, RET_NULL_PTR, "context is nullptr.");
   MS_CHECK_TRUE_MSG(training_memory_ != nullptr, RET_ERROR, "pooling training memory is nullptr.");
   auto *pooling_parameter = reinterpret_cast<PoolingParameter *>(parameter_);
-  MS_CHECK_TRUE_MSG(pooling_parameter != nullptr, RET_NULL_PTR, "pooling parameter is nullptr.");
+  MS_CHECK_PTR(pooling_parameter);
   MS_CHECK_TRUE_MSG(pooling_parameter->pool_mode_ == PoolMode_MaxPool, RET_NOT_SUPPORT,
                     "only maxpool int8 training is supported now.");
 
@@ -187,4 +184,7 @@ int PoolingInt8Coder::DoTrainingCode(CoderContext *const context) {
   context->AppendCode(serializer.str());
   return RET_OK;
 }
+
+REG_OPERATOR_CODER(kAllTargets, kNumberTypeInt8, PrimitiveType_AvgPoolFusion, CPUOpCoderCreator<PoolingInt8Coder>)
+REG_OPERATOR_CODER(kAllTargets, kNumberTypeInt8, PrimitiveType_MaxPoolFusion, CPUOpCoderCreator<PoolingInt8Coder>)
 }  // namespace mindspore::lite::micro::nnacl

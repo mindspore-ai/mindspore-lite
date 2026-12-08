@@ -30,6 +30,7 @@ using mindspore::schema::PrimitiveType_ExpFusion;
 using mindspore::schema::PrimitiveType_Floor;
 using mindspore::schema::PrimitiveType_Log;
 using mindspore::schema::PrimitiveType_LogicalNot;
+using mindspore::schema::PrimitiveType_Neg;
 using mindspore::schema::PrimitiveType_Reciprocal;
 using mindspore::schema::PrimitiveType_Round;
 using mindspore::schema::PrimitiveType_Rsqrt;
@@ -44,16 +45,27 @@ int ArithmeticSelfInt8Coder::Prepare(CoderContext *context) {
   auto *input_tensor = input_tensors_.at(kInputIndex);
   CHECK_NULL_RETURN(input_tensor);
   auto in_quant_args = input_tensor->quant_params();
-  CHECK_LESS_RETURN(in_quant_args.size(), 1);
-
-  param_.quant_arg_.in_args_.scale_ = in_quant_args.front().scale;
-  param_.quant_arg_.in_args_.zp_ = in_quant_args.front().zeroPoint * (-1);
-
   auto *out_tensor = output_tensors_.at(kOutputIndex);
   auto out_quant_args = out_tensor->quant_params();
-  CHECK_LESS_RETURN(out_quant_args.size(), 1);
-  param_.quant_arg_.out_args_.scale_ = out_quant_args.front().scale;
-  param_.quant_arg_.out_args_.zp_ = out_quant_args.front().zeroPoint;
+
+  // Neg supports native int8 models without explicit quant params:
+  // use identity scale=1,zp=0 -> Int8ElementNegative computes y=clamp(-x)
+  bool is_neg_native_int8 =
+    (parameter_->type_ == PrimitiveType_Neg && (in_quant_args.empty() || out_quant_args.empty()));
+  if (is_neg_native_int8) {
+    param_.quant_arg_.in_args_.scale_ = 1.0f;
+    param_.quant_arg_.in_args_.zp_ = 0;
+    param_.quant_arg_.out_args_.scale_ = 1.0f;
+    param_.quant_arg_.out_args_.zp_ = 0;
+  } else {
+    CHECK_LESS_RETURN(in_quant_args.size(), 1);
+    param_.quant_arg_.in_args_.scale_ = in_quant_args.front().scale;
+    param_.quant_arg_.in_args_.zp_ = in_quant_args.front().zeroPoint * (-1);
+
+    CHECK_LESS_RETURN(out_quant_args.size(), 1);
+    param_.quant_arg_.out_args_.scale_ = out_quant_args.front().scale;
+    param_.quant_arg_.out_args_.zp_ = out_quant_args.front().zeroPoint;
+  }
 
   param_.quant_arg_.output_activation_max_ = std::numeric_limits<int8_t>::max();
   param_.quant_arg_.output_activation_min_ = std::numeric_limits<int8_t>::min();
@@ -112,6 +124,9 @@ int ArithmeticSelfInt8Coder::Prepare(CoderContext *context) {
     case PrimitiveType_Erf:
       arithmeticSelf_run_ = "Int8ElementErf";
       break;
+    case PrimitiveType_Neg:
+      arithmeticSelf_run_ = "Int8ElementNegative";
+      break;
     default:
       MS_LOG(ERROR) << "Unknown op type " << parameter_->type_;
       return RET_ERROR;
@@ -123,10 +138,12 @@ int ArithmeticSelfInt8Coder::DoCode(CoderContext *const context) {
   Collect(context,
           {
             "nnacl_c/int8/arithmetic_self_int8.h",
+            "nnacl_c/int8/arithmetic_self_kernel_int8.h",
             "nnacl_c/int8/fixed_point.h",
           },
           {
             "arithmetic_self_int8.c",
+            "arithmetic_self_kernel_int8.c",
             "fixed_point.c",
           });
   NNaclInt8Serializer code;
@@ -150,5 +167,6 @@ REG_OPERATOR_CODER(kAllTargets, kNumberTypeInt8, PrimitiveType_Rsqrt, CPUOpCoder
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeInt8, PrimitiveType_Square, CPUOpCoderCreator<ArithmeticSelfInt8Coder>)
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeInt8, PrimitiveType_LogicalNot, CPUOpCoderCreator<ArithmeticSelfInt8Coder>)
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeInt8, PrimitiveType_Reciprocal, CPUOpCoderCreator<ArithmeticSelfInt8Coder>)
+REG_OPERATOR_CODER(kAllTargets, kNumberTypeInt8, PrimitiveType_Neg, CPUOpCoderCreator<ArithmeticSelfInt8Coder>)
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeInt8, PrimitiveType_Erf, CPUOpCoderCreator<ArithmeticSelfInt8Coder>)
 }  // namespace mindspore::lite::micro::nnacl

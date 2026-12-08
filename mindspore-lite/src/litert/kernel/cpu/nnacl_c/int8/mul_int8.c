@@ -106,7 +106,8 @@ void MulInt8NEON(const int8_t *input0_data, const int8_t *input1_data, int8_t *o
 
 void FastMulNHWC(const int8_t *input0_data, const int8_t *input1_data, int8_t *output_data, int depth,
                  int64_t real_dst_count, bool input1_broad, const MulQuantArg *quant_arg) {
-  // input0 need broadcast
+  // input0_data holds the broadcast side. When it comes from the original input1, the zero points
+  // must follow that role (same convention as FastMulNCHW's swap_zp argument).
   int32_t zp1 = quant_arg->in0_quant_args_.zp_;
   int32_t zp2 = quant_arg->in1_quant_args_.zp_;
   if (input1_broad) {

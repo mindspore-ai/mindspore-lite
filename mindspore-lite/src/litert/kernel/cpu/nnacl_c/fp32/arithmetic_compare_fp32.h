@@ -20,9 +20,9 @@
 #ifdef ENABLE_NEON
 #include <arm_neon.h>
 #endif
-#include "nnacl_c/op_base.h"
 #include "nnacl_c/base/arithmetic_base.h"
 #include "nnacl_c/errorcode.h"
+#include "nnacl_c/op_base.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,6 +35,7 @@ int ElementOptEqualInt32(const int32_t *input0, const int32_t *input1, uint8_t *
                          bool first_scalar);
 
 int ElementNotEqualFp32(const float *input0, const float *input1, uint8_t *output, int element_size);
+int ElementNotEqualBool(const bool *input0, const bool *input1, uint8_t *output, int element_size);
 int ElementOptNotEqualFp32(const float *input0, const float *input1, uint8_t *output, int element_size,
                            bool first_scalar);
 int ElementNotEqualInt32(const int32_t *input0, const int32_t *input1, uint8_t *output, int element_size);

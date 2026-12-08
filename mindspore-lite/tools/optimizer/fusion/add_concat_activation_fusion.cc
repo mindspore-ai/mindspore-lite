@@ -97,6 +97,9 @@ const AnfNodePtr AddConcatActivationFusion::Process(const FuncGraphPtr &func_gra
   auto act_prim = ops::GetOperator<ops::Activation>(act_cnode->input(0));
   MS_CHECK_TRUE_RET(act_prim != nullptr, nullptr);
   if (act_prim->GetAttr(ops::kActivationType) != nullptr) {
+    if (act_prim->get_activation_type() != mindspore::RELU && act_prim->get_activation_type() != mindspore::RELU6) {
+      return nullptr;
+    }
     right_add_prim->set_activation_type(act_prim->get_activation_type());
     left_add_prim->set_activation_type(act_prim->get_activation_type());
   }

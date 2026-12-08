@@ -2,6 +2,7 @@
 "mindspore-lite/mindspore-lite/tools/common/flag_parser.cc"                                                "useStlAlgorithm"
 "mindspore-lite/mindspore-lite/tools/common/tensor_util.cc"                                                "useStlAlgorithm"
 "mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_relu_parser.cc"                            "useStlAlgorithm"
+"mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_expand_parser.cc"                          "useStlAlgorithm"
 "mindspore-lite/mindspore-lite/tools/converter/parser/pytorch/pytorch_model_parser.cc"                     "variableScope"
 "mindspore-lite/mindspore-lite/tools/converter/quantizer/quantize_util.cc"                                 "useStlAlgorithm"
 "mindspore-lite/mindspore-lite/tools/optimizer/fusion/batchnorm_to_scale_fusion.cc"                        "nullPointerRedundantCheck"

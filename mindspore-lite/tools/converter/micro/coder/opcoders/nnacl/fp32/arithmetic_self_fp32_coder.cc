@@ -23,6 +23,7 @@
 #include "coder/opcoders/parallel.h"
 
 namespace mindspore::lite::micro::nnacl {
+std::string WrapBool(const std::string &a) { return "(bool *)(" + a + ")"; }
 int ArithmeticSelfFP32Coder::ReSize() {
   data_size_ = input_tensor_->ElementsNum();
   thread_sz_count_ = MSMIN(thread_num_, static_cast<int>(data_size_));
@@ -43,7 +44,7 @@ int ArithmeticSelfFP32Coder::Prepare(CoderContext *const context) {
     {PrimitiveType_Sqrt, [this]() { arithmetic_self_run_ = "ElementSqrt"; }},
     {PrimitiveType_Rsqrt, [this]() { arithmetic_self_run_ = "ElementRsqrt"; }},
     {PrimitiveType_Sin, [this]() { arithmetic_self_run_ = "ElementSin"; }},
-    {PrimitiveType_LogicalNot, [this]() { arithmetic_self_run_ = "ElementLogicalNot"; }},
+    {PrimitiveType_LogicalNot, [this]() { arithmetic_self_run_ = "ElementLogicalNotBool"; }},
     {PrimitiveType_Floor, [this]() { arithmetic_self_run_ = "ElementFloor"; }},
     {PrimitiveType_Ceil, [this]() { arithmetic_self_run_ = "ElementCeil"; }},
     {PrimitiveType_Round, [this]() { arithmetic_self_run_ = "ElementRound"; }},
@@ -67,15 +68,32 @@ int ArithmeticSelfFP32Coder::DoCode(CoderContext *const context) {
 
   MS_CHECK_TRUE(!arithmetic_self_run_.empty(), "arithmetic_run function is nullptr!");
 
-  Collect(context,
-          {
-            "nnacl_c/fp32/arithmetic_self_fp32.h",
-          },
-          {
-            "arithmetic_self_fp32.c",
-          });
+  if (arithmetic_self_run_ == "ElementLogicalNotBool" || arithmetic_self_run_ == "ElementNegative" ||
+      arithmetic_self_run_ == "ElementErf") {
+    Collect(context,
+            {
+              "nnacl_c/fp32/arithmetic_self_kernel_fp32.h",
+            },
+            {
+              "arithmetic_self_kernel_fp32.c",
+            });
+  } else {
+    Collect(context,
+            {
+              "nnacl_c/fp32/arithmetic_self_fp32.h",
+            },
+            {
+              "arithmetic_self_fp32.c",
+            });
+  }
   NNaclFp32Serializer code;
-  code.CodeFunction(arithmetic_self_run_, input_tensor_, output_tensor_, size);
+  if (arithmetic_self_run_ == "ElementLogicalNotBool") {
+    input_ptr_str_ = allocator_->GetRuntimeAddr(input_tensor_, input_tensor_->IsConst());
+    output_ptr_str_ = allocator_->GetRuntimeAddr(output_tensor_);
+    code.CodeFunction(arithmetic_self_run_, WrapBool(input_ptr_str_), WrapBool(output_ptr_str_), size);
+  } else {
+    code.CodeFunction(arithmetic_self_run_, input_tensor_, output_tensor_, size);
+  }
 
   MS_LOG(DEBUG) << "ArithmeticSelfFP32Coder has been called";
   context->AppendCode(code.str());
@@ -97,8 +115,7 @@ REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_Rsqrt, CPUOpCo
 
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_Sin, CPUOpCoderCreator<ArithmeticSelfFP32Coder>)
 
-REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_LogicalNot,
-                   CPUOpCoderCreator<ArithmeticSelfFP32Coder>)
+REG_OPERATOR_CODER(kAllTargets, kNumberTypeBool, PrimitiveType_LogicalNot, CPUOpCoderCreator<ArithmeticSelfFP32Coder>)
 
 REG_OPERATOR_CODER(kAllTargets, kNumberTypeFloat32, PrimitiveType_Floor, CPUOpCoderCreator<ArithmeticSelfFP32Coder>)
 

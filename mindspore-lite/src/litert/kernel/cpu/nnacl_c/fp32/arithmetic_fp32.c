@@ -121,6 +121,39 @@ int ElementOptModInt(const int32_t *in0, const int32_t *in1, int32_t *out, int s
   return NNACL_OK;
 }
 
+// fmod=0: remainder sign follows divisor (ONNX Mod default, like Python modulo)
+int ElementModInt0(const int32_t *in0, const int32_t *in1, int32_t *out, int size) {
+  for (int i = 0; i < size; i++) {
+    NNACL_CHECK_ZERO_RETURN_ERR(in1[i]);
+    out[i] = in0[i] % in1[i];
+    if ((out[i] < 0 && in1[i] > 0) || (out[i] > 0 && in1[i] < 0)) {
+      out[i] += in1[i];
+    }
+  }
+  return NNACL_OK;
+}
+
+int ElementOptModInt0(const int32_t *in0, const int32_t *in1, int32_t *out, int size, bool first_scalar) {
+  if (first_scalar) {
+    for (int index = 0; index < size; index++) {
+      NNACL_CHECK_ZERO_RETURN_ERR(in1[index]);
+      out[index] = in0[0] % in1[index];
+      if ((out[index] < 0 && in1[index] > 0) || (out[index] > 0 && in1[index] < 0)) {
+        out[index] += in1[index];
+      }
+    }
+  } else {
+    NNACL_CHECK_ZERO_RETURN_ERR(in1[0]);
+    for (int index = 0; index < size; index++) {
+      out[index] = in0[index] % in1[0];
+      if ((out[index] < 0 && in1[0] > 0) || (out[index] > 0 && in1[0] < 0)) {
+        out[index] += in1[0];
+      }
+    }
+  }
+  return NNACL_OK;
+}
+
 int ElementFloorDiv(const float *in0, const float *in1, float *out, int size) {
   int i = 0;
 
@@ -314,6 +347,14 @@ int ElementOptLogicalOrBool(const bool *in0, const bool *in1, bool *out, int siz
     }
   }
 
+  return NNACL_OK;
+}
+
+int ElementLogicalXorBool(const bool *in0, const bool *in1, bool *out, int size) {
+  int index = 0;
+  for (; index < size; ++index) {
+    out[index] = (in0[index] ^ in1[index]);
+  }
   return NNACL_OK;
 }
 

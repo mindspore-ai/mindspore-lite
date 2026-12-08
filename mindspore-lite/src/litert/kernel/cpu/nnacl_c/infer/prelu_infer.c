@@ -74,13 +74,15 @@ int PReluInferShape(const TensorC *const *inputs, size_t inputs_size, TensorC **
   // ONNX PRelu requires unidirectional broadcasting: slope must be broadcastable to input.
   int ret = SetPReluBroadcastInfo(input, slope, param);
   if (ret != NNACL_OK) {
-    return ret;
+    // Some converted graphs keep the original NCHW layout here, where a 1-D per-channel slope [C] is not
+    // right-alignable. Fall back to the legacy slope handling in the kernel instead of failing the whole graph.
+    param->broadcast_mode_ = PRELU_BROADCAST_SCALAR;
+    param->rank_ = 0;
+    param->element_num_ = 0;
   }
 
   SetShapeTensor(output, input);
   return NNACL_OK;
 }
 
-// Registration is handled by the g_infer_func table in infer_register.c (which
-// selects PReluInferShape); a REG_INFER(PReLU, ...) here would expand to the same
-// RegPReLUInfer constructor symbol that common_infer.c already defines.
+REG_INFER(PReLU, PrimType_PReLUFusion, PReluInferShape)
