@@ -120,6 +120,7 @@ bool StepForward(GenContext *ctx, const std::vector<int32_t> &token_ids, int32_t
 
 void FinishGeneration(InternalEngine *e) {
   std::lock_guard<std::mutex> lock(e->engine_mutex);
+  e->active_generation_id.store(0);
   e->state.store(EngineState::Value::kReady);
 }
 
@@ -134,8 +135,9 @@ MSLLMStatus PrepareGeneration(InternalEngine *e, const char *prompt, std::vector
     if (!e->model || !e->tokenizer || !e->sampler || !e->model->IsLoaded()) {
       return kMSLLM_ERROR_INVALID_ARGS;
     }
-    e->state.store(EngineState::Value::kGenerating);
     e->abort_flag.store(false);
+    e->active_generation_id.store(++e->last_generation_id);
+    e->state.store(EngineState::Value::kGenerating);
   }
   {
     std::lock_guard<std::mutex> lock(e->config_mutex);
@@ -177,6 +179,9 @@ struct GenerationOutcome {
 // observer may collect ids or deliver text without changing that sequence.
 GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &input_ids, int32_t max_new,
                                 const std::atomic<bool> *cancel, const std::function<void(int32_t)> &on_token) {
+  if (cancel != nullptr && cancel->load()) {
+    return {kMSLLM_SUCCESS, kMSLLM_STOPPED_BY_USER, false};
+  }
   GenContext ctx{e, true};
   mslite_llm::SamplerNpu sampler_npu(e->backend_sampling);
   mslite_llm::BackendOutput backend_output;
@@ -220,14 +225,14 @@ GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &i
 }
 
 MSLLMStatus GenerateText(InternalEngine *e, const std::vector<int32_t> &input_ids, int32_t max_new,
-                         std::string *output) {
+                         const std::atomic<bool> *cancel, std::string *output) {
   std::vector<int32_t> generated_ids;
-  const auto result = RunGeneration(e, input_ids, max_new, nullptr,
+  const auto result = RunGeneration(e, input_ids, max_new, cancel,
                                     [&generated_ids](int32_t token_id) { generated_ids.push_back(token_id); });
   if (result.status == kMSLLM_SUCCESS && !generated_ids.empty()) {
     *output = e->tokenizer->Decode(generated_ids);
   }
-  return result.status;
+  return result.reason == kMSLLM_STOPPED_BY_USER ? kMSLLM_ERROR_ABORTED : result.status;
 }
 
 MSLLMStatus GenerateStream(InternalEngine *e, const std::vector<int32_t> &input_ids, int32_t max_new,
@@ -279,7 +284,7 @@ MSLLMStatus MSLLMDestroyModel(MSLLMModelHandle *llm_model) {
   if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
 
   // Refuse to destroy while a generation is in-flight. Caller sequence:
-  // Abort -> wait for StreamGenerate to return -> Destroy.
+  // Abort -> wait for generation to return -> Destroy.
   if (e->state.load() == EngineState::Value::kGenerating) return kMSLLM_ERROR_BUSY;
 
   delete e;
@@ -409,11 +414,13 @@ MSLLMStatus MSLLMGenerate(MSLLMModelHandle llm_model, const char *prompt, char *
   std::vector<int32_t> input_ids;
   MSLLMGenerationConfig cfg = {};
   auto status = PrepareGeneration(e, prompt, &input_ids, &cfg);
-  if (status != kMSLLM_SUCCESS) return status;
-  std::string output;
-  status = GenerateText(e, input_ids, cfg.max_new_tokens, &output);
-  FinishGeneration(e);
   if (status != kMSLLM_SUCCESS) {
+    return status;
+  }
+  std::string output;
+  status = GenerateText(e, input_ids, cfg.max_new_tokens, &e->abort_flag, &output);
+  FinishGeneration(e);
+  if (status != kMSLLM_SUCCESS && status != kMSLLM_ERROR_ABORTED) {
     return status;
   }
   int64_t needed = static_cast<int64_t>(output.size()) + 1;
@@ -421,7 +428,7 @@ MSLLMStatus MSLLMGenerate(MSLLMModelHandle llm_model, const char *prompt, char *
   if (memcpy_s(generated_text, static_cast<size_t>(text_size), output.c_str(), static_cast<size_t>(needed)) != EOK) {
     return kMSLLM_ERROR_BUFFER_TOO_SMALL;
   }
-  return kMSLLM_SUCCESS;
+  return status;
 }
 
 MSLLMStatus MSLLMStreamGenerate(MSLLMModelHandle llm_model, const char *prompt, MSLLMStreamCallback callback,
@@ -435,20 +442,25 @@ MSLLMStatus MSLLMStreamGenerate(MSLLMModelHandle llm_model, const char *prompt, 
   std::vector<int32_t> input_ids;
   MSLLMGenerationConfig cfg = {};
   auto status = PrepareGeneration(e, prompt, &input_ids, &cfg);
-  if (status != kMSLLM_SUCCESS) return status;
+  if (status != kMSLLM_SUCCESS) {
+    return status;
+  }
   status = GenerateStream(e, input_ids, cfg.max_new_tokens, callback, user_data);
   FinishGeneration(e);
   return status;
 }
 
 MSLLMStatus MSLLMAbort(MSLLMModelHandle llm_model) {
-  if (llm_model == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
+  if (llm_model == nullptr) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
-  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
-
-  // Only affect an in-flight streaming generation; otherwise no-op (#13).
-  if (e->state.load() == EngineState::Value::kGenerating) {
-    e->abort_flag.store(true);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  const auto generation_id = e->active_generation_id.load();
+  if (generation_id != 0) {
+    e->RequestGenerationAbort(generation_id);
   }
   return kMSLLM_SUCCESS;
 }

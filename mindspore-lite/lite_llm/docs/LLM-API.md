@@ -85,7 +85,7 @@ KVCache缓存池，用于复用历史Prompt的KVCache，减少Prefill计算。
 ##### 术语
 
 - **流式**：每次只生成1个Token，通过异步回调逐 token 上报；终止原因（EOS/超限/用户中止/出错）由LLM运行时判定并经回调的 `reason` 上报。适用于用户交互场景。
-- **非流式**：一次性生成全部文本，直到EOS或者超过生成长度限制而终止，适用于后台非交互的生成场景。
+- **非流式**：达到 EOS、生成长度限制或响应用户中止后，一次性返回已生成的文本，适用于后台非交互的生成场景。
 
 ##### 接口使用场景分析
 
@@ -318,7 +318,9 @@ enum MSLLMFinishReason {
  * @brief Generate text with specific user prompt, blocking until finished.
  *
  * max_new_tokens 语义（#3）：0 = 不设输出上限，生成到 EOS 或撞上下文窗口；
- * >0 = 显式输出上限（先到先止）。非流式不可中止（D8）。
+ * >0 = 显式输出上限（先到先止）。
+ * MSLLMAbort 中止后返回 kMSLLM_ERROR_ABORTED，并写入已生成文本。
+ * 缓冲区放不下部分文本及末尾的 NUL 时，返回 kMSLLM_ERROR_BUFFER_TOO_SMALL。
  *
  * @param generated_text Caller-provided output buffer.
  * @param text_size Size of generated_text in bytes.
@@ -347,9 +349,7 @@ MSLLMStatus MSLLMGenerate(MSLLMModelHandle llm_model,
  * Contract:
  *   - MUST NOT throw: exceptions crossing the extern "C" boundary terminate.
  *   - @param token is only valid for the duration of the call; copy to retain.
- *   - May call MSLLMAbort from within (it is non-blocking); calling config
- *     interfaces (MSLLMSetGenerationConfig / MSLLMApplyChatTemplate) from within
- *     returns kMSLLM_ERROR_BUSY (the model is GENERATING on this thread).
+ *   - Call MSLLMAbort from another thread. Do not call MSLLM APIs from the callback.
  *
  * @param token Incremental text, NULL on the final invocation. 中文/emoji 等多字节
  *        UTF-8 字符由库按完整字符交付（#17：tokenizer 增量解码，跨 token 的字节
@@ -414,24 +414,19 @@ void MSLLMStreamGenerate(llm_model) {
 
 ```
 
-###### **中止流式生成接口**
+###### **中止生成接口**
 
 ```C
 
 /**
- * @brief Request early termination of an in-progress streaming generation.
+ * @brief Request early termination of an in-progress generation.
  *
- * Only affects MSLLMStreamGenerate: 仅在 GENERATING 态才置中止标志（#13），
- * 其它状态调用是 no-op 但仍返回 kMSLLM_SUCCESS（#15：幂等）。
- * the decode loop observes the flag,
- * the blocked call returns kMSLLM_SUCCESS, and the final callback's
- * reason is kMSLLM_STOPPED_BY_USER.
+ * 适用于 MSLLMGenerate 和 MSLLMStreamGenerate。空闲时调用仍返回 kMSLLM_SUCCESS。
+ * 生效后，同步生成返回 kMSLLM_ERROR_ABORTED 和已生成文本。流式生成通过
+ * 终结回调报告 kMSLLM_STOPPED_BY_USER，并返回 kMSLLM_SUCCESS。
  *
- * Has no effect during MSLLMGenerate (non-streaming): non-streaming
- * generations cannot be interrupted (D8).
- *
- * Safe to call from any thread, including from within the stream callback.
- * Non-blocking: only sets a flag.
+ * 从其他线程调用。Abort 返回后，运行中的后端调用继续执行至返回，
+ * 生成线程在检查到中止请求时退出生成循环。
  */
 MSLLMStatus MSLLMAbort(MSLLMModelHandle llm_model);
 
@@ -528,6 +523,8 @@ enum MSLLMStatus {
     kMSLLM_ERROR_INTERNAL = 9,
     /** caller-provided buffer is too small; nothing was written. */
     kMSLLM_ERROR_BUFFER_TOO_SMALL = 10,
+    /** A synchronous generation stopped at the user's request. */
+    kMSLLM_ERROR_ABORTED = 11,
 };
 
 ```
@@ -542,6 +539,7 @@ enum MSLLMStatus {
 | ------------- | ---------------------------------------------------- | ---------------------------------------------------------------- |
 | 调用本身失败（生成未开始） | `MSLLMStreamGenerate` / `MSLLMGenerate` 返回错误码；无回调    | `INVALID_ARGS`、`BUSY`、`NOT_SUPPORTED`、`CONTEXT_OVERFLOW`         |
 | 生成中途失败        | 流式：终结回调（token=NULL，reason=`ERROR`）后返回错误码；非流式：直接返回错误码 | `INFERENCE`、`OOM`                                                |
+| 用户中止同步生成 | `MSLLMGenerate` 返回状态并写入已生成文本 | `ABORTED`（缓冲区不足时为 `BUFFER_TOO_SMALL`） |
 | 生成终止原因（非错误）   | 回调的 `reason` 参数（仅流式）                                 | `EOS`、`MAX_CONTEXT_LENGTH`、`MAX_OUTPUT_LENGTH`、`STOPPED_BY_USER` |
 
 返回值与 `reason` 互不替代：返回值表示"调用是否成功执行"，`reason` 表示"生成因何结束"。即使正常结束（EOS），`reason` 也是 `kMSLLM_FINISHED_BY_EOS` 而非错误码。中途出错时两者同时出现：终结回调的 `reason` 说明"生成因出错终止"（`kMSLLM_FINISHED_BY_ERROR`），返回值给出具体错误码（`INFERENCE` / `OOM`）。
@@ -576,14 +574,15 @@ enum MSLLMStatus {
                     │         → kMSLLM_ERROR_BUSY
                     │ 三种出口：
                     │   ① 正常终止（EOS / 长度上限）
-                    │   ② MSLLMAbort —— 仅流式响应（非流式期间调用被忽略）
+                    │   ② MSLLMAbort —— 设置中止标志，仍处于 GENERATING
                     │   ③ 中途出错（INFERENCE / OOM）
                     ▼
                 函数返回，回到 READY：
                 - 流式：终结回调（token=NULL）的 reason = EOS /
                   MAX_CONTEXT_LENGTH / MAX_OUTPUT_LENGTH / STOPPED_BY_USER /
                   ERROR；① ② 返回 SUCCESS，③ 返回对应错误码
-                - 非流式：① 返回 SUCCESS（完整文本）；③ 返回错误码；② 不适用
+                - 非流式：① 返回 SUCCESS（完整文本）；② 返回 ABORTED（部分文本）；
+                  ③ 返回错误码。输出缓冲区不足时返回 BUFFER_TOO_SMALL。
 
 ```
 
@@ -673,7 +672,7 @@ int main() {
 
 // 调用方的实现
 // 回调在发起调用的线程上执行（UI 场景应置于 Task/Worker 中，见下文）。
-// 契约：不得抛异常；token 指针仅回调期间有效；可调用非阻塞的 MSLLMAbort。
+// 契约：不得抛异常；token 指针仅回调期间有效；从其他线程调用 MSLLMAbort。
 void OnToken(const char *token, MSLLMFinishReason reason, void *user_data) {
     auto *ctx = static_cast<MyUiContext *>(user_data);
 
@@ -749,11 +748,11 @@ worker.postMessage({ prompt: prompt_text });
 
 ```
 
-流式场景提前终止：从任意线程（含回调内部）调用 `MSLLMAbort`，解码循环在下一步检查到中止标志，函数随即返回（`kMSLLM_SUCCESS`），最终回调的 `reason` 为 `kMSLLM_STOPPED_BY_USER`。`MSLLMAbort` 仅对 `MSLLMStreamGenerate` 生效；`MSLLMGenerate`（非流式）期间调用被忽略——非流式没有回调通道上报中止原因，因此不可中止；需要"停止按钮"打断长生成时请使用流式接口。
+从其他线程调用 `MSLLMAbort` 可请求停止同步或流式生成。中止只针对调用观察到的那一轮生成。若该轮在请求生效前结束，请求失效。生成线程在 prefill 前和处理完每个生成 token 后检查中止请求。若中止生效，同步生成返回 `kMSLLM_ERROR_ABORTED` 和已生成文本，流式生成在终结回调中报告 `kMSLLM_STOPPED_BY_USER` 后返回 `kMSLLM_SUCCESS`。
 
 ```C
 
-MSLLMAbort(llm_model);  // 非阻塞接口，通知流式推理结束，执行完立即返回；被阻塞的 MSLLMStreamGenerate 随后自行返回
+MSLLMAbort(llm_model);  // 请求中止当前生成，随即返回
 
 ```
 
@@ -762,7 +761,7 @@ MSLLMAbort(llm_model);  // 非阻塞接口，通知流式推理结束，执行�
 ```C
 
 MSLLMAbort(llm_model);  // 请求中止，非阻塞
-// 等待进行中的 MSLLMStreamGenerate 返回（它在 Abort 后自行收敛），
+// 等待进行中的 MSLLMGenerate 或 MSLLMStreamGenerate 返回，
 // 回到 READY 后再发起新请求，此时不会返回 BUSY。
 
 ```
@@ -852,7 +851,7 @@ Chat template 的应用位置是此边界的直接推论：由于 tokenizer 不�
 | #   | 风险                            | 规范要求                                                                                                                                                                                                                                                                                  |
 | --- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | R1  | 回调运行在发起调用的线程上，阻塞期间该线程被占用      | 契约显式声明；UI 场景调用方须在 Task/Worker 中发起，避免冻结 UI 线程。回调**不得抛异常**（异常穿过 `extern "C"` 边界将导致 `std::terminate`）                                                                                                                                                                                    |
-| R2  | 回调内再次调用生成类接口（重入）              | 生成接口先检查会话状态、再上锁；生成进行中调用返回 `kMSLLM_ERROR_BUSY`。同一线程上真实重入不可能（循环尚未结束），此约束主要保护实现不因此死锁                                                                                                                                                                                                     |
+| R2  | 回调内再次调用 MSLLM 接口（重入） | 公开契约不允许从回调重入。内部防御性单测用于检查误用时的行为，不构成对其返回码的保证。 |
 | R3  | 回调携带的 token 文本指针指向库内部临时缓冲     | 契约声明"指针仅回调期间有效，需要留存必须自行拷贝"                                                                                                                                                                                                                                                            |
 | R4  | 推理过程错误的上报                     | **全部错误同步返回**（函数返回错误码）。流式中途出错（`INFERENCE` / `OOM`）先发终结回调（token=NULL，reason=`kMSLLM_FINISHED_BY_ERROR`）再返回错误码——"最后一次调用 token=NULL"的契约在所有路径成立。生成终止原因经回调 `reason` 上报（`EOS` / `MAX_CONTEXT_LENGTH` / `MAX_OUTPUT_LENGTH` / `STOPPED_BY_USER` / `ERROR`）。两者互不替代：返回值表示调用是否成功，reason 表示生成因何结束 |
 | R5  | 跨线程并发发起第二次生成（另一线程在生成期间调用生成接口） | **显式返回 `kMSLLM_ERROR_BUSY`**，禁止排队与内部阻塞等待                                                                                                                                                                                                                                              |
@@ -864,7 +863,7 @@ Chat template 的应用位置是此边界的直接推论：由于 tokenizer 不�
 - 单个会话同一时刻仅一个生成在执行；并发发起返回 `BUSY`（R5）。
 - 不同会话之间线程安全。
 - 生成进行中（`GENERATING` 态），配置类接口同样返回 `kMSLLM_ERROR_BUSY`：`MSLLMSetGenerationConfig`（生成期间变更配置会竞态）与 `MSLLMApplyChatTemplate`（统一规则，避免调用方逐接口记忆并发语义，D9）；`MSLLMGetUsage` 同理（见 D5）。
-- `MSLLMAbort` 可从任意线程调用，包括回调所在线程与另一线程；非阻塞，仅置标志。**仅对 `MSLLMStreamGenerate` 生效**；`MSLLMGenerate`（非流式）期间调用被忽略（D8）。
+- 从其他线程调用 `MSLLMAbort` 可以中止同步或流式生成。请求发出后，该实例在生成结束前仍处于忙碌状态。
 - 销毁会话必须在生成返回之后进行 —— 阻塞式形态下调用方天然满足（发起调用的线程阻塞在函数内），无需额外规约。
 
 #### **设计取舍：会话与多轮对话**
