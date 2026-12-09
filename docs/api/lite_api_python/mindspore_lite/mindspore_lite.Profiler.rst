@@ -25,6 +25,43 @@ mindspore_lite.Profiler
         - **ValueError** - `aic_metrics` 或 `profiler_level` 取值不在支持范围内，或 `output` 无法作为目录使用。
         - **RuntimeError** - 无法加载CANN的profiling库，通常表示Ascend环境未正确配置，例如未执行 ``source ${ASCEND_HOME_PATH}/set_env.sh`` 。
 
+    .. py:method:: close()
+
+        关闭采集窗口。
+
+        与 :func:`mindspore_lite.Profiler.stop` 的行为一致，区别在于会一次性关闭所有嵌套的采集窗口。关闭后可以重新调用 :func:`mindspore_lite.Profiler.start` ，但建议为新一轮采集创建新的 `Profiler` 实例。
+
+        异常：
+            - **RuntimeError** - CANN的采集接口调用失败。此时进程级采集会话标记仍会被释放，可以重新调用 :func:`mindspore_lite.Profiler.start` 。
+
+    .. py:method:: device_ids
+        :property:
+
+        获取要采集的设备编号列表。
+
+        未调用 :func:`mindspore_lite.Profiler.set_device_ids` 时，返回环境变量 ``ASCEND_RT_VISIBLE_DEVICES`` 中的设备编号，该变量未设置时返回 ``[0]`` 。
+
+        返回：
+            list[int]，设备编号列表。
+
+    .. py:method:: mask
+        :property:
+
+        获取当前生效的采集掩码。
+
+        初始值由构造参数 `profiler_level` 、 `hccl` 、 `l2` 决定，之后每次调用 :func:`mindspore_lite.Profiler.set_mask` 都会逐项按位覆盖它。可在调用 :func:`mindspore_lite.Profiler.start` 之前读取该属性，确认最终的采集项。
+
+        返回：
+            int，当前生效的采集掩码。
+
+    .. py:method:: output
+        :property:
+
+        获取profiling数据的落盘目录，返回规范化后的绝对路径。
+
+        返回：
+            str，落盘目录的绝对路径。
+
     .. py:method:: set_device_ids(device_ids)
 
         设置要采集的设备编号。
@@ -76,39 +113,3 @@ mindspore_lite.Profiler
         异常：
             - **RuntimeError** - CANN的采集接口调用失败。此时进程级采集会话标记仍会被释放，可以重新调用 :func:`mindspore_lite.Profiler.start` 。
 
-    .. py:method:: close()
-
-        关闭采集窗口。
-
-        与 :func:`mindspore_lite.Profiler.stop` 的行为一致，区别在于会一次性关闭所有嵌套的采集窗口。关闭后可以重新调用 :func:`mindspore_lite.Profiler.start` ，但建议为新一轮采集创建新的 `Profiler` 实例。
-
-        异常：
-            - **RuntimeError** - CANN的采集接口调用失败。此时进程级采集会话标记仍会被释放，可以重新调用 :func:`mindspore_lite.Profiler.start` 。
-
-    .. py:method:: output
-        :property:
-
-        获取profiling数据的落盘目录，返回规范化后的绝对路径。
-
-        返回：
-            str，落盘目录的绝对路径。
-
-    .. py:method:: mask
-        :property:
-
-        获取当前生效的采集掩码。
-
-        初始值由构造参数 `profiler_level` 、 `hccl` 、 `l2` 决定，之后每次调用 :func:`mindspore_lite.Profiler.set_mask` 都会逐项按位覆盖它。可在调用 :func:`mindspore_lite.Profiler.start` 之前读取该属性，确认最终的采集项。
-
-        返回：
-            int，当前生效的采集掩码。
-
-    .. py:method:: device_ids
-        :property:
-
-        获取要采集的设备编号列表。
-
-        未调用 :func:`mindspore_lite.Profiler.set_device_ids` 时，返回环境变量 ``ASCEND_RT_VISIBLE_DEVICES`` 中的设备编号，该变量未设置时返回 ``[0]`` 。
-
-        返回：
-            list[int]，设备编号列表。
