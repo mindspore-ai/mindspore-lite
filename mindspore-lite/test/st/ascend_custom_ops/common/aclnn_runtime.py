@@ -26,7 +26,7 @@ Public API (used by the ``test_*.py`` case modules of each SoC directory):
     rt = AclnnRuntime(vendor_dir, device_id)
     x1 = rt.tensor(np_array, fmt=FORMAT_ND, name="x1")     # device input
     y = rt.out(shape, np.float16, fmt=FORMAT_ND, name="y")  # device output
-    rt.run_case(Case(...))                                # func + acc + perf
+    rt.run_case(BaseCase(...))                                # func + acc + perf
     rt.close()
 
 Reporting format (stable, one record per line, ``key=value``):
@@ -170,7 +170,7 @@ class DevTensor:
             self.ptr = None
 
 
-class Case:
+class BaseCase:
     """One operator scenario.
 
     name   : unique scenario name (also used in the report lines)
@@ -183,7 +183,8 @@ class Case:
     """
 
     def __init__(self, name, op, args, outs, shape, check, decode=None,
-                 repeat_check=True):
+                 repeat_check=True, expect_error=False, stress=0,
+                 stress_fn=None, seed=None, refs=None):
         self.name = name
         self.op = op
         self.args = args
@@ -194,19 +195,38 @@ class Case:
         # Stability gate: a second fresh launch must reproduce the first one
         # bit-exactly. Ops with in-place state (stateRef) pass False.
         self.repeat_check = repeat_check
+        # Rejection cases: tiling must refuse the shape, so an error from
+        # GetWorkspaceSize/execute is the PASS condition.
+        self.expect_error = expect_error
+        # Optional soak: extra launches after the accuracy run, each compared
+        # bit-exactly with the first (catches intermittent/racy kernels).
+        self.stress = int(stress)
+        # For ops with in-place state (stateRef) the caller supplies a hook
+        # that restores the inputs and returns one clean launch's outputs; the
+        # soak then compares those runs against each other.
+        self.stress_fn = stress_fn
+        # Seed this case's data was generated from (with the run's seed salt);
+        # printed and dumped on failure for exact reproduction.
+        self.seed = seed
+        # Optional golden arrays by output name, dumped on failure.
+        self.refs = refs
         self.result = None
         self.median_us = None
 
 
 class AclnnRuntime:
     """ACL runtime: device, stream, tensor and executor lifecycle."""
-    def __init__(self, vendor_dir, device_id=0, iters=50, warmup=10, verbose=True):
+    def __init__(self, vendor_dir, device_id=0, iters=50, warmup=10,
+                 stress_runs=0, verbose=True):
         if int(iters) < 1:
             raise ValueError(f"iters must be >= 1, got {iters}")
+        if int(stress_runs) < 0:
+            raise ValueError(f"stress_runs must be >= 0, got {stress_runs}")
         self.vendor = os.path.abspath(vendor_dir)
         self.device_id = device_id
         self.iters = iters
         self.warmup = warmup
+        self.stress_runs = stress_runs
         self.verbose = verbose
         cann = os.environ.get("ASCEND_HOME_PATH") or os.environ.get("ASCEND_TOOLKIT_HOME")
         if not cann:
@@ -453,7 +473,19 @@ class AclnnRuntime:
         try:
             ws_size = self.execute(case.op, case.args)
         except Exception as exc:
+            # Only a rejection raised by GetWorkspaceSize (tiling/op-def
+            # validation) honours expect_error; a fault at any later stage
+            # (launch/sync/memcpy) is a real failure even for rejection cases.
+            if case.expect_error and "GetWorkspaceSize" in str(exc):
+                reason = str(exc).splitlines()[0][:120].replace(" ", "_")
+                print(f"[FUNC] {tag} status=PASS detail=rejected:{reason}")
+                case.result = True
+                return True
             print(f"[FUNC] {tag} status=FAIL detail={exc}")
+            case.result = False
+            return False
+        if case.expect_error:
+            print(f"[FUNC] {tag} status=FAIL detail=accepted-but-should-be-rejected")
             case.result = False
             return False
         print(f"[FUNC] {tag} status=PASS")
@@ -463,7 +495,7 @@ class AclnnRuntime:
             first = [_raw(tensor, case) for tensor in case.outs]
             self.execute(case.op, case.args)
             second = [_raw(tensor, case) for tensor in case.outs]
-            stable = all(np.array_equal(prev, curr) for prev, curr in zip(first, second))
+            stable = all(_same(prev, curr) for prev, curr in zip(first, second))
             worst = 0.0
             for prev, curr in zip(first, second):
                 if prev.dtype.kind in "fiub" and prev.size:
@@ -473,6 +505,34 @@ class AclnnRuntime:
                   f"tol=exact status={'PASS' if stable else 'FAIL'}")
             if not stable:
                 ok = False
+            # Soak: extra launches, each compared bit-exactly with the first.
+            # This is the gate that catches intermittent (racy) kernels.
+            runs = case.stress or self.stress_runs
+            if runs:
+                mism = 0
+                for _ in range(runs):
+                    self.execute(case.op, case.args)
+                    cur = [_raw(tensor, case) for tensor in case.outs]
+                    mism += sum(0 if _same(prev, curr) else 1
+                                for prev, curr in zip(first, cur))
+                ok = ok and (mism == 0)
+                print(f"[ACC] {tag} metric=stress_runs value={runs} "
+                      f"tol=mismatch==0 status={'PASS' if ok else 'FAIL'}"
+                      f"  # mismatched_tensors={mism}")
+        elif case.stress_fn is not None and (case.stress or self.stress_runs):
+            # In-place-state ops: the hook restores the inputs before each
+            # launch, so the runs are comparable.
+            runs = case.stress or self.stress_runs
+            first = case.stress_fn()
+            mism = 0
+            for _ in range(runs):
+                cur = case.stress_fn()
+                mism += sum(0 if _same(prev, curr) else 1
+                            for prev, curr in zip(first, cur))
+            ok = ok and (mism == 0)
+            print(f"[ACC] {tag} metric=stress_runs value={runs} "
+                  f"tol=mismatch==0 status={'PASS' if ok else 'FAIL'}"
+                  f"  # mismatched_tensors={mism}")
 
         perf = self.bench(case.op, case.args)
         case.median_us = perf["median_us"]
@@ -481,14 +541,7 @@ class AclnnRuntime:
               f"iters={perf['iters']} workspace={ws_size}")
 
         try:
-            decoded = {}
-            for tensor in case.outs:
-                spec = case.decode.get(tensor.name, _np_dtype(tensor.dtype_enum))
-                if isinstance(spec, tuple):
-                    dtype, fn = spec
-                    decoded[tensor.name] = fn(tensor.read(dtype))
-                else:
-                    decoded[tensor.name] = tensor.read(spec)
+            decoded = decode_outputs(case)
             for metric, res in case.check(decoded).items():
                 if len(res) == 3:                      # (value, ok, tol_str)
                     value, passed, tol = res[0], bool(res[1]), str(res[2])
@@ -538,6 +591,28 @@ def _raw(tensor, case):
     return tensor.read(dtype)
 
 
+def _same(left, right):
+    """Bit-exact equality (NaN == NaN, -0.0 != +0.0): compares raw bytes."""
+    left = np.asanyarray(left)
+    right = np.asanyarray(right)
+    return left.dtype == right.dtype and left.shape == right.shape and \
+        left.tobytes() == right.tobytes()
+
+
+def decode_outputs(case):
+    """Read a case's outputs back with its decode specs (shared by the
+    accuracy check and the failure dump)."""
+    decoded = {}
+    for tensor in case.outs:
+        spec = case.decode.get(tensor.name, _np_dtype(tensor.dtype_enum))
+        if isinstance(spec, tuple):
+            dtype, fn = spec
+            decoded[tensor.name] = fn(tensor.read(dtype))
+        else:
+            decoded[tensor.name] = tensor.read(spec)
+    return decoded
+
+
 def _dtype_enum(dt):
     dt = np.dtype(dt)
     return {np.float32: ACL_FLOAT, np.float16: ACL_FLOAT16, np.int8: ACL_INT8,
@@ -556,12 +631,16 @@ def _fmt(v):
 
 
 def add_args(parser):
+    """Add the shared runtime CLI arguments to ``parser``."""
     parser.add_argument("--vendor", default=os.environ.get("MSLITE_CUSTOM_OPP"),
                         help="mslite_custom_ops vendor dir (or MSLITE_CUSTOM_OPP)")
     parser.add_argument("--device", type=int,
                         default=int(os.environ.get("DEVICE_ID", "0")))
     parser.add_argument("--iters", type=int, default=50)
     parser.add_argument("--warmup", type=int, default=10)
+    parser.add_argument("--stress", type=int, default=0,
+                        help="extra launches per case, each compared bit-exactly "
+                             "with the first (intermittent/racy kernel gate)")
     return parser
 
 

@@ -26,6 +26,13 @@ working). Per-operator output is buffered into ``--log-dir`` at fd level (both
 stdout and stderr, so CANN C-library messages are captured too) and printed in
 full ONLY for operators with failures; a fully passing run stays silent apart
 from one status line per operator and the final summary table.
+
+Data generation: ``--seed-mode fixed`` (default) keeps the historical
+per-case seeds, so every run feeds bit-identical data; ``--seed-mode random``
+draws a per-run seed salt so every run exercises fresh data (stronger guard),
+still exactly reproducible by replaying with the printed ``--seed-salt``. A
+failed case additionally dumps its inputs / outputs / golden arrays and its
+seed into an npz beside the op log (see [DUMP] lines).
 """
 import argparse
 import contextlib
@@ -33,11 +40,15 @@ import fnmatch
 import glob
 import importlib
 import os
+import secrets
 import sys
 import time
 import traceback
 
+import numpy as np
+
 import aclnn_runtime as rt
+import test_utils
 
 
 def discover(case_dir, pattern):
@@ -97,7 +108,55 @@ class OpLogCapture:
         return False
 
 
-def run_module(runtime, mod, case_filter):
+def _data_preview(name, arr, count=10):
+    """First ``count`` values of ``arr`` (all of them when fewer exist)."""
+    flat = np.asarray(arr).ravel()
+    n = min(count, flat.size)
+    values = flat[:n].tolist()
+    return f"[DUMP-DATA] {name}[{n}/{flat.size}] = {values}"
+
+
+def dump_failed_case(case, log_dir, seed_salt):
+    """Dump a failed case's data for precision debugging.
+
+    Writes an npz next to the op log holding the device inputs (the host
+    buffers as sent, NZ-packed where applicable), the decoded outputs, the
+    golden arrays (when the case provides ``refs``) and the seed/salt that
+    reproduce the exact data (replay the whole run with ``--seed-salt``).
+    Also prints the seed and the first values of every input / output /
+    golden array straight into the log, so a failure is debuggable from the
+    CI console alone.
+    """
+    seed = case.seed if case.seed is not None else -1
+    if not log_dir:
+        print(f"[DUMP] op={case.op} case={case.name} seed={seed} "
+              f"seed_salt={seed_salt} file=<no log dir, not dumped>")
+        return
+    try:
+        data = {"seed": np.asarray(seed), "seed_salt": np.asarray(int(seed_salt))}
+        for idx, arg in enumerate(case.args):
+            if isinstance(arg, rt.DevTensor):
+                data[f"in_{arg.name}"] = arg.host
+            elif arg is not None:
+                data[f"arg_{idx}"] = np.asarray(arg)
+        for name, arr in rt.decode_outputs(case).items():
+            data[f"out_{name}"] = arr
+        for name, arr in (case.refs or {}).items():
+            data[f"ref_{name}"] = arr
+        fname = f"{case.op}_{case.name}_fail.npz".replace("/", "_")
+        path = os.path.join(log_dir, fname)
+        np.savez(path, **data)
+        print(f"[DUMP] op={case.op} case={case.name} seed={seed} "
+              f"seed_salt={seed_salt} file={path}")
+        for key in sorted(data):
+            if data[key].dtype.kind in "fiub":
+                print(_data_preview(key, data[key]))
+    except Exception as exc:
+        print(f"[DUMP] op={case.op} case={case.name} seed={seed} "
+              f"seed_salt={seed_salt} file=<dump failed: {exc}>")
+
+
+def run_module(runtime, mod, case_filter, log_dir, seed_salt):
     """Run one module's cases; returns (total, failed)."""
     op = getattr(mod, "OP", mod.__name__)
     print(f"# ---- {op} ----")
@@ -106,8 +165,9 @@ def run_module(runtime, mod, case_filter):
     except Exception:
         print(f"[FUNC] op={op} case=<build> status=FAIL "
               f"detail={traceback.format_exc(limit=1).strip()}")
-        return 1, 1
+        return 1, 1, []
     op_total = op_failed = 0
+    perf_rows = []
     for case in cases:
         if case_filter and case_filter not in case.name:
             continue
@@ -120,10 +180,13 @@ def run_module(runtime, mod, case_filter):
             ok = False
         if not ok:
             op_failed += 1
-    return op_total, op_failed
+            dump_failed_case(case, log_dir, seed_salt)
+        elif case.median_us is not None:
+            perf_rows.append((op, case.name, case.median_us))
+    return op_total, op_failed, perf_rows
 
 
-def run_all(runtime, mods, case_filter, log_dir):
+def run_all(runtime, mods, case_filter, log_dir, seed_salt):
     """Run every module under per-op log capture; returns (total, failed, stats).
 
     ``op_stats`` maps each op to ``(total, failed, wall_seconds)`` where the
@@ -131,18 +194,21 @@ def run_all(runtime, mods, case_filter, log_dir):
     """
     total = failed = 0
     op_stats = {}
+    perf_rows = []
     for mod in mods:
         op = getattr(mod, "OP", mod.__name__)
         log_path = os.path.join(log_dir, f"{op}.log") if log_dir else ""
         capture = OpLogCapture(log_path) if log_path else contextlib.nullcontext()
         start = time.perf_counter()
         with capture:
-            op_total, op_failed = run_module(runtime, mod, case_filter)
+            op_total, op_failed, rows = run_module(runtime, mod, case_filter,
+                                                   log_dir, seed_salt)
         op_stats[op] = (op_total, op_failed, time.perf_counter() - start)
         total += op_total
         failed += op_failed
+        perf_rows.extend(rows)
         report_op(op, op_total, op_failed, log_path)
-    return total, failed, op_stats
+    return total, failed, op_stats, perf_rows
 
 
 def report_op(op, op_total, op_failed, log_path):
@@ -156,6 +222,20 @@ def report_op(op, op_total, op_failed, log_path):
         with open(log_path, encoding="utf-8") as log:
             sys.stdout.write(log.read())
     print(f"---- {op}: end of full log ----")
+
+
+def print_perf_table(perf_rows):
+    """Print the per-case performance table (median launch time, us).
+
+    Printed only after a fully passing run, right before the pass-status
+    summary, so the success log carries the performance data of every op
+    and every shape without flooding the failure path.
+    """
+    print("CUSTOM OPS PERFORMANCE PRINT BEGIN")
+    print(f"{'op':<30}{'case':<70}{'Time(us)':<10}")
+    for op, case_name, median_us in perf_rows:
+        print(f"{op:<30}{case_name:<70}{median_us:<10.3f}")
+    print("CUSTOM OPS PERFORMANCE PRINT END")
 
 
 def print_summary(env, op_stats):
@@ -181,6 +261,12 @@ def main():
     ap.add_argument("--list", action="store_true", help="list cases and exit")
     ap.add_argument("--log-dir", default="",
                     help="buffer per-op logs here; failed ops print their log")
+    ap.add_argument("--seed-mode", choices=("fixed", "random"), default="fixed",
+                    help="fixed: historical per-case seeds, bit-identical data "
+                         "every run; random: fresh data each run via a random "
+                         "seed salt (replay with --seed-salt)")
+    ap.add_argument("--seed-salt", type=int, default=None,
+                    help="explicit seed salt; replays a previous random run")
     ap.add_argument("--env", default="", help="env name for the summary table")
     args = ap.parse_args()
 
@@ -202,11 +288,19 @@ def main():
     if args.log_dir:
         os.makedirs(args.log_dir, exist_ok=True)
 
-    runtime = rt.AclnnRuntime(args.vendor, args.device, args.iters, args.warmup)
+    seed_salt = args.seed_salt
+    if seed_salt is None:
+        seed_salt = secrets.randbits(31) if args.seed_mode == "random" else 0
+    test_utils.set_seed_salt(seed_salt)
+
+    runtime = rt.AclnnRuntime(args.vendor, args.device, args.iters, args.warmup,
+                              args.stress)
     print(f"# vendor={runtime.vendor} device={args.device} "
-          f"iters={args.iters} warmup={args.warmup}")
+          f"iters={args.iters} warmup={args.warmup} stress={args.stress}")
+    print(f"# seed_mode={args.seed_mode} seed_salt={seed_salt}")
     try:
-        total, failed, op_stats = run_all(runtime, mods, args.case_filter, args.log_dir)
+        total, failed, op_stats, perf_rows = run_all(runtime, mods, args.case_filter,
+                                                    args.log_dir, seed_salt)
     finally:
         runtime.close()
     if total == 0:
@@ -214,6 +308,8 @@ def main():
               file=sys.stderr)
         return 2
     print(f"# SUMMARY total={total} failed={failed} passed={total - failed}")
+    if failed == 0 and perf_rows:
+        print_perf_table(perf_rows)
     print_summary(args.env, op_stats)
 
     return 0 if failed == 0 else 1

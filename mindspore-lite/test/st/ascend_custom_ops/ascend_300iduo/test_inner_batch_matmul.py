@@ -63,7 +63,7 @@ inputs. Per-case device memory is capped at 64MB (asserted at construction).
 """
 import numpy as np
 
-from aclnn_runtime import ACL_FORMAT_FRACTAL_NZ, ACL_FORMAT_ND, Case, nd2nz, nz2nd
+from aclnn_runtime import ACL_FORMAT_FRACTAL_NZ, ACL_FORMAT_ND, BaseCase, nd2nz, nz2nd
 from test_utils import gen
 
 OP = "InnerBatchMatMul"
@@ -227,7 +227,7 @@ def _build(runtime, name, x1_shape, x2_shape, bias_shape=None, base_m=0, base_n=
             "nz_pack_max_abs_err": (nz_err, nz_err <= 0.0),
         }
 
-    # Case.name also carries shape/pattern/options for --case-filter and log
+    # BaseCase.name also carries shape/pattern/options for --case-filter and log
     # grepping (must not contain spaces).
     tag = f"{_dims(x1_shape)}__{_dims(x2_shape)}"
     if bias_shape is not None:
@@ -243,8 +243,8 @@ def _build(runtime, name, x1_shape, x2_shape, bias_shape=None, base_m=0, base_n=
     if base_m or base_n:
         shape += f",baseM={base_m},baseN={base_n}"
 
-    return Case(f"{name}__{tag}", OP, args, [t_y], shape, check,
-                decode={"y": np.float16})
+    return BaseCase(f"{name}__{tag}", OP, args, [t_y], shape, check,
+                decode={"y": np.float16}, seed=seed, refs={"y": y_ref})
 
 
 def _specs():
@@ -401,7 +401,7 @@ def _specs():
 
 
 def cases(runtime):
-    """Scenario list (one Case per entry).
+    """Scenario list (one BaseCase per entry).
 
     ``_specs()`` uses ``x1`` / ``x2`` as shape keys while ``_build``'s
     parameter names are ``x1_shape`` / ``x2_shape``; rename here before

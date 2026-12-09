@@ -48,7 +48,7 @@ nrmse <= 5e-3, cosine >= 0.999, and max_abs_err only gates NaN/Inf.
 """
 import numpy as np
 
-from aclnn_runtime import ACL_FORMAT_ND, Case
+from aclnn_runtime import ACL_FORMAT_ND, BaseCase
 from test_utils import gen
 
 OP = "InnerPromptFlashAttention"
@@ -82,7 +82,7 @@ def _ref_attention(q, k, v, scale, mask):
 
 def _make(runtime, name, layout, b, n, nkv, s1, s2, d, mask='none', precise=1, seed=0,
           qk_pattern="normal", v_pattern="normal", qk_amp=1.0, v_amp=1.0):
-    """Build one Case.
+    """Build one BaseCase.
 
     ``qk_amp`` / ``v_amp`` are the scales for ``test_utils.gen``: under
     ``normal`` sigma = 0.5*amp, i.e. the default 1.0 -> sigma=0.5 (matching
@@ -155,8 +155,8 @@ def _make(runtime, name, layout, b, n, nkv, s1, s2, d, mask='none', precise=1, s
     shape = f"{layout}_B{b}N{n}K{nkv}S1{s1}S2{s2}D{d}_{mask}_p{precise}"
     if (qk_pattern, v_pattern) != ("normal", "normal"):
         shape += f"_{qk_pattern}_{v_pattern}"
-    return Case(f"{name}__{shape}", OP, args, [t_out], shape, check,
-                decode={"out": np.float16})
+    return BaseCase(f"{name}__{shape}", OP, args, [t_out], shape, check,
+                decode={"out": np.float16}, seed=seed, refs={"out": ref})
 
 
 def _specs():
@@ -318,5 +318,5 @@ def _specs():
 
 
 def cases(runtime):
-    """Scenario list (one Case per entry)."""
+    """Scenario list (one BaseCase per entry)."""
     return [_make(runtime, seed=700 + i, **spec) for i, spec in enumerate(_specs())]
