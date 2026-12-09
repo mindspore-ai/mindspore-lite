@@ -40,6 +40,8 @@
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qk_l2norm_chunk_gated_delta_rule/op_kernel/arch22/fused_qk_l2norm_chunk_gated_delta_rule.h"  "syntaxError"
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/quant_matmul_w4a8/op_kernel/quant_matmul_w4a8_msd.h"                      "syntaxError"
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_chunk_gated_delta_rule/op_kernel/inner_chunk_gated_delta_rule.h"  "unusedPrivateFunction"
+# The GM byte buffer is reinterpreted as fp16 by design in the AscendC copy-in path.
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_gemma_rms_norm/op_kernel/inner_gemma_rms_norm.cpp"  "invalidPointerCast"
 
 # inner_prompt_flash_attention
 # unreadVariable/variableScope: large CANN tiling funcs, inherent style (vars assigned then used locally)
