@@ -56,6 +56,10 @@
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_chunk_gated_delta_rule/op_host/inner_chunk_gated_delta_rule_tiling.cpp"    "build/namespaces"
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_chunk_gated_delta_rule/op_host/inner_chunk_gated_delta_rule_infershape.cpp" "build/namespaces"
 
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qk_norm_rope_bsh/op_host/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qk_norm_rope_bsh/op_kernel/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qk_norm_rope_bsh/op_kernel/"    "build/namespaces"
+
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_chunk_gated_delta_rule/op_host/"    "build/include_subdir"
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_chunk_gated_delta_rule/op_kernel/"    "build/include_subdir"
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_chunk_gated_delta_rule/op_kernel/"    "build/namespaces"
