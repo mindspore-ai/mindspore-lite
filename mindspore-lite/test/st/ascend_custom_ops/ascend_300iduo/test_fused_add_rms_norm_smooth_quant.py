@@ -22,7 +22,7 @@ ND ports with H % 32 == 0 and row groups of 8 with ragged tails.
 """
 import numpy as np
 
-from aclnn_runtime import ACL_FORMAT_ND, Case
+from aclnn_runtime import ACL_FORMAT_ND, BaseCase
 from test_utils import ABNORMAL, gen, rel_err_metric, salted_rng, smoke_metrics
 
 OP = "FusedAddRmsNormSmoothQuant"
@@ -123,7 +123,7 @@ def _make(runtime, name, x_shape, hidden, use_smooth, pattern="normal", seed=0):
     case = f"{name}__{shape}_s{int(use_smooth)}_{pattern}"
     # inf/nan smoke cases only assert completion: NaN payload bits need not
     # be stable across launches, so skip the bit-exact re-launch gate.
-    return Case(case, OP, args, [t_res, t_y, t_ts], shape, check,
+    return BaseCase(case, OP, args, [t_res, t_y, t_ts], shape, check,
                 decode={"y": np.int8, "res_out": np.float16,
                         "token_scale": np.float32},
                 seed=seed,
@@ -191,5 +191,5 @@ def _rejected(runtime, name, x_shape, hidden, seed):
     t_ts = runtime.out(x_shape[:-1], np.float32, ACL_FORMAT_ND, "token_scale")
     args = [t_x1, t_x2, t_g, None, 1e-6, t_res, t_y, t_ts]
     shape = "x".join(str(dim) for dim in x_shape)
-    return Case(name, OP, args, [], shape, lambda unused_outs: {},
+    return BaseCase(name, OP, args, [], shape, lambda unused_outs: {},
                 expect_error=True, seed=seed)

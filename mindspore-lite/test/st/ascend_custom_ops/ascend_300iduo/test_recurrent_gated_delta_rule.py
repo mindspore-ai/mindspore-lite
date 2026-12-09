@@ -65,7 +65,7 @@ import ctypes
 
 import numpy as np
 
-from aclnn_runtime import ACL_FORMAT_ND, ACL_MEMCPY_HOST_TO_DEVICE, Case
+from aclnn_runtime import ACL_FORMAT_ND, ACL_MEMCPY_HOST_TO_DEVICE, BaseCase
 from test_utils import ABNORMAL, gen, salted_rng, smoke_metrics
 
 OP = "RecurrentGatedDeltaRule"
@@ -358,7 +358,7 @@ def _gen_inputs(spec, seed):
 
 # ---------------------------------------------------------------------- case
 def _make(runtime, spec, seed):
-    """Turn one parameterised spec into a Case (device tensors, golden and
+    """Turn one parameterised spec into a BaseCase (device tensors, golden and
     accuracy gates included)."""
     name = spec["name"]
     inputs = _gen_inputs(spec, seed)
@@ -423,7 +423,7 @@ def _make(runtime, spec, seed):
         before each stress iteration."""
         return list(_fresh_result(runtime, args, t_state, t_out, inputs["state0"]))
 
-    return Case(name, OP, args, [t_out, t_state], shape, check,
+    return BaseCase(name, OP, args, [t_out, t_state], shape, check,
                 decode={"out": np.float16, "state": np.float16},
                 repeat_check=False,
                 expect_error=bool(spec.get("expect_error", False)),

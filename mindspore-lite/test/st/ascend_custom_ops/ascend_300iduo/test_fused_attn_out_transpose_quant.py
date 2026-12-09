@@ -43,7 +43,7 @@ rounded to int8.
 """
 import numpy as np
 
-from aclnn_runtime import ACL_FORMAT_ND, Case
+from aclnn_runtime import ACL_FORMAT_ND, BaseCase
 from test_utils import ABNORMAL, gen, rel_err_metric, salted_rng, smoke_metrics
 
 OP = "FusedAttnOutTransposeQuant"
@@ -133,7 +133,7 @@ def _make(runtime, name, heads, m, use_smooth, pattern="normal", seed=0):
     shape = f"attn({heads},{m},{HEAD_DIM})n={n}smooth={int(use_smooth)}"
     # inf/nan smoke cases only assert completion: NaN payload bits need not
     # be stable across launches, so skip the bit-exact re-launch gate.
-    return Case(name, OP, args, [t_y, t_ts], shape, check,
+    return BaseCase(name, OP, args, [t_y, t_ts], shape, check,
                 decode={"y": np.int8, "token_scale": np.float32},
                 seed=seed, refs={"y": y_ref, "token_scale": ts_ref},
                 repeat_check=pattern not in ABNORMAL)
@@ -209,5 +209,5 @@ def _rejected(runtime, name, heads, m, seed):
     t_y = runtime.out((m, heads * HEAD_DIM), np.int8, ACL_FORMAT_ND, "y")
     t_ts = runtime.out((m,), np.float32, ACL_FORMAT_ND, "token_scale")
     args = [t_attn, None, t_y, t_ts]
-    return Case(name, OP, args, [], f"attn({heads},{m},{HEAD_DIM})",
+    return BaseCase(name, OP, args, [], f"attn({heads},{m},{HEAD_DIM})",
                 lambda unused_outs: {}, expect_error=True, seed=seed)

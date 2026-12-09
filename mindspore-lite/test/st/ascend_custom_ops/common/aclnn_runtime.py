@@ -26,7 +26,7 @@ Public API (used by the ``test_*.py`` case modules of each SoC directory):
     rt = AclnnRuntime(vendor_dir, device_id)
     x1 = rt.tensor(np_array, fmt=FORMAT_ND, name="x1")     # device input
     y = rt.out(shape, np.float16, fmt=FORMAT_ND, name="y")  # device output
-    rt.run_case(Case(...))                                # func + acc + perf
+    rt.run_case(BaseCase(...))                                # func + acc + perf
     rt.close()
 
 Reporting format (stable, one record per line, ``key=value``):
@@ -170,7 +170,7 @@ class DevTensor:
             self.ptr = None
 
 
-class Case:
+class BaseCase:
     """One operator scenario.
 
     name   : unique scenario name (also used in the report lines)

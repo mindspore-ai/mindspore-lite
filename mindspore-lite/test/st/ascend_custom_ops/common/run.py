@@ -108,6 +108,14 @@ class OpLogCapture:
         return False
 
 
+def _data_preview(name, arr, count=10):
+    """First ``count`` values of ``arr`` (all of them when fewer exist)."""
+    flat = np.asarray(arr).ravel()
+    n = min(count, flat.size)
+    values = flat[:n].tolist()
+    return f"[DUMP-DATA] {name}[{n}/{flat.size}] = {values}"
+
+
 def dump_failed_case(case, log_dir, seed_salt):
     """Dump a failed case's data for precision debugging.
 
@@ -115,6 +123,9 @@ def dump_failed_case(case, log_dir, seed_salt):
     buffers as sent, NZ-packed where applicable), the decoded outputs, the
     golden arrays (when the case provides ``refs``) and the seed/salt that
     reproduce the exact data (replay the whole run with ``--seed-salt``).
+    Also prints the seed and the first values of every input / output /
+    golden array straight into the log, so a failure is debuggable from the
+    CI console alone.
     """
     seed = case.seed if case.seed is not None else -1
     if not log_dir:
@@ -137,6 +148,9 @@ def dump_failed_case(case, log_dir, seed_salt):
         np.savez(path, **data)
         print(f"[DUMP] op={case.op} case={case.name} seed={seed} "
               f"seed_salt={seed_salt} file={path}")
+        for key in sorted(data):
+            if data[key].dtype.kind in "fiub":
+                print(_data_preview(key, data[key]))
     except Exception as exc:
         print(f"[DUMP] op={case.op} case={case.name} seed={seed} "
               f"seed_salt={seed_salt} file=<dump failed: {exc}>")
@@ -151,8 +165,9 @@ def run_module(runtime, mod, case_filter, log_dir, seed_salt):
     except Exception:
         print(f"[FUNC] op={op} case=<build> status=FAIL "
               f"detail={traceback.format_exc(limit=1).strip()}")
-        return 1, 1
+        return 1, 1, []
     op_total = op_failed = 0
+    perf_rows = []
     for case in cases:
         if case_filter and case_filter not in case.name:
             continue
@@ -166,7 +181,9 @@ def run_module(runtime, mod, case_filter, log_dir, seed_salt):
         if not ok:
             op_failed += 1
             dump_failed_case(case, log_dir, seed_salt)
-    return op_total, op_failed
+        elif case.median_us is not None:
+            perf_rows.append((op, case.name, case.median_us))
+    return op_total, op_failed, perf_rows
 
 
 def run_all(runtime, mods, case_filter, log_dir, seed_salt):
@@ -177,19 +194,21 @@ def run_all(runtime, mods, case_filter, log_dir, seed_salt):
     """
     total = failed = 0
     op_stats = {}
+    perf_rows = []
     for mod in mods:
         op = getattr(mod, "OP", mod.__name__)
         log_path = os.path.join(log_dir, f"{op}.log") if log_dir else ""
         capture = OpLogCapture(log_path) if log_path else contextlib.nullcontext()
         start = time.perf_counter()
         with capture:
-            op_total, op_failed = run_module(runtime, mod, case_filter, log_dir,
-                                             seed_salt)
+            op_total, op_failed, rows = run_module(runtime, mod, case_filter,
+                                                   log_dir, seed_salt)
         op_stats[op] = (op_total, op_failed, time.perf_counter() - start)
         total += op_total
         failed += op_failed
+        perf_rows.extend(rows)
         report_op(op, op_total, op_failed, log_path)
-    return total, failed, op_stats
+    return total, failed, op_stats, perf_rows
 
 
 def report_op(op, op_total, op_failed, log_path):
@@ -203,6 +222,20 @@ def report_op(op, op_total, op_failed, log_path):
         with open(log_path, encoding="utf-8") as log:
             sys.stdout.write(log.read())
     print(f"---- {op}: end of full log ----")
+
+
+def print_perf_table(perf_rows):
+    """Print the per-case performance table (median launch time, us).
+
+    Printed only after a fully passing run, right before the pass-status
+    summary, so the success log carries the performance data of every op
+    and every shape without flooding the failure path.
+    """
+    print("CUSTOM OPS PERFORMANCE PRINT BEGIN")
+    print(f"{'op':<30}{'case':<70}{'Time(us)':<10}")
+    for op, case_name, median_us in perf_rows:
+        print(f"{op:<30}{case_name:<70}{median_us:<10.3f}")
+    print("CUSTOM OPS PERFORMANCE PRINT END")
 
 
 def print_summary(env, op_stats):
@@ -266,8 +299,8 @@ def main():
           f"iters={args.iters} warmup={args.warmup} stress={args.stress}")
     print(f"# seed_mode={args.seed_mode} seed_salt={seed_salt}")
     try:
-        total, failed, op_stats = run_all(runtime, mods, args.case_filter,
-                                          args.log_dir, seed_salt)
+        total, failed, op_stats, perf_rows = run_all(runtime, mods, args.case_filter,
+                                                    args.log_dir, seed_salt)
     finally:
         runtime.close()
     if total == 0:
@@ -275,6 +308,8 @@ def main():
               file=sys.stderr)
         return 2
     print(f"# SUMMARY total={total} failed={failed} passed={total - failed}")
+    if failed == 0 and perf_rows:
+        print_perf_table(perf_rows)
     print_summary(args.env, op_stats)
 
     return 0 if failed == 0 else 1

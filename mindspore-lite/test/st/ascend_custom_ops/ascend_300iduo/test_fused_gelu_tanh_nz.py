@@ -21,7 +21,7 @@ non-64-aligned-column shapes (as long as M/N stay 16-aligned for NZ).
 """
 import numpy as np
 
-from aclnn_runtime import Case, nz2nd
+from aclnn_runtime import BaseCase, nz2nd
 from test_utils import ABNORMAL, cosine, gen, nrmse, smoke_metrics
 
 OP = "FusedGeluTanhNZ"
@@ -78,7 +78,7 @@ def _make(runtime, name, m_rows, n_cols, pattern="normal", seed=0):
 
     # inf/nan smoke cases only assert completion: NaN payload bits need not
     # be stable across launches, so skip the bit-exact re-launch gate.
-    return Case(f"{name}__x{m_rows}x{n_cols}_{pattern}", OP, args, [t_y],
+    return BaseCase(f"{name}__x{m_rows}x{n_cols}_{pattern}", OP, args, [t_y],
                 f"x{m_rows}x{n_cols}", check,
                 decode={"y": (np.float16,
                              lambda raw: nz2nd(raw, m_rows, n_cols, 16, np.float16))},
