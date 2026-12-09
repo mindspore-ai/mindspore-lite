@@ -112,10 +112,10 @@ def test_s16s4_source_types(export_module, tmp_path, monkeypatch, source_type):
     import gguf
     model = tmp_path / "model.gguf"
     model.touch()
-    tensors = [SimpleNamespace(name=f"blk.0.{projection}.weight",
-                               tensor_type=getattr(gguf.GGMLQuantizationType, source_type))
-               for projection in ("attn_q", "attn_k", "attn_v", "attn_output",
-                                  "ffn_gate", "ffn_up", "ffn_down")]
+    projections = ("attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down")
+    tensor_type = getattr(gguf.GGMLQuantizationType, source_type)
+    names = [f"blk.0.{projection}.weight" for projection in projections]
+    tensors = [SimpleNamespace(name=name, tensor_type=tensor_type) for name in names]
     monkeypatch.setattr(gguf, "GGUFReader", lambda path: SimpleNamespace(tensors=tensors))
     if source_type == "Q4_0":
         with pytest.raises(ValueError, match="original F16/BF16"):
@@ -177,6 +177,7 @@ def test_qwen3_hf_load_disables_remote_code(export_module, monkeypatch, tmp_path
             self.config = model_config
 
         def eval(self):
+            """Return the fake model in evaluation mode."""
             return self
 
     def load_config(path, **kwargs):
@@ -199,41 +200,32 @@ def test_qwen3_hf_load_disables_remote_code(export_module, monkeypatch, tmp_path
     assert config.num_hidden_layers == 36
 
 
-@pytest.mark.parametrize("case", [
-    (family, layers, kind, quant_type)
-    for family, layers, quant_types in [
+def _generation_quantization_cases():
+    """Cover each supported quantization with GGUF and HF input."""
+    families = [
         ("qwen3", 8, ("q4_0", "s16s4")),
         ("qwen3", 36, ("q4_0", "s16s4")),
         ("qwen2_5", 24, ("q4_0", "q3_0")),
         ("minicpm", 40, ("q4_0",)),
     ]
-    for kind in ("gguf", "hf")
-    for quant_type in quant_types
-])
-@pytest.mark.parametrize("target", ["kirin9020", "kirin9030"])
-def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case, target):  # pylint: disable=redefined-outer-name
-    """The selected mode controls export, weight injection and package metadata."""
-    family, layers, kind, quant_type = case
-    quant = export_module.QuantType(quant_type)
-    embedding_quant = export_module.QuantType.Q4_0 if quant_type == "q3_0" else quant
-    model_info = export_module.MODEL_TYPES[family]
-    calls = {}
-    work_dir = tmp_path / "work"
-    work_dir.mkdir()
+    for family, layers, quant_types in families:
+        for kind in ("gguf", "hf"):
+            for quant_type in quant_types:
+                yield family, layers, kind, quant_type
 
+
+def _stub_generation_outputs(work_dir, model_info, calls, quant_type):
+    """Provide decoder, compiler and tokenizer artifacts for the test pipeline."""
     def fake_exporter(**kwargs):
         calls["export_layers"] = kwargs["layers"]
         calls["decoder_quant"] = kwargs["decoder_quant"]
         calls["embedding_quant"] = kwargs["embedding_quant"]
-        (work_dir / model_info["quant_name" if quant else "onnx_name"]).write_bytes(b"onnx")
+        (work_dir / model_info["quant_name" if kwargs["decoder_quant"] else "onnx_name"]).write_bytes(b"onnx")
         (work_dir / "architecture.json").write_text(json.dumps({"vocab_size": 128, "hidden_size": 128}))
         config_path = work_dir / "export_config.json"
         config_path.write_text(json.dumps({"npu": {"embedding_format":
             "S16S4" if quant_type == "s16s4" else "W4A16"}}))
         return str(config_path)
-
-    def fake_loader(**kwargs):
-        calls["loader_layers"] = kwargs["layers"]
 
     def fake_compile(**kwargs):
         calls["onnx_path"] = kwargs["onnx_path"]
@@ -255,16 +247,31 @@ def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case,
         vocab.write_bytes(b"vocab")
         return str(vocab)
 
+    return {"exporter": fake_exporter, "compile": fake_compile, "tokenizer": fake_tokenizer}
+
+
+def _install_generation_doubles(export_module, monkeypatch, work_dir, case):
+    """Replace external pipeline stages while capturing their inputs."""
+    family, layers, kind, quant_type = case
+    quant = export_module.QuantType(quant_type)
+    embedding_quant = export_module.QuantType.Q4_0 if quant_type == "q3_0" else quant
+    model_info = export_module.MODEL_TYPES[family]
+    calls = {}
+    stages = _stub_generation_outputs(work_dir, model_info, calls, quant_type)
+    monkeypatch.setitem(model_info, "exporter", stages["exporter"])
+    monkeypatch.setattr(export_module, "compile_omc", stages["compile"])
+    monkeypatch.setattr(export_module, "export_tokenizer", stages["tokenizer"])
+
+    def fake_loader(**kwargs):
+        calls["loader_layers"] = kwargs["layers"]
+
     monkeypatch.setattr(export_module, "detect_model_kind", lambda _model: kind)
     monkeypatch.setattr(export_module, "detect_model_type", lambda _model: (family, layers))
     monkeypatch.setattr(export_module, "open_gguf_reader", lambda _model: object())
     monkeypatch.setattr(export_module, "detect_gguf_quantization", lambda _reader: (quant, embedding_quant))
-    monkeypatch.setitem(model_info, "exporter", fake_exporter)
     if family == "qwen2_5":
         monkeypatch.setitem(model_info, "validate_source", lambda *_: None)
     monkeypatch.setitem(model_info, "gguf_loader", fake_loader)
-    monkeypatch.setattr(export_module, "compile_omc", fake_compile)
-    monkeypatch.setattr(export_module, "export_tokenizer", fake_tokenizer)
 
     def fake_pack(request):
         calls["package_name"] = request.package_name
@@ -276,6 +283,21 @@ def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case,
 
     monkeypatch.setattr(export_module, "build_single_file_msl", fake_pack)
 
+    return calls
+
+
+@pytest.mark.parametrize("case", list(_generation_quantization_cases()))
+@pytest.mark.parametrize("target", ["kirin9020", "kirin9030"])
+def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case, target):
+    """The selected mode controls export, weight injection and package metadata."""
+    family, layers, kind, quant_type = case
+    quant = export_module.QuantType(quant_type)
+    embedding_quant = export_module.QuantType.Q4_0 if quant_type == "q3_0" else quant
+    model_info = export_module.MODEL_TYPES[family]
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+
+    calls = _install_generation_doubles(export_module, monkeypatch, work_dir, case)
     args = SimpleNamespace(
         model="model.gguf",
         output=str(tmp_path / "custom-output.msl"),

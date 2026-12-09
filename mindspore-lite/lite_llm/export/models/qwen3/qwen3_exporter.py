@@ -31,7 +31,6 @@ Qwen3-specific differences vs Qwen2.5:
   the GGUF loading shim ``_ensure_qwen3_gguf_head_dim_mapping`` below.
 """
 
-import json
 import logging
 import os
 from typing import Optional
@@ -43,6 +42,9 @@ from onnxslim import slim
 from torch.onnx import OperatorExportTypes
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
+from models._base.decoder_export import (
+    DecoderGraph, decoder_trace_names, write_decoder_assets, write_decoder_config,
+)
 from utils.onnx_postprocess import (
     _save_onnx,
     duplicate_shared_initializers,
@@ -176,7 +178,7 @@ class Qwen3Onnx:
         output_embeddings = self.model.get_output_embeddings()
         input_weight = getattr(input_embeddings, "weight", None)
         output_weight = getattr(output_embeddings, "weight", None)
-        if (input_weight is None or output_weight is None
+        if (any(weight is None for weight in (input_weight, output_weight))
                 or input_weight.shape != output_weight.shape
                 or not torch.equal(input_weight.detach(), output_weight.detach())):
             return
@@ -215,29 +217,11 @@ class Qwen3Onnx:
         )
         if max_seq_len <= 0 or max_seq_len % ATTENTION_CACHE_ALIGNMENT or head_dim % ATTENTION_TILE_ALIGNMENT:
             raise ValueError("MsAttention requires KV capacity divisible by 64 and head_dim divisible by 16")
-        if (chunk_size <= 0 or chunk_size > max_seq_len
-                or (chunk_size != 1 and chunk_size % ATTENTION_TILE_ALIGNMENT)):
+        chunk_out_of_range = chunk_size <= 0 or chunk_size > max_seq_len
+        if chunk_out_of_range or (chunk_size != 1 and chunk_size % ATTENTION_TILE_ALIGNMENT):
             raise ValueError("MsAttention requires a prefill chunk divisible by 16, or decode chunk 1")
 
-        input_names = [
-            "valid_seq_len",
-            "lmhead_idx",
-            "rope_cos",
-            "rope_sin",
-            "inputs_embeds",
-            "attention_mask",
-        ]
-        kv_names = [(f"past_key_{i}", f"past_val_{i}") for i in range(self.num_layers)]
-        kv_names = [name for kv in kv_names for name in kv]
-        input_names = input_names + kv_names
-        out_kv_names = [(f"out_key_{i}", f"out_val_{i}") for i in range(self.num_layers)]
-        out_kv_names = [name for kv in out_kv_names for name in kv]
-
-        valid_seq_len = torch.tensor([0], dtype=torch.int32).to(DEVICE)
-        lmhead_idx = torch.tensor([0], dtype=torch.int32).to(DEVICE)
-
-        rope_cos = torch.zeros((1, chunk_size, head_dim), device=DEVICE, dtype=dtype)
-        rope_sin = torch.zeros((1, chunk_size, head_dim), device=DEVICE, dtype=dtype)
+        input_names, output_names = decoder_trace_names(self.num_layers)
 
         cache_shape = (1, self.num_kv_heads, max_seq_len, head_dim)
         past_key_values = [
@@ -245,17 +229,14 @@ class Qwen3Onnx:
             for _ in range(self.num_layers)
         ]
 
-        inputs_embeds = torch.zeros((1, chunk_size, self.hidden_size), device=DEVICE, dtype=dtype)
-        attention_mask = torch.zeros(1, 1, chunk_size, max_seq_len, dtype=dtype)
-
         inputs = (
-            None,  # input_ids (not an input: embedding lookup is CPU-side)
-            valid_seq_len,
-            lmhead_idx,
-            rope_cos,
-            rope_sin,
-            inputs_embeds,
-            attention_mask,
+            None,  # input_ids (embedding lookup is CPU-side)
+            torch.tensor([0], dtype=torch.int32).to(DEVICE),
+            torch.tensor([0], dtype=torch.int32).to(DEVICE),
+            torch.zeros((1, chunk_size, head_dim), device=DEVICE, dtype=dtype),
+            torch.zeros((1, chunk_size, head_dim), device=DEVICE, dtype=dtype),
+            torch.zeros((1, chunk_size, self.hidden_size), device=DEVICE, dtype=dtype),
+            torch.zeros(1, 1, chunk_size, max_seq_len, dtype=dtype),
             past_key_values,
         )
         # Trace the NNRT wrapper (Ms* ops + submodule refs) instead of the HF
@@ -268,7 +249,7 @@ class Qwen3Onnx:
             model_path,
             input_names=input_names,
             do_constant_folding=True,
-            output_names=["logits", *out_kv_names],
+            output_names=output_names,
             opset_version=18,
             operator_export_type=OperatorExportTypes.ONNX_FALLTHROUGH,
             dynamo=False,  # legacy TorchScript exporter: required for Ms* custom symbolic ops
@@ -284,7 +265,8 @@ class Qwen3Onnx:
         _save_onnx(new_model, model_path)
         logger.info("Export + slim + add-rmsnorm fusion done: %s", model_path)
 
-    def embedding_weight_save(self, embedding_weight_save_path, embedding_asset: EmbeddingAsset):
+    @staticmethod
+    def embedding_weight_save(embedding_weight_save_path, embedding_asset: EmbeddingAsset):
         """Save the shared graph payload without repeating quantization."""
         embedding_asset.save(embedding_weight_save_path)
         logger.info("Saved embedding weight to %s", embedding_weight_save_path)
@@ -370,7 +352,7 @@ class Qwen3Onnx:
         }
 
 
-def _set_static_activation_scales(config, embedding_quant, decoder_quant):
+def configure_static_activation_scales(config, embedding_quant, decoder_quant):
     """Apply model-specific S16S4 ranges to the decoder and shared head.
 
     The static activation scales are temporary workarounds for the NNRT S16S4 quantization contract,
@@ -404,6 +386,46 @@ def _set_static_activation_scales(config, embedding_quant, decoder_quant):
         decoder_quant.activation_scale = QWEN3_SHARED_HEAD_SCALE
 
 
+def _prepare_decoder_graph(exporter, onnx_path, max_length, chunk_size, embedding_quant_config, decoder_quant_config):
+    """Quantize the graph, extract its shared embedding and validate the NNRT interface."""
+    exporter.export(onnx_path, max_seq_len=max_length, chunk_size=chunk_size)
+    if embedding_quant_config.is_quant or decoder_quant_config.is_quant:
+        head_dim = int(getattr(exporter.config, "head_dim", None) or (
+            exporter.config.hidden_size // exporter.config.num_attention_heads
+        ))
+        model_config = ModelConfig(
+            max_length=max_length,
+            chunk_size=chunk_size,
+            vocab_size=exporter.config.vocab_size,
+            hidden_size=exporter.config.hidden_size,
+            num_attention_heads=exporter.config.num_attention_heads,
+            num_key_value_heads=exporter.config.num_key_value_heads,
+            eos_id=exporter.config.eos_token_id,
+            embedding_quant=embedding_quant_config,
+            decoder_quant=decoder_quant_config,
+            head_dim=head_dim,
+        )
+        path, name = os.path.split(onnx_path)
+        name, ext = os.path.splitext(name)
+        quant_model_path = os.path.join(path, name + "_quant" + ext)
+        apply_quant(onnx_path, quant_model_path, model_config)
+        onnx_path = quant_model_path  # the .omc is compiled from the quantized graph
+
+    model = onnx.load(onnx_path)
+    embedding_asset = apply_shared_weight(model)
+    lower_inplace_cache(model, exporter.num_layers)
+    _save_onnx(model, onnx_path)
+
+    validate_contract(
+        onnx_path,
+        exporter.num_layers,
+        embedding_quant_method=embedding_quant_config.quant_method,
+        embedding_format=embedding_quant_config.embedding_format,
+        inplace_cache=True,
+    )
+    return DecoderGraph(onnx_path, embedding_asset)
+
+
 def export_qwen3(
     model_dir: str,
     output_dir: str,
@@ -429,7 +451,6 @@ def export_qwen3(
     embedding_quant_config = QuantizationConfig(embedding_quant)
     decoder_quant_config = QuantizationConfig(decoder_quant)
     embedding_quant = embedding_quant_config.quant_method
-    decoder_quant = decoder_quant_config.quant_method
     if max_length <= 0 or chunk_size <= 0 or max_length % chunk_size != 0:
         raise ValueError(f"max_length {max_length} must be a positive multiple of chunk_size {chunk_size}")
     if max_length % chunk_size != 0:
@@ -440,77 +461,17 @@ def export_qwen3(
     exporter = Qwen3Onnx()
     exporter.load(model_dir, layers)
 
-    _set_static_activation_scales(exporter.config, embedding_quant_config, decoder_quant_config)
+    configure_static_activation_scales(exporter.config, embedding_quant_config, decoder_quant_config)
 
-    onnx_path = os.path.join(output_dir, onnx_name)
-    exporter.export(onnx_path, max_seq_len=max_length, chunk_size=chunk_size)
-
-
-    if embedding_quant_config.is_quant or decoder_quant_config.is_quant:
-        head_dim = int(getattr(exporter.config, "head_dim", None) or (
-            exporter.config.hidden_size // exporter.config.num_attention_heads
-        ))
-        model_config = ModelConfig(
-            max_length=max_length,
-            chunk_size=chunk_size,
-            vocab_size=exporter.config.vocab_size,
-            hidden_size=exporter.config.hidden_size,
-            num_attention_heads=exporter.config.num_attention_heads,
-            num_key_value_heads=exporter.config.num_key_value_heads,
-            eos_id=exporter.config.eos_token_id,
-            embedding_quant=embedding_quant_config,
-            decoder_quant=decoder_quant_config,
-            head_dim=head_dim,
-        )
-        path, name = os.path.split(onnx_path)
-        name, ext = os.path.splitext(name)
-        quant_model_path = os.path.join(path, name + "_quant" + ext)
-        apply_quant(onnx_path, quant_model_path, model_config)
-        onnx_path = quant_model_path  # the .omc is compiled from the quantized graph
-
-    embedding_bin = os.path.join(output_dir, "embedding_quant.bin" if embedding_quant else "embedding.bin")
-    model = onnx.load(onnx_path)
-    embedding_asset = apply_shared_weight(model)
-    lower_inplace_cache(model, exporter.num_layers)
-    _save_onnx(model, onnx_path)
-
-    validate_contract(
-        onnx_path,
-        exporter.num_layers,
-        embedding_quant_method=embedding_quant_config.quant_method,
-        embedding_format=embedding_quant_config.embedding_format,
-        inplace_cache=True,
+    graph = _prepare_decoder_graph(
+        exporter, os.path.join(output_dir, onnx_name), max_length, chunk_size,
+        embedding_quant_config, decoder_quant_config,
     )
-
     config = exporter.build_config(
         max_length, chunk_size, embedding_quant_config, decoder_quant_config, model_name
     )
 
-    # Standalone packager-consumable fragments (same content as the config json).
-    with open(os.path.join(output_dir, "architecture.json"), "w", encoding="utf-8") as f:
-        json.dump(config["architecture"], f, indent=2)
-    with open(os.path.join(output_dir, "generation_policy.json"), "w", encoding="utf-8") as f:
-        json.dump(config["generation"], f, indent=2)
-
-    exporter.embedding_weight_save(embedding_bin, embedding_asset)
-
-    cos_path = os.path.join(output_dir, "rope_cos.bin")
-    sin_path = os.path.join(output_dir, "rope_sin.bin")
-    exporter.rope_sin_cos_save(cos_path, sin_path, max_length)
-
-    mask_path = os.path.join(output_dir, "attention_mask.bin")
-    exporter.attention_mask_save(mask_path, max_length)
-
-    config["assets"] = {
-        "embedding": os.path.basename(embedding_bin),
-        "rope_sin": os.path.basename(sin_path),
-        "rope_cos": os.path.basename(cos_path),
-        "attention_mask": os.path.basename(mask_path),
-    }
-    config["onnx"] = os.path.basename(onnx_path)
-
-    config_path = os.path.join(output_dir, "qwen3_config.json")
-    with open(config_path, "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=2)
+    write_decoder_assets(exporter, output_dir, max_length, config, graph.embedding, embedding_quant)
+    config_path = write_decoder_config(output_dir, "qwen3_config.json", config, graph.onnx_path)
     logger.info("Qwen3 export complete. Config: %s", config_path)
     return config_path

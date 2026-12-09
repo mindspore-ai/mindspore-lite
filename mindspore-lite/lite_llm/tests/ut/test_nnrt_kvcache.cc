@@ -99,7 +99,7 @@ class KVCacheTest : public ::testing::Test {
 };
 
 TEST_F(KVCacheTest, AllocRejectsUnavailableBufferAndClearFailure) {
-  KVCacheManager cache;
+  NnrtKvCache cache;
   null_buffer = true;
   EXPECT_FALSE(cache.Alloc(1, 1, 2, 2, 0, Executor()));
   EXPECT_EQ(cache.NumLayers(), 0U);
@@ -110,7 +110,7 @@ TEST_F(KVCacheTest, AllocRejectsUnavailableBufferAndClearFailure) {
 }
 
 TEST_F(KVCacheTest, ResetClearsBothCachesAndReportsFailures) {
-  KVCacheManager cache;
+  NnrtKvCache cache;
   ASSERT_TRUE(cache.Alloc(1, 1, 2, 2, 0, Executor()));
   auto *key = cache.GetKeyTensor(0);
   auto *value = cache.GetValueTensor(0);

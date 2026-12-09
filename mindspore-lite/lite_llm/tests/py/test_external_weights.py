@@ -124,9 +124,9 @@ def test_compile_omc_sets_soc_version(monkeypatch):
 
     assert output == "input.omc"
     assert invocation["sanitized"] == "input.omc"
-    assert invocation["check"] is True
-    assert invocation["env"]["SOC_VERSION"] == "kirin9020"
-    assert "--platform=kirin9020" in invocation["command"]
+    assert invocation.get("check") is True
+    assert invocation.get("env", {}).get("SOC_VERSION") == "kirin9020"
+    assert "--platform=kirin9020" in invocation.get("command", ())
 
 
 def _file(files, name):

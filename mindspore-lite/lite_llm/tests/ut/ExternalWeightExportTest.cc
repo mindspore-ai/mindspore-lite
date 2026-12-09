@@ -130,13 +130,16 @@ class ExternalWeightExportTest : public ::testing::Test {
     const char *created = ::mkdtemp(name.data());
     ASSERT_NE(created, nullptr);
     root_ = created;
-    config_.vocab_size = 128;
-    config_.hidden_size = 128;
+    constexpr int kVocabSize = 128;
+    config_.vocab_size = kVocabSize;
+    constexpr int kHiddenSize = 128;
+    config_.hidden_size = kHiddenSize;
     config_.num_layers = 1;
     config_.num_key_value_heads = 1;
-    config_.head_dim = 128;
-    config_.max_length = 64;
-    config_.chunk_size = 64;
+    config_.head_dim = kHiddenSize;
+    constexpr int kMaxLength = 64;
+    config_.max_length = kMaxLength;
+    config_.chunk_size = kMaxLength;
     config_.single_file = true;
     config_.has_external_weights = true;
     config_.prefill_path = "npu_offline/x.omc";
@@ -159,8 +162,9 @@ class ExternalWeightExportTest : public ::testing::Test {
     const auto page_size = ::sysconf(_SC_PAGESIZE);
     ASSERT_GT(page_size, 0);
     payload_.resize(size);
+    constexpr size_t kPayloadRepeatInterval = 251;
     for (size_t i = 0; i < size; ++i) {
-      payload_[i] = static_cast<char>(i % 251);
+      payload_[i] = static_cast<char>(i % kPayloadRepeatInterval);
     }
     using mslite_llm::msl_format::MslHeader;
     using mslite_llm::msl_format::MslResourceEntry;
@@ -172,12 +176,16 @@ class ExternalWeightExportTest : public ::testing::Test {
     omc.size = 1;
     MslResourceEntry weight{};
     std::copy(config_.external_weight_entry.begin(), config_.external_weight_entry.end(), weight.name);
-    weight.offset = 2 * page_size + (aligned ? 0 : 1);
+    constexpr int kWeightPageIndex = 2;
+    weight.offset = kWeightPageIndex * page_size + (aligned ? 0 : 1);
     weight.size = size;
     std::ofstream file(config_.package_root, std::ios::binary);
-    file.write(reinterpret_cast<const char *>(&header), sizeof(header));
-    file.write(reinterpret_cast<const char *>(&omc), sizeof(omc));
-    file.write(reinterpret_cast<const char *>(&weight), sizeof(weight));
+    const auto write_record = [&file](const void *bytes, std::streamsize size) {
+      file.write(static_cast<const char *>(bytes), size);
+    };
+    write_record(&header, sizeof(header));
+    write_record(&omc, sizeof(omc));
+    write_record(&weight, sizeof(weight));
     file.seekp(omc.offset);
     file.put(0);
     file.seekp(weight.offset - 1);
@@ -210,12 +218,14 @@ class ExternalWeightExportTest : public ::testing::Test {
   void RejectWriteWithFileLimit() {
     struct rlimit limit {};
     if (::getrlimit(RLIMIT_FSIZE, &limit) != 0) {
-      ::_exit(2);
+      constexpr int kGetLimitFailed = 2;
+      ::_exit(kGetLimitFailed);
     }
     const struct rlimit original = limit;
     limit.rlim_cur = 0;
     if (std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR || ::setrlimit(RLIMIT_FSIZE, &limit) != 0) {
-      ::_exit(3);
+      constexpr int kApplyLimitFailed = 3;
+      ::_exit(kApplyLimitFailed);
     }
     std::ostringstream errors;
     auto *original_buffer = std::cerr.rdbuf(errors.rdbuf());
@@ -225,7 +235,8 @@ class ExternalWeightExportTest : public ::testing::Test {
       built = text_model.Build(config_);
     }
     if (::setrlimit(RLIMIT_FSIZE, &original) != 0) {
-      ::_exit(4);
+      constexpr int kRestoreLimitFailed = 4;
+      ::_exit(kRestoreLimitFailed);
     }
     std::cerr.rdbuf(original_buffer);
     std::cerr << errors.str();
@@ -241,6 +252,8 @@ class ExternalWeightExportTest : public ::testing::Test {
   size_t size_{0};
 };
 
+constexpr size_t kBytesCrossingChunkBoundary = 4194305;
+
 TEST_F(ExternalWeightExportTest, PreservesBytesAcrossChunkBoundaries) {
   for (size_t bytes : {1UL, 4194303UL, 4194304UL, 4194305UL, 8388625UL}) {
     SCOPED_TRACE(bytes);
@@ -252,7 +265,8 @@ TEST_F(ExternalWeightExportTest, PreservesBytesAcrossChunkBoundaries) {
 }
 
 TEST_F(ExternalWeightExportTest, ReclaimFailureStillExportsAllChunks) {
-  ASSERT_NO_FATAL_FAILURE(Prepare(8388625, false));
+  constexpr size_t kBytesBeyondTwoChunks = 8388625;
+  ASSERT_NO_FATAL_FAILURE(Prepare(kBytesBeyondTwoChunks, false));
   ASSERT_FALSE(config_.package_reader->Reclaim(config_.external_weight_entry));
   ASSERT_NO_FATAL_FAILURE(BuildAndCheckExport());
 }
@@ -269,12 +283,12 @@ TEST_F(ExternalWeightExportTest, BufferedFlushFailureIsReported) {
 }
 
 TEST_F(ExternalWeightExportTest, LargeWriteFailureIsReported) {
-  ASSERT_NO_FATAL_FAILURE(Prepare(4194305));
+  ASSERT_NO_FATAL_FAILURE(Prepare(kBytesCrossingChunkBoundary));
   ASSERT_EXIT(RejectWriteWithFileLimit(), ::testing::ExitedWithCode(0), "Failed to extract external weight");
 }
 
 TEST_F(ExternalWeightExportTest, ExtractsAndRemovesTemporaryWeightFile) {
-  ASSERT_NO_FATAL_FAILURE(Prepare(4194305));
+  ASSERT_NO_FATAL_FAILURE(Prepare(kBytesCrossingChunkBoundary));
   ASSERT_NO_FATAL_FAILURE(BuildAndCheckExport());
   const auto directory = std::filesystem::path(runtime.directory).parent_path();
   ASSERT_TRUE(std::filesystem::exists(directory / "weights/SubGraph_0.weight"));
@@ -357,7 +371,7 @@ TEST_F(ExternalWeightExportTest, MissingInputNameApiRejectsLoraButPreservesLegac
 }
 
 TEST_F(ExternalWeightExportTest, InitWeightsFailureStopsBuildAndCleansExport) {
-  ASSERT_NO_FATAL_FAILURE(Prepare(4194305));
+  ASSERT_NO_FATAL_FAILURE(Prepare(kBytesCrossingChunkBoundary));
   runtime.init_result = -1;
   text_model_ = std::make_unique<SingleGraphDecoder>();
   EXPECT_FALSE(text_model_->Build(config_));

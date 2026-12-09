@@ -35,10 +35,12 @@ def main(executable):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         valid = run_cli(executable, directory, r'[{"t\u0065xt":"\u4E2D\uD83D\uDE00"}]')
-        assert valid.returncode == 1 and "missing.msl" in valid.stderr, valid.stderr
+        if not (valid.returncode == 1 and "missing.msl" in valid.stderr):
+            raise AssertionError(valid.stderr)
 
         image = run_cli(executable, directory, r'[{"image":"\u4E2D\uD83D\uDE00.png"}]')
-        assert image.returncode == 2 and "cannot open image: 中😀.png" in image.stderr, image.stderr
+        if not (image.returncode == 2 and "cannot open image: 中😀.png" in image.stderr):
+            raise AssertionError(image.stderr)
 
         for payload in (
             '[{"text":"complete"}, [{"text":"partial"}',
@@ -52,7 +54,8 @@ def main(executable):
             '[{"text":"complete"}] trailing',
         ):
             result = run_cli(executable, directory, payload)
-            assert result.returncode == 2 and "--input JSON:" in result.stderr, (payload, result.stderr)
+            if not (result.returncode == 2 and "--input JSON:" in result.stderr):
+                raise AssertionError((payload, result.stderr))
 
 
 if __name__ == "__main__":

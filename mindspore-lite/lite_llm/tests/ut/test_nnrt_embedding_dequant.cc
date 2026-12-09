@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -26,6 +25,7 @@
 #include "backend/nnrt/nnrt_embedding.h"
 #include "backend/nnrt/nnrt_config.h"
 #include "backend/nnrt/nnrt_wrapper.h"
+#include "include/securec.h"
 
 namespace mslite {
 namespace backend {
@@ -34,13 +34,16 @@ namespace {
 
 NnrtConfig EmbeddingConfig(bool quantized, bool separate_scales) {
   NnrtConfig config;
-  config.vocab_size = 128;
-  config.hidden_size = 128;
+  constexpr int kVocabSize = 128;
+  config.vocab_size = kVocabSize;
+  constexpr int kHiddenSize = 128;
+  config.hidden_size = kHiddenSize;
   config.embedding_quant = quantized;
   config.embedding_format =
     separate_scales ? EmbeddingFormat::kS16S4 : (quantized ? EmbeddingFormat::kW4A16 : EmbeddingFormat::kFP16);
   config.architecture_name = "qwen3";
-  config.num_layers = 28;
+  constexpr int kLayerCount = 28;
+  config.num_layers = kLayerCount;
   return config;
 }
 
@@ -88,7 +91,7 @@ TEST(NnrtEmbedding, UploadsSharedInputsAndUsesTheirBuffersForLookup) {
       if (buffers.size() == 2) {
         const bool static128 = config.architecture_name == "qwen3" && config.num_layers == 36;
         const uint16_t scale = static128 ? 0x2000 : 0x1400;  // FP16 1/128 or 1/1024
-        std::memcpy(buffers[1].data(), &scale, sizeof(scale));
+        ASSERT_EQ(memcpy_s(buffers[1].data(), buffers[1].size(), &scale, sizeof(scale)), EOK);
       } else {
         buffers[0][8193] = 0x3c;  // first fp16 scale = 1
       }
@@ -188,35 +191,69 @@ TEST(NnrtEmbedding, KeepsCreatedInputsVisibleWhenUploadFails) {
   EXPECT_EQ(inputs[7], reinterpret_cast<NN_Tensor *>(&handles[1]));
 }
 
-int QuantValue(int row, int k) { return (row * 5 + k * 3 + k / 32 + row / 64 + k / 1024) % 16 - 8; }
-int ScaleExponent(int row, int group) { return (row * 3 + group + row / 64 + group / 32) % 4 - 2; }
-bool NegativeScale(int row, int group) { return (row + group + row / 64 + group / 32) % 2 != 0; }
+constexpr int kRowsPerBlock = 64;
+constexpr int kHiddenPerBlock = 1024;
+constexpr int kWeightsPerGroup = 32;
+
+int QuantValue(int row, int k) {
+  constexpr int kRowPatternMultiplier = 5;
+  constexpr int kColumnPatternMultiplier = 3;
+  constexpr int kQuantValueCount = 16;
+  constexpr int kQuantZeroPoint = 8;
+  const int pattern = row * kRowPatternMultiplier + k * kColumnPatternMultiplier + k / kWeightsPerGroup +
+                      row / kRowsPerBlock + k / kHiddenPerBlock;
+  return pattern % kQuantValueCount - kQuantZeroPoint;
+}
+int ScaleExponent(int row, int group) {
+  constexpr int kRowExponentMultiplier = 3;
+  constexpr int kExponentCount = 4;
+  constexpr int kExponentOffset = 2;
+  const int pattern = row * kRowExponentMultiplier + group + row / kRowsPerBlock + group / kWeightsPerGroup;
+  return pattern % kExponentCount - kExponentOffset;
+}
+bool NegativeScale(int row, int group) {
+  constexpr int kScaleSignPeriod = 2;
+  return (row + group + row / kRowsPerBlock + group / kWeightsPerGroup) % kScaleSignPeriod != 0;
+}
 
 // All fixture scales are signed powers of two, exactly representable in fp16.
 uint16_t ScaleBits(int row, int group) {
-  return static_cast<uint16_t>(((15 + ScaleExponent(row, group)) << 10) | (NegativeScale(row, group) ? 0x8000 : 0));
+  constexpr int kFp16ExponentBias = 15;
+  constexpr int kFp16FractionBits = 10;
+  return static_cast<uint16_t>(((kFp16ExponentBias + ScaleExponent(row, group)) << kFp16FractionBits) |
+                               (NegativeScale(row, group) ? 0x8000 : 0));
 }
 
 // Scalar oracle: encode the exact dyadic product using known integer fp16
 // encodings, without the decoder's indexing or either runtime fp16 converter.
 uint16_t ExpectedBits(int row, int k) {
   constexpr uint16_t kIntegerBits[] = {0, 0x3c00, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700, 0x4800};
+  constexpr int kFp16ExponentUnit = 1024;
   const int q = QuantValue(row, k);
   const int magnitude = q < 0 ? -q : q;
-  const uint16_t sign = ((q < 0) != NegativeScale(row, k / 32)) ? 0x8000 : 0;
-  return static_cast<uint16_t>(sign |
-                               (magnitude == 0 ? 0 : kIntegerBits[magnitude] + ScaleExponent(row, k / 32) * 1024));
+  const int group = k / kWeightsPerGroup;
+  const uint16_t sign = ((q < 0) != NegativeScale(row, group)) ? 0x8000 : 0;
+  const int scaled = magnitude == 0 ? 0 : kIntegerBits[magnitude] + ScaleExponent(row, group) * kFp16ExponentUnit;
+  return static_cast<uint16_t>(sign | scaled);
 }
 
 // Serialize a 16x16 tile in physical phase4 order, independently of the
 // decoder's random-access offset expressions.
 void AppendTile(int row_base, int k_base, std::vector<uint8_t> *blob) {
-  for (int row_in_phase = 0; row_in_phase < 4; ++row_in_phase) {
-    for (int pair = 0; pair < 8; ++pair) {
-      for (int phase = 0; phase < 4; ++phase) {
-        const int row = row_base + phase * 4 + row_in_phase;
-        const int k = k_base + pair * 2;
-        blob->push_back(static_cast<uint8_t>((QuantValue(row, k) & 15) | ((QuantValue(row, k + 1) & 15) << 4)));
+  constexpr int kRowsPerPhase = 4;
+  for (int row_in_phase = 0; row_in_phase < kRowsPerPhase; ++row_in_phase) {
+    constexpr int kPairsPerTileRow = 8;
+    for (int pair = 0; pair < kPairsPerTileRow; ++pair) {
+      constexpr int kPhaseCount = 4;
+      for (int phase = 0; phase < kPhaseCount; ++phase) {
+        const int row = row_base + phase * kRowsPerPhase + row_in_phase;
+        constexpr int kWeightsPerByte = 2;
+        constexpr int kBitsPerWeight = 4;
+        constexpr int kMask = (1 << kBitsPerWeight) - 1;
+        const int k = k_base + pair * kWeightsPerByte;
+        const int low = QuantValue(row, k) & kMask;
+        const int high = QuantValue(row, k + 1) & kMask;
+        blob->push_back(static_cast<uint8_t>(low | (high << kBitsPerWeight)));
       }
     }
   }
@@ -225,24 +262,27 @@ void AppendTile(int row_base, int k_base, std::vector<uint8_t> *blob) {
 // Traverse compact physical axes [nt, ks, k16, n16], then [nt, ks, row, g32].
 // Terminal cells retain only complete logical n16/g32 groups, never padding.
 std::vector<uint8_t> MakeNzfBlob(int rows, int hidden) {
+  constexpr int kBytesPerGroup = 18;
+  constexpr int kTileSize = 16;
   std::vector<uint8_t> blob;
-  blob.reserve(static_cast<size_t>(rows) * (hidden / 32) * 18);
-  for (int n0 = 0; n0 < rows; n0 += 64) {
-    for (int k0 = 0; k0 < hidden; k0 += 1024) {
-      for (int k = k0; k < std::min(k0 + 1024, hidden); k += 16) {
-        for (int n = n0; n < std::min(n0 + 64, rows); n += 16) {
+  blob.reserve(static_cast<size_t>(rows) * (hidden / kWeightsPerGroup) * kBytesPerGroup);
+  for (int n0 = 0; n0 < rows; n0 += kRowsPerBlock) {
+    for (int k0 = 0; k0 < hidden; k0 += kHiddenPerBlock) {
+      for (int k = k0; k < std::min(k0 + kHiddenPerBlock, hidden); k += kTileSize) {
+        for (int n = n0; n < std::min(n0 + kRowsPerBlock, rows); n += kTileSize) {
           AppendTile(n, k, &blob);
         }
       }
     }
   }
-  for (int n0 = 0; n0 < rows; n0 += 64) {
-    for (int k0 = 0; k0 < hidden; k0 += 1024) {
-      for (int row = n0; row < std::min(n0 + 64, rows); ++row) {
-        for (int k = k0; k < std::min(k0 + 1024, hidden); k += 32) {
-          const uint16_t bits = ScaleBits(row, k / 32);
-          blob.push_back(static_cast<uint8_t>(bits & 255));
-          blob.push_back(static_cast<uint8_t>(bits >> 8));
+  for (int n0 = 0; n0 < rows; n0 += kRowsPerBlock) {
+    for (int k0 = 0; k0 < hidden; k0 += kHiddenPerBlock) {
+      for (int row = n0; row < std::min(n0 + kRowsPerBlock, rows); ++row) {
+        for (int k = k0; k < std::min(k0 + kHiddenPerBlock, hidden); k += kWeightsPerGroup) {
+          const uint16_t bits = ScaleBits(row, k / kWeightsPerGroup);
+          constexpr uint16_t kByteMask = 0xff;
+          blob.push_back(static_cast<uint8_t>(bits & kByteMask));
+          blob.push_back(static_cast<uint8_t>(bits >> std::numeric_limits<uint8_t>::digits));
         }
       }
     }

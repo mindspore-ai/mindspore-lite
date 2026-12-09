@@ -52,11 +52,14 @@ float Fp16BitsToFp32(uint16_t bits) {
   const int mantissa = bits & 0x3ff;
   float magnitude;
   if (exp == 0) {
-    magnitude = std::ldexp(static_cast<float>(mantissa), -24);
+    constexpr int kSubnormalExponent = -24;
+    magnitude = std::ldexp(static_cast<float>(mantissa), kSubnormalExponent);
   } else if (exp == 0x1f) {
     magnitude = mantissa == 0 ? std::numeric_limits<float>::infinity() : std::numeric_limits<float>::quiet_NaN();
   } else {
-    magnitude = std::ldexp(static_cast<float>(1024 + mantissa), exp - 25);
+    constexpr int kImplicitMantissaBit = 1 << 10;
+    constexpr int kFp16ExponentAndFractionBias = 25;
+    magnitude = std::ldexp(static_cast<float>(kImplicitMantissaBit + mantissa), exp - kFp16ExponentAndFractionBias);
   }
   return (bits & 0x8000u) != 0 ? -magnitude : magnitude;
 }
@@ -204,19 +207,15 @@ TEST(ImageDecode, MemoryMatchesFile) {
   ASSERT_TRUE(file.is_open());
   const std::vector<uint8_t> encoded((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
   std::vector<uint8_t> from_file;
-  std::vector<uint8_t> from_memory;
+  mslite::vision::DecodedRgbImage from_memory;
   int32_t file_h = 0;
   int32_t file_w = 0;
-  int32_t memory_h = 0;
-  int32_t memory_w = 0;
   std::string error;
   ASSERT_TRUE(mslite::vision::LoadImageFileRgb(path.c_str(), &from_file, &file_h, &file_w, &error)) << error;
-  ASSERT_TRUE(
-    mslite::vision::DecodeImageRgb(encoded.data(), encoded.size(), &from_memory, &memory_h, &memory_w, &error))
-    << error;
-  EXPECT_EQ(from_memory, from_file);
-  EXPECT_EQ(memory_h, file_h);
-  EXPECT_EQ(memory_w, file_w);
+  ASSERT_TRUE(mslite::vision::DecodeImageRgb(encoded.data(), encoded.size(), &from_memory, &error)) << error;
+  EXPECT_EQ(from_memory.pixels, from_file);
+  EXPECT_EQ(from_memory.height, file_h);
+  EXPECT_EQ(from_memory.width, file_w);
 }
 
 TEST(ImageDecode, BmpProducesRgbTopRowFirst) {
@@ -224,30 +223,27 @@ TEST(ImageDecode, BmpProducesRgbTopRowFirst) {
   const uint8_t bmp[] = {'B', 'M', 62, 0, 0, 0, 0, 0,  0, 0, 54, 0, 0,   0, 40, 0, 0, 0, 1,   0, 0,
                          0,   2,   0,  0, 0, 1, 0, 24, 0, 0, 0,  0, 0,   8, 0,  0, 0, 0, 0,   0, 0,
                          0,   0,   0,  0, 0, 0, 0, 0,  0, 0, 0,  0, 255, 0, 0,  0, 0, 0, 255, 0};
-  std::vector<uint8_t> rgb;
-  int32_t height = 0;
-  int32_t width = 0;
+  mslite::vision::DecodedRgbImage decoded;
   std::string error;
-  ASSERT_TRUE(mslite::vision::DecodeImageRgb(bmp, sizeof(bmp), &rgb, &height, &width, &error)) << error;
-  EXPECT_EQ(height, 2);
-  EXPECT_EQ(width, 1);
-  EXPECT_EQ(rgb, (std::vector<uint8_t>{255, 0, 0, 0, 0, 255}));
+  ASSERT_TRUE(mslite::vision::DecodeImageRgb(bmp, sizeof(bmp), &decoded, &error)) << error;
+  EXPECT_EQ(decoded.height, 2);
+  EXPECT_EQ(decoded.width, 1);
+  EXPECT_EQ(decoded.pixels, (std::vector<uint8_t>{255, 0, 0, 0, 0, 255}));
 }
 
 TEST(ImageDecode, RejectsInvalidInput) {
   const uint8_t invalid[] = {1, 2, 3};
-  std::vector<uint8_t> rgb;
-  int32_t height = 0;
-  int32_t width = 0;
+  mslite::vision::DecodedRgbImage decoded;
   std::string error;
-  EXPECT_FALSE(mslite::vision::DecodeImageRgb(invalid, sizeof(invalid), &rgb, &height, &width, &error));
+  EXPECT_FALSE(mslite::vision::DecodeImageRgb(invalid, sizeof(invalid), &decoded, &error));
   EXPECT_FALSE(error.empty());
-  EXPECT_FALSE(mslite::vision::DecodeImageRgb(nullptr, 1, &rgb, &height, &width, &error));
-  EXPECT_FALSE(mslite::vision::DecodeImageRgb(invalid, 0, &rgb, &height, &width, &error));
+  EXPECT_FALSE(mslite::vision::DecodeImageRgb(nullptr, 1, &decoded, &error));
+  EXPECT_FALSE(mslite::vision::DecodeImageRgb(invalid, 0, &decoded, &error));
   const size_t oversized = static_cast<size_t>(std::numeric_limits<int>::max()) + 1;
-  EXPECT_FALSE(mslite::vision::DecodeImageRgb(invalid, oversized, &rgb, &height, &width, &error));
-  EXPECT_FALSE(mslite::vision::LoadImageFileRgb(nullptr, &rgb, &height, &width, &error));
-  EXPECT_FALSE(mslite::vision::LoadImageFileRgb("/nonexistent/image.png", &rgb, &height, &width, &error));
+  EXPECT_FALSE(mslite::vision::DecodeImageRgb(invalid, oversized, &decoded, &error));
+  EXPECT_FALSE(mslite::vision::LoadImageFileRgb(nullptr, &decoded.pixels, &decoded.height, &decoded.width, &error));
+  EXPECT_FALSE(mslite::vision::LoadImageFileRgb("/nonexistent/image.png", &decoded.pixels, &decoded.height,
+                                                &decoded.width, &error));
 }
 
 TEST(ImageDecode, RgbaPngCompositesOntoWhite) {
@@ -256,14 +252,12 @@ TEST(ImageDecode, RgbaPngCompositesOntoWhite) {
                          2,   0,   0,  0,   1,   8,  6,   0,   0,   0,   244, 34,  127, 138, 0,  0,  0,  17,  73,
                          68,  65,  84, 120, 156, 99, 248, 207, 192, 192, 192, 240, 159, 225, 63, 0,  11, 253, 2,
                          254, 102, 72, 14,  216, 0,  0,   0,   0,   73,  69,  78,  68,  174, 66, 96, 130};
-  std::vector<uint8_t> rgb;
-  int32_t height = 0;
-  int32_t width = 0;
+  mslite::vision::DecodedRgbImage decoded;
   std::string error;
-  ASSERT_TRUE(mslite::vision::DecodeImageRgb(png, sizeof(png), &rgb, &height, &width, &error)) << error;
-  EXPECT_EQ(height, 1);
-  EXPECT_EQ(width, 2);
-  EXPECT_EQ(rgb, (std::vector<uint8_t>{255, 255, 255, 0, 255, 0}));
+  ASSERT_TRUE(mslite::vision::DecodeImageRgb(png, sizeof(png), &decoded, &error)) << error;
+  EXPECT_EQ(decoded.height, 1);
+  EXPECT_EQ(decoded.width, 2);
+  EXPECT_EQ(decoded.pixels, (std::vector<uint8_t>{255, 255, 255, 0, 255, 0}));
 }
 
 TEST(ImageDecode, GrayscalePngExpandsToRgb) {
@@ -271,12 +265,10 @@ TEST(ImageDecode, GrayscalePngExpandsToRgb) {
                          0,   0,  2,   0,  0,  0,  1,  8,   0,   0,  0,   0,   209, 73,  32, 86,  0,
                          0,   0,  11,  73, 68, 65, 84, 120, 156, 99, 244, 241, 2,   0,   0,  232, 0,
                          152, 59, 116, 72, 74, 0,  0,  0,   0,   73, 69,  78,  68,  174, 66, 96,  130};
-  std::vector<uint8_t> rgb;
-  int32_t height = 0;
-  int32_t width = 0;
+  mslite::vision::DecodedRgbImage decoded;
   std::string error;
-  ASSERT_TRUE(mslite::vision::DecodeImageRgb(png, sizeof(png), &rgb, &height, &width, &error)) << error;
-  EXPECT_EQ(rgb, (std::vector<uint8_t>{76, 76, 76, 150, 150, 150}));
+  ASSERT_TRUE(mslite::vision::DecodeImageRgb(png, sizeof(png), &decoded, &error)) << error;
+  EXPECT_EQ(decoded.pixels, (std::vector<uint8_t>{76, 76, 76, 150, 150, 150}));
 }
 
 TEST(ImageDecode, RgbaPngMatchesQwenWhiteBackground) {
@@ -286,14 +278,12 @@ TEST(ImageDecode, RgbaPngMatchesQwenWhiteBackground) {
                          0,   0,   25,  73,  68,  65,  84, 120, 156, 99, 248, 207, 192, 192, 192, 240, 159,
                          225, 191, 123, 245, 209, 122, 70, 70,  198, 6,  0,   49,  36,  5,   135, 19,  212,
                          121, 191, 0,   0,   0,   0,   73, 69,  78,  68, 174, 66,  96,  130};
-  std::vector<uint8_t> rgb;
-  int32_t height = 0;
-  int32_t width = 0;
+  mslite::vision::DecodedRgbImage decoded;
   std::string error;
-  ASSERT_TRUE(mslite::vision::DecodeImageRgb(png, sizeof(png), &rgb, &height, &width, &error)) << error;
-  EXPECT_EQ(height, 1);
-  EXPECT_EQ(width, 4);
-  EXPECT_EQ(rgb, (std::vector<uint8_t>{255, 255, 255, 0, 255, 0, 163, 189, 226, 128, 128, 128}));
+  ASSERT_TRUE(mslite::vision::DecodeImageRgb(png, sizeof(png), &decoded, &error)) << error;
+  EXPECT_EQ(decoded.height, 1);
+  EXPECT_EQ(decoded.width, 4);
+  EXPECT_EQ(decoded.pixels, (std::vector<uint8_t>{255, 255, 255, 0, 255, 0, 163, 189, 226, 128, 128, 128}));
 }
 
 TEST(ImageDecode, GrayscaleAlphaPngDiscardsAlpha) {
@@ -301,12 +291,10 @@ TEST(ImageDecode, GrayscaleAlphaPngDiscardsAlpha) {
                          0,   2,  0,  0,   0,  1,   8,   4,  0,   0,   0,  94,  43,  183, 1,  0,  0, 0,
                          13,  73, 68, 65,  84, 120, 156, 99, 116, 103, 48, 169, 7,   0,   2,  13, 0, 252,
                          153, 98, 7,  175, 0,  0,   0,   0,  73,  69,  78, 68,  174, 66,  96, 130};
-  std::vector<uint8_t> rgb;
-  int32_t height = 0;
-  int32_t width = 0;
+  mslite::vision::DecodedRgbImage decoded;
   std::string error;
-  ASSERT_TRUE(mslite::vision::DecodeImageRgb(png, sizeof(png), &rgb, &height, &width, &error)) << error;
-  EXPECT_EQ(rgb, (std::vector<uint8_t>{71, 71, 71, 123, 123, 123}));
+  ASSERT_TRUE(mslite::vision::DecodeImageRgb(png, sizeof(png), &decoded, &error)) << error;
+  EXPECT_EQ(decoded.pixels, (std::vector<uint8_t>{71, 71, 71, 123, 123, 123}));
 }
 
 TEST(ImageDecode, PalettePngDiscardsTransparency) {
@@ -315,37 +303,31 @@ TEST(ImageDecode, PalettePngDiscardsTransparency) {
                          69,  255, 0,   0,   0,   255, 0,  210, 135, 239, 113, 0,   0,   0,   1,   116, 82, 78, 83, 0,
                          64,  230, 216, 102, 0,   0,   0,  10,  73,  68,  65,  84,  120, 156, 99,  112, 0,  0,  0,  66,
                          0,   65,  41,  55,  244, 239, 0,  0,   0,   0,   73,  69,  78,  68,  174, 66,  96, 130};
-  std::vector<uint8_t> rgb;
-  int32_t height = 0;
-  int32_t width = 0;
+  mslite::vision::DecodedRgbImage decoded;
   std::string error;
-  ASSERT_TRUE(mslite::vision::DecodeImageRgb(png, sizeof(png), &rgb, &height, &width, &error)) << error;
-  EXPECT_EQ(rgb, (std::vector<uint8_t>{255, 0, 0, 0, 255, 0}));
+  ASSERT_TRUE(mslite::vision::DecodeImageRgb(png, sizeof(png), &decoded, &error)) << error;
+  EXPECT_EQ(decoded.pixels, (std::vector<uint8_t>{255, 0, 0, 0, 255, 0}));
 }
 
 TEST(ImageDecode, GifPaletteProducesRgb) {
   const uint8_t gif[] = {'G', 'I', 'F', '8', '7', 'a', 2, 0, 1, 0, 128, 0, 0, 255, 0, 0, 0, 255, 0,
                          44,  0,   0,   0,   0,   2,   0, 1, 0, 0, 8,   5, 0, 1,   4, 8, 8, 0,   59};
-  std::vector<uint8_t> rgb;
-  int32_t height = 0;
-  int32_t width = 0;
+  mslite::vision::DecodedRgbImage decoded;
   std::string error;
-  ASSERT_TRUE(mslite::vision::DecodeImageRgb(gif, sizeof(gif), &rgb, &height, &width, &error)) << error;
-  EXPECT_EQ(height, 1);
-  EXPECT_EQ(width, 2);
-  EXPECT_EQ(rgb, (std::vector<uint8_t>{255, 0, 0, 0, 255, 0}));
+  ASSERT_TRUE(mslite::vision::DecodeImageRgb(gif, sizeof(gif), &decoded, &error)) << error;
+  EXPECT_EQ(decoded.height, 1);
+  EXPECT_EQ(decoded.width, 2);
+  EXPECT_EQ(decoded.pixels, (std::vector<uint8_t>{255, 0, 0, 0, 255, 0}));
 }
 
 TEST(ImageDecode, TransparentGifPreservesPaletteColor) {
   const uint8_t gif[] = {'G',  'I',  'F', '8', '9', 'a', 2, 0, 1, 0, 128, 0, 0, 255, 0, 0, 0, 255, 0,
                          0x21, 0xf9, 4,   1,   0,   0,   0, 0,  // Transparent palette index 0 is red.
                          44,   0,    0,   0,   0,   2,   0, 1, 0, 0, 8,   5, 0, 1,   4, 8, 8, 0,   59};
-  std::vector<uint8_t> rgb;
-  int32_t height = 0;
-  int32_t width = 0;
+  mslite::vision::DecodedRgbImage decoded;
   std::string error;
-  ASSERT_TRUE(mslite::vision::DecodeImageRgb(gif, sizeof(gif), &rgb, &height, &width, &error)) << error;
-  EXPECT_EQ(rgb, (std::vector<uint8_t>{255, 0, 0, 0, 255, 0}));
+  ASSERT_TRUE(mslite::vision::DecodeImageRgb(gif, sizeof(gif), &decoded, &error)) << error;
+  EXPECT_EQ(decoded.pixels, (std::vector<uint8_t>{255, 0, 0, 0, 255, 0}));
 }
 
 TEST(ImageDecode, MalformedContainersLeaveOutputsUnchanged) {
@@ -354,15 +336,13 @@ TEST(ImageDecode, MalformedContainersLeaveOutputsUnchanged) {
     {'G', 'I', 'F', '8', '9', 'a', 2, 0, 1, 0, 0x80, 0, 0},
   };
   for (const auto &encoded : invalid) {
-    std::vector<uint8_t> rgb = {9};
-    int32_t height = 7;
-    int32_t width = 8;
+    mslite::vision::DecodedRgbImage decoded{{9}, 7, 8};
     std::string error;
-    EXPECT_FALSE(mslite::vision::DecodeImageRgb(encoded.data(), encoded.size(), &rgb, &height, &width, &error));
+    EXPECT_FALSE(mslite::vision::DecodeImageRgb(encoded.data(), encoded.size(), &decoded, &error));
     EXPECT_FALSE(error.empty());
-    EXPECT_EQ(rgb, (std::vector<uint8_t>{9}));
-    EXPECT_EQ(height, 7);
-    EXPECT_EQ(width, 8);
+    EXPECT_EQ(decoded.pixels, (std::vector<uint8_t>{9}));
+    EXPECT_EQ(decoded.height, 7);
+    EXPECT_EQ(decoded.width, 8);
   }
 }
 
@@ -371,20 +351,18 @@ TEST(ImageDecode, IgnoresExifOrientation) {
   ASSERT_TRUE(file.is_open());
   std::vector<uint8_t> encoded((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
   ASSERT_GE(encoded.size(), 2u);
-  std::vector<uint8_t> original;
-  std::vector<uint8_t> oriented;
-  int32_t height = 0;
-  int32_t width = 0;
+  mslite::vision::DecodedRgbImage original;
+  mslite::vision::DecodedRgbImage oriented;
   std::string error;
-  ASSERT_TRUE(mslite::vision::DecodeImageRgb(encoded.data(), encoded.size(), &original, &height, &width, &error));
+  ASSERT_TRUE(mslite::vision::DecodeImageRgb(encoded.data(), encoded.size(), &original, &error));
   // JPEG APP1 with a little-endian TIFF IFD: orientation=6 (rotate 90 degrees).
   const uint8_t exif[] = {0xff, 0xe1, 0,    34, 'E', 'x', 'i', 'f', 0, 0, 'I', 'I', 42, 0, 8, 0, 0, 0,
                           1,    0,    0x12, 1,  3,   0,   1,   0,   0, 0, 6,   0,   0,  0, 0, 0, 0, 0};
   encoded.insert(encoded.begin() + 2, std::begin(exif), std::end(exif));
-  ASSERT_TRUE(mslite::vision::DecodeImageRgb(encoded.data(), encoded.size(), &oriented, &height, &width, &error));
-  EXPECT_EQ(height, 96);
-  EXPECT_EQ(width, 64);
-  EXPECT_EQ(oriented, original);
+  ASSERT_TRUE(mslite::vision::DecodeImageRgb(encoded.data(), encoded.size(), &oriented, &error));
+  EXPECT_EQ(oriented.height, 96);
+  EXPECT_EQ(oriented.width, 64);
+  EXPECT_EQ(oriented.pixels, original.pixels);
 }
 #endif
 

@@ -48,6 +48,7 @@ constexpr size_t kUploadChunkBytes = 4 * 1024 * 1024;
 constexpr int kS16S4RowsPerTile = 128;
 constexpr int kS16S4ColumnsPerTile = 64;
 constexpr int kS16S4GroupSize = 128;
+constexpr size_t kS16S4InputCount = 2;
 constexpr int kS16S4PackedRowBytes = kS16S4ColumnsPerTile / kWeightsPerByte;
 constexpr int kS16S4ScaleRecordBytes = 2;
 
@@ -118,7 +119,7 @@ bool NnrtEmbedding::InitStorage() {
         !std::isfinite(activation_scale_) || activation_scale_ <= 0.0f) {
       return false;
     }
-    input_count_ = 2;
+    input_count_ = kS16S4InputCount;
     weight_bytes = elements / kWeightsPerByte;
     scale_bytes = elements / kS16S4GroupSize * kS16S4ScaleRecordBytes;
   } else if (format_ == EmbeddingFormat::kFP16) {

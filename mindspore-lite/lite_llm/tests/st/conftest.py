@@ -42,6 +42,7 @@ always exports fresh packages. Device execution requires ``MSLITE_LLM_ST_DEVICE=
 
 
 import importlib.util
+import logging
 import os
 import shutil
 import struct
@@ -99,13 +100,27 @@ EXPORT_HEARTBEAT_TAIL_LINES = 5
 EXPORT_FAILURE_TAIL_LINES = 200
 
 
+class _PytestStreamHandler(logging.StreamHandler):
+    """Emit through the stdout stream active during the current pytest phase."""
+
+    def emit(self, record):
+        self.stream = sys.stdout
+        super().emit(record)
+
+
+_PROGRESS_LOGGER = logging.getLogger("mslite_llm.st.progress")
+_PROGRESS_LOGGER.setLevel(logging.INFO)
+_PROGRESS_LOGGER.propagate = False
+_PROGRESS_LOGGER.addHandler(_PytestStreamHandler())
+
+
 def _is_export_milestone(line):
     """Keep Python exporter stage logs while suppressing verbose OMG details."""
     return any(f" {level} " in line for level in ("INFO", "WARNING", "ERROR", "CRITICAL"))
 
 
 def _drain_export_output(reader, pending, tail):
-    """Read newly appended exporter output and print only high-level stages."""
+    """Read newly appended exporter output and log only high-level stages."""
     data = reader.read()
     if not data:
         return pending, 0
@@ -121,86 +136,96 @@ def _drain_export_output(reader, pending, tail):
         line = raw_line.rstrip("\r\n")
         tail.append(line)
         if _is_export_milestone(line):
-            print(line, flush=True)
+            _PROGRESS_LOGGER.info("%s", line)
         else:
             suppressed += 1
     return pending, suppressed
 
 
-def _print_export_tail(title, tail, limit):
-    """Print a bounded recent-output section for heartbeat or failure diagnosis."""
+def _log_export_tail(title, tail, limit):
+    """Log a bounded recent-output section for heartbeat or failure diagnosis."""
     recent = list(tail)[-limit:]
     if recent:
-        print(f"[ST] {title}:\n" + "\n".join(recent), flush=True)
+        _PROGRESS_LOGGER.info("[ST] %s:\n%s", title, "\n".join(recent))
+
+
+class _ExportOutput:
+    """Track partial lines and bounded diagnostic output for one process."""
+
+    def __init__(self):
+        self.tail = deque(maxlen=EXPORT_FAILURE_TAIL_LINES)
+        self.pending = ""
+        self.suppressed = 0
+
+    def drain(self, reader):
+        """Ingest complete lines written since the previous poll."""
+        self.pending, count = _drain_export_output(reader, self.pending, self.tail)
+        self.suppressed += count
+
+    def finish(self, reader):
+        """Flush the remaining output, including an unterminated final line."""
+        self.drain(reader)
+        if self.pending:
+            self.tail.append(self.pending)
+            if _is_export_milestone(self.pending):
+                _PROGRESS_LOGGER.info("%s", self.pending)
+            else:
+                self.suppressed += 1
+
+
+def _wait_for_export(process, cmd, reader, state, started):
+    """Poll the exporter and emit milestones or a periodic heartbeat."""
+    next_heartbeat = EXPORT_HEARTBEAT_SECONDS
+    while True:
+        remaining = EXPORT_TIMEOUT_SECONDS - (time.monotonic() - started)
+        if remaining <= 0:
+            process.kill()
+            process.wait()
+            state.drain(reader)
+            if state.pending:
+                state.tail.append(state.pending)
+            _log_export_tail("Exporter output before timeout", state.tail, EXPORT_FAILURE_TAIL_LINES)
+            raise subprocess.TimeoutExpired(cmd, EXPORT_TIMEOUT_SECONDS)
+
+        try:
+            returncode = process.wait(timeout=min(EXPORT_POLL_SECONDS, remaining))
+        except subprocess.TimeoutExpired:
+            state.drain(reader)
+        else:
+            state.drain(reader)
+            return returncode
+
+        elapsed = time.monotonic() - started
+        if elapsed >= next_heartbeat:
+            _PROGRESS_LOGGER.info(
+                "[ST] Model export still running: %ds; suppressed %d verbose line(s) since last heartbeat",
+                int(elapsed),
+                state.suppressed,
+            )
+            _log_export_tail("Recent exporter output", state.tail, EXPORT_HEARTBEAT_TAIL_LINES)
+            state.suppressed = 0
+            next_heartbeat += EXPORT_HEARTBEAT_SECONDS
 
 
 def _run_export(cmd, env):
     """Run exporter with live milestones, rate-limited OMG output and heartbeat."""
     started = time.monotonic()
-    print("[ST] Model export process started; verbose OMG output is rate-limited", flush=True)
-    tail = deque(maxlen=EXPORT_FAILURE_TAIL_LINES)
-    pending = ""
-    suppressed = 0
-    next_heartbeat = EXPORT_HEARTBEAT_SECONDS
-
+    _PROGRESS_LOGGER.info("[ST] Model export process started; verbose OMG output is rate-limited")
+    state = _ExportOutput()
     with tempfile.TemporaryDirectory(prefix="llm_st_export_log_") as log_dir:
         log_path = os.path.join(log_dir, "export.log")
         with open(log_path, "wb") as output, open(log_path, "rb") as reader:
             with subprocess.Popen(cmd, stdout=output, stderr=subprocess.STDOUT, env=env) as process:
-                while True:
-                    elapsed = time.monotonic() - started
-                    remaining = EXPORT_TIMEOUT_SECONDS - elapsed
-                    if remaining <= 0:
-                        process.kill()
-                        process.wait()
-                        pending, count = _drain_export_output(reader, pending, tail)
-                        suppressed += count
-                        if pending:
-                            tail.append(pending)
-                        _print_export_tail("Exporter output before timeout", tail, EXPORT_FAILURE_TAIL_LINES)
-                        raise subprocess.TimeoutExpired(cmd, EXPORT_TIMEOUT_SECONDS)
+                returncode = _wait_for_export(process, cmd, reader, state, started)
+            state.finish(reader)
 
-                    try:
-                        returncode = process.wait(timeout=min(EXPORT_POLL_SECONDS, remaining))
-                    except subprocess.TimeoutExpired:
-                        finished = False
-                    else:
-                        finished = True
-
-                    pending, count = _drain_export_output(reader, pending, tail)
-                    suppressed += count
-                    elapsed = time.monotonic() - started
-                    if not finished and elapsed >= next_heartbeat:
-                        print(
-                            f"[ST] Model export still running: {int(elapsed)}s; "
-                            f"suppressed {suppressed} verbose line(s) since last heartbeat",
-                            flush=True,
-                        )
-                        _print_export_tail(
-                            "Recent exporter output", tail, EXPORT_HEARTBEAT_TAIL_LINES
-                        )
-                        suppressed = 0
-                        next_heartbeat += EXPORT_HEARTBEAT_SECONDS
-                    if finished:
-                        break
-
-            pending, count = _drain_export_output(reader, pending, tail)
-            suppressed += count
-            if pending:
-                tail.append(pending)
-                if _is_export_milestone(pending):
-                    print(pending, flush=True)
-                else:
-                    suppressed += 1
-
-        if returncode != 0:
-            _print_export_tail("Export failure output tail", tail, EXPORT_FAILURE_TAIL_LINES)
-
-    elapsed = int(time.monotonic() - started)
-    print(
-        f"[ST] Model export process exited: code={returncode}, elapsed={elapsed}s; "
-        f"suppressed {suppressed} remaining verbose line(s)",
-        flush=True,
+    if returncode != 0:
+        _log_export_tail("Export failure output tail", state.tail, EXPORT_FAILURE_TAIL_LINES)
+    _PROGRESS_LOGGER.info(
+        "[ST] Model export process exited: code=%d, elapsed=%ds; suppressed %d remaining verbose line(s)",
+        returncode,
+        int(time.monotonic() - started),
+        state.suppressed,
     )
     return returncode
 
@@ -317,7 +342,7 @@ def release(request, tmp_path_factory):
     info["wheel"] = exporter_wheels[0]
     missing = [
         key for key in ("root", "mslite_chat", "wheel")
-        if info[key] is None or not os.path.exists(info[key])
+        if info.get(key) is None or not os.path.exists(info.get(key))
     ]
     if missing:
         pytest.fail(f"release package incomplete (missing: {missing})")
@@ -355,7 +380,7 @@ def installed_wheel(release, tmp_path_factory):
     )
     if check.returncode != 0:
         pytest.fail(f"operator adapter check failed:\n{check.stdout}\n{check.stderr}")
-    print(check.stdout.strip(), flush=True)
+    _PROGRESS_LOGGER.info("%s", check.stdout.strip())
     return install_dir
 
 
@@ -509,7 +534,7 @@ def msl_package(request, model_cfg, installed_wheel, tmp_path_factory, ddk_env):
     if ddk_pythonpath:
         pythonpath = installed_wheel + os.pathsep + ddk_pythonpath
     env = dict(os.environ, PYTHONPATH=pythonpath)
-    print("[ST] Exporting model (GGUF/HF -> ONNX -> OMC -> MSL)", flush=True)
+    _PROGRESS_LOGGER.info("[ST] Exporting model (GGUF/HF -> ONNX -> OMC -> MSL)")
     try:
         returncode = _run_export(cmd, env)
     except subprocess.TimeoutExpired:
@@ -518,7 +543,7 @@ def msl_package(request, model_cfg, installed_wheel, tmp_path_factory, ddk_env):
         pytest.fail(f"export pipeline failed ({returncode}); see output tail above")
     if not os.path.isfile(out):
         pytest.fail(f"export pipeline did not produce {out}")
-    print(f"[ST] Model export complete: {out}", flush=True)
+    _PROGRESS_LOGGER.info("[ST] Model export complete: %s", out)
     return out
 
 

@@ -22,6 +22,7 @@ Requires the qwen2.5 export extras (``pip install -r requirements.txt``)
 for the ONNX-graph tests; the config/quant-config tests run without torch/onnx.
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -110,10 +111,9 @@ def test_apply_shared_weight_inserts_embedding_input_at_index_6(tmp_path):
     assert lm_head.input[1] == "embedding_weight_transpose"
 
 
-def test_quantized_lmhead_and_embedding_share_compact_graph_contract(tmp_path):
-    """The quant pass and tied input expose the same live compact blob."""
-    from utils.export_quant import apply_shared_weight, quant_node_4bit_gp32
-    from utils.omc_compiler import embedding_weight_elems
+def _compact_q4_graph():
+    """Create a graph with a Q4 head and return its live initializer bytes."""
+    from utils.export_quant import quant_node_4bit_gp32
 
     weight = np.tile(np.arange(-8, 8, dtype=np.float16), (48, 2)).T
     initializer = onnx.numpy_helper.from_array(weight, "lm_head.weight")
@@ -123,6 +123,15 @@ def test_quantized_lmhead_and_embedding_share_compact_graph_contract(tmp_path):
     inputs = [helper.make_tensor_value_info(name, TensorProto.FLOAT16, [1]) for name in input_names]
     model = helper.make_model(helper.make_graph(nodes, "quant", inputs, [], initializers))
     payload = onnx.numpy_helper.to_array(initializers[0])
+    return model, payload
+
+
+def test_quantized_lmhead_and_embedding_share_compact_graph_contract(tmp_path):
+    """The quant pass and tied input expose the same live compact blob."""
+    from utils.export_quant import apply_shared_weight
+    from utils.omc_compiler import embedding_weight_elems
+
+    model, payload = _compact_q4_graph()
     assert payload.dtype == np.uint8
     assert payload.shape == (48 * 32 // 32 * 18,)
     np.testing.assert_array_equal(payload[48 * 32 // 2:].view("<f2"), np.ones(48, dtype=np.float16))
@@ -288,11 +297,11 @@ def test_export_quantized_attention_shape_uses_model_head_dim(tmp_path, monkeypa
     monkeypatch.setattr(qwen2_5_exporter, "Qwen2Onnx", Exporter)
     monkeypatch.setattr(qwen2_5_exporter, "apply_shared_weight", lambda _model: None)
     monkeypatch.setattr(qwen2_5_exporter, "validate_contract", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(qwen2_5_exporter, "_write_qwen2_5_sidecar_artifacts",
-                        lambda *_args: _args[-1])
+    monkeypatch.setattr(qwen2_5_exporter, "write_decoder_assets", lambda *_args: None)
     output = qwen2_5_exporter.export_qwen2_5("source.gguf", str(tmp_path), max_length=64, chunk_size=8,
                                               decoder_quant="q4_0")
-    graph = onnx.load(output).graph
+    onnx_name = json.loads(Path(output).read_text(encoding="utf-8"))["onnx"]
+    graph = onnx.load(tmp_path / onnx_name).graph
     context = next(value for value in graph.output if value.name == "context")
     assert [dim.dim_value for dim in context.type.tensor_type.shape.dim] == [1, 4, 8, head_dim or 16]
 
@@ -561,14 +570,11 @@ def test_gguf_explicit_head_dim_matches_real_transformers_skeleton(monkeypatch, 
     assert attention.o_proj.weight.shape == (64, 128)
 
 
-@pytest.mark.parametrize("zero_bias", [False, True])
-def test_gguf_bias_survives_trace_slim_and_real_weight_injection(tmp_path, monkeypatch, zero_bias):
-    """A real Linear keeps its Add slot, then receives the actual GGUF bias."""
+def _trace_biased_projection(path):
+    """Trace a projection with a retained bias slot and return its input."""
     import torch
-    from onnx.reference import ReferenceEvaluator
     from onnxslim import slim
     from models.qwen2_5.qwen2_5_exporter import _preserve_gguf_bias_slots
-    from models.qwen2_5 import qwen2_5_gguf_loader
     from utils.onnx_postprocess import duplicate_shared_initializers
 
     class Projection(torch.nn.Module):
@@ -582,17 +588,27 @@ def test_gguf_bias_survives_trace_slim_and_real_weight_injection(tmp_path, monke
                 self.q_proj.bias.zero_()
 
         def forward(self, hidden):
+            """Project the hidden state through the test attention layer."""
             return self.q_proj(hidden)
 
     projection = Projection().eval()
     _preserve_gguf_bias_slots(projection)
-    path = tmp_path / "projection.onnx"
     sample = torch.ones((1, 2, 32), dtype=torch.float16)
     torch.onnx.export(projection, sample, str(path), input_names=["hidden"], output_names=["output"],
                       opset_version=18, do_constant_folding=True, dynamo=False)
     graph = slim(str(path), skip_fusion_patterns=["FusionGemm"])
     duplicate_shared_initializers(graph)
     assert any(node.name == "/q_proj/Add" for node in graph.graph.node)
+    return graph, sample
+
+
+@pytest.mark.parametrize("zero_bias", [False, True])
+def test_gguf_bias_survives_trace_slim_and_real_weight_injection(tmp_path, monkeypatch, zero_bias):
+    """A real Linear keeps its Add slot, then receives the actual GGUF bias."""
+    from onnx.reference import ReferenceEvaluator
+    from models.qwen2_5 import qwen2_5_gguf_loader
+
+    graph, sample = _trace_biased_projection(tmp_path / "projection.onnx")
     real_bias = np.zeros(16, dtype=np.float16) if zero_bias else np.arange(16, dtype=np.float16) / 16
     monkeypatch.setattr(qwen2_5_gguf_loader, "FP16_WEIGHT_MAP", {"/q_proj/Add": "blk.0.attn_q.bias"})
     replacements = qwen2_5_gguf_loader.load_decode_fp16_weight(

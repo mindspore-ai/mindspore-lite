@@ -232,7 +232,9 @@ struct ModelFixture {
   std::string dir;
 
   ~ModelFixture() {
-    if (dir.empty()) return;
+    if (dir.empty()) {
+      return;
+    }
     RemoveFile(dir + "/manifest.json");
     RemoveFile(dir + "/lora_meta.json");
     RemoveFile(dir + "/vocab.bin");
@@ -261,7 +263,9 @@ struct ModelFixture {
 
 inline bool WriteFile(const std::string &path, const void *data, size_t size) {
   std::ofstream f(path, std::ios::binary | std::ios::trunc);
-  if (!f.is_open()) return false;
+  if (!f.is_open()) {
+    return false;
+  }
   f.write(static_cast<const char *>(data), static_cast<std::streamsize>(size));
   return f.good();
 }
@@ -275,12 +279,13 @@ inline bool TouchFile(const std::string &path) {
 /// a fresh tempdir and return it. Returns a fixture with empty `dir` on failure.
 inline ModelFixture WriteModelDirWithManifestAndVocab(const std::string &manifest_json,
                                                       const std::vector<uint8_t> &vocab) {
-  char tmpl[] = "/tmp/msllm_fixture_XXXXXX";
-  char *made = ::mkdtemp(tmpl);
-  if (made == nullptr) return {};
+  std::string dir = "/tmp/msllm_fixture_XXXXXX";
+  if (::mkdtemp(dir.data()) == nullptr) {
+    return {};
+  }
 
   ModelFixture fx;
-  fx.dir = made;
+  fx.dir = std::move(dir);
 
   ::mkdir((fx.dir + "/npu").c_str(), kCreateDirMode);
 

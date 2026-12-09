@@ -14,19 +14,15 @@
 # ============================================================================
 """Focused tests for Qwen3 attention projection shape handling."""
 
-from pathlib import Path
+import importlib
 from types import SimpleNamespace
-import sys
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
-_EXPORT_DIR = Path(__file__).resolve().parents[2] / "export"
-sys.path.insert(0, str(_EXPORT_DIR))
-
-from models._base.nnrt_decoder_wrapper import NnrtAttention  # pylint: disable=wrong-import-position
-from models.qwen3.qwen3_wrapper import Qwen3OpSet  # pylint: disable=wrong-import-position
+NnrtAttention = importlib.import_module("models._base.nnrt_decoder_wrapper").NnrtAttention
+Qwen3OpSet = importlib.import_module("models.qwen3.qwen3_wrapper").Qwen3OpSet
 
 
 class _Projection:
@@ -50,6 +46,7 @@ class _OutputProjection:
 class _GroupMatmul:
     @staticmethod
     def apply(lhs, rhs, transpose_rhs):
+        """Return a shape-correct stand-in for batched matmul."""
         if transpose_rhs:
             return torch.zeros((lhs.shape[0], lhs.shape[1], lhs.shape[2], rhs.shape[2]), dtype=lhs.dtype)
         return torch.zeros((lhs.shape[0], lhs.shape[1], lhs.shape[2], rhs.shape[3]), dtype=lhs.dtype)
@@ -58,6 +55,7 @@ class _GroupMatmul:
 class _Rotary:
     @staticmethod
     def apply(query, key, cos, sin):
+        """Return the query and key unchanged in the rotary embedding stand-in."""
         del cos, sin
         return query, key
 
@@ -65,6 +63,7 @@ class _Rotary:
 class _AddSoftmax:
     @staticmethod
     def apply(scores, mask):
+        """Apply softmax without the unused test mask."""
         del mask
         return torch.softmax(scores, dim=-1)
 
@@ -140,14 +139,12 @@ def test_fused_adapter_preserves_cache_and_transposes(seq, offset):
     torch.testing.assert_close(cache, torch.ones_like(cache))
 
 
-@pytest.mark.parametrize("sequence,offset", [(4, 0), (1, 4)])
-def test_fused_wrapper_matches_unfused_reference(sequence, offset):
-    """Compare full wrapper logits and all caches before checking ONNX fusion."""
+def _comparison_wrappers():
+    """Construct fused and reference wrappers around identical weights."""
     from transformers import Qwen3Config, Qwen3ForCausalLM
     from models._base.nnrt_decoder_wrapper import NnrtOpSet
     from models.qwen3.qwen3_wrapper import Qwen3NnrtWrapper
 
-    torch.manual_seed(7)
     config = Qwen3Config(
         vocab_size=256, hidden_size=128, intermediate_size=256,
         num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
@@ -156,6 +153,11 @@ def test_fused_wrapper_matches_unfused_reference(sequence, offset):
     model = Qwen3ForCausalLM(config).half().eval()
     fused = Qwen3NnrtWrapper(model, config).eval()
     reference = Qwen3NnrtWrapper(model, config, NnrtOpSet()).eval()
+    return fused, reference
+
+
+def _comparison_inputs(sequence, offset):
+    """Create test activations, RoPE values and the matching causal mask."""
     caches = tuple(
         (torch.randn(1, 2, 8, 32).half(), torch.randn(1, 2, 8, 32).half())
         for _ in range(2)
@@ -164,14 +166,22 @@ def test_fused_wrapper_matches_unfused_reference(sequence, offset):
     mask = torch.zeros(1, 1, sequence, 8).half()
     for index in range(sequence):
         mask[:, :, index, offset + index + 1:] = -65504
-    inputs = dict(  # pylint: disable=use-dict-literal
+    return dict(  # pylint: disable=use-dict-literal
         valid_seq_len=torch.tensor([offset], dtype=torch.int32),
         lmhead_idx=torch.tensor([sequence - 1], dtype=torch.int64),
         rope_cos=angles.cos().half(), rope_sin=angles.sin().half(),
         inputs_embeds=torch.randn(1, sequence, 128).half(),
         attention_mask=mask, past_key_values=caches,
     )
-    reference_caches = tuple(tuple(cache.clone() for cache in pair) for pair in caches)
+
+
+@pytest.mark.parametrize("sequence,offset", [(4, 0), (1, 4)])
+def test_fused_wrapper_matches_unfused_reference(sequence, offset):
+    """Compare full wrapper logits and all caches before checking ONNX fusion."""
+    torch.manual_seed(7)
+    fused, reference = _comparison_wrappers()
+    inputs = _comparison_inputs(sequence, offset)
+    reference_caches = tuple(tuple(cache.clone() for cache in pair) for pair in inputs["past_key_values"])
     with torch.no_grad():
         actual = fused(**inputs)
         expected = reference(**{**inputs, "past_key_values": reference_caches})

@@ -27,11 +27,6 @@ import sys
 
 import numpy as np
 
-# 仓库根 = ascendc_ops/MsRmsNorm/ 上两级
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
-
 logger = logging.getLogger(__name__)
 
 

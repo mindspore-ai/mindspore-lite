@@ -191,7 +191,7 @@ class SingleGraphDecoder {
   std::vector<NN_Tensor *> decode_out_;
 
   NnrtGraph graph_;
-  KVCacheManager kv_cache_manager_;  // destroyed before graph_ releases the NNRT executor
+  NnrtKvCache kv_cache_manager_;  // destroyed before graph_ releases the NNRT executor
   std::string omc_path_;
 
   std::string om_weight_dir_;

@@ -346,7 +346,8 @@ TEST_F(MslGoldenTest, ReclaimsConsumedRangesWithoutChangingPayload) {
   EXPECT_FALSE(reader.Reclaim("npu_offline/x.omc", kOmcResourceSize, 1));
   EXPECT_TRUE(reader.Reclaim("npu_offline/x.omc", kOmcResourceSize, 0));
   EXPECT_TRUE(reader.Reclaim("npu_offline/x.omc", 1, kAlignment - 1));
-  EXPECT_TRUE(reader.Reclaim("npu_offline/x.omc", 1, kAlignment * 3));
+  constexpr size_t kReclaimLength = kAlignment * 3;
+  EXPECT_TRUE(reader.Reclaim("npu_offline/x.omc", 1, kReclaimLength));
   EXPECT_TRUE(reader.Reclaim("a.bin", 0, 1));
   const uint8_t *data = nullptr;
   size_t size = 0;

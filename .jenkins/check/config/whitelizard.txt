@@ -281,6 +281,8 @@ mindspore-lite/mindspore-lite/lite_llm/src/manifest/msl_package_reader.cc:mslite
 mindspore-lite/mindspore-lite/lite_llm/src/manifest/model_resource_loader.cc:mslite_llm::LoadModelResourcesFromSingleFile, mslite_llm::LoadModelResources
 mindspore-lite/mindspore-lite/lite_llm/src/manifest/model_manifest.cc:mslite_llm::JsonParser::ParseNumber, mslite_llm::ParseLiteRtManifest, mslite_llm::ParseManifest, mslite_llm::BuildModelManifestFromKv
 mindspore-lite/mindspore-lite/lite_llm/src/pipeline/llm.cc:MSLLMBuildModel, MSLLMGenerate, MSLLMStreamGenerate
+# Public C ABI: these entry points only forward the existing arguments to internal helpers.
+mindspore-lite/mindspore-lite/lite_llm/src/pipeline/embed.cc:mslite_llm::pipeline::MSLLMEmbed, mslite_llm::pipeline::MSLLMCosineSimilarity, MSLLMEmbed, MSLLMCosineSimilarity
 mindspore-lite/mindspore-lite/lite_llm/src/tokenizer/chat_template.cc:mslite_llm::ChatTemplate::Apply
 mindspore-lite/mindspore-lite/lite_llm/src/tokenizer/bpe_codec.cc:mslite_llm::BPECodec::PreTokenize
 # lite_llm: contract validation switch over many I/O pairs (CCN 26, threshold 19)

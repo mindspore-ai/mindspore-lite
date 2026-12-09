@@ -245,6 +245,7 @@ class _CompactMatmul(torch.nn.Module):
     """Export through the actual autograd symbolic rather than a fake graph."""
 
     def forward(self, hidden, weight):
+        """Apply the quantized matmul used by the symbolic export test."""
         return MsQuant4N0Group32.apply(hidden, weight, "32,48")
 
 

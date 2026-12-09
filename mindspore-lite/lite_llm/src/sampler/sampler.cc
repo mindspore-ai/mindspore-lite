@@ -41,6 +41,11 @@ void Softmax(std::vector<float> &logits) {
 }
 
 #if defined(__aarch64__)
+constexpr size_t kNeonVectorLanes = 4;
+constexpr size_t kNeonThirdVectorOffset = kNeonVectorLanes + kNeonVectorLanes;
+constexpr size_t kNeonFourthVectorOffset = kNeonThirdVectorOffset + kNeonVectorLanes;
+constexpr size_t kNeonUnrolledLanes = kNeonFourthVectorOffset + kNeonVectorLanes;
+
 float32x4_t MaxIgnoringNaN(float32x4_t maximum, float32x4_t values) {
   // FMAXNM propagates signaling NaNs and can erase an earlier lane maximum.
   // Select by ordered comparison instead, matching scalar `value > best`.
@@ -53,31 +58,41 @@ int32_t GreedyArgMax(const float *logits, size_t size) {
 #if defined(__aarch64__)
   // Match scalar argmax: a leading NaN wins, later NaNs are ignored,
   // and equal maxima select the first index.
-  if (std::isnan(best_value)) return 0;
+  if (std::isnan(best_value)) {
+    return 0;
+  }
   size_t index = 0;
   float32x4_t maximum0 = vdupq_n_f32(best_value);
-  float32x4_t maximum1 = maximum0, maximum2 = maximum0, maximum3 = maximum0;
-  for (; index + 16 <= size; index += 16) {
+  float32x4_t maximum1 = maximum0;
+  float32x4_t maximum2 = maximum0;
+  float32x4_t maximum3 = maximum0;
+  for (; index + kNeonUnrolledLanes <= size; index += kNeonUnrolledLanes) {
     maximum0 = MaxIgnoringNaN(maximum0, vld1q_f32(logits + index));
-    maximum1 = MaxIgnoringNaN(maximum1, vld1q_f32(logits + index + 4));
-    maximum2 = MaxIgnoringNaN(maximum2, vld1q_f32(logits + index + 8));
-    maximum3 = MaxIgnoringNaN(maximum3, vld1q_f32(logits + index + 12));
+    maximum1 = MaxIgnoringNaN(maximum1, vld1q_f32(logits + index + kNeonVectorLanes));
+    maximum2 = MaxIgnoringNaN(maximum2, vld1q_f32(logits + index + kNeonThirdVectorOffset));
+    maximum3 = MaxIgnoringNaN(maximum3, vld1q_f32(logits + index + kNeonFourthVectorOffset));
   }
   maximum0 = vmaxnmq_f32(vmaxnmq_f32(maximum0, maximum1), vmaxnmq_f32(maximum2, maximum3));
-  for (; index + 4 <= size; index += 4) {
+  for (; index + kNeonVectorLanes <= size; index += kNeonVectorLanes) {
     maximum0 = MaxIgnoringNaN(maximum0, vld1q_f32(logits + index));
   }
   best_value = vmaxvq_f32(maximum0);
   for (; index < size; ++index) {
-    if (logits[index] > best_value) best_value = logits[index];
+    if (logits[index] > best_value) {
+      best_value = logits[index];
+    }
   }
   index = 0;
   const float32x4_t maximum = vdupq_n_f32(best_value);
-  for (; index + 4 <= size; index += 4) {
-    if (vmaxvq_u32(vceqq_f32(vld1q_f32(logits + index), maximum)) != 0) break;
+  for (; index + kNeonVectorLanes <= size; index += kNeonVectorLanes) {
+    if (vmaxvq_u32(vceqq_f32(vld1q_f32(logits + index), maximum)) != 0) {
+      break;
+    }
   }
   for (; index < size; ++index) {
-    if (logits[index] == best_value) return static_cast<int32_t>(index);
+    if (logits[index] == best_value) {
+      return static_cast<int32_t>(index);
+    }
   }
   return 0;
 #else

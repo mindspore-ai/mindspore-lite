@@ -15,13 +15,10 @@
 """Regression coverage for fused attention with writable packed KV caches."""
 
 import importlib
-from pathlib import Path
-import sys
 
 import pytest
 
 onnx = pytest.importorskip("onnx")
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "export"))
 
 _inplace_cache = importlib.import_module("models.qwen3.inplace_cache")
 lower_inplace_cache = _inplace_cache.lower_inplace_cache
@@ -47,6 +44,7 @@ def _graph():
 
 
 def test_cache_inputs_remain_persistent_and_ordered():
+    """Verify persistent cache inputs retain their input order."""
     model = _graph()
     lower_inplace_cache(model, 1)
     onnx.checker.check_model(model)
@@ -59,6 +57,7 @@ def test_cache_inputs_remain_persistent_and_ordered():
 
 @pytest.mark.parametrize("input_index", [0, 1, 2, 5])
 def test_unordered_cache_read_is_rejected_without_mutating_graph(input_index):
+    """Reject unordered cache reads without modifying the graph."""
     model = _graph()
     model.graph.node[1].input[input_index] = "q"
     before = model.SerializeToString()
@@ -67,9 +66,8 @@ def test_unordered_cache_read_is_rejected_without_mutating_graph(input_index):
     assert model.SerializeToString() == before
 
 
-@pytest.mark.parametrize("chunk_size", [1, 16])
-def test_lowering_accepts_traced_qwen3_graph(tmp_path, chunk_size):
-    """Exercise real Torch export, slimming and fusion before cache lowering."""
+def _trace_tiny_qwen3(path, chunk_size):
+    """Trace a small Qwen3 graph with real Torch, slimming and fusion."""
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
     from models.qwen3.qwen3_exporter import Qwen3Onnx
@@ -88,11 +86,16 @@ def test_lowering_accepts_traced_qwen3_graph(tmp_path, chunk_size):
     exporter.num_layers = 2
     exporter.num_kv_heads = 2
     exporter.hidden_size = 128
-    path = tmp_path / "tiny.onnx"
     exporter.export(str(path), max_seq_len=64, chunk_size=chunk_size)
     # Quantization also runs slimming after RMSNorm fusion to restore node order.
     model = slim(onnx.load(path), no_shape_infer=True)
-    model = infer_shape(model, chunk_size, 64, 2, 4, 32)
+    return infer_shape(model, chunk_size, 64, 2, 4, 32)
+
+
+@pytest.mark.parametrize("chunk_size", [1, 16])
+def test_lowering_accepts_traced_qwen3_graph(tmp_path, chunk_size):
+    """Exercise real Torch export, slimming and fusion before cache lowering."""
+    model = _trace_tiny_qwen3(tmp_path / "tiny.onnx", chunk_size)
     fused_before = [node for node in model.graph.node
                     if node.op_type == "MsTransRopeScatterNDUpdate"]
     assert all(len(node.output) == 1 for node in fused_before)
@@ -118,6 +121,7 @@ def test_lowering_accepts_traced_qwen3_graph(tmp_path, chunk_size):
 
 
 def test_extra_packed_query_consumer_is_rejected():
+    """Reject packed queries with an unexpected extra consumer."""
     model = _graph()
     model.graph.node.append(onnx.helper.make_node("Identity", ["rope_q"], ["unexpected"]))
     before = model.SerializeToString()

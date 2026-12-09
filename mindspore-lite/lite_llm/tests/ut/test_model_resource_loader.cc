@@ -356,7 +356,8 @@ void WriteSingleFileMslV1(const std::filesystem::path &path,
   }
 
   std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+  const void *bytes = buf.data();
+  out.write(static_cast<const char *>(bytes), static_cast<std::streamsize>(buf.size()));
 }
 
 struct QuantLayoutCase {
