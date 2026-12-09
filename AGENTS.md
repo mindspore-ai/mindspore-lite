@@ -47,6 +47,7 @@ MindSpore Lite推理框架主要包含两种推理形式，分别为：
 | ④ 多卡并行部署  | 模型并行两条路线：TP（Megatron 权重分片 + Custom(AllReduce)，1p/2p/4p，300I Duo vs 800I A2 差异）与 CP（Ulysses 序列并行 + AllGather，单卡双芯、公共前缀、零拷贝 KV） | [parallel-deployment](.claude/skills/cloud/parallel-deployment/SKILL.md) |
 | ⑥ 部署时延优化  | GE 在线推理部署/加载/首推时延优化：并行编译、双图并发首推、图级/算子级缓存（指纹守卫）、预热编排；已证伪方案清单 | [ge-deploy-latency-optimization](.claude/skills/cloud/ge-deploy-latency-optimization/SKILL.md) |
 | ⑤ 精度问题定位  | CANN Profiling 对比分析定位可疑算子、配置算子 Dump、对比 Dump 数据确定精度差异根因 | [precision-troubleshooting](.claude/skills/cloud/precision-troubleshooting/SKILL.md) |
+| ⑦ 自定义算子单元测试 | AscendC 自定义算子新增 CI 单算子用例（test/st/ascend_custom_ops/）：七步流程、可抄模板、场景覆盖检查表、踩坑实录（参数顺序/NaN 契约等） | [ascend-custom-op-unittest](.claude/skills/common/ascend-custom-op-unittest/SKILL.md) |
 
 通用（跨侧共享，**强制**）：[clean-code-check](.claude/skills/common/clean-code-check/SKILL.md) — C++/Python/Shell/CMake 代码质量与 CI 门禁。改动前 `Read` SKILL.md，改动后按其两步流程（pre-push + 30 秒清单）走完，详见上方[代码改动与提交流程](#代码改动与提交流程强制)。
 

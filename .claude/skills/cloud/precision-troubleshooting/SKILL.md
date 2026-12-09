@@ -68,6 +68,13 @@ description: MindSpore Lite（Ascend）云侧推理精度保障总攻略。覆�
 
 完整流程见 [references/three_stage_alignment.md](references/three_stage_alignment.md)。
 
+### 大模型标杆与 800I A2 补充手段
+
+- **大模型标杆**：Torch CPU 推理过慢时，改用 Torch NPU 作为精度标杆——800I A2 可直接使用，300I Duo 视模型大小决定是否适用。
+- **800I A2 额外手段**（仅 800I A2 可用）：
+  - 饱和模式（`export MS_ASCEND_CHECK_OVERFLOW_MODE=SATURATION_MODE`）：force_fp32 仍不通过、且怀疑数值溢出时使用。
+  - bf16 混合精度（`allow_mix_precision_bf16`）：fp32 通过、fp16 不通过、且模型含 bf16 计算时使用（默认转换即 fp16）。
+
 ## 场景 B：跨 CANN 版本精度定位
 
 同一 MindSpore Lite 版本下，不同 CANN 版本用 `convert` 转换出的不同 MindIR 推理结果不一致时的算子级定位流程：
