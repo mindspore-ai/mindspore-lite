@@ -20,12 +20,12 @@ state[v] = state[v] + K[t] * delta  # 秩 1 状态更新（outer 更新）
 out[t][v] = <state[v], Q[t]> * scale  # 输出注意力值
 ```
 
-其中 `state` 内部以 `[Dk, vStep]` tile 排布（`stateInUb[v*alignK_]` 为一行，长 `alignK_=ceil(Dk,16)`），公共输出 state 形状为 `[B, Nv, Dv, Dk]`（`Dv` 为外维、`Dk` 连续）。`<·,·>` 为 FP32 点积（`Mul + WholeReduceSum` + 标量累加），秩 1 更新 `K*delta` 用 `Muls + Add`。
+其中 `state` 内部以 `[Dk, vStep]` tile 排布（`stateInUb[v*alignK_]` 为一行；Dk 为 64 的倍数时 `alignK_=Dk`，按 64 元素整块批量归约，否则 `alignK_=ceil(Dk,16)` 并走标量归约），公共输出 state 形状为 `[B, Nv, Dv, Dk]`（`Dv` 为外维、`Dk` 连续）。`<·,·>` 为 FP32 点积（`Mul + WholeReduceSum` + 标量累加），秩 1 更新 `K*delta` 用 `Muls + Add`。
 
 ### 1.2 实现要点
 
 - **`gk` 标量分支的 MTE2→V 同步（2026-11-19 修复）**：`CopyInGamaBeta()` 中 gk 标量拷贝原先只用 `PipeBarrier<PIPE_MTE2>()`（仅序 MTE2 与自身），`Exp` 会先于 DMA 落地执行、随后被原始数据覆盖，使状态被 `gk` 原值衰减而非 `exp(gk)`（`gk=0` 时衰减系数为 0）。已改为 `SetWaitFlag<HardEvent::MTE2_V>`，与 `gama` 分支一致；单算子用例中 gk 标量场景由 nrmse 0.96 / cos 0.36 变为逐位一致（nrmse=0）。
-- **逐 token 标量递推**：状态更新天然串行（token t 依赖 t-1 的 state），无法跨 token 并行；算子把 `O(Dk)` 点积与秩 1 更新放到 Vector 流水（`DotFp32`/`Muls`/`Add`），用 `WholeReduceSum` 把 64 元素折叠到一个标量，再标量累加尾部。Atlas 300I Duo Cube 仅 FP16、本算子递推尺度小，未走 Cube 路径。
+- **逐 token 标量递推**：状态更新天然串行（token t 依赖 t-1 的 state），无法跨 token 并行；算子把 `O(Dk)` 点积与秩 1 更新放到 Vector 流水（`DotBlock`/`DotValue`/`Muls`/`Add`），每趟用一个 `WholeReduceSum` 把一整块 v 行的 64 元素重复折叠成标量、再逐行累加，Vector→Scalar 同步从每行一次降到每块一次。该批量路径要求 `Dk % 64 == 0`；其他 Dk 仍走逐行 `DotFp32` 标量归约，接口能力不收缩。Atlas 300I Duo Cube 仅 FP16、本算子递推尺度小，未走 Cube 路径。
 - **MTP 多 token 一次处理**：`MAX_MTP=8`，单 batch 一次最多送 8 个 token；`CopyInQKV` 一次把 `[seqLen, Dk/Dv]` 整段 DMA 进 UB（`DataCopyPadCustom` 处理非 16 对齐尾部），再 cast FP16→FP32。
 - **V 维 tiling**：`Dv` 过大时按 `vStep`（FP16 块对齐，由 UB 反解）拆多 V-tile，每个 V-tile 独立加载 state 行、完成全序列递推后写回；`tiling` 在 `{(1,1),(1,2),(2,2)}`（stateOut/attnOut 双缓冲深度）组合中按「`repeatTime=ceil(Dv/vStep)` 最小、缓冲深度最大」择优（`SelectBufferProfile`/`IsBetterProfile`）。
 - **state 预取流水**：`PrefetchState` 在处理当前 V-tile 时预取下一 V-tile 的 state，`LoadPrefetchedState` 做 FP16→FP32 cast，隐藏 MTE2 延迟；`QueueAttnOutput/QueueStateOutput` 在双缓冲模式下延迟一拍写出，提升 MTE3 吞吐。
@@ -102,7 +102,7 @@ host 侧 `RecurrentGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op
 | 输出数据类型 | out / state = float16 | 固定 FP16 输出。 |
 | 输入格式 | `FORMAT_ND` | `DynamicFormatFlag(true)` + `DynamicRankSupportFlag(true)` + `DynamicShapeSupportFlag(true)`，支持动态 shape。 |
 | 单 batch 序列长度 | `1 ≤ seqLen ≤ 8`（`MAX_MTP=8`） | kernel 中 `if (seqLen > MAX_MTP) return;`，超过 8 直接返回（不报错但不产出）；面向 decode/MTP，**非 prefill**。 |
-| Dk（键头维） | ≥ 1，内部按 16 上取整 `alignK_` | 非 16 对齐由 `DataCopyPadCustom` 补零。 |
+| Dk（键头维） | ≥ 1，内部按 16 上取整 `alignK_`；`Dk` 为 **64 的倍数**时走批量整块归约（`alignK_ = Dk`） | 非 16 对齐由 `DataCopyPadCustom` 补零；非 64 倍数回退逐行标量归约，功能不受影响。 |
 | Dv（值头维） | 受 UB 容量约束 | `vStep` 按 FP16 块对齐反解；`vStep < 16` 时 tiling 返回 `GRAPH_FAILED`。 |
 | 头数关系 | GQA：`Nv ≥ Nk` 且 `Nv` 为 `Nk` 倍数 | `qkOffset` 用 `head_i / (Nv/Nk)` 映射 V 头到 Q/K 头；`Nv < Nk` 时除零/下溢，不支持。 |
 | batch / 状态槽 | B ≥ 1（0 视作 1）；state 第 0 维 S 由 `ssm_state_indices` 取值范围决定 | 多 (batch, head) 在核间按模切分。 |
@@ -116,6 +116,7 @@ host 侧 `RecurrentGatedDeltaRuleTilingData` 与 device 侧镜像结构体（`op
 - **长序列 / prefill**：单 batch `seqLen > 8`（`MAX_MTP`）不支持；kernel 遇到时调用 `Trap()` 显式失败，而不是静默返回。长序列请用 [inner_chunk_gated_delta_rule](../inner_chunk_gated_delta_rule/README.md)。
 - **`Nv < Nk` 的 GQA**：不支持；tiling 的 `ValidateShapeDims()` 要求 `Nk > 0` 且 `Nv % Nk == 0`，否则 `GRAPH_FAILED`（此前会在 `head_i / (Nv/Nk)` 处除零）。
 - **`Dv` 不是 16 的倍数**：输出按 32B 步进写出，非 16 对齐会越过本头写出；tiling 现在直接 `GRAPH_FAILED`，请取 16 的倍数。
+- **`Dk` 不是 64 的倍数**：仍支持，但走逐行 `DotFp32` 标量归约，不会启用批量整块归约的性能优化；内部仍按 16 上取整并补零。
 - **`actual_seq_lengths` 前缀和样式 `[B+1]`**：tiling 当前固定 `cuSeqlensIsPrefix=0`，即只按 `[B]` 实际长度样式处理（`seq0` 由前序 batch 累加）；前缀和样式不会被启用。
 - **极小 `Dv` 装不下最小 V-tile**：UB 不足以容纳 `vStep=16` 所需缓冲时 `SelectBufferProfile` 失败，tiling `GRAPH_FAILED`。
 - **训练/反向**：仅前向（`KERNEL_TYPE_AICORE`），无反向梯度。

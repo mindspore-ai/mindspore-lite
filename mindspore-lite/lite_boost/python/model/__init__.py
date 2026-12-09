@@ -39,6 +39,7 @@ _BOOGUIMAGE_CLASSES = frozenset({'BooguImagePipeline', 'BooguImageTurboPipeline'
 # Entries are checked in order; the first hit wins, so specific entries
 # (e.g. wan2_2, booguimage) must precede their generic fallback (e.g. wan2_1).
 _MODEL_MATCH_TABLE = (
+    ('qwen3_5_35b_a3b', ('Qwen3_5Moe',), frozenset(), None),
     ('qwen3_5_9b', ('Qwen3_5',), frozenset(), None),
     ('booguimage', ('BooguImage',), _BOOGUIMAGE_CLASSES, None),
     ('qwen_image_edit', ('QwenImageEdit',), frozenset(), None),
@@ -47,6 +48,7 @@ _MODEL_MATCH_TABLE = (
 )
 
 _BOOST_REGISTRY = {
+    'qwen3_5_35b_a3b': ('.qwen3_5_35b_a3b.boost', 'boost_qwen3_5_35b_a3b'),
     'qwen3_5_9b': ('.qwen3_5_9b.boost', 'boost_qwen3_5_9b'),
     'wan2_1': ('.wan2_1.boost', 'boost_wan2_1'),
     'wan2_2': ('.wan2_2.boost', 'boost_wan2_2'),

@@ -17,12 +17,14 @@
 
 The cases are driven by ``_SPECS`` (a parameterised list of dicts) and cover
 the operator's supported range. The dimensions are crossed by sweeping
-instead of full combination, covering every form within ~60 cases:
+instead of full combination, covering every form within ~100 cases:
 
 1. **seqLen**: 1/2/3/4/8 (8 is the MAX_MTP upper bound; the kernel returns
    immediately above 8, so no cases are built there).
-2. **Dk / Dv**: Dk in {16,32,48,64,80,128}, Dv in {16,32,64,96,128}, including
-   independent scaling (Dk=128/Dv=16, Dk=16/Dv=128 and the like).
+2. **Dk / Dv**: Dk in {16,32,48,64,80,128,192}, Dv in {16,32,64,96,128},
+   including independent scaling (Dk=128/Dv=16, Dk=16/Dv=128 and the like).
+   Dk values that are multiples of 64 use the batched block reduce; the other
+   Dk values use the scalar fallback, and Dk=192 covers three reduce repeats.
 3. **B**: 1/2/4 (with B > 1, actual_seq_lengths = [seqLen] * B).
 4. **GQA**: Nv in {1,2,4,8} x Nk with Nv >= Nk and Nv a multiple of Nk.
 5. **Gating**: g (normal / zero / strong=-20 decay to 0), gk scalar [T,Nv]
@@ -606,6 +608,20 @@ _SPECS = [
     {"name": "grid_acc8", "seq_len": 8, "accepted": 8, "g_mode": "normal",
      "distinct_slots": True},
     {"name": "pat_inf_b2", "b": 2, "seq_len": 4, "pattern": "inf"},
+
+    # ---- batched-dot path: Dk is a whole number of 64-element reduce
+    #      repeats, so it runs the block reduce instead of the scalar fallback.
+    #      Dk=192 is three repeats, the widest case built here; T=8 is the
+    #      MAX_MTP bound of the batched loop.
+    {"name": "dk192_dv16_t4", "seq_len": 4, "dk": 192, "dv": 16},
+    {"name": "dk192_dv64_t4", "seq_len": 4, "dk": 192, "dv": 64},
+    {"name": "dk192_dv96_t2_g", "seq_len": 2, "dk": 192, "dv": 96, "g_mode": "normal"},
+    {"name": "dk192_dv128_t4", "seq_len": 4, "dk": 192, "dv": 128},
+    {"name": "gk_vector_dk192_t2", "seq_len": 2, "dk": 192, "gk_mode": "vec"},
+    {"name": "grid_t8_dk64_dv32", "seq_len": 8, "dk": 64, "dv": 32,
+     "nk": 2, "nv": 2},
+    {"name": "grid_t8_dk192_dv64", "seq_len": 8, "dk": 192, "dv": 64,
+     "nk": 2, "nv": 2},
 ]
 
 # Common shape grid: T x Dk x Dv (kept out of the literal above so no

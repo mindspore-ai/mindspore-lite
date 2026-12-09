@@ -30,11 +30,12 @@ name for every model):
         --mode accuracy
 
 Model inputs are resolved by the model directories that have adopted this
-convention (currently ``qwen3_5_9b``): a missing checkpoint, reference fixture
-or too-small card list fails the calling case by default -- a model case that
-silently skips validates nothing, and a green build with every case skipped is
-exactly how a misconfigured CI job escapes notice. A hand-run on a machine
-without the checkpoint can opt into the old skip behaviour with
+convention (currently ``qwen3_5_9b`` and ``qwen3_5_35b_a3b``): a missing
+checkpoint, reference fixture or too-small card list fails the calling case by
+default -- a model case that silently skips validates nothing, and a green
+build with every case skipped is exactly how a misconfigured CI job escapes
+notice. A hand-run on a machine without the checkpoint can opt into the old
+skip behaviour with
 ``--allow-input-skip``. Directories that have not moved over yet (currently
 ``qwen3_30b_a3b``) keep their environment-variable lookup and skip on a
 missing input until their conftest implements the same option-first order.
