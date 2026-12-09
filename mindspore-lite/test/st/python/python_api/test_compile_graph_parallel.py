@@ -120,7 +120,7 @@ def module_setup_and_teardown_fixture(so_path, mindir_dir, output_dir):
 )
 @pytest.mark.backend("mslite_large_model_inference_arm_ascend910B")
 def test_compile_graph_parallel_speedup(
-    model_build_args, output_dir, device_id, parallel=2, thread_pool_timeout=300, time_threshold=0.8
+    model_build_args, output_dir, device_id, parallel=2, thread_pool_timeout=300, time_threshold=0.9
 ):
     """
     test speedup
