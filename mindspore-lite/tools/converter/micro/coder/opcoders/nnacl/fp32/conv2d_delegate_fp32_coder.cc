@@ -17,6 +17,7 @@
 #include "coder/opcoders/nnacl/fp32/conv2d_delegate_fp32_coder.h"
 #include "src/common/version_manager.h"
 #include "src/common/ops/populate/populate_register.h"
+#include "src/litert/allocator_dispatch.h"
 #include "nnacl_c/fp32/winograd_utils.h"
 #include "nnacl_c/base/conv_common_base.h"
 #include "coder/opcoders/nnacl/fp32/convolution_fp32_coder.h"
@@ -32,14 +33,14 @@ int ConvDelegateCoder::Prepare(CoderContext *const context) {
     conv_coder_ =
       CPUConvolutionFP32CoderSelect(input_tensors_, output_tensors_, node_, node_index(), target_, schema_version_);
     MS_CHECK_PTR(conv_coder_);
-    ConvParameter *op_parameter = static_cast<ConvParameter *>(malloc(sizeof(ConvParameter)));
+    ConvParameter *op_parameter = static_cast<ConvParameter *>(MSLiteMalloc(sizeof(ConvParameter)));
     if (op_parameter == nullptr) {
       MS_LOG(ERROR) << "malloc ConvParameter failed.";
       return RET_ERROR;
     }
     if (memcpy_s(op_parameter, sizeof(ConvParameter), parameter_, sizeof(ConvParameter)) != EOK) {
       MS_LOG(ERROR) << "memcpy_s failed.";
-      free(op_parameter);
+      MSLiteFree(op_parameter);
       return RET_ERROR;
     }
     conv_coder_->set_type(GetPrimitiveType(node_->primitive_, schema_version_));
@@ -86,7 +87,7 @@ std::unique_ptr<OperatorCoder> CPUConvolutionFP32CoderSelect(const std::vector<T
   conv_param->op_parameter_.thread_num_ = 1;
   int out_unit = 0;
   bool use_winograd = CheckIfUseWinograd(&out_unit, conv_param);
-  free(conv_param);
+  MSLiteFree(conv_param);
   std::unique_ptr<OperatorCoder> coder;
   if (kernel_h == 1 && kernel_w == 1) {
     MS_LOG(DEBUG) << "create ConvolutionFP32Coder";
@@ -130,6 +131,9 @@ std::unique_ptr<OperatorCoder> CPUConv2DFusionFP32CoderCreator(const std::vector
     return nullptr;
   }
   auto conv_param = reinterpret_cast<ConvParameter *>(param_gen(node->primitive_));
+  if (conv_param == nullptr) {
+    return nullptr;
+  }
   std::unique_ptr<OperatorCoder> coder;
   if (conv_param->group_ == 1) {
     coder = CreateDelegateConv(in_tensors, out_tensors, node, node_index, target, schema_version);
@@ -137,8 +141,10 @@ std::unique_ptr<OperatorCoder> CPUConv2DFusionFP32CoderCreator(const std::vector
     coder = CPUConvDwFp32CoderCreator(in_tensors, out_tensors, node, node_index, target, schema_version);
   } else {
     // GroupConv
+    MSLiteFree(conv_param);
     return nullptr;
   }
+  MSLiteFree(conv_param);
   return coder;
 }
 

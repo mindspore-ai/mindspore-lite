@@ -39,6 +39,7 @@
 #include "tools/converter/ms_depend/graph_optimizer.h"
 #include "tools/optimizer/graph/infershape_pass.h"
 #include "tools/converter/quantizer/split_shared_bias.h"
+#include "src/litert/allocator_dispatch.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_o.h"
 
 namespace mindspore::lite::quant {
@@ -154,9 +155,22 @@ int DoQuantDebug(const FuncGraphPtr &old_graph, const std::shared_ptr<ConverterP
     return RET_ERROR;
   }
   std::map<std::string, OpParameter *> op_parameters;
+  auto free_buffer = [&] {
+    for (auto parameter : op_parameters) {
+      if (parameter.second != nullptr) {
+        if (parameter.second->destroy_func_ != nullptr) {
+          parameter.second->destroy_func_(parameter.second);
+        }
+        MSLiteFree(parameter.second);
+        parameter.second = nullptr;
+      }
+    }
+    op_parameters.clear();
+  };
   auto ret = FetchOpParameterFromFuncGraph(old_graph, &op_parameters);
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "Fetch op parameter from funcgraph failed";
+    free_buffer();
     return ret;
   }
   DebugInfoManager manager;
@@ -164,24 +178,17 @@ int DoQuantDebug(const FuncGraphPtr &old_graph, const std::shared_ptr<ConverterP
   auto quant_lite_model = ParseLiteModel(old_graph, param);
   if (quant_lite_model == nullptr) {
     MS_LOG(ERROR) << "Parse quant lite model failed";
+    free_buffer();
     return RET_ERROR;
   }
   if (origin_lite_model == nullptr) {
     MS_LOG(ERROR) << "Origin lite model nullptr.";
+    free_buffer();
     return RET_ERROR;
   }
 
   ret = manager.CompareOriginWithQuant(origin_model, quant_model, op_parameters, param, origin_lite_model,
                                        quant_lite_model);
-  auto free_buffer = [&] {
-    for (auto parameter : op_parameters) {
-      if (parameter.second != nullptr) {
-        free(parameter.second);
-        parameter.second = nullptr;
-      }
-    }
-    op_parameters.clear();
-  };
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "Compare origin with quant failed.";
     free_buffer();

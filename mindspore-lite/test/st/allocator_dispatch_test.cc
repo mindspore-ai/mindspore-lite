@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <sys/mman.h>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -32,8 +33,10 @@
 #include "include/api/model.h"
 #include "include/api/status.h"
 #include "include/api/types.h"
+#include "src/common/mmap_utils.h"
 #include "src/litert/allocator_dispatch.h"
 #include "src/litert/inner_allocator.h"
+#include "src/litert/lite_model.h"
 
 namespace mindspore {
 namespace {
@@ -197,6 +200,66 @@ class CountingAllocator : public mindspore::Allocator {
   std::atomic<bool> misalign_on_purpose_{false};
   std::unordered_map<void *, int> ref_counts_;
   std::unordered_map<void *, void *> misalign_bases_;
+};
+
+// FailAfterAllocator: lets `fail_after` framework allocations succeed, then answers nullptr for
+// every later Malloc. A valid model therefore fails CompileGraph after operator parameters (and
+// whatever else consumed the allowed allocations) were actually handed out, which forces the
+// failed-Build teardown to release live buffers. Only the plain Malloc route is gated; aligned
+// (packed-weight) requests keep succeeding. The snapshot taken when the injected failure fires
+// records how many buffers had been handed out and were still live at that instant, which shows
+// the failure landed on a compile stage that held framework resources, not on import.
+class FailAfterAllocator : public CountingAllocator {
+ public:
+  void *Malloc(size_t size) override {
+    int64_t remaining = fail_after_.load(std::memory_order_relaxed);
+    if (remaining == 0) {
+      size_t successful = successful_allocs_.load(std::memory_order_relaxed);
+      int64_t live = live_allocs_.load(std::memory_order_relaxed);
+      if (failed_allocs_.fetch_add(1, std::memory_order_relaxed) == 0) {
+        successful_at_failure_.store(successful, std::memory_order_relaxed);
+        live_at_failure_.store(live, std::memory_order_relaxed);
+      }
+      return nullptr;
+    }
+    if (remaining > 0) {
+      fail_after_.store(remaining - 1, std::memory_order_relaxed);
+    }
+    auto ptr = CountingAllocator::Malloc(size);
+    if (ptr != nullptr) {
+      successful_allocs_.fetch_add(1, std::memory_order_relaxed);
+      live_allocs_.fetch_add(1, std::memory_order_relaxed);
+    }
+    return ptr;
+  }
+
+  void *MallocAlign(size_t size, size_t aligned_size) override {
+    auto ptr = CountingAllocator::MallocAlign(size, aligned_size);
+    if (ptr != nullptr) {
+      live_allocs_.fetch_add(1, std::memory_order_relaxed);
+    }
+    return ptr;
+  }
+
+  void Free(void *ptr) override {
+    if (ptr != nullptr) {
+      live_allocs_.fetch_sub(1, std::memory_order_relaxed);
+    }
+    CountingAllocator::Free(ptr);
+  }
+
+  void SetFailAfter(int64_t successful_allocs) { fail_after_.store(successful_allocs, std::memory_order_relaxed); }
+  size_t failed_allocs() const { return failed_allocs_.load(std::memory_order_relaxed); }
+  size_t successful_at_failure() const { return successful_at_failure_.load(std::memory_order_relaxed); }
+  int64_t live_at_failure() const { return live_at_failure_.load(std::memory_order_relaxed); }
+
+ private:
+  std::atomic<int64_t> fail_after_{-1};
+  std::atomic<size_t> failed_allocs_{0};
+  std::atomic<size_t> successful_allocs_{0};
+  std::atomic<int64_t> live_allocs_{0};
+  std::atomic<size_t> successful_at_failure_{0};
+  std::atomic<int64_t> live_at_failure_{0};
 };
 
 // PlainAllocator: no aligned override — aligned requests must fail cleanly, never fall back
@@ -1018,6 +1081,146 @@ TEST_F(AllocatorDispatchTest, Fp16ConvTakeoverTeardown) {
   EXPECT_EQ(allocator->align_malloc_count(), allocator->free_align_count());
   // Do not leak the process-global registration into later tests of this binary.
   mindspore::SetGlobalAllocator(nullptr);
+}
+
+// Issue 43737 (CPU parallel inference): with thread_num > 1 the kernels allocate and release
+// buffers from the worker threads, so every release must stay on the dispatch route the buffer
+// was allocated from. The stashed-base allocator's two layouts are not interchangeable — a plain
+// buffer handed to FreeAlign crashes decoding its stash slot — so survival plus exact per-path
+// counts is the proof. This mirrors Fp16ConvTakeoverTeardown with the parallel path armed.
+TEST_F(AllocatorDispatchTest, ParallelPredictTakeoverTeardown) {
+  const std::string model_path = "./nets/lenet_tod_infer.ms";
+  size_t size = 0;
+  char *model_buf = ReadFile(model_path, &size);
+  ASSERT_NE(model_buf, nullptr);
+  ASSERT_GT(size, 0);
+
+  auto allocator = std::make_shared<StashedBaseAllocator>();
+  auto context = std::make_shared<mindspore::Context>();
+  // More than one worker thread drives the intra-op parallel kernels. (Inter-op auto-parallel is
+  // left off: it is a compile-time option, so enabling it would fail on minimal builds.)
+  context->SetThreadNum(4);
+  auto cpu = std::make_shared<mindspore::CPUDeviceInfo>();
+  cpu->SetAllocator(allocator);
+  context->MutableDeviceInfo().push_back(cpu);
+
+  auto model = std::make_shared<mindspore::Model>();
+  auto build_ret = model->Build(model_buf, size, mindspore::kMindIR_Lite, context);
+  std::free(model_buf);
+  ASSERT_EQ(build_ret, mindspore::kSuccess);
+  ASSERT_GT(context->GetThreadNum(), 1);  // non-vacuous: more than one worker thread
+  ASSERT_EQ(mindspore::GetGlobalAllocator().get(), allocator.get());
+
+  auto inputs = model->GetInputs();
+  ASSERT_FALSE(inputs.empty());
+  for (auto &tensor : inputs) {
+    auto *data = static_cast<float *>(tensor.MutableData());
+    for (int i = 0; i < tensor.ElementNum(); ++i) {
+      data[i] = static_cast<float>((i % 4) + 1);
+    }
+  }
+  std::vector<mindspore::MSTensor> outputs;
+  ASSERT_EQ(model->Predict(inputs, &outputs), mindspore::kSuccess);
+
+  model.reset();                                        // join the worker threads, then release every dispatch buffer
+  EXPECT_EQ(allocator->foreign_free_align_count(), 0);  // no plain-route buffer reached FreeAlign
+  EXPECT_EQ(allocator->malloc_count(), allocator->free_count());
+  EXPECT_EQ(allocator->align_malloc_count(), allocator->free_align_count());
+  // Do not leak the process-global registration into later tests of this binary.
+  mindspore::SetGlobalAllocator(nullptr);
+}
+
+// Issue 001 (Build/Predict teardown alloc/free imbalance): a compile that fails part-way must
+// leave no outstanding allocator buffers, and the same model instance must still build
+// afterwards on the same allocator. The failure is injected in the allocator, not the model
+// bytes: a valid model imports fine and CompileGraph then fails after resources were handed
+// out. A truncated buffer would fail during import verification, where the balance check could
+// trivially compare zero with zero. Building by path also takes the Linux mmap route, so this
+// runs the real cleanup in LoadModelAndCompileByPath (buf nulled, mmap flag still set, model
+// deleted) that the LiteModelFreeToleratesCompileFailureState guard exists for.
+TEST_F(AllocatorDispatchTest, FailedBuildThenRebuildStaysBalanced) {
+  const std::string model_path = "./nets/lenet_tod_infer.ms";
+
+  auto allocator = std::make_shared<FailAfterAllocator>();
+  auto context = std::make_shared<mindspore::Context>();
+  auto cpu = std::make_shared<mindspore::CPUDeviceInfo>();
+  cpu->SetAllocator(allocator);
+  context->MutableDeviceInfo().push_back(cpu);
+  auto model = std::make_shared<mindspore::Model>();
+
+  // Two framework allocations succeed, the next returns nullptr: CompileGraph fails mid-way. The
+  // by-path/mmap import below does not consume dispatch buffers, so the successful allocations are
+  // compile-stage resources (scheduler InferNodeShape hands out one parameter struct per node with
+  // MSLiteMalloc before kernel init). The allocator snapshots the live count when the failure fires,
+  // proving those resources were still outstanding at that point and are released by the teardown.
+  ASSERT_EQ(mindspore::GetGlobalAllocator().get(), nullptr);  // false-pass guard: no stale registration
+  allocator->SetFailAfter(2);
+  auto bad_ret = model->Build(model_path, mindspore::kMindIR_Lite, context);
+  EXPECT_NE(bad_ret, mindspore::kSuccess);
+  EXPECT_GE(allocator->failed_allocs(), 1);          // the injected failure actually fired
+  EXPECT_EQ(allocator->successful_at_failure(), 2);  // two compile-stage allocations completed first
+  EXPECT_GE(allocator->live_at_failure(), 1);        // and were live when the next allocation was refused
+  // Non-vacuous failure-phase proof: buffers were allocated before the failure (so this is not
+  // an import-stage rejection), and the failed-Build teardown released every one of them.
+  EXPECT_GT(allocator->malloc_count() + allocator->align_malloc_count(), 0);
+  EXPECT_EQ(allocator->malloc_count() + allocator->align_malloc_count(), allocator->free_count());
+  EXPECT_EQ(mindspore::GetGlobalAllocator().get(), allocator.get());  // injected allocator was live
+
+  // The same model object remains usable: a valid retry succeeds on the same allocator.
+  allocator->SetFailAfter(-1);
+  auto good_ret = model->Build(model_path, mindspore::kMindIR_Lite, context);
+  ASSERT_EQ(good_ret, mindspore::kSuccess);
+  ASSERT_GT(allocator->malloc_count() + allocator->align_malloc_count(), 0);  // traffic is non-zero
+
+  auto inputs = model->GetInputs();
+  ASSERT_FALSE(inputs.empty());
+  for (auto &tensor : inputs) {
+    auto *data = static_cast<float *>(tensor.MutableData());
+    for (int i = 0; i < tensor.ElementNum(); ++i) {
+      data[i] = static_cast<float>((i % 4) + 1);
+    }
+  }
+  std::vector<mindspore::MSTensor> outputs;
+  ASSERT_EQ(model->Predict(inputs, &outputs), mindspore::kSuccess);
+
+  model.reset();
+  EXPECT_EQ(allocator->malloc_count() + allocator->align_malloc_count(), allocator->free_count());
+  mindspore::SetGlobalAllocator(nullptr);
+}
+
+// Issue 008 (teardown SIGSEGV after a failed compile): a failed CompileGraph nulls model->buf
+// but leaves model_buf_by_mmap_ set, so ~LiteModel used to munmap(nullptr, model_size). Free()
+// and Destroy() must tolerate that {buf == nullptr, mmap flag set} state, and must remain
+// idempotent across the explicit call plus the destructor's Destroy(). The non-mmap branch is
+// checked as well so the guard does not accidentally skip releasing an owned buffer.
+TEST_F(AllocatorDispatchTest, LiteModelFreeToleratesCompileFailureState) {
+  // The return value is the only way to observe the guard: on Linux munmap(nullptr, 4096) succeeds,
+  // so if the guard were removed LiteModel::Free would still look fine from the outside.
+  EXPECT_FALSE(lite::UnmapMmapBuffer(nullptr, 4096));
+  // Positive control: a real mapping still unmaps and reports success.
+  void *mapped = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(mapped, MAP_FAILED);
+  EXPECT_TRUE(lite::UnmapMmapBuffer(mapped, 4096));
+
+  // Exact post-compile-failure state: buf already released/nulled, mmap flag still true.
+  lite::LiteModel model;
+  model.buf = nullptr;
+  model.buf_size_ = 4096;
+  model.model_buf_by_mmap_ = true;
+
+  model.Free();  // pre-fix: UnmapMmapBuffer(nullptr, model_size)
+  EXPECT_EQ(model.buf, nullptr);
+  model.Destroy();  // re-entry; the destructor calls Destroy() once more below
+  EXPECT_EQ(model.buf, nullptr);
+
+  // Non-mmap branch still releases an owned buffer, and a repeated Free does not double-delete.
+  lite::LiteModel owned;
+  owned.buf = new char[16];
+  owned.buf_size_ = 16;
+  owned.model_buf_by_mmap_ = false;
+  owned.Free();
+  EXPECT_EQ(owned.buf, nullptr);
+  owned.Free();
 }
 
 }  // namespace mindspore

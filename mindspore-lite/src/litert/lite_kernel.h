@@ -55,10 +55,13 @@ class MS_API LiteKernel : public Abstractkernel {
 
   virtual ~LiteKernel() {
     if (op_parameter_ != nullptr) {
+      if (op_parameter_->destroy_func_ != nullptr) {
+        op_parameter_->destroy_func_(op_parameter_);
+      }
       MSLiteFree(op_parameter_);
       op_parameter_ = nullptr;
-      FreeWorkspace();
     }
+    FreeWorkspace();
   }
 
   int Execute() override;

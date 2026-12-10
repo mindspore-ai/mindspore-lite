@@ -29,6 +29,7 @@
 #include "src/litert/cxx_api/kernel_executor/kernel_executor_impl.h"
 #include "src/litert/cxx_api/kernel_executor/op_converter.h"
 #include "src/litert/cpu_info.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore {
 namespace {
@@ -345,7 +346,10 @@ void KernelExecutorImpl::FreeAllResource() {
     // free kernel will free parameter.
     parameter_ = nullptr;
   } else if (parameter_ != nullptr) {
-    delete parameter_;
+    if (parameter_->destroy_func_ != nullptr) {
+      parameter_->destroy_func_(parameter_);
+    }
+    MSLiteFree(parameter_);
     parameter_ = nullptr;
   }
   for (auto &output : outputs_) {

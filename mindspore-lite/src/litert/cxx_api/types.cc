@@ -20,6 +20,7 @@
 #include <numeric>
 #include "include/api/status.h"
 #include "include/api/dual_abi_helper.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/cxx_api/tensor/tensor_impl.h"
 #include "src/litert/cxx_api/tensor_utils.h"
 #include "src/common/log_adapter.h"
@@ -176,7 +177,7 @@ MSTensor *MSTensor::CreateTensor(const std::vector<char> &name, enum DataType ty
 
   void *new_data = nullptr;
   if (data != nullptr) {
-    new_data = malloc(data_len);
+    new_data = MSLiteMalloc(data_len);
     if (new_data == nullptr) {
       MS_LOG(ERROR) << "Allocate data failed.";
       return nullptr;
@@ -186,14 +187,14 @@ MSTensor *MSTensor::CreateTensor(const std::vector<char> &name, enum DataType ty
   auto impl = LiteTensorImpl::CreateTensorImpl(CharToString(name), type, shape, new_data, data_len);
   if (impl == nullptr) {
     MS_LOG(ERROR) << "Allocate tensor impl failed.";
-    free(new_data);
+    MSLiteFree(new_data);
     return nullptr;
   }
 
   auto ms_tensor = new (std::nothrow) MSTensor(impl);
   if (ms_tensor == nullptr) {
     MS_LOG(ERROR) << "Allocate MSTensor failed.";
-    free(new_data);
+    MSLiteFree(new_data);
     return nullptr;
   }
   impl->set_own_data(true);
@@ -447,7 +448,7 @@ MSTensor *MSTensor::Clone() const {
 
   void *new_data = nullptr;
   if (impl_->Data() != nullptr) {
-    new_data = malloc(data_len);
+    new_data = MSLiteMalloc(data_len);
     if (new_data == nullptr) {
       MS_LOG(ERROR) << "Allocate data failed.";
       return nullptr;
@@ -458,18 +459,14 @@ MSTensor *MSTensor::Clone() const {
   auto impl = LiteTensorImpl::CreateTensorImpl(this->Name(), this->DataType(), this->Shape(), new_data, data_len);
   if (impl == nullptr) {
     MS_LOG(ERROR) << "Allocate tensor impl failed.";
-    if (new_data != nullptr) {
-      free(new_data);
-    }
+    MSLiteFree(new_data);
     return nullptr;
   }
 
   auto ms_tensor = new (std::nothrow) MSTensor(impl);
   if (ms_tensor == nullptr) {
     MS_LOG(ERROR) << "Allocate MSTensor failed.";
-    if (new_data != nullptr) {
-      free(new_data);
-    }
+    MSLiteFree(new_data);
     return nullptr;
   }
   impl->set_own_data(true);

@@ -25,6 +25,7 @@
 #include "src/litert/kernel/cpu/fp32/affine_fp32.h"
 #include "tools/converter/micro/coder/opcoders/op_coder_builder.h"
 #include "coder/utils/common.h"
+#include "src/litert/allocator_dispatch.h"
 
 using mindspore::schema::PrimitiveType_Affine;
 
@@ -131,7 +132,17 @@ int AffineFP32Coder::Prepare(CoderContext *const context) {
   } else {
     matmul_inputs = {full_input_, input_tensors_.at(kWeightIndex)};
   }
-  auto *matmul_param = new MatMulParameter(*affine_param_->matmul_parameter_);
+  auto *matmul_param = reinterpret_cast<MatMulParameter *>(MSLiteMalloc(sizeof(MatMulParameter)));
+  if (matmul_param == nullptr) {
+    MS_LOG(ERROR) << "malloc matmul_param failed.";
+    return RET_ERROR;
+  }
+  if (memcpy_s(matmul_param, sizeof(MatMulParameter), affine_param_->matmul_parameter_, sizeof(MatMulParameter)) !=
+      EOK) {
+    MS_LOG(ERROR) << "memcpy_s failed.";
+    MSLiteFree(matmul_param);
+    return RET_ERROR;
+  }
   matmul_param->act_type_ = static_cast<ActType>(affine_param_->activation_type_);
   affine_param_->matmul_parameter_->act_type_ = static_cast<ActType>(affine_param_->activation_type_);
   OpCoderBuilder builder;
@@ -147,6 +158,11 @@ int AffineFP32Coder::Prepare(CoderContext *const context) {
                     .support_parallel(support_parallel_)
                     .data_type(kNumberTypeFloat32)
                     .build(schema_version_);
+  if (matmul_coder_ == nullptr) {
+    MS_LOG(ERROR) << "create matmul coder failed.";
+    MSLiteFree(matmul_param);
+    return RET_ERROR;
+  }
   MS_CHECK_RET_CODE(matmul_coder_->Prepare(context), "matmul coder prepare failed.");
   return ReSize(context);
 }

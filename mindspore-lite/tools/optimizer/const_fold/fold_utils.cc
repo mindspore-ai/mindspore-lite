@@ -37,6 +37,7 @@
 #include "src/litert/infer_manager.h"
 #include "tools/optimizer/graph/lite_tensor_extractor.h"
 #include "tools/optimizer/common/helper.h"
+#include "src/litert/allocator_dispatch.h"
 #include "tools/optimizer/const_fold/rsqrt_fp32.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_t.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_w.h"
@@ -128,7 +129,7 @@ kernel::KernelExec *GetKernelExec(std::vector<Tensor *> inputs, std::vector<Tens
     if (parameter->destroy_func_ != nullptr) {
       parameter->destroy_func_(parameter);
     }
-    free(parameter);
+    MSLiteFree(parameter);
     MS_LOG(ERROR) << cnode->fullname_with_scope() << " infershape failed!type: ";
     return nullptr;
   }
@@ -144,7 +145,7 @@ kernel::KernelExec *GetKernelExec(std::vector<Tensor *> inputs, std::vector<Tens
     if (parameter->destroy_func_ != nullptr) {
       parameter->destroy_func_(parameter);
     }
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   ret = kernel_exec->Prepare();

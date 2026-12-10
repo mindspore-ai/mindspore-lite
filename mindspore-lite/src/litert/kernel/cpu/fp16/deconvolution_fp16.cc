@@ -124,8 +124,8 @@ int DeConvolutionFp16CPUKernel::InitRunBuf() {
     return RET_ERROR;
   }
 
-  pack_input_ =
-    reinterpret_cast<float16_t *>(MSLiteMalloc(matmul_param_->row_16_ * matmul_param_->deep_ * sizeof(float16_t)));
+  pack_input_ = reinterpret_cast<float16_t *>(
+    ctx_->allocator->Malloc(matmul_param_->row_16_ * matmul_param_->deep_ * sizeof(float16_t)));
   if (pack_input_ == nullptr) {
     MS_LOG(ERROR) << "deconv Malloc pack_input_ error!";
     return RET_ERROR;

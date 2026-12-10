@@ -32,6 +32,7 @@
 #include "src/common/ops/populate/populate_register.h"
 #include "src/common/ops/anf_utils.h"
 #include "src/litert/infer_manager.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/tensorlist.h"
 #include "src/registry/kernel_interface_registry.h"
 #include "tools/optimizer/graph/lite_tensor_extractor.h"
@@ -293,7 +294,7 @@ STATUS NodeInferShape::InferShapeByNNACL(const CNodePtr &cnode) {
     if (parameter->destroy_func_ != nullptr) {
       parameter->destroy_func_(parameter);
     }
-    free(parameter);
+    MSLiteFree(parameter);
     parameter = nullptr;
   }
   fbb.Clear();

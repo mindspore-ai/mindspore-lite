@@ -21,7 +21,11 @@
 namespace mindspore {
 namespace lite {
 void *ReadFileByMmap(const std::string &file, size_t *size);
-void UnmapMmapBuffer(void *buffer, size_t size);
+// Unmap a buffer obtained from ReadFileByMmap. A null buffer is a no-op that returns false
+// (nothing was unmapped): on Linux munmap(nullptr, size) silently succeeds, so the return value
+// is the only way to observe that the guard suppressed the call. Otherwise returns whether the
+// munmap succeeded.
+bool UnmapMmapBuffer(void *buffer, size_t size);
 }  // namespace lite
 }  // namespace mindspore
 #endif

@@ -44,7 +44,6 @@ class Convolution1x1FP16Coder final : public Conv2DBaseCoder {
   void CollectFilesForFunc(CoderContext *const context);
   int InitWeightBias(CoderContext *const context);
   int InitMatmulParam();
-  void FreeTmpBuffer();
   MicroMatmulParameter *matmul_param_{nullptr};
   int row_tile_{C12NUM};
   int col_tile_{C8NUM};

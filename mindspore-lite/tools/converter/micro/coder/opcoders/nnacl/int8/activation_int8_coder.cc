@@ -22,6 +22,7 @@
 #include "nnacl_c/fp32/activation_fp32.h"
 #include "schema/model_generated.h"
 #include "src/common/version_manager.h"
+#include "src/litert/allocator_dispatch.h"
 #include "coder/opcoders/nnacl/int8/leaky_relu_int8_coder.h"
 #include "coder/opcoders/nnacl/int8/elu_int8_coder.h"
 #include "coder/opcoders/nnacl/int8/celu_int8_coder.h"
@@ -55,6 +56,8 @@ std::unique_ptr<OperatorCoder> CPUActivationINT8CoderCreator(const std::vector<T
     return nullptr;
   }
   auto type = (reinterpret_cast<ActivationParameter *>(parameter))->type_;
+  MSLiteFree(parameter);
+  parameter = nullptr;
 
   std::unique_ptr<OperatorCoder> coder;
   switch (static_cast<schema::ActivationType>(type)) {

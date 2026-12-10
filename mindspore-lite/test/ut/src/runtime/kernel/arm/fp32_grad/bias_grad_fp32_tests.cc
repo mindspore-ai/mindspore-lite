@@ -30,7 +30,7 @@ class TestBiasGradFp32 : public mindspore::CommonTest {
 
 TEST_F(TestBiasGradFp32, BiasGradFp32) {
   // prepare stage
-  ArithmeticParameter *bias_param = static_cast<ArithmeticParameter *>(malloc(sizeof(ArithmeticParameter)));
+  ArithmeticParameter *bias_param = static_cast<ArithmeticParameter *>(calloc(1, sizeof(ArithmeticParameter)));
   ASSERT_NE(bias_param, nullptr);
   bias_param->op_parameter_.is_zero_shape_ = false;
 
@@ -85,7 +85,7 @@ TEST_F(TestBiasGradFp32, BiasGradFp32) {
 
 TEST_F(TestBiasGradFp32, BiasGrad2DFp32) {
   // prepare stage
-  ArithmeticParameter *bias_param = static_cast<ArithmeticParameter *>(malloc(sizeof(ArithmeticParameter)));
+  ArithmeticParameter *bias_param = static_cast<ArithmeticParameter *>(calloc(1, sizeof(ArithmeticParameter)));
   bias_param->op_parameter_.is_zero_shape_ = false;
   ASSERT_NE(bias_param, nullptr);
 

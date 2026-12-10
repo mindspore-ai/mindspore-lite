@@ -50,7 +50,7 @@ TEST_F(TestFillOpenCLCI, Fp32testfill) {
   std::vector<lite::Tensor *> outputs{&output_tensor};
 
   MS_LOG(INFO) << " initialize tensors ";
-  auto param = reinterpret_cast<FillParameter *>(malloc(sizeof(FillParameter)));
+  auto param = reinterpret_cast<FillParameter *>(calloc(1, sizeof(FillParameter)));
   param->op_parameter_.type_ = PrimitiveType_Fill;
   if (param == nullptr) {
     MS_LOG(INFO) << " new FillParameter failed ";
@@ -120,7 +120,7 @@ TEST_F(TestFillOpenCLCI, Fp32testshape) {
   std::vector<lite::Tensor *> outputs{&output_tensor};
 
   MS_LOG(INFO) << " initialize tensors ";
-  auto param = reinterpret_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  auto param = reinterpret_cast<OpParameter *>(calloc(1, sizeof(OpParameter)));
   param->type_ = PrimitiveType_Shape;
   if (param == nullptr) {
     MS_LOG(INFO) << " new FillParameter failed ";

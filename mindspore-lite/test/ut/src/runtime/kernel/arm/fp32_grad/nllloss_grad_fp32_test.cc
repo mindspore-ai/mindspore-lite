@@ -89,7 +89,7 @@ TEST_F(TestNLLLossGradFp32, ReductionNone) {
   auto *ctx = new lite::InnerContext;
   ctx->thread_num_ = 1;
   ASSERT_EQ(lite::RET_OK, ctx->Init());
-  auto *param = new NLLLossParameter;
+  auto *param = new NLLLossParameter();
   param->reduction_type_ = Reduction_None;
   auto *kernel = new kernel::NLLLossGradCPUKernel(reinterpret_cast<OpParameter *>(param), inputs, outputs, ctx);
   kernel->Prepare();
@@ -111,7 +111,7 @@ TEST_F(TestNLLLossGradFp32, ReductionSum) {
   auto *ctx = new lite::InnerContext;
   ctx->thread_num_ = 1;
   ASSERT_EQ(lite::RET_OK, ctx->Init());
-  auto *param = new NLLLossParameter;
+  auto *param = new NLLLossParameter();
   param->reduction_type_ = Reduction_Sum;
   auto *kernel = new kernel::NLLLossGradCPUKernel(reinterpret_cast<OpParameter *>(param), inputs, outputs, ctx);
   kernel->Prepare();
@@ -133,7 +133,7 @@ TEST_F(TestNLLLossGradFp32, ReductionMean) {
   auto *ctx = new lite::InnerContext;
   ctx->thread_num_ = 1;
   ASSERT_EQ(lite::RET_OK, ctx->Init());
-  auto *param = new NLLLossParameter;
+  auto *param = new NLLLossParameter();
   param->reduction_type_ = Reduction_Mean;
   auto *kernel = new kernel::NLLLossGradCPUKernel(reinterpret_cast<OpParameter *>(param), inputs, outputs, ctx);
   kernel->Prepare();

@@ -30,7 +30,7 @@ class TestSoftmaxCrossEntropyFp32 : public mindspore::CommonTest {
 
 TEST_F(TestSoftmaxCrossEntropyFp32, SoftmaxCrossEntropyFp32) {
   // prepare stage
-  auto sce_param = reinterpret_cast<SoftmaxCrossEntropyParameter *>(malloc(sizeof(SoftmaxCrossEntropyParameter)));
+  auto sce_param = reinterpret_cast<SoftmaxCrossEntropyParameter *>(calloc(1, sizeof(SoftmaxCrossEntropyParameter)));
   ASSERT_NE(sce_param, nullptr);
   size_t input_size;
 

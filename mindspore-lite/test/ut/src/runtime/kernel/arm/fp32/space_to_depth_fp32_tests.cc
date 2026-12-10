@@ -75,7 +75,7 @@ TEST_F(SpaceToDepthTestFp32, SpaceToDepthTest2) {
   std::vector<lite::Tensor *> outputs_tensor;
   outputs_tensor.push_back(&output_tensor);
 
-  auto param = static_cast<SpaceToDepthParameter *>(malloc(sizeof(SpaceToDepthParameter)));
+  auto param = static_cast<SpaceToDepthParameter *>(calloc(1, sizeof(SpaceToDepthParameter)));
   param->op_parameter_.type_ = schema::PrimitiveType_SpaceToDepth;
   param->op_parameter_.thread_num_ = 1;
   param->block_size_ = 2;
