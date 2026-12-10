@@ -38,6 +38,8 @@ struct BackendConfig {
   const ModelManifest *manifest = nullptr;
   int32_t num_threads = 2;
   int32_t npu_device_id = 0;
+  bool has_lora = false;
+  size_t lora_weight_bytes = 0;
 };
 
 // Per-step sampling knobs for the in-graph fused sampler (npu.backend_sampling
@@ -118,8 +120,17 @@ class Backend {
   /// return MSLLM_ERROR_NOT_SUPPORTED.
   virtual MSLlmStatus Embed(const BackendInput &input, BackendOutput *output) = 0;
 
-  /// Reset per-request state (KV cache, sequence length, etc.).
+  /// Reset per-request state (KV cache, sequence length, etc.). Failure leaves it unchanged.
   virtual MSLlmStatus Reset() = 0;
+
+  /// Bind packed LoRA weights to the graph input named lora_weights.
+  /// Default: not supported. Size must match the tensor created at Init.
+  /// Does not reset sequence state. Failure may leave partially updated weights.
+  virtual MSLlmStatus BindLoraWeights(const uint8_t *data, size_t size) {
+    (void)data;
+    (void)size;
+    return MSLLM_ERROR_NOT_SUPPORTED;
+  }
 };
 
 }  // namespace mslite_llm

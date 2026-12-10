@@ -39,12 +39,22 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace mslite_llm {
 namespace msl_format {
 
 constexpr char kMagic[4] = {'.', 'M', 'S', 'L'};
 constexpr uint32_t kVersion = 1;
+constexpr uint32_t kLoraContainerVersion = 2;
+inline constexpr const char kFormatVersionV10[] = "1.0";
+inline constexpr const char kFormatVersionV11[] = "1.1";
+inline bool IsSupportedContainerVersion(uint32_t version) {
+  return version == kVersion || version == kLoraContainerVersion;
+}
+inline bool IsSupportedFormatVersion(const std::string &version) {
+  return version.empty() || version == kFormatVersionV10 || version == kFormatVersionV11;
+}
 constexpr size_t kHeaderSize = 24;
 constexpr size_t kEntrySize = 88;
 constexpr size_t kNameSize = 64;
@@ -180,6 +190,14 @@ inline constexpr const char kAssetRopeCos[] = "asset.rope_cos";
 inline constexpr const char kAssetAttentionMask[] = "asset.attention_mask";
 
 inline constexpr const char kGenEosTokenId[] = "gen.eos_token_id";
+
+inline constexpr const char kLoraPresent[] = "lora.present";
+inline constexpr const char kLoraInputName[] = "lora.input_name";
+inline constexpr const char kLoraTotalBytes[] = "lora.total_bytes";
+inline constexpr const char kLoraRank[] = "lora.rank";
+inline constexpr const char kLoraGroupSize[] = "lora.group_size";
+inline constexpr const char kPackageKind[] = "package.kind";
+inline constexpr const char kLoraId[] = "lora_id";
 }  // namespace key
 
 }  // namespace msl_format

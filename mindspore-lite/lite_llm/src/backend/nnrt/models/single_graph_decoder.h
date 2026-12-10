@@ -67,6 +67,9 @@ class SingleGraphDecoder {
   bool Decode(const std::vector<int> &input_ids, const mslite_llm::SamplingParams *sampling,
               mslite_llm::BackendOutput *output);
   bool Reset();
+
+  /// Rewrite the shared prefill/decode lora_weights tensor in place.
+  bool BindLoraWeights(const uint8_t *data, size_t size);
   NnrtChunkContext ChunkContext();
   bool EmbedWithPlan(const std::vector<int> &input_ids, const NnrtChunkPlan &plan, std::vector<float> *embedding_out);
 
@@ -115,7 +118,7 @@ class SingleGraphDecoder {
   bool WriteSkipLmhead(const std::vector<NN_Tensor *> &inputs, int32_t skip, const char *phase);
   // Publish the final ION-backed logits buffer as a step-scoped read-only view.
   bool ReadLogits(mslite_llm::BackendOutput *output) const;
-  bool ValidDecodeArgs(const std::vector<int> &input_ids, mslite_llm::BackendOutput *output) const;
+  bool ValidDecodeArgs(const std::vector<int> &input_ids, const mslite_llm::BackendOutput *output) const;
   // Read the trailing token_id output tensor into output->next_token_id.
   bool ReadTokenId(mslite_llm::BackendOutput *output) const;
 
@@ -154,6 +157,8 @@ class SingleGraphDecoder {
   NnrtEmbedding embedding_;
   bool is_embedding_{false};  // NnrtConfig.task == "embedding": pooled-hidden output, no decode gear
   std::vector<std::string> auxiliary_input_names_;
+  bool has_lora_{false};
+  std::vector<uint8_t> lora_weights_;
 
   // NNRT handles
   OH_NNExecutor *nn_executor_{nullptr};
@@ -165,11 +170,11 @@ class SingleGraphDecoder {
 
   // ION tensors — created once in Build, reused every step.
   // input index order: 0 valid_seq_len, 1 lmhead_idx, 2 rope_cos, 3 rope_sin,
-  //                    4 input_embeds, 5 attn_mask, 6 embedding_weight, optional 7 embedding_scale
-  //                    (S16S4), optional 8 skip_lmhead (S16S4 skip head), then K/V
+  //                    4 input_embeds, 5 attn_mask, 6 embedding_weight, optional embedding_scale,
+  //                    optional skip_lmhead, optional lora_weights, then K/V and sampling inputs
   //                    (pooled-output graph: auxiliary inputs follow the mask)
-  std::vector<NN_Tensor *> prefill_inputs_;  // 7-9 non-KV (chunk_size shape)
-  std::vector<NN_Tensor *> decode_inputs_;   // 7-9 non-KV (1 shape)
+  std::vector<NN_Tensor *> prefill_inputs_;  // non-KV (chunk_size shape)
+  std::vector<NN_Tensor *> decode_inputs_;   // non-KV (seq=1 shape)
   NN_Tensor *logits_tensor_{nullptr};        // output [1,1,1,model_vocab] fp32
   std::vector<NN_Tensor *> sample_tensors_;  // 13 static sample_* inputs (both gears)
   NN_Tensor *token_tensor_{nullptr};         // output int32[1] token_id (rank-1, matches the ONNX declaration)

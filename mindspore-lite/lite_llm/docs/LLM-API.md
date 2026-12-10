@@ -152,10 +152,10 @@ MSLLMModelHandle MSLLMCreateModel(void);
 /**
  * @brief Destroy LLM model object.
  *
- * 生成进行中（GENERATING）拒绝销毁并返回 kMSLLM_ERROR_BUSY（#16）；
- * 正确序列 = Abort → 等生成返回 → Destroy。
- * 成功销毁后，*llm_model 被置为 NULL；llm_model 或 *llm_model 为 NULL 时
- * 返回 kMSLLM_ERROR_INVALID_ARGS。
+ * 生成进行中或其他操作持有模型锁时返回 kMSLLM_ERROR_BUSY。
+ * 销毁开始前须阻止新的句柄调用，并由调用方同步所有其他句柄操作。
+ * 返回 BUSY 后等待当前操作返回再重试。成功销毁后 *llm_model 置为 NULL；
+ * llm_model 或 *llm_model 为 NULL 时返回 kMSLLM_ERROR_INVALID_ARGS。
  *
  * @param llm_model Pointer to the LLM model object handle.
  */
@@ -586,7 +586,7 @@ enum MSLLMStatus {
 
 ```
 
-销毁会话在生成返回之后进行即可 —— 阻塞式形态下发起调用的线程天然满足这一点。`MSLLMDestroyModel` 在 GENERATING 态拒绝销毁并返回 `BUSY`（#16），正确序列 = Abort → 等生成返回 → Destroy。
+销毁前停止发起新的句柄调用，并确保其他线程不再使用句柄。生成尚未结束时可调用 Abort，等待生成返回后再销毁。若模型锁被其他操作占用，`MSLLMDestroyModel` 返回 `BUSY`，等待该操作返回后再重试。锁不能保护销毁开始后新发起的裸句柄调用。
 
 #### **示例：文本生成**
 

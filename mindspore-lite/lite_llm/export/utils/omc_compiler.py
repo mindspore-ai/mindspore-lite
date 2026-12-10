@@ -104,7 +104,50 @@ def embedding_weight_elems(vocab_size, hidden_size, quant: Optional[QuantType]):
     raise ValueError(f"quant {quant} not supported")
 
 
-def _generation_input_shapes(config, max_seq_len, embedding_quant, backend_sampling=False):
+def _resolve_lora_total_bytes(config, lora_total_bytes):
+    """Return the packed LoRA byte size from an explicit argument or config."""
+    if lora_total_bytes is not None:
+        return int(lora_total_bytes)
+    lora = config.get("lora") if isinstance(config, dict) else None
+    if isinstance(lora, dict) and lora.get("total_bytes") is not None:
+        return int(lora["total_bytes"])
+    return None
+
+
+def validate_generation_input_shape_order(input_shapes):
+    """Require lora_weights to sit immediately before the first KV input."""
+    names = [part.split(":", 1)[0] for part in input_shapes]
+    kv_indices = [index for index, name in enumerate(names)
+                  if name.startswith("past_key_") or name.startswith("past_val_")]
+    kv_at = kv_indices[0] if kv_indices else len(names)
+    if "lora_weights" not in names:
+        return
+    if names.count("lora_weights") != 1:
+        raise ValueError("lora_weights must appear exactly once in --input_shape")
+    lora_at = names.index("lora_weights")
+    if lora_at != kv_at - 1:
+        raise ValueError(
+            "lora_weights must sit immediately before KV inputs in --input_shape "
+            f"(index {lora_at}, first KV index {kv_at})"
+        )
+
+
+def _insert_packed_lora_shape(parts, lora_total_bytes):
+    """Place lora_weights after the fixed inputs and before per-layer KV."""
+    total = int(lora_total_bytes)
+    if total <= 0:
+        raise ValueError(f"lora_weights size must be positive, got {total}")
+    insert_at = len(parts)
+    for index, part in enumerate(parts):
+        name = part.split(":", 1)[0]
+        if name.startswith("past_key_") or name.startswith("past_val_"):
+            insert_at = index
+            break
+    parts.insert(insert_at, f"lora_weights:{total}")
+
+
+def _generation_input_shapes(config, max_seq_len, embedding_quant, lora_total_bytes=None,
+                             backend_sampling=False):
     """Describe the generation graph inputs, including the tied LM-head weights."""
     embedding_quant = QuantType.parse(embedding_quant)
     num_layers = config.get("num_layers", config.get("num_hidden_layers"))
@@ -130,19 +173,22 @@ def _generation_input_shapes(config, max_seq_len, embedding_quant, backend_sampl
         # S16S4/Q4_0 graphs swap the tied lm_head to their shell op, whose
         # runtime skip switch is a plain INT32 scalar (like valid_seq_len).
         parts += ["skip_lmhead:1"]
+    lora_bytes = _resolve_lora_total_bytes(config, lora_total_bytes)
+    if lora_bytes is not None:
+        _insert_packed_lora_shape(parts, lora_bytes)
     for i in range(num_layers):
         parts += [f"past_key_{i}:1,{num_kv_heads},{max_seq_len},{head_dim}"]
         parts += [f"past_val_{i}:1,{num_kv_heads},{max_seq_len},{head_dim}"]
     if backend_sampling:
-        # Shapes of the sampling knobs appended by onnx_postprocess.append_sample_node
         for name, _, shape in resolved_sample_knob_shapes(max_seq_len):
             parts += [f"{name}:{','.join(str(d) for d in shape)}"]
+    validate_generation_input_shape_order(parts)
     return parts
 
 
 def build_omg_command(onnx_path, omc_path, config, max_seq_len, chunk_sizes, embedding_quant,
                       platform="kirin9020", omg=None, save_external_weights=False, input_shapes=None,
-                      backend_sampling=False):
+                      lora_total_bytes=None, backend_sampling=False):
     """Build a text-graph command using generation inputs or explicit model inputs."""
     embedding_quant = QuantType.parse(embedding_quant)
     if embedding_quant is not None:
@@ -152,7 +198,10 @@ def build_omg_command(onnx_path, omc_path, config, max_seq_len, chunk_sizes, emb
     if omg is None:
         omg = resolve_omg()
     if input_shapes is None:
-        input_shapes = _generation_input_shapes(config, max_seq_len, embedding_quant, backend_sampling)
+        input_shapes = _generation_input_shapes(
+            config, max_seq_len, embedding_quant, lora_total_bytes=lora_total_bytes,
+            backend_sampling=backend_sampling)
+    validate_generation_input_shape_order(input_shapes)
     input_shape = ";".join(input_shapes)
     # Every dynamic axis uses the same sequence-length gear.
     dynamic_rank = sum(shape.split(":", 1)[1].split(",").count("-1") for shape in input_shapes)
@@ -174,14 +223,14 @@ def build_omg_command(onnx_path, omc_path, config, max_seq_len, chunk_sizes, emb
 
 def compile_omc(onnx_path, config, max_seq_len=1024, chunk_sizes=(128,), embedding_quant=QuantType.Q4_0,
                 omc_path=None, platform="kirin9020", save_external_weights=False, input_shapes=None,
-                backend_sampling=False):
+                lora_total_bytes=None, backend_sampling=False):
     """Compile onnx -> .omc. Returns the .omc path."""
     if omc_path is None:
         omc_path = os.path.splitext(onnx_path)[0]
     cmd = build_omg_command(
         onnx_path, omc_path, config, max_seq_len, chunk_sizes,
         embedding_quant, platform, save_external_weights=save_external_weights,
-        input_shapes=input_shapes, backend_sampling=backend_sampling)
+        input_shapes=input_shapes, lora_total_bytes=lora_total_bytes, backend_sampling=backend_sampling)
     logger.info("Running omg: %s", " ".join(cmd))
     env = os.environ.copy()
     # The AscendC kernel store reads SOC_VERSION while it initializes platform

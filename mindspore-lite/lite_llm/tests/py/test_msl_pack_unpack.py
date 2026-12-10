@@ -20,6 +20,7 @@ message pinpoints which parse stage (_parse_kv_region /
 _extract_resources / _extract_resource) rejected the input.
 """
 
+import json
 import re
 import struct
 
@@ -51,6 +52,100 @@ def _packed_bytes(tmp_path):
     out = tmp_path / "valid.msl"
     mp.pack(str(out), KV, entries)
     return out.read_bytes()
+
+
+@pytest.mark.parametrize("version,format_version", [(1, "1.1"), (2, "1.0"), (2, None)])
+def test_pack_rejects_inconsistent_lora_versions(tmp_path, version, format_version):
+    """LoRA graphs cannot be packaged with a legacy container or identity."""
+    kv = {"lora.present": True}
+    if format_version is not None:
+        kv["model.format_version"] = format_version
+    with pytest.raises(mp.MslPackError):
+        mp.pack(str(tmp_path / "model.msl"), kv, [], version=version)
+
+
+def test_pack_accepts_consistent_lora_versions(tmp_path):
+    """A LoRA graph with both current version fields can be packaged."""
+    output = tmp_path / "model.msl"
+    kv = {"lora.present": True, "model.format_version": "1.1"}
+    mp.pack(str(output), kv, [], version=2)
+    assert struct.unpack_from("<I", output.read_bytes(), 4)[0] == 2
+
+
+@pytest.mark.parametrize("lora", [
+    {"lora.total_bytes": 32},
+    {"lora.input_name": "lora_weights"},
+])
+def test_pack_rejects_legacy_versions_for_inferred_lora(tmp_path, lora):
+    """LoRA inferred from layout fields requires both current versions."""
+    with pytest.raises(mp.MslPackError):
+        mp.pack(str(tmp_path / "model.msl"), {**lora, "model.format_version": "1.0"}, [])
+    with pytest.raises(mp.MslPackError):
+        mp.pack(str(tmp_path / "model.msl"), {**lora, "model.format_version": "1.0"}, [], version=2)
+
+
+def test_pack_explicit_false_overrides_layout_inference(tmp_path):
+    """Explicitly disabled LoRA does not require a new base container version."""
+    output = tmp_path / "model.msl"
+    mp.pack(str(output), {"lora.present": False, "lora.total_bytes": 32}, [])
+    assert struct.unpack_from("<I", output.read_bytes(), 4)[0] == 1
+
+
+@pytest.mark.parametrize("lora,version", [
+    ({"present": True, "total_bytes": 32}, 2),
+    ({"total_bytes": 32}, 2),
+    ({"input_name": "lora_weights"}, 2),
+    ({"present": False, "total_bytes": 32}, 1),
+    ({}, 1),
+])
+def test_cli_selects_container_version_from_manifest(tmp_path, lora, version):
+    """KVJSON CLI chooses a compatible header from the parsed manifest."""
+    output = tmp_path / "model.msl"
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"format_version": "1.1", "lora": lora}), encoding="utf-8")
+    config = tmp_path / "pack.cfg"
+    config.write_text(f"OUTPUT_PATH:{output}\nKVJSON:{manifest}\n", encoding="utf-8")
+    assert mp.main(["-d", str(config)]) == 0
+    assert struct.unpack_from("<I", output.read_bytes(), 4)[0] == version
+
+
+def test_cli_rejects_lora_with_legacy_format_version(tmp_path):
+    """Automatic container selection must not hide a legacy identity."""
+    output = tmp_path / "model.msl"
+    config = tmp_path / "pack.cfg"
+    config.write_text(
+        f"OUTPUT_PATH:{output}\nKV:model.format_version string 1.0\nKV:lora.present bool true\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(mp.MslPackError):
+        mp.main(["-d", str(config)])
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("present", [0, 1, "false", None])
+def test_pack_rejects_non_boolean_lora_presence(tmp_path, present):
+    """Presence must not be confused with a numeric or string KV value."""
+    output = tmp_path / "model.msl"
+    with pytest.raises(mp.MslPackError, match="lora.present must be a boolean"):
+        mp.pack(str(output), {"lora.present": present, "lora.total_bytes": 32}, [])
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("source", ["kv", "json"])
+def test_cli_rejects_non_boolean_lora_presence(tmp_path, source):
+    """Both KV and KVJSON inputs reject a numeric presence flag."""
+    output = tmp_path / "model.msl"
+    config = tmp_path / "pack.cfg"
+    if source == "kv":
+        entry = "KV:lora.present uint32 0\nKV:lora.total_bytes uint64 32"
+    else:
+        manifest = tmp_path / "manifest.json"
+        manifest.write_text(json.dumps({"lora": {"present": 0, "total_bytes": 32}}), encoding="utf-8")
+        entry = f"KVJSON:{manifest}"
+    config.write_text(f"OUTPUT_PATH:{output}\n{entry}\n", encoding="utf-8")
+    with pytest.raises(mp.MslPackError, match="lora.present must be a boolean"):
+        mp.main(["-d", str(config)])
+    assert not output.exists()
 
 
 def _table_offset():

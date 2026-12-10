@@ -214,7 +214,8 @@ def _validate_skip_lmhead(model):
 
 def validate_contract(model_path: str, num_layers: int,
                       embedding_quant_method: Optional[QuantType] = None,
-                      embedding_format: str = EmbeddingFormat.W4A16, inplace_cache: bool = False):
+                      embedding_format: str = EmbeddingFormat.W4A16, inplace_cache: bool = False,
+                      has_lora: bool = False):
     """Verify generation graph I/O order and tied embedding/LM-head weight types."""
     embedding_quant = embedding_quant_method is not None
     skip_lmhead = quant_support_skip_lmhead(embedding_quant_method)
@@ -224,6 +225,8 @@ def validate_contract(model_path: str, num_layers: int,
         expected_inputs.append("embedding_scale")
     if skip_lmhead:
         expected_inputs.append("skip_lmhead")
+    if has_lora:
+        expected_inputs.append("lora_weights")
     expected_inputs += [f"past_{kind}_{i}" for i in range(num_layers) for kind in ("key", "val")]
     expected_outputs = ["logits"]
     if not inplace_cache:

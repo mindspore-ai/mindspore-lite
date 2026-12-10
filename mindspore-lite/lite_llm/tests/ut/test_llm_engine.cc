@@ -147,6 +147,11 @@ TEST(BuildModel, NonexistentPathReturnsInvalidArgs) {
   MSLLMDestroyModel(&h);
 }
 
+TEST(LLMApi, PublicStatusValuesKeepAbortDistinctFromLoraMismatch) {
+  EXPECT_EQ(static_cast<int>(kMSLLM_ERROR_ABORTED), 11);
+  EXPECT_EQ(static_cast<int>(kMSLLM_ERROR_MISMATCHED_LORA), 12);
+}
+
 // ─── Destroy during generation (#16) ────────────────────────────────────────
 
 TEST(LLMApi, DestroyDuringGeneratingReturnsBusy) {
@@ -159,23 +164,24 @@ TEST(LLMApi, DestroyDuringGeneratingReturnsBusy) {
   tm.backend->QueueLogits(logits);
   tm.backend->BlockExecute();
 
-  std::atomic<bool> started{false};
-  std::thread t([&started, &tm] {
-    started.store(true);
-    MSLLMStreamGenerate(tm.handle, "a", [](const char *, MSLLMFinishReason, void *) {}, nullptr);
+  MSLLMStatus status = kMSLLM_SUCCESS;
+  std::thread t([&tm, &status] {
+    char text[16] = {};
+    status = MSLLMGenerate(tm.handle, "a", text, sizeof(text));
   });
 
-  while (!started.load()) {
-    std::this_thread::yield();
+  const bool started = tm.backend->WaitForFirstExecute();
+  if (started) {
+    EXPECT_EQ(MSLLMDestroyModel(&tm.handle), kMSLLM_ERROR_BUSY);
+    EXPECT_NE(tm.handle, nullptr);
+    EXPECT_EQ(MSLLMAbort(tm.handle), kMSLLM_SUCCESS);
+    EXPECT_EQ(MSLLMDestroyModel(&tm.handle), kMSLLM_ERROR_BUSY);
   }
-  std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-  // Generation is in-flight (blocked in Execute): Destroy must refuse.
-  EXPECT_EQ(MSLLMDestroyModel(&tm.handle), kMSLLM_ERROR_BUSY);
-  EXPECT_NE(tm.handle, nullptr);
 
   tm.backend->UnblockExecute();
   t.join();
+  ASSERT_TRUE(started);
+  EXPECT_EQ(status, kMSLLM_ERROR_ABORTED);
 
   // After the generation returns, Destroy succeeds.
   EXPECT_EQ(MSLLMDestroyModel(&tm.handle), kMSLLM_SUCCESS);
@@ -1323,12 +1329,12 @@ static_assert(!std::is_convertible<MSLLMEmbedderHandle, MSLLMModelHandle>::value
 class EmbedApiTest : public ::testing::Test {
  protected:
   static constexpr int kEmbeddingDim = 64;
-  static constexpr size_t kContextLimit = 64;
+  [[maybe_unused]] static constexpr size_t kContextLimit = 64;
   static constexpr float kFirstComponent = 3.0f;
   static constexpr float kSecondComponent = 4.0f;
-  static constexpr float kOutputSentinel = 123.0f;
+  [[maybe_unused]] static constexpr float kOutputSentinel = 123.0f;
   static constexpr size_t kBatchSize = 2;
-  static constexpr size_t kBatchCapacity = kBatchSize * kEmbeddingDim;
+  [[maybe_unused]] static constexpr size_t kBatchCapacity = kBatchSize * kEmbeddingDim;
 
   void SetUp() override {
     mslite_llm::SetBackendFactory([this] {
@@ -1356,7 +1362,7 @@ class EmbedApiTest : public ::testing::Test {
   }
   MSLLMEmbedderHandle handle_ = nullptr;
   mslite_llm_test::FakeBackend *backend_ = nullptr;
-  MSLLMContent text_{MSLLM_CONTENT_TEXT, {"a"}};
+  [[maybe_unused]] MSLLMContent text_{MSLLM_CONTENT_TEXT, {"a"}};
 };
 
 TEST_F(EmbedApiTest, RejectsCrossTaskHandlesWithoutChangingInstances) {
@@ -1677,7 +1683,9 @@ TEST_F(EmbedApiTest, InvalidAndCorruptImageInputs) {
 }
 
 TEST(CosineSimilarity, MatrixCapacityAndOverflow) {
-  float a[] = {3, 4, 0, 0}, b[] = {6, 8, 0, 0}, scores[5] = {123, 123, 123, 123, 123};
+  const float a[] = {3, 4, 0, 0};
+  const float b[] = {6, 8, 0, 0};
+  float scores[5] = {123, 123, 123, 123, 123};
   EXPECT_EQ(MSLLMCosineSimilarity(a, 2, b, 2, 2, scores, 3), kMSLLM_ERROR_BUFFER_TOO_SMALL);
   EXPECT_EQ(scores[0], 123);
   ASSERT_EQ(MSLLMCosineSimilarity(a, 2, b, 2, 2, scores, 5), kMSLLM_SUCCESS);

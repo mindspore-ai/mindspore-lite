@@ -241,6 +241,62 @@ def test_quantized_model_retains_shape_and_model_metadata(tmp_path):
     assert shapes["normalized"] == [1, 2, 32]
 
 
+@pytest.mark.parametrize("head_dim", [None, 32])
+def test_export_quantized_attention_shape_uses_model_head_dim(tmp_path, monkeypatch, head_dim):
+    """The saved quantized ONNX uses the source geometry, including explicit head dimensions."""
+    from types import SimpleNamespace
+    from models.qwen2_5 import qwen2_5_exporter
+
+    config = SimpleNamespace(model_type="qwen2", num_hidden_layers=1, hidden_size=64,
+                             intermediate_size=96, num_attention_heads=4, num_key_value_heads=2,
+                             vocab_size=32, max_position_embeddings=128, eos_token_id=0)
+    if head_dim is not None:
+        config.head_dim = head_dim
+
+    class Exporter:
+        """Supply a small graph to the production quantization path."""
+        num_layers = 1
+        model_name = "qwen2.5"
+
+        def __init__(self):
+            self.config = config
+
+        def load(self, model_path, layers):
+            """Keep the fixture geometry for the requested source."""
+            assert model_path == "source.gguf" and layers is None
+
+        def export(self, path, max_seq_len, chunk_size):
+            """Write an ONNX graph with an attention output to infer."""
+            del max_seq_len, chunk_size
+            attention = helper.make_node("MsAttention", ["query"], ["context"], domain="custom")
+            lmhead = helper.make_node("MatMul", ["hidden", "lm_head.weight"], ["logits"], name="/lm_head/MatMul")
+            graph = helper.make_graph(
+                [attention, lmhead], "head_dim",
+                [helper.make_tensor_value_info("query", TensorProto.FLOAT16, [1]),
+                 helper.make_tensor_value_info("hidden", TensorProto.FLOAT16, [1, 8, 64])],
+                [helper.make_tensor_value_info("context", TensorProto.FLOAT16, [1]),
+                 helper.make_tensor_value_info("logits", TensorProto.FLOAT16, [1, 8, 32])],
+                [onnx.numpy_helper.from_array(np.ones((64, 32), dtype=np.float16), "lm_head.weight")],
+            )
+            model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17),
+                                                             helper.make_opsetid("custom", 1)])
+            onnx.save(model, path)
+
+        def build_config(self, *_args):
+            return {}
+
+    monkeypatch.setattr(qwen2_5_exporter, "Qwen2Onnx", Exporter)
+    monkeypatch.setattr(qwen2_5_exporter, "apply_shared_weight", lambda _model: None)
+    monkeypatch.setattr(qwen2_5_exporter, "validate_contract", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(qwen2_5_exporter, "_write_qwen2_5_sidecar_artifacts",
+                        lambda *_args: _args[-1])
+    output = qwen2_5_exporter.export_qwen2_5("source.gguf", str(tmp_path), max_length=64, chunk_size=8,
+                                              decoder_quant="q4_0")
+    graph = onnx.load(output).graph
+    context = next(value for value in graph.output if value.name == "context")
+    assert [dim.dim_value for dim in context.type.tensor_type.shape.dim] == [1, 4, 8, head_dim or 16]
+
+
 def test_fuse_add_rmsnorm():
     """Add -> MsRmsNorm gets fused into MsAddRmsNorm."""
     from utils.onnx_postprocess import fuse_add_rmsnorm
@@ -409,7 +465,7 @@ def test_backend_sampling_append_node(tmp_path):
     # in-graph form: token_id is the sole boundary output (a logits boundary
     # output consumed in-graph corrupts the omg enum_shape compile).
     assert [vi.name for vi in got.graph.input] == input_names + sample_input_names()
-    outputs = [o.name for o in got.graph.output]
+    outputs = [output.name for output in got.graph.output]
     assert "logits" not in outputs and outputs[-1] == "token_id"
 
     cast = [n for n in got.graph.node if n.op_type == "Cast"]
@@ -431,6 +487,7 @@ def test_backend_sampling_append_node(tmp_path):
 def test_gguf_skeleton_uses_own_metadata_without_loading_weights(monkeypatch, tmp_path, hidden_size):
     """Q3 needs neither HF weights nor a second, potentially mismatched config."""
     from types import SimpleNamespace
+    import gguf
     from transformers import modeling_gguf_pytorch_utils
     from models.qwen2_5 import qwen2_5_exporter
 
@@ -447,12 +504,14 @@ def test_gguf_skeleton_uses_own_metadata_without_loading_weights(monkeypatch, tm
         assert return_tensors is False
         return {"config": metadata}
 
-    def make_model(config, **_kwargs):
+    def make_model(config, **kwargs):
+        assert kwargs["attn_implementation"] == "eager"
         calls.append(config)
         return SimpleNamespace(config=config, named_parameters=lambda: (),
                                eval=lambda: SimpleNamespace(config=config))
 
     monkeypatch.setattr(modeling_gguf_pytorch_utils, "load_gguf_checkpoint", read_metadata)
+    monkeypatch.setattr(gguf, "GGUFReader", lambda _path: SimpleNamespace(fields={}))
     monkeypatch.setattr(qwen2_5_exporter, "register_private_q3_0_type", lambda: None)
     monkeypatch.setattr(qwen2_5_exporter.AutoConfig, "for_model", SimpleNamespace)
     monkeypatch.setattr(qwen2_5_exporter.AutoModelForCausalLM, "from_config", make_model)
@@ -468,6 +527,38 @@ def test_gguf_skeleton_uses_own_metadata_without_loading_weights(monkeypatch, tm
         assert len(calls) == 1
         assert exporter.config.tie_word_embeddings
         assert exporter.hidden_size == 896
+
+
+def test_gguf_explicit_head_dim_matches_real_transformers_skeleton(monkeypatch, tmp_path):
+    """Use GGUF key_length for actual Q/K/V/O projections, or reject unsupported Transformers."""
+    import gguf
+    from transformers import modeling_gguf_pytorch_utils
+    from models.qwen2_5 import qwen2_5_exporter
+
+    path = tmp_path / "explicit-head.gguf"
+    writer = gguf.GGUFWriter(str(path), "qwen2")
+    writer.add_uint32("qwen2.attention.key_length", 32)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    metadata = {"model_type": "qwen2", "num_hidden_layers": 1, "intermediate_size": 96,
+                "max_position_embeddings": 128, "hidden_size": 64,
+                "num_attention_heads": 4, "num_key_value_heads": 2, "vocab_size": 32}
+    monkeypatch.setattr(modeling_gguf_pytorch_utils, "load_gguf_checkpoint",
+                        lambda *_args, **_kwargs: {"config": metadata})
+    exporter = qwen2_5_exporter.Qwen2Onnx()
+    try:
+        exporter.load(str(path))
+    except ValueError as exc:
+        assert "Transformers cannot construct" in str(exc)
+        return
+    attention = exporter.model.model.layers[0].self_attn
+    assert exporter.config.head_dim == 32
+    assert attention.q_proj.weight.shape == (128, 64)
+    assert attention.k_proj.weight.shape == (64, 64)
+    assert attention.v_proj.weight.shape == (64, 64)
+    assert attention.o_proj.weight.shape == (64, 128)
 
 
 @pytest.mark.parametrize("zero_bias", [False, True])

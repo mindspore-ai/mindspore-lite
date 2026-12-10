@@ -27,7 +27,9 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <new>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -39,6 +41,36 @@
 #include "manifest/msl_format.h"
 #include "manifest/msl_package_reader.h"
 
+namespace allocation_failure {
+thread_local bool enabled = false;
+
+class Scope {
+ public:
+  Scope() { enabled = true; }
+  ~Scope() { enabled = false; }
+  Scope(const Scope &) = delete;
+  Scope &operator=(const Scope &) = delete;
+};
+}  // namespace allocation_failure
+
+void *operator new(size_t size) {
+  if (allocation_failure::enabled) {
+    throw std::bad_alloc();
+  }
+  if (void *result = std::malloc(size == 0 ? 1 : size)) {
+    return result;
+  }
+  throw std::bad_alloc();
+}
+
+void *operator new[](size_t size) { return ::operator new(size); }
+void operator delete(void *pointer) noexcept { std::free(pointer); }
+void operator delete[](void *pointer) noexcept { std::free(pointer); }
+#if defined(__cpp_sized_deallocation)
+void operator delete(void *pointer, size_t) noexcept { std::free(pointer); }
+void operator delete[](void *pointer, size_t) noexcept { std::free(pointer); }
+#endif
+
 namespace mslite {
 namespace backend {
 namespace nnrt {
@@ -48,6 +80,7 @@ struct WeightRuntime {
   int compilation = 0;
   int executor = 0;
   int init_calls = 0;
+  int output_desc_calls = 0;
   int init_result = 0;
   bool contract_queried = false;
   std::string directory;
@@ -249,6 +282,19 @@ TEST_F(ExternalWeightExportTest, ExtractsAndRemovesTemporaryWeightFile) {
   EXPECT_FALSE(std::filesystem::exists(directory));
 }
 
+TEST_F(ExternalWeightExportTest, RemovesNestedWeightsWithoutAllocating) {
+  config_.om_weight_dir = "weights/nested";
+  ASSERT_NO_FATAL_FAILURE(Prepare(32));
+  ASSERT_NO_FATAL_FAILURE(BuildAndCheckExport());
+  const auto directory = std::filesystem::path(runtime.directory).parent_path().parent_path();
+  ASSERT_TRUE(std::filesystem::exists(directory / "weights/nested/SubGraph_0.weight"));
+  {
+    allocation_failure::Scope fail_allocations;
+    text_model_.reset();
+  }
+  EXPECT_FALSE(std::filesystem::exists(directory));
+}
+
 TEST_F(ExternalWeightExportTest, MissingEntryAndReaderAreRejected) {
   ASSERT_NO_FATAL_FAILURE(Prepare(1));
   config_.external_weight_entry = "missing";
@@ -260,6 +306,54 @@ TEST_F(ExternalWeightExportTest, MissingEntryAndReaderAreRejected) {
 TEST_F(ExternalWeightExportTest, EmptyWeightIsRejected) {
   ASSERT_NO_FATAL_FAILURE(Prepare(0));
   BuildAndCheckRejected();
+}
+
+TEST_F(ExternalWeightExportTest, RejectsLoraSizeBeyondInt32BeforeLoadingWeights) {
+  ASSERT_NO_FATAL_FAILURE(Prepare(1));
+  config_.has_lora = true;
+  config_.lora_weight_bytes = static_cast<size_t>(std::numeric_limits<int32_t>::max());
+  ASSERT_NO_FATAL_FAILURE(BuildAndCheckExport());
+  text_model_.reset();
+  runtime = {};
+  ++config_.lora_weight_bytes;
+  BuildAndCheckRejected();
+}
+
+TEST_F(ExternalWeightExportTest, MissingInputNameApiRejectsLoraButPreservesLegacyFallback) {
+  ASSERT_NO_FATAL_FAILURE(Prepare(1));
+  auto api = WeightApi();
+  api.Executor_GetOutputCount = [](const OH_NNExecutor *, size_t *count) {
+    *count = 1;
+    return 0;
+  };
+  api.Executor_CreateOutputTensorDesc = [](const OH_NNExecutor *, size_t) -> NN_TensorDesc * {
+    ++runtime.output_desc_calls;
+    return nullptr;
+  };
+  api.Executor_CreateInputTensorDesc = [](const OH_NNExecutor *, size_t) -> NN_TensorDesc * { return nullptr; };
+  api.TensorDesc_Destroy = [](NN_TensorDesc **) { return 0; };
+  api.TensorDesc_GetShape = [](const NN_TensorDesc *, int32_t **, size_t *) { return -1; };
+  config_.has_lora = true;
+  config_.lora_weight_bytes = 32;
+  api.Executor_GetInputCount = [](const OH_NNExecutor *, size_t *count) {
+    *count = 10;
+    return 0;
+  };
+  NNRTWrapper::SetApiForTesting(api);
+  text_model_ = std::make_unique<SingleGraphDecoder>();
+  EXPECT_FALSE(text_model_->Build(config_));
+  EXPECT_EQ(runtime.output_desc_calls, 0);
+
+  text_model_.reset();
+  config_.has_lora = false;
+  api.Executor_GetInputCount = [](const OH_NNExecutor *, size_t *count) {
+    *count = 9;
+    return 0;
+  };
+  NNRTWrapper::SetApiForTesting(api);
+  text_model_ = std::make_unique<SingleGraphDecoder>();
+  EXPECT_FALSE(text_model_->Build(config_));
+  EXPECT_EQ(runtime.output_desc_calls, 1);
 }
 
 TEST_F(ExternalWeightExportTest, InitWeightsFailureStopsBuildAndCleansExport) {

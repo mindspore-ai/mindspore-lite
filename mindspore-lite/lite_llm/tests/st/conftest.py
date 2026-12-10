@@ -35,8 +35,8 @@ operator adapter package ``mslite_llm_ops`` must be installed by CI beforehand.
         --package=output/mindspore-lite-llm-linux-x64-0.1.0.tar.gz --msl=/path/model.msl
 
 Fixtures skip (pytest.skip) when their prerequisite is absent; failures abort
-the case. The device must be declared explicitly via ``MSLITE_LLM_ST_DEVICE=1``
-so a host-only run never attempts NPU inference.
+the case. The LoRA full-chain case instead fails on missing prerequisites and
+always exports fresh packages. Device execution requires ``MSLITE_LLM_ST_DEVICE=1``.
 """
 # pylint: disable=redefined-outer-name,unused-argument  # fixture deps/names
 
@@ -52,6 +52,7 @@ import tempfile
 import textwrap
 import time
 from collections import deque
+from pathlib import Path
 
 import pytest
 
@@ -68,10 +69,30 @@ MODELS = {
         "max_length": 1024,
         "chunk_size": 64,
     },
+    "qwen2.5-0.5b-q4-lora": {
+        "source": "qwen2.5-0.5b-instruct-q4_0.gguf",
+        "path": "qwen2.5-0.5b-instruct-q4_0.gguf",
+        "quant_type": "q4_0",
+        "task_a": "qwen2.5-0.5b-lora-a.gguf",
+        "task_b": "qwen2.5-0.5b-lora-b.gguf",
+        "max_length": 1024,
+        "chunk_size": 64,
+    },
+    "qwen2.5-0.5b-q3-lora": {
+        "source": "qwen2.5-0.5b-instruct-q4_0.gguf",
+        "path": "qwen2.5-0.5b-instruct-q3_0.gguf",
+        "quant_type": "q3_0",
+        "task_a": "qwen2.5-0.5b-lora-a.gguf",
+        "task_b": "qwen2.5-0.5b-lora-b.gguf",
+        "max_length": 1024,
+        "chunk_size": 64,
+    },
 }
+MODELS["qwen2.5-0.5b-q3-lora-m128"] = dict(MODELS["qwen2.5-0.5b-q3-lora"], chunk_size=128)
 SUPPORTED_PLATFORMS = ("kirin9020", "kirin9030")
 
 EXPORT_TIMEOUT_SECONDS = 7200
+LORA_PREPARATION_TIMEOUT_SECONDS = 1800
 EXPORT_HEARTBEAT_SECONDS = 60
 EXPORT_POLL_SECONDS = 1
 EXPORT_HEARTBEAT_TAIL_LINES = 5
@@ -141,9 +162,10 @@ def _run_export(cmd, env):
 
                     try:
                         returncode = process.wait(timeout=min(EXPORT_POLL_SECONDS, remaining))
-                        finished = True
                     except subprocess.TimeoutExpired:
                         finished = False
+                    else:
+                        finished = True
 
                     pending, count = _drain_export_output(reader, pending, tail)
                     suppressed += count
@@ -328,7 +350,8 @@ def installed_wheel(release, tmp_path_factory):
             print("[ST] Export adapters: " + mslite_llm_ops.__file__)
         """)],
         capture_output=True, text=True, check=False,
-        env=dict(os.environ, PYTHONPATH=install_dir),
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join(
+            filter(None, (install_dir, os.environ.get("PYTHONPATH", ""))))),
     )
     if check.returncode != 0:
         pytest.fail(f"operator adapter check failed:\n{check.stdout}\n{check.stderr}")
@@ -337,13 +360,12 @@ def installed_wheel(release, tmp_path_factory):
 
 
 @pytest.fixture(scope="session")
-def export_cli(installed_wheel):  # pylint: disable=unused-argument
-    """Invocation for the packaged export CLI from the installed wheel.
-
-    pip --target installs do not wire up console scripts, so run the module
-    directly with the install dir on PYTHONPATH (still the packaged wheel).
-    """
-    return [sys.executable, "-m", "mslite_llm_export"]
+def export_cli(installed_wheel):
+    """Run the installed wheel's script, never a module shadowed by the cwd."""
+    script = Path(installed_wheel).resolve() / "mslite_llm_export.py"
+    if not script.is_file():
+        pytest.fail("installed wheel is missing mslite_llm_export.py")
+    return [sys.executable, str(script)]
 
 
 @pytest.fixture(scope="session")
@@ -413,13 +435,10 @@ def binrunner_env(request):
     )
     devices = [line for line in proc.stdout.splitlines() if line.strip()]
     if proc.returncode != 0 or not devices:
-        pytest.fail(
-            f"BinRunner cannot see a device (`br devices` failed):\n"
-            f"{proc.stdout}\n{proc.stderr}"
-        )
+        pytest.fail("BinRunner cannot see a device (`br devices` failed)", pytrace=False)
     udid = os.environ.get("BR_UDID", "").strip() or devices[0]
     if udid not in devices:
-        pytest.fail(f"BR_UDID {udid!r} not among `br devices`: {devices}")
+        pytest.fail("BR_UDID is not among the connected devices", pytrace=False)
     port_text = str(request.config.getoption("--br-port")).strip()
     try:
         port = int(port_text)
@@ -454,7 +473,7 @@ def device_ready(binrunner_env, ddk_env, mslite_chat):
     return binrunner_env
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture
 def msl_package(request, model_cfg, installed_wheel, tmp_path_factory, ddk_env):
     """The .msl package: reuse --msl when given, otherwise run the packaged export.
 
@@ -473,7 +492,9 @@ def msl_package(request, model_cfg, installed_wheel, tmp_path_factory, ddk_env):
     # require a raw model from --model-dir or the wheel.
     model_input = request.getfixturevalue("model_input")
     export_cli = request.getfixturevalue("export_cli")
-    out = os.path.join(tmp_path_factory.mktemp("st_export"), "model.msl")
+    output_dir = tmp_path_factory.mktemp("st_export")
+    request.addfinalizer(lambda: shutil.rmtree(output_dir))
+    out = os.path.join(output_dir, "model.msl")
     cmd = export_cli + [
         "--model", model_input,
         "--output", out,
@@ -505,3 +526,133 @@ def msl_package(request, model_cfg, installed_wheel, tmp_path_factory, ddk_env):
 def mslite_chat(release):
     """mslite-chat from the release package bin/."""
     return release["mslite_chat"]
+
+
+@pytest.fixture
+def lora_inputs(request, model_cfg, tmp_path_factory):
+    """Use the Q4 source directly or prepare a temporary Q3 base."""
+    if request.config.getoption("--msl"):
+        pytest.fail("LoRA ST always exports from GGUF; --msl is not supported")
+    for option in ("--package", "--model-dir"):
+        if not request.config.getoption(option):
+            pytest.fail(f"LoRA ST requires {option}")
+    if os.environ.get("MSLITE_LLM_ST_DEVICE") != "1":
+        pytest.fail("LoRA ST requires MSLITE_LLM_ST_DEVICE=1")
+    model_dir = Path(request.config.getoption("--model-dir")).resolve()
+    model = model_dir / model_cfg["source"]
+    if not model.is_file():
+        pytest.fail("LoRA ST source GGUF missing from model directory", pytrace=False)
+    output = tmp_path_factory.mktemp("st_lora_inputs")
+    inputs = {"path": model if model_cfg["quant_type"] == "q4_0" else output / model_cfg["path"]}
+    if model_cfg["quant_type"] == "q3_0":
+        request.addfinalizer(lambda: inputs["path"].unlink(missing_ok=True))
+    inputs.update({key: model_dir / model_cfg[key] for key in ("task_a", "task_b")})
+    for key in ("task_a", "task_b"):
+        path = inputs[key]
+        if not path.is_file() or path.stat().st_size <= 4:
+            pytest.fail(f"LoRA ST adapter {path.name} missing or empty", pytrace=False)
+        with path.open("rb") as stream:
+            if stream.read(4) != b"GGUF":
+                pytest.fail(f"LoRA ST adapter {path.name} has invalid GGUF header", pytrace=False)
+    if model_cfg["quant_type"] == "q4_0":
+        with model.open("rb") as stream:
+            if stream.read(4) != b"GGUF":
+                pytest.fail("LoRA ST source has invalid GGUF header", pytrace=False)
+        return inputs
+    wheel = Path(request.getfixturevalue("installed_wheel")).resolve()
+    if not (wheel / "mslite_llm_quant" / "gguf_quant.py").is_file():
+        pytest.fail("installed wheel is missing mslite_llm_quant.gguf_quant", pytrace=False)
+    pythonpath = os.pathsep.join(filter(None, (str(wheel), os.environ.get("PYTHONPATH", ""))))
+    env = dict(os.environ, PYTHONPATH=pythonpath)
+    command = [
+        sys.executable, "-c",
+        "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
+        "runpy.run_module('mslite_llm_quant.gguf_quant', run_name='__main__', alter_sys=True)",
+        str(wheel), "--model", str(model), "--quant-type", "q3_0", "--output", str(inputs["path"]),
+    ]
+    print("[ST] Preparing LoRA resources: Q3 quantization", flush=True)
+    with (output / "quantization.stdout.log").open("wb") as stdout, \
+            (output / "quantization.stderr.log").open("wb") as stderr:
+        try:
+            result = subprocess.run(command, env=env, check=False, timeout=LORA_PREPARATION_TIMEOUT_SECONDS,
+                                    stdout=stdout, stderr=stderr)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"LoRA ST Q3 quantization timed out after {LORA_PREPARATION_TIMEOUT_SECONDS}s; "
+                        "see st_lora_inputs/quantization.*.log", pytrace=False)
+    if result.returncode:
+        pytest.fail(f"LoRA ST Q3 quantization failed (exit={result.returncode}); "
+                    "see st_lora_inputs/quantization.*.log", pytrace=False)
+    path = inputs["path"]
+    if not path.is_file() or path.stat().st_size <= 4:
+        pytest.fail("LoRA ST generated GGUF missing or empty; see st_lora_inputs logs", pytrace=False)
+    with path.open("rb") as stream:
+        if stream.read(4) != b"GGUF":
+            pytest.fail("LoRA ST generated invalid GGUF; see st_lora_inputs logs", pytrace=False)
+    return inputs
+
+
+@pytest.fixture
+def lora_runner(lora_inputs, request, tmp_path_factory):
+    """Use the test executable built with the release's OHOS engine."""
+    package = request.getfixturevalue("release")
+    runner = Path(package["root"]) / "tests/st/lora-st-runner"
+    if not runner.is_file():
+        pytest.fail(f"LoRA ST runner missing from release package: {runner}")
+    with runner.open("rb") as stream:
+        head = stream.read(24)
+    if len(head) != 24 or head[:4] != b"\x7fELF" or struct.unpack("<H", head[18:20])[0] != 0xB7:
+        pytest.fail(f"LoRA ST runner is not an AArch64 ELF binary: {runner}")
+    output = tmp_path_factory.mktemp("st_lora_runner") / runner.name
+    shutil.copy2(runner, output)
+    return output
+
+
+def _export_lora_package(command, env, output):
+    """Export one fresh package through the wheel, preserving the shared log policy."""
+    try:
+        status = _run_export(command, env)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"LoRA export timed out after {EXPORT_TIMEOUT_SECONDS}s", pytrace=False)
+    if status != 0 or not output.is_file():
+        pytest.fail(f"LoRA export failed for {output.name} (exit={status})", pytrace=False)
+
+
+def _expand_lora_adapter(source, destination):
+    spec = importlib.util.spec_from_file_location("st_lora_adapter_expansion",
+                                                  Path(__file__).with_name("prepare_lora_adapters.py"))
+    expansion = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(expansion)
+    expansion.expand_adapter(source, destination)
+
+
+@pytest.fixture
+def lora_packages(lora_inputs, model_cfg, request, tmp_path_factory):
+    """Export task A, task B and the full base using their shared layout."""
+    request.getfixturevalue("ddk_env")
+    wheel = request.getfixturevalue("installed_wheel")
+    cli = request.getfixturevalue("export_cli")
+    output_dir = tmp_path_factory.mktemp("st_lora_export")
+    request.addfinalizer(lambda: shutil.rmtree(output_dir))
+    expanded = {}
+    for name in ("task_a", "task_b"):
+        expanded[name] = output_dir / f"{name}.gguf"
+        _expand_lora_adapter(lora_inputs[name], expanded[name])
+    packages = {name: output_dir / f"{name}.msl" for name in ("base", "task_a", "task_b")}
+    meta = output_dir / "lora_meta.json"
+    pythonpath = os.pathsep.join(filter(None, (wheel, os.environ.get("PYTHONPATH", ""))))
+    env = dict(os.environ, PYTHONPATH=pythonpath)
+    common = cli + ["--target", model_cfg["target"]]
+    commands = (
+        ("task_a", ["--lora", str(expanded["task_a"]), "--output-lora-meta", str(meta)]),
+        ("task_b", ["--lora", str(expanded["task_b"]), "--input-lora-meta", str(meta)]),
+        ("base", [
+            "--model", str(lora_inputs["path"]), "--quant-type", model_cfg["quant_type"],
+            "--input-lora-meta", str(meta), "--max-length", str(model_cfg["max_length"]),
+            "--chunk-size", str(model_cfg["chunk_size"]), "--keep-artifacts",
+        ]),
+    )
+    for name, options in commands:
+        print(f"[ST] Exporting LoRA {name}", flush=True)
+        _export_lora_package(common + options + ["--output", str(packages[name])],
+                             env, packages[name])
+    return packages

@@ -125,14 +125,13 @@ void NnrtGraph::Reset() {
   }
   temp_weight_files_.clear();
   if (!temp_weight_dir_.empty()) {
-    const std::string relative_dir = source_.weight_dir.empty() ? DirName(source_.weight_entry) : source_.weight_dir;
-    std::string dir = temp_weight_dir_ + "/" + relative_dir;
-    while (dir.size() > temp_weight_dir_.size()) {
-      ::rmdir(dir.c_str());
-      dir = DirName(dir);
+    while (temp_weight_leaf_dir_.size() > temp_weight_dir_.size()) {
+      ::rmdir(temp_weight_leaf_dir_.c_str());
+      temp_weight_leaf_dir_.resize(temp_weight_leaf_dir_.find_last_of('/'));
     }
     ::rmdir(temp_weight_dir_.c_str());
     temp_weight_dir_.clear();
+    temp_weight_leaf_dir_.clear();
   }
   if (!temp_model_file_.empty()) {
     ::unlink(temp_model_file_.c_str());
@@ -306,12 +305,12 @@ bool NnrtGraph::ExtractWeight(const std::string &entry) {
   }
   const std::string relative_dir = source_.weight_dir.empty() ? DirName(source_.weight_entry) : source_.weight_dir;
   const std::string path = temp_weight_dir_ + "/" + relative_dir + "/" + BaseName(entry);
+  temp_weight_files_.push_back(path);
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out.is_open()) {
     MS_LOG(ERROR) << "Failed to open extracted external weight: " << path;
     return false;
   }
-  temp_weight_files_.push_back(path);
   constexpr size_t kChunk = 4 * 1024 * 1024;
   for (size_t offset = 0; offset < size; offset += std::min(kChunk, size - offset)) {
     const size_t bytes = std::min(kChunk, size - offset);
@@ -346,19 +345,21 @@ bool NnrtGraph::LoadWeights() {
     }
     const std::string relative_dir = source_.weight_dir.empty() ? DirName(source_.weight_entry) : source_.weight_dir;
     directory = temp_weight_dir_ + "/" + relative_dir;
+    temp_weight_leaf_dir_ = directory;
     if (!EnsureDir(directory) || !ExtractWeight(source_.weight_entry)) {
       return false;
     }
     if (source_.extract_sibling_weights) {
-      for (const auto &item : source_.package_reader->entries()) {
-        const std::string &name = item.name;
-        const std::string base = BaseName(name);
-        if (name != source_.weight_entry && DirName(name) == DirName(source_.weight_entry) &&
-            base.rfind("SubGraph_", 0) == 0 && base.size() > kWeightExtensionLength &&
-            base.compare(base.size() - kWeightExtensionLength, kWeightExtensionLength, kWeightExtension) == 0 &&
-            !ExtractWeight(name)) {
-          return false;
-        }
+      const auto &entries = source_.package_reader->entries();
+      if (std::any_of(entries.begin(), entries.end(), [this](const auto &item) {
+            const std::string &name = item.name;
+            const std::string base = BaseName(name);
+            return name != source_.weight_entry && DirName(name) == DirName(source_.weight_entry) &&
+                   base.rfind("SubGraph_", 0) == 0 && base.size() > kWeightExtensionLength &&
+                   base.compare(base.size() - kWeightExtensionLength, kWeightExtensionLength, kWeightExtension) == 0 &&
+                   !ExtractWeight(name);
+          })) {
+        return false;
       }
     }
   }

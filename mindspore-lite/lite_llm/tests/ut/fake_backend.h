@@ -20,6 +20,7 @@
 #include <chrono>
 #include <map>
 #include <mutex>
+#include <new>
 #include <vector>
 
 #include "backend/common/backend.h"
@@ -56,6 +57,22 @@ class FakeBackend : public mslite_llm::Backend {
   void QueueError(MSLlmStatus status, int at_call) { error_script_[at_call] = status; }
 
   void ScriptInit(MSLlmStatus status) { init_status_ = status; }
+
+  void ExpectLoraBytes(size_t bytes) { expected_lora_bytes_ = bytes; }
+
+  void ScriptBindLora(MSLlmStatus status) { bind_status_ = status; }
+
+  void QueueBindLoraFailure(MSLlmStatus status, int at_call, bool partial_write = false, bool throws = false) {
+    bind_script_[at_call] = {status, partial_write, throws};
+  }
+
+  void SeedKvCache(std::vector<int32_t> tokens) { cached_tokens_ = std::move(tokens); }
+
+  const std::vector<int32_t> &cached_tokens() const { return cached_tokens_; }
+
+  const std::vector<uint8_t> &last_lora_weights() const { return last_lora_weights_; }
+
+  int bind_lora_calls() const { return bind_lora_calls_; }
 
   void BlockExecute() {
     std::lock_guard<std::mutex> lk(block_mu_);
@@ -118,7 +135,18 @@ class FakeBackend : public mslite_llm::Backend {
   // Last Embed() token ids (for prompt-wrap assertions).
   const std::vector<int32_t> &last_embed_ids() const { return last_embed_ids_; }
 
-  MSLlmStatus Init(const mslite_llm::BackendConfig &) override { return init_status_; }
+  MSLlmStatus Init(const mslite_llm::BackendConfig &config) override {
+    if (init_status_ != MSLLM_SUCCESS) {
+      return init_status_;
+    }
+    if (config.has_lora) {
+      if (expected_lora_bytes_ != 0 && config.lora_weight_bytes != expected_lora_bytes_) {
+        return MSLLM_ERROR_MODEL_LOAD;
+      }
+      last_lora_weights_.assign(config.lora_weight_bytes, 0);
+    }
+    return MSLLM_SUCCESS;
+  }
 
   MSLlmStatus Prefill(const mslite_llm::BackendInput &input, mslite_llm::BackendOutput *output) override {
     return RunForward(input, output);
@@ -144,10 +172,42 @@ class FakeBackend : public mslite_llm::Backend {
   }
 
   MSLlmStatus Reset() override {
-    std::unique_lock<std::mutex> lk(block_mu_);
-    reset_started_ = true;
-    block_cv_.notify_all();
-    block_cv_.wait(lk, [this] { return !block_reset_; });
+    {
+      std::unique_lock<std::mutex> lk(block_mu_);
+      reset_started_ = true;
+      block_cv_.notify_all();
+      block_cv_.wait(lk, [this] { return !block_reset_; });
+    }
+    ++reset_calls_;
+    if (reset_status_ == MSLLM_SUCCESS) {
+      cached_tokens_.clear();
+    }
+    return reset_status_;
+  }
+
+  void ScriptReset(MSLlmStatus status) { reset_status_ = status; }
+
+  int reset_calls() const { return reset_calls_; }
+
+  MSLlmStatus BindLoraWeights(const uint8_t *data, size_t size) override {
+    ++bind_lora_calls_;
+    const auto scripted = bind_script_.find(bind_lora_calls_);
+    if (scripted != bind_script_.end()) {
+      if (scripted->second.partial_write && size > 0 && !last_lora_weights_.empty()) {
+        last_lora_weights_[0] = data[0];
+      }
+      if (scripted->second.throws) {
+        throw std::bad_alloc();
+      }
+      return scripted->second.status;
+    }
+    if (bind_status_ != MSLLM_SUCCESS) {
+      return bind_status_;
+    }
+    if (data == nullptr && size > 0) {
+      return MSLLM_ERROR_INTERNAL;
+    }
+    last_lora_weights_.assign(data, data + size);
     return MSLLM_SUCCESS;
   }
 
@@ -209,10 +269,24 @@ class FakeBackend : public mslite_llm::Backend {
     int32_t next_token_id = -1;  // >= 0 emulates the fused in-graph sampler
   };
 
+  struct ScriptedBinding {
+    MSLlmStatus status;
+    bool partial_write;
+    bool throws;
+  };
+
+  std::map<int, ScriptedBinding> bind_script_;
+  std::vector<int32_t> cached_tokens_;
   std::vector<ScriptedLogits> script_;
   std::vector<float> embedding_;
   std::map<int, MSLlmStatus> error_script_;
   MSLlmStatus init_status_ = MSLLM_SUCCESS;
+  MSLlmStatus bind_status_ = MSLLM_SUCCESS;
+  MSLlmStatus reset_status_ = MSLLM_SUCCESS;
+  int bind_lora_calls_ = 0;
+  size_t expected_lora_bytes_ = 0;
+  int reset_calls_ = 0;
+  std::vector<uint8_t> last_lora_weights_;
   int execute_calls_ = 0;
   mslite_llm::SamplingParams last_sampling_;
   std::vector<int32_t> last_gen_tokens_;

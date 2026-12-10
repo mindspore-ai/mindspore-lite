@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Local HF -> pure Q4_0 or Q3_0 GGUF, independent of the export CLI.
+"""Local HF or Q4_0 GGUF -> Q4_0 or Q3_0 GGUF, independent of the export CLI.
 
 Q4_0 supports dense Qwen2/Qwen3 checkpoints. Q3_0 keeps the tied Qwen2
 contract (private GGUF type 41) and accepts any size whose config-derived
@@ -30,6 +30,7 @@ import numpy as np
 
 from .generation_policy import GGUF_GENERATION_CONFIG_KEY, load_generation_policy
 from .q3_0 import BLOCK_BYTES as Q3_0_BLOCK_BYTES, BLOCK_SIZE as Q3_0_BLOCK_SIZE
+from .q3_0 import decoder_matmul_shapes
 from .q3_0 import quantize_q3_0_blocks, register_private_q3_0_type, validate_q3_0_geometry
 
 
@@ -220,8 +221,166 @@ def _add_weights(writer, model_dir, quant_type="q4_0", tie_word_embeddings=True)
             raise ValueError(f"Unsupported HF tensor {name} with shape {array.shape}")
 
 
+def _gguf_geometry(reader):
+    """Read and validate the Qwen2 decoder dimensions from GGUF metadata."""
+    def positive(key):
+        field = reader.fields.get(f"qwen2.{key}")
+        value = field.contents() if field else None
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"GGUF qwen2.{key} must be a positive integer")
+        return value
+
+    arch = reader.fields.get("general.architecture")
+    if not arch or arch.contents() != "qwen2":
+        raise ValueError("GGUF conversion supports Qwen2 only")
+    hidden = positive("embedding_length")
+    heads = positive("attention.head_count")
+    key_length = reader.fields.get("qwen2.attention.key_length")
+    if key_length is None and hidden % heads:
+        raise ValueError("GGUF embedding length must be divisible by attention head count")
+    geometry = {
+        "hidden_size": hidden,
+        "intermediate_size": positive("feed_forward_length"),
+        "num_attention_heads": heads,
+        "num_key_value_heads": positive("attention.head_count_kv"),
+        "head_dim": positive("attention.key_length") if key_length is not None else hidden // heads,
+    }
+    if heads % geometry["num_key_value_heads"]:
+        raise ValueError("GGUF attention head count must be divisible by KV head count")
+    rope_dim = reader.fields.get("qwen2.rope.dimension_count")
+    if rope_dim is not None and rope_dim.contents() != geometry["head_dim"]:
+        raise ValueError("GGUF partial RoPE is unsupported: rope dimension must match head dimension")
+    vocab_field = reader.fields.get("qwen2.vocab_size")
+    tokens = reader.fields.get("tokenizer.ggml.tokens")
+    geometry["vocab_size"] = positive("vocab_size") if vocab_field else len(tokens.data) if tokens else None
+    validate_q3_0_geometry(geometry)
+    return geometry, positive("block_count")
+
+
+def _validate_gguf_embedding(reader, tensors, geometry):
+    """Check the tied output and vocabulary dimensions."""
+    import gguf
+
+    embedding = tensors.get("token_embd.weight")
+    vocab = geometry["vocab_size"]
+    if (len(tensors) != len(reader.tensors) or embedding is None
+            or embedding.tensor_type != gguf.GGMLQuantizationType.Q4_0
+            or len(embedding.shape) != 2 or int(embedding.shape[0]) != geometry["hidden_size"]
+            or int(embedding.shape[1]) <= 0 or (vocab is not None and int(embedding.shape[1]) != vocab)):
+        raise ValueError("GGUF requires a Q4_0 token embedding matching hidden and vocabulary sizes")
+    head = tensors.get("output.weight")
+    if head is not None and tuple(head.shape) != tuple(embedding.shape):
+        raise ValueError("GGUF output.weight must match the token embedding shape")
+
+
+def _validate_gguf_vectors(tensors, geometry, layer_count):
+    """Check normalization weights and attention projection biases."""
+    import gguf
+
+    norms = ["output_norm.weight"]
+    norms.extend(f"blk.{layer}.{role}_norm.weight" for layer in range(layer_count) for role in ("attn", "ffn"))
+    for name in norms:
+        tensor = tensors.get(name)
+        if (tensor is None or tuple(tensor.shape) != (geometry["hidden_size"],)
+                or tensor.tensor_type not in (gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16)):
+            raise ValueError(f"GGUF requires compatible normalization tensor {name}")
+    for layer in range(layer_count):
+        for role, _, width in decoder_matmul_shapes(geometry)[:3]:
+            name = f"blk.{layer}.{role}.bias"
+            tensor = tensors.get(name)
+            if (tensor is None or tuple(tensor.shape) != (width,)
+                    or tensor.tensor_type not in (gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16)):
+                raise ValueError(f"GGUF requires compatible attention bias {name}")
+
+
+def _validate_gguf_tensors(reader, geometry, layer_count):
+    """Reject missing, mixed-type or incorrectly shaped decoder projections."""
+    import gguf
+
+    expected = {
+        f"blk.{layer}.{role}.weight": (k_dim, n_dim)
+        for layer in range(layer_count)
+        for role, k_dim, n_dim in decoder_matmul_shapes(geometry)
+    }
+    tensors = {tensor.name: tensor for tensor in reader.tensors}
+    _validate_gguf_embedding(reader, tensors, geometry)
+    _validate_gguf_vectors(tensors, geometry, layer_count)
+    for name in tensors:
+        is_projection = name.startswith("blk.") and name.endswith(".weight") and not name.endswith("_norm.weight")
+        if is_projection and name not in expected:
+            raise ValueError(f"Unsupported GGUF decoder weight {name}")
+    for name, shape in expected.items():
+        tensor = tensors.get(name)
+        if tensor is None or tensor.tensor_type != gguf.GGMLQuantizationType.Q4_0 or tuple(tensor.shape) != shape:
+            raise ValueError(f"GGUF decoder weight {name} must be Q4_0 with shape {shape}")
+    return expected
+
+
+class _RawMetadata(bytes):
+    """A GGUF metadata value including its original type tag."""
+
+
+def _copy_gguf_metadata(reader, writer):
+    """Copy encoded metadata verbatim, except the stale overall quantization type."""
+    for field in reader.fields.values():
+        if field.name.startswith("GGUF.") or field.name in ("general.architecture", "general.file_type"):
+            continue
+        value = _RawMetadata(b"".join(part.tobytes() for part in field.parts[2:]))
+        writer.add_key_value(field.name, value, field.types[0])
+    writer.data_alignment = reader.alignment
+
+
+def _convert_gguf(model, output, quant_type):
+    """Requantize Q4 decoder rows while retaining the Q4 embedding and metadata."""
+    import gguf
+    from gguf.quants import dequantize
+
+    class MetadataWriter(gguf.GGUFWriter):
+        """Preserve the original metadata representation."""
+
+        def _pack_val(self, val, vtype, add_vtype, sub_type=None):
+            if isinstance(val, _RawMetadata):
+                return val
+            return super()._pack_val(val, vtype, add_vtype, sub_type)
+
+    source, target = Path(model), Path(output)
+    if source.resolve() == target.resolve() or (target.exists() and source.samefile(target)):
+        raise ValueError("GGUF input and output must be different files")
+    if quant_type != "q3_0":
+        raise ValueError("GGUF input only supports conversion to q3_0")
+    reader = gguf.GGUFReader(source)
+    if reader.endianess != gguf.GGUFEndian.LITTLE:
+        raise ValueError("GGUF conversion requires little-endian input")
+    geometry, layers = _gguf_geometry(reader)
+    projections = _validate_gguf_tensors(reader, geometry, layers)
+    q3_type = register_private_q3_0_type()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    writer = MetadataWriter(str(target), "qwen2", use_temp_file=True)
+    try:
+        _copy_gguf_metadata(reader, writer)
+        for tensor in reader.tensors:
+            if tensor.name == "output.weight":
+                continue
+            if tensor.name in projections:
+                values = dequantize(tensor.data, tensor.tensor_type)
+                data = quantize_q3_0_blocks(values.T)
+                data = data.reshape(values.shape[0], values.shape[1] // Q3_0_BLOCK_SIZE * Q3_0_BLOCK_BYTES)
+                writer.add_tensor(tensor.name, data, raw_dtype=q3_type)
+            else:
+                writer.add_tensor(tensor.name, tensor.data, raw_dtype=tensor.tensor_type)
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file(progress=True)
+    finally:
+        writer.close()
+    return str(target)
+
+
 def export_gguf(model_dir, output, quant_type="q4_0"):
-    """Write pure local HF weights without a DDK or a transformers model."""
+    """Write local HF weights or convert an existing Q4_0 GGUF."""
+    if Path(model_dir).is_file():
+        return _convert_gguf(model_dir, output, quant_type)
+
     import gguf
     from transformers import AutoConfig, AutoTokenizer
 
@@ -245,13 +404,13 @@ def export_gguf(model_dir, output, quant_type="q4_0"):
 
 
 def build_parser():
-    """Build the standalone HF-to-GGUF quantization CLI."""
+    """Build the standalone quantization CLI."""
     parser = argparse.ArgumentParser(
         prog="mslite-llm-quantize-gguf",
-        description="Quantize a local HF model to pure Q4_0/Q3_0 GGUF (no DDK required).",
-        epilog="Q4_0: dense Qwen2/Qwen3. Q3_0: tied Qwen2 (private GGUF type 41).",
+        description="Quantize a local HF model or Q4_0 GGUF to Q4_0/Q3_0 (no DDK required).",
+        epilog="Q4_0: dense Qwen2/Qwen3 HF. Q3_0: Qwen2 (private GGUF type 41).",
     )
-    parser.add_argument("--model", required=True, help="Local HF model directory")
+    parser.add_argument("--model", required=True, help="Local HF model directory or Q4_0 GGUF file")
     parser.add_argument("--output", required=True, help="Output GGUF path")
     parser.add_argument("--quant-type", choices=("q4_0", "q3_0"), default="q4_0",
                         help="Matrix quantization (default: q4_0); Q3 embedding stays Q4_0")

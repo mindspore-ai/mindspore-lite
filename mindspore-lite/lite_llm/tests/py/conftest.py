@@ -56,6 +56,7 @@ def _register_package(name, pkg_dir=None):
 
 _register_package("utils")
 _register_package("models")
+_register_package("lora")
 _register_package("mslite_llm_quant", os.path.join(EXPORT_DIR, "..", "quant"))
 
 

@@ -41,7 +41,7 @@ class KVCacheManager {
              size_t fixed_inputs = 7);
 
   void Free();
-  void Reset();  // memset each tensor's GetDataBuffer to 0
+  bool Reset();
 
   size_t NumLayers() const { return key_tensors_.size(); }
   NN_Tensor *GetKeyTensor(size_t layer);

@@ -40,6 +40,7 @@ packing tool).
 """
 
 import argparse
+import copy
 import importlib.util
 import json
 import logging
@@ -48,8 +49,8 @@ import shutil
 import sys
 import tempfile
 
-# Register the export-tree top-level packages by content so ``models.*`` /
-# ``utils.*`` resolve without mutating sys.path.  Unconditional registration
+# Register the export-tree top-level packages by content so ``models.*``,
+# ``utils.*``, and ``lora.*`` resolve without mutating sys.path. Unconditional registration
 # mirrors the previous sys.path.insert(0, export_dir) bootstrap: the source
 # tree wins over any installed copy.
 _PACKAGE_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -67,6 +68,7 @@ def _bootstrap_package(name):
 
 _bootstrap_package("models")
 _bootstrap_package("utils")
+_bootstrap_package("lora")
 
 # pylint: disable=wrong-import-position  # packages bootstrapped above, not via sys.path
 from models.qwen2_5.qwen2_5_exporter import (  # noqa: E402
@@ -89,7 +91,9 @@ from models.qwen3_vl_embedding.export_helpers import (  # noqa: E402
 from utils.omc_compiler import EXTERNAL_WEIGHT_FILE, compile_omc, resolve_omg  # noqa: E402
 from utils.msl_pack import SingleFileMslRequest, build_single_file_msl  # noqa: E402
 from utils.onnx_postprocess import append_sample_node  # noqa: E402
-from utils.quantization import EXPORT_QUANT_TYPES, EmbeddingFormat, QuantType, get_quant_preset, quant_support_skip_lmhead  # noqa: E402
+from utils.quantization import (  # noqa: E402
+    EXPORT_QUANT_TYPES, EmbeddingFormat, QuantType, get_quant_preset, quant_support_skip_lmhead,
+)
 from utils.export_tokenizer import export_tokenizer  # noqa: E402
 from utils.gguf_mapping import detect_gguf_quantization, open_gguf_reader  # noqa: E402
 
@@ -313,12 +317,59 @@ def _apply_resolved_names(model_type, mt, resolve_names, model_path):
     return dict(mt, **names)
 
 
+
+def _base_lora_manifest(args, export_config):
+    """Return base-package LoRA KV, omitting group_size from MSL metadata."""
+    if not getattr(args, "input_lora_meta", None):
+        return None
+    lora_cfg = dict(export_config.get("lora") or {})
+    lora_cfg.pop("group_size", None)
+    lora_cfg["present"] = True
+    lora_cfg["input_name"] = "lora_weights"
+    return lora_cfg
+
+
+def _base_lora_id(args):
+    """Return lora_id as the SHA-256 of the exact shared meta file bytes."""
+    if not getattr(args, "input_lora_meta", None):
+        return None
+    from lora.lora_layout import lora_id_from_meta_bytes, load_lora_meta_bytes
+    payload = load_lora_meta_bytes(args.input_lora_meta)[1]
+    return lora_id_from_meta_bytes(payload)
+
+
+def _packed_lora_total_bytes(args, export_config):
+    """Return lora_weights bytes when --input-lora-meta was requested."""
+    if not getattr(args, "input_lora_meta", None):
+        return None
+    lora_cfg = export_config.get("lora") or {}
+    if lora_cfg.get("total_bytes") is None:
+        raise ValueError("LoRA export is missing lora_weights total_bytes")
+    return int(lora_cfg["total_bytes"])
+
+
 def run_pipeline(args, work_dir):
     """Execute the full export pipeline inside ``work_dir``. Returns the .msl path."""
+    if getattr(args, "input_lora_meta", None) and args.target != "kirin9030":
+        raise ValueError("--input-lora-meta requires kirin9030: MsLoraA/MsLoraB are not available on this target")
+    if getattr(args, "input_lora_meta", None):
+        if args.chunk_size not in (1, 64, 128):
+            raise ValueError("LoRA --chunk-size must be 1, 64, or 128")
+        from lora.lora_pack import _validate_distinct_paths
+        _validate_distinct_paths((args.input_lora_meta, args.output))
     model_kind = detect_model_kind(args.model)
     model_type, model_layers = detect_model_type(args.model)
     logger.info("model kind: %s (%s), type: %s layers: %d", model_kind, args.model, model_type, model_layers)
     mt = MODEL_TYPES[model_type]
+    if getattr(args, "input_lora_meta", None):
+        if model_type != "qwen2_5":
+            raise ValueError("--input-lora-meta is only supported for Qwen2.5 in this prototype")
+        from lora.lora_layout import load_lora_meta_bytes
+        _, payload = load_lora_meta_bytes(args.input_lora_meta)
+        args = copy.copy(args)
+        with tempfile.NamedTemporaryFile(prefix=".lora_meta_", suffix=".json", dir=work_dir, delete=False) as snapshot:
+            snapshot.write(payload)
+            args.input_lora_meta = snapshot.name
     validate_source = mt.get("validate_source")
     if validate_source:
         validate_source(args.model, model_layers)
@@ -352,6 +403,9 @@ def run_pipeline(args, work_dir):
         validate_s16s4_source(args.model, model_layers)
 
     logger.info("export quantization: %s, group size: %d", quant_type, preset.group_size)
+    exporter_kwargs = {}
+    if getattr(args, "input_lora_meta", None):
+        exporter_kwargs["lora_meta"] = args.input_lora_meta
     export_config_path = mt["exporter"](
         model_dir=args.model,
         output_dir=work_dir,
@@ -362,6 +416,7 @@ def run_pipeline(args, work_dir):
         layers=model_layers,
         model_name=mt["model_name"],
         onnx_name=mt["onnx_name"],
+        **exporter_kwargs,
     )
     with open(export_config_path, encoding="utf-8") as stream:
         export_config = json.load(stream)
@@ -384,15 +439,26 @@ def run_pipeline(args, work_dir):
             decoder_quantize_config=quant_type,
         )
 
+    arch_path = os.path.join(work_dir, "architecture.json")
+    with open(arch_path, encoding="utf-8") as f:
+        architecture = json.load(f)
+    if getattr(args, "input_lora_meta", None):
+        from utils.onnx_postprocess import validate_contract
+        validate_contract(
+            onnx_path,
+            int(architecture["num_layers"]),
+            embedding_quant_method=embedding_quant,
+            embedding_format=export_config["npu"].get("embedding_format", embedding_preset.embedding_format),
+            inplace_cache=True,
+            has_lora=True,
+        )
+
     # ── Step 1b: backend sampling (optional, default off) ─────────────────
     backend_sampling = bool(getattr(args, "backend_sampling", False))
     if backend_sampling:
         append_sample_node(onnx_path, max_new_tokens=args.max_length)
 
     # ── Step 2: omg compile (ONNX -> .omc, unconditional) ─────────────────
-    arch_path = os.path.join(work_dir, "architecture.json")
-    with open(arch_path, encoding="utf-8") as f:
-        architecture = json.load(f)
 
     omc_path = compile_omc(
         onnx_path=onnx_path,
@@ -403,6 +469,7 @@ def run_pipeline(args, work_dir):
         omc_path=os.path.join(work_dir, "model"),
         platform=args.target,
         save_external_weights=use_external_weights,
+        lora_total_bytes=_packed_lora_total_bytes(args, export_config),
         backend_sampling=backend_sampling,
     )
 
@@ -461,6 +528,10 @@ def run_pipeline(args, work_dir):
             package_name=package_name,
             output_path=args.output,
             external_weight_path=external_weight_path,
+            lora=_base_lora_manifest(args, export_config),
+            package_kind="base_model" if getattr(args, "input_lora_meta", None) else None,
+            lora_id=_base_lora_id(args),
+            lora_meta_path=args.input_lora_meta if getattr(args, "input_lora_meta", None) else None,
         )
     )
     logger.info("exported %s", result)
@@ -484,7 +555,7 @@ def build_parser():
     )
     parser.add_argument("--target", default="kirin9020",
                         help=f"Deployment chip (default: kirin9020), one of {list(SUPPORTED_TARGETS)}")
-    parser.add_argument("--model", required=True, help="GGUF file (.gguf) or HF model directory")
+    parser.add_argument("--model", default=None, help="Base-model GGUF file (.gguf) or HF model directory")
     parser.add_argument("--output", required=True, help="Output .msl path")
     parser.add_argument("--quant-type", "--quant_type", dest="quant_type",
                         type=_parse_quant_type, choices=EXPORT_QUANT_TYPES,
@@ -505,6 +576,13 @@ def build_parser():
                         help="Append the fused in-graph MsSample node so decode returns token_id "
                              "directly (default: off, host sampling)")
     parser.add_argument("--verbose", action="store_true", help="Verbose logging")
+    parser.add_argument("--lora", default=None,
+                        help="LoRA adapter GGUF to pack into a LoRA .msl (mutually exclusive with --model)")
+    parser.add_argument("--output-lora-meta", default=None,
+                        help="Write the shared lora_meta.json layout produced by --lora")
+    parser.add_argument("--input-lora-meta", default=None,
+                        help="Canonical lora_meta.json layout. Required to compile a LoRA branch into a "
+                             "base model; optional when exporting a LoRA package to verify a layout")
     return parser
 
 
@@ -597,7 +675,32 @@ def main(argv=None):
 
     if args.target not in SUPPORTED_TARGETS:
         raise ValueError(f"--target {args.target} not supported; choose from {list(SUPPORTED_TARGETS)}")
+    if bool(args.lora) == bool(args.model):
+        raise ValueError("specify exactly one of --lora or --model")
+    if args.lora:
+        if not os.path.isfile(args.lora):
+            raise ValueError(f"--lora file not found: {args.lora}")
+        if args.input_lora_meta and not os.path.isfile(args.input_lora_meta):
+            raise ValueError(f"--input-lora-meta file not found: {args.input_lora_meta}")
+        from lora.lora_pack import export_lora_package
+        export_lora_package(
+            args.lora,
+            args.output,
+            output_meta=args.output_lora_meta,
+            ref_meta_path=args.input_lora_meta,
+        )
+        logger.info("exported LoRA package %s", args.output)
+        return 0
+    if args.output_lora_meta:
+        raise ValueError("--output-lora-meta requires --lora")
     get_quant_preset(args.quant_type).validate_target(args.target)
+    if args.input_lora_meta and not os.path.isfile(args.input_lora_meta):
+        raise ValueError(f"--input-lora-meta file not found: {args.input_lora_meta}")
+    if args.input_lora_meta:
+        from lora.lora_pack import _validate_distinct_paths
+        _validate_distinct_paths((args.input_lora_meta, args.output))
+        if args.chunk_size not in (1, 64, 128):
+            raise ValueError("LoRA --chunk-size must be 1, 64, or 128")
     if args.max_length <= 0:
         raise ValueError("--max-length must be positive")
     if args.max_length % args.chunk_size != 0:

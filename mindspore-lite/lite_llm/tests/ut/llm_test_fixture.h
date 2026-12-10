@@ -234,6 +234,7 @@ struct ModelFixture {
   ~ModelFixture() {
     if (dir.empty()) return;
     RemoveFile(dir + "/manifest.json");
+    RemoveFile(dir + "/lora_meta.json");
     RemoveFile(dir + "/vocab.bin");
     RemoveFile(dir + "/tokenizer.model");
     RemoveFile(dir + "/embedding.bin");

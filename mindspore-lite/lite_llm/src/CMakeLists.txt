@@ -55,7 +55,8 @@ endif()
 # Merge the backend OBJECT libraries (each compiled once, linked into both
 # engines): the list is filled by backend/ and its subdirectories.
 # securec supplies memcpy_s/memset_s/snprintf_s (statically linked).
-target_link_libraries(mslite_llm PRIVATE ${MSLITE_LLM_BACKENDS} securec::securec ${MSLITE_LLM_IMAGE_LIBS})
+target_link_libraries(mslite_llm PRIVATE
+    ${MSLITE_LLM_BACKENDS} securec::securec mindspore::json ${MSLITE_LLM_IMAGE_LIBS})
 
 # Note: unit tests link against internal C++ classes (MslPackageReader etc.),
 # so the shared library currently exports all symbols; the MSLLM_API-marked
@@ -104,7 +105,8 @@ if(MSLITE_LLM_IMAGE_DECODE)
     target_compile_definitions(mslite_llm_static PRIVATE MSLITE_LLM_IMAGE_DECODE)
 endif()
 
-target_link_libraries(mslite_llm_static PRIVATE ${MSLITE_LLM_BACKENDS} securec::securec ${MSLITE_LLM_IMAGE_LIBS})
+target_link_libraries(mslite_llm_static PRIVATE
+    ${MSLITE_LLM_BACKENDS} securec::securec mindspore::json ${MSLITE_LLM_IMAGE_LIBS})
 target_sources(mslite_llm_static PRIVATE ${SECUREC_OBJS})
 
 target_include_directories(mslite_llm_static PUBLIC

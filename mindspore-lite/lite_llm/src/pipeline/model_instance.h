@@ -97,6 +97,9 @@ class ModelInstance {
   /// Clear backend generation state before starting a new sequence.
   MSLlmStatus ResetGenerationState();
 
+  /// Forward packed LoRA weights to the backend (no-op on graphs without LoRA).
+  MSLlmStatus BindLoraWeights(const uint8_t *data, size_t size);
+
   int32_t GetContextLimit() const;
 
  private:

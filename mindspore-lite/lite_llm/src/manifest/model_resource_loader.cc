@@ -304,7 +304,7 @@ MSLlmStatus LoadModelResourcesFromSingleFile(const std::string &msl_path, ModelR
 
   auto reader = std::make_shared<MslPackageReader>();
   if (!reader->Open(msl_path, error_message)) {
-    return MSLLM_ERROR_IO;
+    return reader->OpenStatus() == MSLLM_ERROR_OOM ? MSLLM_ERROR_OOM : MSLLM_ERROR_IO;
   }
 
   ModelManifest manifest;
