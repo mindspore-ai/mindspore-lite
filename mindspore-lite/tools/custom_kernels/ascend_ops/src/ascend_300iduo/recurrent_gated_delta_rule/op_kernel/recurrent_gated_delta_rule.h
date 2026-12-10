@@ -38,6 +38,9 @@ constexpr uint64_t FP32_NUM_PER_BLOCK = 8;
 constexpr uint32_t REPEAT_LENGTH = 64;
 constexpr uint32_t MAX_REPEAT_TIME = 255;
 constexpr uint32_t MAX_CAST_ELEMENTS = REPEAT_LENGTH * MAX_REPEAT_TIME;
+// Rows one batched dot pass reduces; keeps the reduce at 2 * 32 repeats, well
+// under the 255 a single WholeReduceSum may carry.
+constexpr uint32_t MAX_DOT_ROWS = 32;
 constexpr int64_t BLOCK_BYTES = 32;
 
 template <HardEvent event>
@@ -187,7 +190,11 @@ class RGDR {
     if (workBlockDim_ == 0) {
       workBlockDim_ = 1;
     }
-    alignK_ = Ceil(tilingData->dk, FP16_NUM_PER_BLOCK) * FP16_NUM_PER_BLOCK;
+    // A Dk of whole 64-element reduce repeats lets one WholeReduceSum span the
+    // rows of a block contiguously; other Dk values keep the scalar path and
+    // the 16-element row alignment.
+    useBatchedDot_ = (tilingData->dk % REPEAT_LENGTH) == 0;
+    alignK_ = useBatchedDot_ ? tilingData->dk : Ceil(tilingData->dk, FP16_NUM_PER_BLOCK) * FP16_NUM_PER_BLOCK;
     alignV_ = Ceil(tilingData->dv, FP16_NUM_PER_BLOCK) * FP16_NUM_PER_BLOCK;
   }
 
@@ -245,7 +252,7 @@ class RGDR {
     buffOffset += kSize;
     stateInUb = tmpBuff.GetWithOffset<float>(static_cast<uint32_t>(alignK_ * vStep_), buffOffset);
     buffOffset += cubeSize;
-    broadTmpInUb = tmpBuff.GetWithOffset<float>(static_cast<uint32_t>(alignK_ * vStep_), buffOffset);
+    dotScratchUb = tmpBuff.GetWithOffset<float>(static_cast<uint32_t>(alignK_ * vStep_), buffOffset);
     buffOffset += cubeSize;
     betaInUb = tmpBuff.GetWithOffset<float>(static_cast<uint32_t>(betaUbSize), buffOffset);
     buffOffset += betaUbSize;
@@ -258,6 +265,29 @@ class RGDR {
       uint32_t gamaKScalarSize = Ceil(MAX_MTP * NV_, FP32_NUM_PER_BLOCK) * FP32_NUM_PER_BLOCK * sizeof(float);
       gamaKScalarInUb = tmpBuff.GetWithOffset<float>(static_cast<uint32_t>(gamaKScalarSize), buffOffset);
     }
+    if (useBatchedDot_) {
+      InitDotScratch();
+    }
+  }
+
+  // The batched dots share one scratch buffer: the reduce destination up front and
+  // the block of <state, vec> products behind it.  A block of rows costs
+  // only alignK_ per row in the products and alignK_/8 in the destination, so
+  // vStep * 8 / 9 rows always fit both.
+  __aicore__ inline void InitDotScratch() {
+    dotRepeats_ = alignK_ / REPEAT_LENGTH;
+    uint32_t fitRows = vStep_ * 8 / 9;
+    uint32_t repeatRows = MAX_REPEAT_TIME / dotRepeats_;
+    if (fitRows > repeatRows) {
+      fitRows = repeatRows;
+    }
+    rowsPerPass_ = fitRows > MAX_DOT_ROWS ? MAX_DOT_ROWS : fitRows;
+    if (rowsPerPass_ == 0) {
+      rowsPerPass_ = 1;
+    }
+    redElems_ = rowsPerPass_ * dotRepeats_ * FP32_NUM_PER_BLOCK;
+    redUb_ = dotScratchUb;
+    rowDotUb_ = dotScratchUb[redElems_];
   }
 
   __aicore__ inline void WaitVectorToScalar() {
@@ -428,25 +458,86 @@ class RGDR {
     stateInQueue_.FreeTensor(stateLocal);
   }
 
+  // Scalar fallback for Dk values that are not whole 64-element repeats: the
+  // row layout uses 16-element alignment, so the block reduce cannot span
+  // rows.  Sum the full 64-element repeats and the tail separately.
   __aicore__ inline float DotFp32(LocalTensor<float> lhsTensor, LocalTensor<float> rhsTensor) {
-    Mul(broadTmpInUb, lhsTensor, rhsTensor, alignK_);
+    Mul(dotScratchUb, lhsTensor, rhsTensor, alignK_);
     constexpr uint32_t kReduceDstStride = FP32_NUM_PER_BLOCK;
     uint32_t fullRepeats = alignK_ / REPEAT_LENGTH;
     uint32_t tail = alignK_ % REPEAT_LENGTH;
     if (fullRepeats > 0) {
-      WholeReduceSum(broadTmpInUb, broadTmpInUb, REPEAT_LENGTH, fullRepeats, kReduceDstStride, 1,
+      WholeReduceSum(dotScratchUb, dotScratchUb, REPEAT_LENGTH, fullRepeats, kReduceDstStride, 1,
                      REPEAT_LENGTH / FP32_NUM_PER_BLOCK);
     }
     WaitVectorToScalar();
     float result = 0.0f;
     for (uint32_t i = 0; i < fullRepeats; ++i) {
-      result += broadTmpInUb.GetValue(i * kReduceDstStride);
+      result += dotScratchUb.GetValue(i * kReduceDstStride);
     }
     uint32_t tailOffset = fullRepeats * REPEAT_LENGTH;
     for (uint32_t i = 0; i < tail; ++i) {
-      result += broadTmpInUb.GetValue(tailOffset + i);
+      result += dotScratchUb.GetValue(tailOffset + i);
     }
     return result;
+  }
+
+  // mem[v] = <state[v,:], vec> for a whole block of rows in one pass.  The
+  // row-at-a-time form needed a Vector->Scalar sync per v element (256 per head
+  // at the decode shape, which *is* the 84 us the op takes); one reduce over
+  // the block keeps the same arithmetic with one sync per block.
+  __aicore__ inline void DotBlock(uint32_t rows, uint32_t stateBase, LocalTensor<float> vec, uint64_t vecOffset) {
+    for (uint32_t r = 0; r < rows; ++r) {
+      Mul(rowDotUb_[r * alignK_], stateInUb[(stateBase + r) * alignK_], vec[vecOffset], alignK_);
+    }
+    WholeReduceSum(redUb_, rowDotUb_, REPEAT_LENGTH, rows * dotRepeats_, FP32_NUM_PER_BLOCK, 1,
+                   REPEAT_LENGTH / FP32_NUM_PER_BLOCK);
+    WaitVectorToScalar();
+  }
+
+  // The dot product DotBlock left behind for one of its rows.
+  __aicore__ inline float DotValue(uint32_t row) {
+    float sum = 0.0f;
+    for (uint32_t j = 0; j < dotRepeats_; ++j) {
+      sum += redUb_.GetValue((row * dotRepeats_ + j) * FP32_NUM_PER_BLOCK);
+    }
+    return sum;
+  }
+
+  // S = S * exp(g) * exp(gk); g is one scalar per head, gk one per k element.
+  __aicore__ inline void ApplyDecay(uint32_t alignedV, uint64_t curQKOffset) {
+    if (!hasGama_ && !hasGamaK_) {
+      return;
+    }
+    if (hasGama_) {
+      Muls(stateInUb, stateInUb, gama_, alignK_ * alignedV);
+    }
+    if (hasGamaK_) {
+      if (gamaKScalar_) {
+        Muls(stateInUb, stateInUb, gamaK_, alignK_ * alignedV);
+      } else {
+        for (uint32_t v = 0; v < alignedV; ++v) {
+          Mul(stateInUb[v * alignK_], stateInUb[v * alignK_], gamaKInUb[curQKOffset], alignK_);
+        }
+      }
+    }
+    PipeBarrier<PIPE_V>();
+  }
+
+  // S[v,:] += k * (v_in[v] - <S[v,:], k>) * beta, one block of v rows at a time.
+  __aicore__ inline void DeltaUpdate(uint32_t rows, uint32_t stateBase, uint64_t curQKOffset, uint64_t curVOffset) {
+    DotBlock(rows, stateBase, kInUb, curQKOffset);
+    // No barrier between the rows: the Vector queue runs in order, so the Add
+    // already sees the Muls of its own row, and rows are independent, which is
+    // what lets their latencies overlap instead of chaining.
+    for (uint32_t r = 0; r < rows; ++r) {
+      float delta = (vInUb.GetValue(curVOffset + stateBase + r) - DotValue(r)) * beta_;
+      Muls(rowDotUb_[r * alignK_], kInUb[curQKOffset], delta, alignK_);
+      Add(stateInUb[(stateBase + r) * alignK_], stateInUb[(stateBase + r) * alignK_], rowDotUb_[r * alignK_], alignK_);
+    }
+    // The next block overwrites the reduce buffer this one read on the scalar
+    // unit, so hold its vector work until those reads are done.
+    SetWaitFlag<HardEvent::S_V>(HardEvent::S_V);
   }
 
   __aicore__ inline void CastFp32ToOutput(LocalTensor<outType> dstTensor, LocalTensor<float> srcTensor,
@@ -460,31 +551,31 @@ class RGDR {
 
   __aicore__ inline void Compute(uint32_t curSingleV, uint64_t curQKOffset, uint64_t curVOffset) {
     uint32_t alignedV = Ceil(curSingleV, FP16_NUM_PER_BLOCK) * FP16_NUM_PER_BLOCK;
-    if (hasGama_) {
-      Muls(stateInUb, stateInUb, gama_, alignK_ * alignedV);
-    }
-    if (hasGamaK_) {
-      if (gamaKScalar_) {
-        Muls(stateInUb, stateInUb, gamaK_, alignK_ * alignedV);
-      } else {
-        for (uint32_t v = 0; v < alignedV; ++v) {
-          Mul(stateInUb[v * alignK_], stateInUb[v * alignK_], gamaKInUb[curQKOffset], alignK_);
-        }
+    ApplyDecay(alignedV, curQKOffset);
+    if (useBatchedDot_) {
+      for (uint32_t base = 0; base < curSingleV; base += rowsPerPass_) {
+        uint32_t rows = Std::min(rowsPerPass_, curSingleV - base);
+        DeltaUpdate(rows, base, curQKOffset, curVOffset);
       }
-    }
-    if (hasGama_ || hasGamaK_) {
-      PipeBarrier<PIPE_V>();
-    }
-    for (uint32_t v = 0; v < curSingleV; ++v) {
-      float memory = DotFp32(stateInUb[v * alignK_], kInUb[curQKOffset]);
-      float delta = (vInUb.GetValue(curVOffset + v) - memory) * beta_;
-      Muls(broadTmpInUb, kInUb[curQKOffset], delta, alignK_);
-      PipeBarrier<PIPE_V>();
-      Add(stateInUb[v * alignK_], stateInUb[v * alignK_], broadTmpInUb, alignK_);
-      PipeBarrier<PIPE_V>();
-    }
-    for (uint32_t v = 0; v < curSingleV; ++v) {
-      attnInUb.SetValue(v, DotFp32(stateInUb[v * alignK_], qInUb[curQKOffset]));
+      for (uint32_t base = 0; base < curSingleV; base += rowsPerPass_) {
+        uint32_t rows = Std::min(rowsPerPass_, curSingleV - base);
+        DotBlock(rows, base, qInUb, curQKOffset);
+        for (uint32_t r = 0; r < rows; ++r) {
+          attnInUb.SetValue(base + r, DotValue(r));
+        }
+        SetWaitFlag<HardEvent::S_V>(HardEvent::S_V);
+      }
+    } else {
+      for (uint32_t v = 0; v < curSingleV; ++v) {
+        float memory = DotFp32(stateInUb[v * alignK_], kInUb[curQKOffset]);
+        float delta = (vInUb.GetValue(curVOffset + v) - memory) * beta_;
+        Muls(dotScratchUb, kInUb[curQKOffset], delta, alignK_);
+        PipeBarrier<PIPE_V>();
+        Add(stateInUb[v * alignK_], stateInUb[v * alignK_], dotScratchUb, alignK_);
+      }
+      for (uint32_t v = 0; v < curSingleV; ++v) {
+        attnInUb.SetValue(v, DotFp32(stateInUb[v * alignK_], qInUb[curQKOffset]));
+      }
     }
     TQueSync<PIPE_S, PIPE_V> scalarToVectorSync;
     scalarToVectorSync.SetFlag(0);
@@ -501,7 +592,7 @@ class RGDR {
     LocalTensor<outType> attnLocal = attnOutQueue_.DeQue<outType>();
     DataCopyParams attnOutParams{1, static_cast<uint16_t>(curSingleV * sizeof(outType)), 0, 0};
     DataCopyCustom(attnOutGm_[attnOffset], attnLocal, attnOutParams);
-    // The queue has a single output buffer on 310P.  Do not return it to
+    // The queue has a single output buffer on 300IDUO.  Do not return it to
     // the Vector producer until the asynchronous MTE3 copy has finished.
     SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
     attnOutQueue_.FreeTensor(attnLocal);
@@ -671,10 +762,12 @@ class RGDR {
   LocalTensor<float> gamaInUb;
   LocalTensor<float> gamaKInUb;
   LocalTensor<float> betaInUb;
-  LocalTensor<float> broadTmpInUb;
+  LocalTensor<float> dotScratchUb;
   LocalTensor<float> attnInUb;
   LocalTensor<float> stateInUb;
   LocalTensor<float> gamaKScalarInUb;
+  LocalTensor<float> redUb_;
+  LocalTensor<float> rowDotUb_;
   uint32_t B_;
   uint32_t T_;
   uint32_t NK_;
@@ -684,10 +777,14 @@ class RGDR {
   uint32_t alignV_;
   uint32_t realV_;
   uint32_t vStep_;
+  uint32_t dotRepeats_{1};
+  uint32_t rowsPerPass_{1};
+  uint32_t redElems_{0};
   uint32_t stateOutBufferNum_;
   uint32_t attnOutBufferNum_;
   uint32_t restUbSize_;
   bool hasAcceptedTokens_;
+  bool useBatchedDot_;
   bool hasGama_;
   bool hasGamaK_;
   bool gamaKScalar_;

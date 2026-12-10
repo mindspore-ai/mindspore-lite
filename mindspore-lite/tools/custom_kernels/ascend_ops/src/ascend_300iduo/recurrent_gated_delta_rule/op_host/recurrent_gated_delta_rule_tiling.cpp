@@ -25,8 +25,11 @@ namespace {
 
 constexpr uint32_t MAX_MTP = 8;
 constexpr uint32_t FP16_NUM_PER_BLOCK = 16;
-constexpr uint32_t MAX_TQUE_BUFFER_NUM_310P = 8;
-constexpr uint32_t MAX_SCHEDULABLE_AICORE_310P = 8;
+// Dk values of whole reduce repeats use the batched block-dot path; the rest
+// keep the 16-element row alignment and the scalar dot fallback.
+constexpr uint32_t REDUCE_REPEAT_LENGTH = 64;
+constexpr uint32_t MAX_TQUE_BUFFER_NUM_300IDUO = 8;
+constexpr uint32_t MAX_SCHEDULABLE_AICORE_300IDUO = 8;
 constexpr size_t SYSTEM_WORKSPACE_BYTES = 16ULL << 20;
 // Optional-input indices in the op definition (after the 7 required inputs:
 // query, key, value, beta, state, actual_seq_lengths, ssm_state_indices).
@@ -190,8 +193,8 @@ bool GetPlatformResources(TilingContext *context, uint32_t &coreNum, int64_t &ub
   if (coreNum == 0) {
     coreNum = 1;
   }
-  if (coreNum > MAX_SCHEDULABLE_AICORE_310P) {
-    coreNum = MAX_SCHEDULABLE_AICORE_310P;
+  if (coreNum > MAX_SCHEDULABLE_AICORE_300IDUO) {
+    coreNum = MAX_SCHEDULABLE_AICORE_300IDUO;
   }
   uint64_t ubSize64 = 0;
   platform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize64);
@@ -241,7 +244,8 @@ bool ValidateShapeDims(const ShapeDims &dims) {
     return false;
   }
   // The value/output path moves whole 16-element blocks (dav_m200 has no DataCopyPad), so a Dv that
-  // is not a multiple of 16 overruns into the next head. Dk may be arbitrary: it is padded to 16.
+  // is not a multiple of 16 overruns into the next head. Dk may be arbitrary: it is padded to 16,
+  // and only a Dk of whole REDUCE_REPEAT_LENGTH repeats takes the batched block-dot path.
   if (dims.dv % FP16_NUM_PER_BLOCK != 0) {
     return false;
   }
@@ -296,7 +300,8 @@ bool SelectBufferProfile(int64_t ubSize, const ShapeDims &dims, const OptionalIn
                          int64_t &ubRestBytes) {
   uint32_t alignedNv = CeilAlign(dims.nv, FP16_NUM_PER_BLOCK);
   uint32_t alignedDv = CeilAlign(dims.dv, FP16_NUM_PER_BLOCK);
-  uint32_t alignedDk = CeilAlign(dims.dk, FP16_NUM_PER_BLOCK);
+  uint32_t dkAlignment = dims.dk % REDUCE_REPEAT_LENGTH == 0 ? REDUCE_REPEAT_LENGTH : FP16_NUM_PER_BLOCK;
+  uint32_t alignedDk = CeilAlign(dims.dk, dkAlignment);
   UbBudgetArgs budgetArgs = {
     alignedNv, alignedDv, alignedDk, inputs.hasGama == 1, inputs.hasGamaK == 1, inputs.gamaKScalar == 1};
   int64_t fixedUbBytes = CalcFixedUbBytes(budgetArgs);
@@ -306,7 +311,7 @@ bool SelectBufferProfile(int64_t ubSize, const ShapeDims &dims, const OptionalIn
   const QueueDepth candidates[] = {{1, 1}, {1, 2}, {2, 2}};
   uint32_t fixedQueueBufferNum = 5U + ((inputs.hasGamaK == 1U && inputs.gamaKScalar == 0U) ? 1U : 0U);
   for (const auto &candidate : candidates) {
-    if (fixedQueueBufferNum + candidate.stateOutBufferNum + candidate.attnOutBufferNum > MAX_TQUE_BUFFER_NUM_310P) {
+    if (fixedQueueBufferNum + candidate.stateOutBufferNum + candidate.attnOutBufferNum > MAX_TQUE_BUFFER_NUM_300IDUO) {
       continue;
     }
     BufferProfile profile = {0, 0, 0, 0, false};
