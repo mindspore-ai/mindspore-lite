@@ -235,6 +235,11 @@ endif()
 if(DEFINED ENV{MSLITE_ENABLE_INT8})
     set(MSLITE_ENABLE_INT8 $ENV{MSLITE_ENABLE_INT8})
 endif()
+# nnacl_c mounts under this top-level dir, so OP_INT8_CLIP must be
+# defined here; a definition inside src/ never reaches it.
+if(NOT MSLITE_ENABLE_INT8)
+    add_compile_definitions(OP_INT8_CLIP)
+endif()
 if(DEFINED ENV{MSLITE_ENABLE_MICRO})
     set(MSLITE_ENABLE_MICRO $ENV{MSLITE_ENABLE_MICRO})
 endif()
