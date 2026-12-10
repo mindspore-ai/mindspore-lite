@@ -32,8 +32,9 @@ int WhereExcuteFp16(WhereStruct *where, int task_id) {
 #ifdef ENABLE_FP16
   WhereWithTripleInputsFp16((float16_t *)where->x_, (float16_t *)where->y_, (float16_t *)where->output_, &where->args_,
                             task_id, where->base_.thread_nr_);
-#endif
   return NNACL_OK;
+#endif
+  return NNACL_DISABLE_FP16;
 }
 
 int WhereExcute(WhereStruct *where, int task_id) {
@@ -42,13 +43,14 @@ int WhereExcute(WhereStruct *where, int task_id) {
   return NNACL_OK;
 }
 
-#ifndef OP_INT8_CLIP
 int WhereExcuteInt8(WhereStruct *where, int task_id) {
+#ifndef OP_INT8_CLIP
   WhereWithTripleInputsInt8((int8_t *)where->x_, (int8_t *)where->y_, (int8_t *)where->output_, &where->args_, task_id,
                             where->base_.thread_nr_, (const WhereQuantArg *)where->args_.quant_arg_);
   return NNACL_OK;
-}
 #endif
+  return NNACL_UNSUPPORTED_DATA_TYPE;
+}
 
 int WhereRun(void *cdata, int task_id, float l, float r) {
   WhereStruct *where = (WhereStruct *)cdata;
@@ -62,11 +64,9 @@ int WhereRun(void *cdata, int task_id, float l, float r) {
   if (where->data_type_ == kNumberTypeFloat16) {
     return WhereExcuteFp16(where, task_id);
   }
-#ifndef OP_INT8_CLIP
   if (where->base_.out_[Index0]->data_type_ == kNumberTypeInt8) {
     return WhereExcuteInt8(where, task_id);
   }
-#endif
   return WhereExcute(where, task_id);
 }
 

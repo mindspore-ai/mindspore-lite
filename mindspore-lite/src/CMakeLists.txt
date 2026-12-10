@@ -30,9 +30,7 @@ endif()
 if(NOT MSLITE_ENABLE_DELEGATE)
     add_compile_definitions(DELEGATE_CLIP)
 endif()
-if(NOT MSLITE_ENABLE_INT8)
-    add_compile_definitions(OP_INT8_CLIP)
-endif()
+# OP_INT8_CLIP lives at the top-level CMakeLists so it also reaches nnacl_c.
 if(APPLE OR PLATFORM_ARM32 OR PLATFORM_ARM64)
     #for performance
     if("${CMAKE_BUILD_TYPE}" STREQUAL "Release" AND NOT APPLE)
