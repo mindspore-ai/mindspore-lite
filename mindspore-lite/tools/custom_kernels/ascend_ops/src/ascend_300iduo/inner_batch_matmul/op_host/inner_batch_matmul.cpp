@@ -14,20 +14,22 @@
  * limitations under the License.
  * ============================================================================
  */
-// InnerBatchMatMul: hand-written Cube BatchMatMul custom operator for Atlas 300I Duo
-// (Ascend 310P / dav_m200).
-//
-// Public contract: y = x1 @ x2 [+ bias]
-//   - x1/x2 are declared FRACTAL_NZ (GE inserts TransData after an ND producer) and y is ND;
-//   - bias is OPTIONAL (FRACTAL_NZ) and supports row broadcast [batch...,1,N] and full size
-//     [batch...,M,N]. An ONNX Custom node always declares the three input names and marks bias
-//     optional; when bias is absent the node passes only the first two input indexes and the
-//     converter fills the missing slot with None, so GetOptionalInputShape(2) is empty,
-//     biasMode=0 and the kernel receives nullptr;
-//   - batch dims: right-aligned numpy broadcast (a 1 broadcasts);
-//   - adj_x1/adj_x2 are not supported (declared INT and rejected by the tiling when non-zero);
-//   - the Ascend 310P Cube only supports fp16, so only fp16 is registered (fp32 accumulation
-//     happens inside the Cube).
+/*
+ * InnerBatchMatMul: hand-written Cube BatchMatMul custom operator for Atlas
+ * 300I Duo (dav_m200).
+ *
+ * Public contract: y = x1 @ x2 [+ bias]. x1/x2 are declared FRACTAL_NZ (GE
+ * inserts TransData after an ND producer) and y is ND. bias is optional
+ * (FRACTAL_NZ) and supports row broadcast [batch...,1,N] and full size
+ * [batch...,M,N]. An ONNX Custom node always declares the three input names
+ * and marks bias optional; when bias is absent the node passes only the first
+ * two input indexes and the converter fills the missing slot with None, so
+ * GetOptionalInputShape(2) is empty, biasMode=0 and the kernel receives
+ * nullptr. Batch dims follow right-aligned numpy broadcast (a 1 broadcasts).
+ * adj_x1/adj_x2 are not supported: they are declared INT and rejected by the
+ * tiling when non-zero. The Atlas 300I Duo Cube only supports fp16, so only fp16
+ * is registered; fp32 accumulation happens inside the Cube.
+ */
 #include "register/op_def_registry.h"
 
 namespace ops {

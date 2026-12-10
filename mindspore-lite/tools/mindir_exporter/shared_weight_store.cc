@@ -127,15 +127,24 @@ int SharedWeightStore::OrAllocate(const std::string &param_name, const tensor::T
 int SharedWeightStore::Save(const std::string &file_path) {
   auto sep = file_path.rfind('/');
   auto weight_dir = sep == std::string::npos ? std::string(".") : file_path.substr(0, sep);
+  auto file_name = sep == std::string::npos ? file_path : file_path.substr(sep + 1);
   auto real_dir = FileUtils::CreateNotExistDirs(weight_dir, true);
   if (!real_dir.has_value()) {
     MS_LOG(ERROR) << "Create dir " << weight_dir << " failed.";
     return RET_ERROR;
   }
-  ChangeFileMode(file_path, S_IWUSR);
-  std::ofstream file(file_path, std::ios::out | std::ios::binary | std::ios::trunc);
+  // Normalize the output directory and validate the file name before opening it.
+  const std::string canonical_dir = RealPath(real_dir.value().c_str());
+  if (canonical_dir.empty() || file_name.empty() || file_name == "." || file_name == ".." ||
+      file_name.find('/') != std::string::npos) {
+    MS_LOG(ERROR) << "Invalid output path " << file_path;
+    return RET_ERROR;
+  }
+  const std::string normalized_path = canonical_dir + lite::FILE_SEPARATOR + file_name;
+  ChangeFileMode(normalized_path, S_IWUSR);
+  std::ofstream file(normalized_path, std::ios::out | std::ios::binary | std::ios::trunc);
   if (!file.is_open()) {
-    MS_LOG(ERROR) << "Open " << file_path << " failed.";
+    MS_LOG(ERROR) << "Open " << normalized_path << " failed.";
     return RET_ERROR;
   }
   char front_info[kDataOffset] = {0};

@@ -15,7 +15,7 @@
  * ============================================================================
  */
 // Hand-written Cube implementation of InnerBatchMatMul
-// (Ascend 310P / dav_m200, fp16, FRACTAL_NZ inputs, no transpose).
+// (Atlas 300I Duo / dav_m200, fp16, FRACTAL_NZ inputs, no transpose).
 //
 // Input contract (declared by the op def; GE inserts the ND->NZ conversion):
 //   x1 (A): [K/16][M/16][16(m)][16(k)]     x2 (B): [N/16][K/16][16(k)][16(n)]

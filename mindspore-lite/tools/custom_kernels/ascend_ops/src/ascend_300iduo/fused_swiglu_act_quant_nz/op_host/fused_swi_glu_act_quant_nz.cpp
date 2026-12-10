@@ -47,7 +47,7 @@ namespace ops {
 //                                QuantBatchMatmulV3 x1 in its native layout,
 //                                removing the int8 ND->NZ TransData)
 //   token_scale  float32 [M]     ND          dequant scale per row, absmax/127
-//                                (matches the 310P DynamicQuant output
+//                                (matches the DynamicQuant output
 //                                contract and QBMV3's ND scale input)
 //
 // Formula (report section 5.1; same gate/up roles as the CANN built-in

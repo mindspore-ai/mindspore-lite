@@ -17,7 +17,7 @@
 // 2x2 output blocking with a deep L1 slab prefetch of A and B.
 //
 // Why: with the plain per-chunk prefetch (kL1 = 64) one GM->L1 copy of B is 16 blocks of
-// kf*16*32B = 2 KB each, spread over the whole K row of the B column. On the 310P MTE2 pipe that
+// kf*16*32B = 2 KB each, spread over the whole K row of the B column. On the MTE2 pipe that
 // pattern runs at roughly half the per-core rate of a 4 KB-burst copy, and the 2x2 tile size is
 // fixed by L0C (256 KB = 256x256 fp32), so the burst cannot grow by changing the tile. Instead the
 // K depth of one prefetch is raised to bSlabK (4x kL1 here): one slab holds 4 K chunks of A and B,

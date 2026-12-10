@@ -10,10 +10,10 @@
 
 /**
  * \file inner_prompt_flash_attention.cpp
- * \brief Slim 310P entry for the vendored InnerPromptFlashAttention custom op.
+ * \brief Slim Atlas 300I Duo entry for the vendored InnerPromptFlashAttention custom op.
  *
  * This is a trimmed copy of the upstream ops-transformer kernel entry that keeps
- * ONLY the Atlas-inference-series (Ascend310P) FP16 path implemented by
+ * ONLY the Atlas-inference-series (Atlas 300I Duo) FP16 path implemented by
  * InnerPromptFlashAttentionS1s2Bns1X310. The upstream QINT8/GQA prefill path
  * (PromptAttentionPrefill) is intentionally dropped so we don't pull in
  * unpad_flash_attention_common.h / prompt_attention_prefill.h and the heavy

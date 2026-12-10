@@ -143,6 +143,7 @@ extern "C" JNIEXPORT bool JNICALL Java_com_mindspore_Model_buildByPath(JNIEnv *e
   return true;
 }
 
+namespace {
 jobject GetInOrOutTensors(JNIEnv *env, jobject thiz, jlong model_ptr, bool is_input) {
   jclass array_list = env->FindClass("java/util/ArrayList");
   jmethodID array_list_construct = env->GetMethodID(array_list, "<init>", "()V");
@@ -225,6 +226,7 @@ jlong CheckAndConvertSharedPtrToPtr(JNIEnv *env, jobject thiz, jlong model_ptr) 
   }
   return model_ptr_local;
 }
+}  // namespace
 
 extern "C" JNIEXPORT jobject JNICALL Java_com_mindspore_Model_getInputs(JNIEnv *env, jobject thiz, jlong model_ptr) {
   jlong model_ptr_local = CheckAndConvertSharedPtrToPtr(env, thiz, model_ptr);
@@ -414,6 +416,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_mindspore_Model_runStep(JNIEnv *e
   return static_cast<jboolean>(status.IsOk());
 }
 
+namespace {
 std::vector<mindspore::MSTensor> convertArrayToVector(JNIEnv *env, jlongArray inputs) {
   std::vector<mindspore::MSTensor> c_inputs;
   if (inputs == nullptr) {
@@ -435,6 +438,7 @@ std::vector<mindspore::MSTensor> convertArrayToVector(JNIEnv *env, jlongArray in
   env->ReleaseLongArrayElements(inputs, input_data, JNI_ABORT);
   return c_inputs;
 }
+}  // namespace
 
 extern "C" JNIEXPORT jboolean JNICALL Java_com_mindspore_Model_predict(JNIEnv *env, jobject thiz, jlong model_ptr,
                                                                        jlongArray inputs, jlongArray outputs) {

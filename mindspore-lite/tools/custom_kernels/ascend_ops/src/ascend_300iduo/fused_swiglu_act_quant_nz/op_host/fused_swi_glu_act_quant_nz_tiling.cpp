@@ -149,6 +149,17 @@ bool HasSmoothScale(TilingContext *context) {
 // and can never end in the 16, 16 NZ signature. m always comes from the
 // ORIGIN shape: NZ pads rows up to m1t*16, and token_scale is a logical
 // [M] ND output that must never be written past the logical end.
+bool IsNzByFormat(const TilingContext *context) {
+  const auto *gateDesc = context->GetInputDesc(kGateInput);
+  return gateDesc != nullptr && gateDesc->GetStorageFormat() == ge::FORMAT_FRACTAL_NZ;
+}
+
+bool IsNzByShape(const gert::Shape &storage, size_t dimNum, uint64_t nU) {
+  return dimNum >= kNzN1Offset && storage.GetDim(dimNum - kNzN0Offset) == kNzHalfBlockCols &&
+         storage.GetDim(dimNum - kNzM0Offset) == kNzFractalRows &&
+         static_cast<uint64_t>(storage.GetDim(dimNum - kNzN1Offset)) * kNzHalfBlockCols == nU;
+}
+
 // Derives nU / isNz / m1t / m; returns false on any malformed shape.
 bool DetectLayout(TilingContext *context, uint64_t &nU, uint32_t &isNz, uint32_t &m1t, uint32_t &m) {
   auto gateShape = context->GetInputShape(kGateInput);
@@ -160,11 +171,27 @@ bool DetectLayout(TilingContext *context, uint64_t &nU, uint32_t &isNz, uint32_t
     return false;
   }
   nU = static_cast<uint64_t>(origin.GetDim(originDimNum - 1));
-  if (dimNum >= kNzN1Offset && storage.GetDim(dimNum - kNzN0Offset) == kNzHalfBlockCols &&
-      storage.GetDim(dimNum - kNzM0Offset) == kNzFractalRows &&
-      static_cast<uint64_t>(storage.GetDim(dimNum - kNzN1Offset)) * kNzHalfBlockCols == nU) {
+
+  // The op def registers gate/up as FRACTAL_NZ. The shape suffix probe below
+  // cannot be relied on for every front end: under aclnn the op sees
+  // StorageShape == view shape (the aclTensor itself carries [n1, m1t, 16,
+  // 16]), so the suffix test failed there and the kernel silently took the ND
+  // row-major branch on fractal bytes -- token_scale collapsed to fractal
+  // maxima and y came out row-permuted. The declared storage format is
+  // authoritative; keep the shape suffix as the GE-side fallback (it also
+  // supplies m1t directly).
+  const bool nzByFormat = IsNzByFormat(context);
+  const bool nzByShape = IsNzByShape(storage, dimNum, nU);
+  if (nzByFormat || nzByShape) {
     isNz = 1;
-    m1t = static_cast<uint32_t>(storage.GetDim(dimNum - kNzM1tOffset));
+    if (nzByShape) {
+      m1t = static_cast<uint32_t>(storage.GetDim(dimNum - kNzM1tOffset));
+    } else {
+      // StorageShape unavailable: derive the 16-row lattice from logical M
+      // (NZ pads rows up to m1t*16).
+      uint64_t rows = static_cast<uint64_t>(origin.GetDim(0));
+      m1t = static_cast<uint32_t>((rows + kNzFractalRows - 1) / kNzFractalRows);
+    }
     if (m1t == 0 || m1t * kNzFractalRows - 1 > kMaxCopyParam) {
       return false;
     }

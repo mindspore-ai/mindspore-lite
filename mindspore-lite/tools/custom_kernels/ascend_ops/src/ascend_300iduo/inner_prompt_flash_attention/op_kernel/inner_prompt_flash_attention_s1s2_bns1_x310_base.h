@@ -399,14 +399,13 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::Init(
                tilingData->promptAttentionBaseParams.headSize;
   uint64_t s = tilingData->promptAttentionBaseParams.seqSize;
   uint64_t middle_actualSeqLengths = 0;
-  uint32_t actualSeqLengthsIdx = 0;
 
   if constexpr (IsSameType<T, half>::value) {
     this->negativeScalar = NEGATIVE_MIN_VAULE_FP16;
   }
 
   for (int i = 0; i < tilingData->promptAttentionBaseParams.batchSize; i++) {
-    actualSeqLengthsIdx =
+    uint32_t actualSeqLengthsIdx =
       isActualLenDimsNull ? tilingData->promptAttentionBaseParams.seqSize : actualSeqLengthsGm.GetValue(i);
     if (tilingData->promptAttentionBaseParams.isActualSeqLengthsNull) {
       actualSeqOffsets[i] = static_cast<uint64_t>(i) * s * h;
@@ -718,7 +717,7 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::AttenMas
   // all-NaN, and a row-parity split (even rows via one 2D classic DataCopy -- exact --
   // plus odd rows via single-burst DataCopyPad from their 16B-misaligned GM bases)
   // reads garbage for every odd row. The constraint is therefore enforced host-side:
-  // the GetBasicShape310P tiling gate rejects 1-byte masks whose last dim / inner
+  // the basic-shape tiling gate rejects 1-byte masks whose last dim / inner
   // factor is not 32-aligned (advises padding the mask last dim and Kvs to a 32
   // multiple and masking the extra KV columns). 2-byte masks are inherently safe
   // (S2 % 16 gate; 16 halves = 32 B).
@@ -746,7 +745,7 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::AttenMas
   // S1==S2), which hid the bug: for sOuter 32/64 x sInner 128 the k-blocks
   // [2..8)/[4..8) were never written -- stale UB garbage, scaled by the Muls
   // below, was then added to the scores over the full tile width by
-  // ElewiseCompute310P -> all-NaN softmax. It also over-ran the buffer
+  // the elewise compute path -> all-NaN softmax. It also over-ran the buffer
   // (OOB dst writes) whenever SOuterSize > SInnerSize.
   int32_t calHigh = SInnerSize / BLOCK_CUBE;
   dataCopyParams.blockCount = SOuterSize;
@@ -872,7 +871,6 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::SoftmaxB
 template <typename PFAT>
 __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::Bmm2UpdateDivNoTail310P(
   LocalTensor<mmOutputType> &bmm2ResPreUb, LocalTensor<float> &softmaxSumUb, LocalTensor<softmaxType> &softmaxExpUb) {
-  int32_t headLoop = tilingData->promptAttentionBaseParams.headSize / softmaxTypeByteNum;
   constexpr int32_t REPEAT_DATA_NUM = 256 / sizeof(softmaxType);
   BinaryRepeatParams repeatParams;
   // Default values of continuous calculation
@@ -921,7 +919,6 @@ template <typename PFAT>
 __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::Bmm2UpdateDivNoTail310PTmp(
   LocalTensor<mmOutputType> &bmm2ResPreUb, LocalTensor<mmOutputType> &softmaxSumUb,
   LocalTensor<softmaxType> &softmaxExpUb) {
-  int32_t headLoop = tilingData->promptAttentionBaseParams.headSize / softmaxTypeByteNum;
   constexpr int32_t REPEAT_DATA_NUM = 256 / sizeof(softmaxType);
   BinaryRepeatParams repeatParams;
   // Default values of continuous calculation
@@ -974,7 +971,6 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::UpdateVm
   int32_t outerSize = isOuterTail_ ? singleProcessSOuterSizeTailAlign : singleProcessSOuterSize;
   int32_t repeat = 16 * outerSize * sizeof(mmOutputType) / 256;
   // only support singleProcessSOuterSize <=255, headsize 32B align
-  int32_t numOneRep = 256 / sizeof(softmaxType);
   int32_t loop = tilingData->promptAttentionBaseParams.headSize / BLOCK_CUBE;
 
   if constexpr (IsSameType<softmaxType, float>::value) {
@@ -1007,9 +1003,8 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::UpdateVm
 template <typename PFAT>
 __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::ComputeAttenMaskOffset(uint32_t sInnerLoopIdx,
                                                                                                bool isLast) {
-  uint64_t attenMaskOffsetDateSize = 0;
   if (!isLast) {
-    attenMaskOffsetDateSize = static_cast<uint64_t>(sInnerLoopIdx + 1) * singleProcessSInnerSize;
+    uint64_t attenMaskOffsetDateSize = static_cast<uint64_t>(sInnerLoopIdx + 1) * singleProcessSInnerSize;
     attenMaskOffset = attenMaskCoreOffset + attenMaskOffsetDateSize;
   } else {
     attenMaskOffset =
@@ -1204,8 +1199,6 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::CopyND2N
   const LocalTensor<mmOutputType> &dst, const GlobalTensor<mmOutputType> &src, const int height, const int width,
   const int gCol, const bool isA1) {
   ASSERT(gCol >= width && "Copy ND block gm->ub width larger than origin matrix width.");
-  int32_t dstOffset = 0;
-  int32_t srcOffset = 0;
   int32_t calcWidth = width / BLOCK_CUBE;  // cube block numbers that do not need to be pad zero
   int32_t calcHeightAlign = (height + BLOCK_CUBE - 1) / BLOCK_CUBE;
   if (height % BLOCK_CUBE != 0) {
@@ -1223,8 +1216,8 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310Base<PFAT>::CopyND2N
   // gCol unaligned ,can not use dma copy repeat stride
   int src_gap = gCol * sizeof(mmOutputType) / UB_ALIGN_NZ - 1;
   for (int i = 0; i < calcWidth; i++) {
-    dstOffset = i * calcHeightAlign * CUBE_MAX_SIZE;
-    srcOffset = i * BLOCK_CUBE;
+    int32_t dstOffset = i * calcHeightAlign * CUBE_MAX_SIZE;
+    int32_t srcOffset = i * BLOCK_CUBE;
     DataCopy(dst[dstOffset], src[srcOffset], {static_cast<uint16_t>(height), 1, static_cast<uint16_t>(src_gap), 0});
   }
   SetFlag<HardEvent::MTE2_MTE1>(EVENT_ID3);

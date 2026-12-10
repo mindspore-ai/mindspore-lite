@@ -168,7 +168,7 @@ static bool BuildBiasTiling(const gert::TilingContext *context, const MatMulDims
   if (biasShapePtr == nullptr || biasShapePtr->GetOriginShape().GetDimNum() == 0) {
     return true;  // no bias: the zero-initialised strides above are the contract
   }
-  // The device contract is fp16 only (the 310P Cube has no fp32 path). The aclnn adapter rejects a
+  // The device contract is fp16 only (the Atlas 300I Duo Cube has no fp32 path). The aclnn adapter rejects a
   // wrong dtype on the required inputs but not on this OPTIONAL one, so validate it here instead
   // of letting the kernel reinterpret the caller's storage as half (silently wrong output).
   const auto *biasDesc = context->GetOptionalInputDesc(kInputBiasIdx);
