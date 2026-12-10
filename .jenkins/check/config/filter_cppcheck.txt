@@ -38,6 +38,8 @@
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_chunk_gated_delta_rule/op_kernel/arch22/inner_chunk_gated_delta_rule.h"         "syntaxError"
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_silu/op_kernel/fused_causal_conv_silu.cpp"            "syntaxError"
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qk_l2norm_chunk_gated_delta_rule/op_kernel/arch22/fused_qk_l2norm_chunk_gated_delta_rule.h"  "syntaxError"
+# The tiling-prepare callback signature is fixed by IMPL_OP(...).TilingPrepare registration.
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qk_norm_rope_bsh/op_host/fused_qk_norm_rope_bsh.cpp"  "constParameterCallback"
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/quant_matmul_w4a8/op_kernel/quant_matmul_w4a8_msd.h"                      "syntaxError"
 "mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_300iduo/inner_chunk_gated_delta_rule/op_kernel/inner_chunk_gated_delta_rule.h"  "unusedPrivateFunction"
 # The GM byte buffer is reinterpreted as fp16 by design in the AscendC copy-in path.
