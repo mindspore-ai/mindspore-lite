@@ -29,7 +29,6 @@
 #include "tools/converter/import/cast_op_adjust.h"
 #include "tools/converter/import/primitive_adjust.h"
 #include "tools/converter/import/mindir_adjust.h"
-#include "tools/converter/import/mindir_control_flow_adjust.h"
 #include "tools/converter/import/remove_public_primitive.h"
 #include "tools/optimizer/common/gllo_utils.h"
 #include "tools/common/string_util.h"
@@ -84,14 +83,6 @@ STATUS MindsporeImporter::Mindir2AnfAdjust(const FuncGraphPtr &func_graph,
   MS_CHECK_TRUE_MSG(cast_op_adjust != nullptr, RET_NULL_PTR, "cast_op_adjust is nullptr.");
   if (!cast_op_adjust->Run(func_graph, param->device.find("Ascend") != std::string::npos)) {
     MS_LOG(ERROR) << "MindIr adjust cast operator failed.";
-    ReturnCode::GetSingleReturnCode()->UpdateReturnCode(RET_ERROR);
-    return RET_ERROR;
-  }
-  auto mindir_control_flow_adjust = std::make_shared<MindIRControlFlowAdjust>();
-  MS_CHECK_TRUE_MSG(mindir_control_flow_adjust != nullptr, RET_NULL_PTR, "mindir_control_flow_adjust is nullptr.");
-  mindir_control_flow_adjust->SetFmkType(param->fmk_type);
-  if (!mindir_control_flow_adjust->Run(func_graph)) {
-    MS_LOG(ERROR) << "MindIR control flow adjust failed.";
     ReturnCode::GetSingleReturnCode()->UpdateReturnCode(RET_ERROR);
     return RET_ERROR;
   }

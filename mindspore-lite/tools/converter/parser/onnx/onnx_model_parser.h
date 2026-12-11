@@ -53,45 +53,22 @@ class OnnxModelParser : public converter::ModelParser {
   STATUS InitOriginModel(const std::string &model_file);
   std::vector<int> SortOnnxNodeIndex(const onnx::GraphProto &onnx_graph);
   STATUS ConvertNodes(const onnx::GraphProto &onnx_graph, const FuncGraphPtr &func_graph_ptr,
-                      std::unordered_map<std::string, AnfNodePtr> *anf_nodes_map, std::vector<AnfNodePtr> *graph_inputs,
-                      const std::string &root_node_name);
+                      std::unordered_map<std::string, AnfNodePtr> *anf_nodes_map);
   STATUS ConvertOnnxGraph(const onnx::GraphProto &onnx_graph, const FuncGraphPtr &func_graph_ptr,
-                          std::unordered_map<std::string, AnfNodePtr> *anf_nodes_map,
-                          std::vector<AnfNodePtr> *graph_inputs, const std::string &root_node_name);
+                          std::unordered_map<std::string, AnfNodePtr> *anf_nodes_map);
   STATUS BuildParameterNodeForQuantParam(const void *data, const std::string &name, TypeId type);
   STATUS BuildCNode(const onnx::NodeProto &onnx_node, const FuncGraphPtr &func_graph_ptr,
-                    std::unordered_map<std::string, AnfNodePtr> *anf_nodes_map, std::vector<AnfNodePtr> *graph_inputs,
-                    ops::PrimitiveCPtr primitive_c, std::string loop_name);
+                    std::unordered_map<std::string, AnfNodePtr> *anf_nodes_map, ops::PrimitiveCPtr primitive_c);
   STATUS ConvertOpQuantParams(const onnx::NodeProto &onnx_node, ops::PrimitiveCPtr primitive_c);
   STATUS ParseQuantParam(const onnx::NodeProto &onnx_node);
   STATUS SetTensorQuantParam(const std::string &tensor_name, std::vector<schema::QuantParamT> *quant_params);
   STATUS SetTensorQuantParamFromNode(const std::string &tensor_name, std::vector<schema::QuantParamT> *quant_params);
   STATUS CopyTensorQuantParam(const std::string &tensor_name, schema::QuantParamT *quant_param, bool scale_or_not);
-  STATUS ConvertLoopOnnxNode(const onnx::NodeProto &onnx_node,
-                             std::unordered_map<std::string, AnfNodePtr> *anf_nodes_map,
-                             const std::string &root_node_name);
-  STATUS ConvertIfOnnxNode(const onnx::NodeProto &onnx_node, std::unordered_map<std::string, AnfNodePtr> *anf_nodes_map,
-                           const std::string &root_node_name);
-  STATUS AddTensorArrayEdge(const FuncGraphPtr &anf_graph, std::vector<AnfNodePtr> *return_new_inputs,
-                            const std::string &loop_node_name, std::vector<AnfNodePtr> *body_graph_inputs,
-                            int act_output_num);
-  STATUS AddTensorListStackNode(const AnfNodePtr &root_while_node, const onnx::NodeProto &onnx_node, int act_output_num,
-                                int body_output_size);
-  FuncGraphPtr BuildBodyGraph(const onnx::NodeProto &loop_node, const onnx::GraphProto &subgraph_proto,
-                              int *cond_graph_input_num);
-  STATUS ConvertIfSubgraph(const onnx::GraphProto &onnx_graph, const FuncGraphPtr &anf_graph,
-                           const std::string &subgrah_name, const std::string &if_node_name,
-                           const std::string &root_node_name, std::vector<AnfNodePtr> *subgraph_extra_inputs);
-  STATUS CheckOnnxSubgraphDepth(const onnx::GraphProto &onnx_graph, int current_depth) const;
 
   onnx::ModelProto onnx_model_{};
   onnx::GraphProto onnx_root_graph_{};
-  std::vector<FuncGraphPtr> all_subgraphs_{};
   std::unordered_map<std::string, AnfNodePtr> anf_nodes_map_{};
-  std::unordered_map<std::string, std::unordered_map<std::string, AnfNodePtr> *> control_nodes_map_{};
-  std::unordered_map<std::string, std::string> child_root_map_{};  // for nest control flow node
   std::string model_file_{};
-  bool has_subgraph_ = false;
   bool enable_micro_ = false;
   std::string micro_target_;
 };

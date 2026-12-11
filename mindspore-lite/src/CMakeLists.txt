@@ -131,8 +131,6 @@ set(LITE_SRC
         ${CMAKE_CURRENT_SOURCE_DIR}/litert/cpu_info.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/litert/pack_weight_manager.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/litert/allocator_dispatch.cc
-        ${CMAKE_CURRENT_SOURCE_DIR}/control_flow/control_flow_scheduler.cc
-        ${CMAKE_CURRENT_SOURCE_DIR}/control_flow/control_subgraph_creator.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/litert/thread_pool_reuse_manager.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/infer/primitive_type.cc
         )
@@ -178,13 +176,6 @@ if(MSLITE_ENABLE_DYNAMIC_THREAD_DISTRIBUTE)
         ${LITE_SRC}
         ${CMAKE_CURRENT_SOURCE_DIR}/litert/thread_cost_model.cc
         )
-endif()
-
-if(MSLITE_ENABLE_CONTROLFLOW)
-    file(GLOB CONTROL_FLOW_KERNEL_SRC
-            ${CMAKE_CURRENT_SOURCE_DIR}/control_flow/kernel/*.cc
-            )
-    set(LITE_SRC ${LITE_SRC} ${CONTROL_FLOW_KERNEL_SRC})
 endif()
 
 if(MSLITE_ENABLE_RUNTIME_GLOG)
@@ -298,14 +289,7 @@ if(MSLITE_ENABLE_MINDRT)
         ${CMAKE_CURRENT_SOURCE_DIR}/litert/lite_mindrt.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/litert/parallel_lite_actor.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/litert/mindrt_executor.cc
-        ${CMAKE_CURRENT_SOURCE_DIR}/control_flow/control_actor_creator.cc
         )
-    if(MSLITE_ENABLE_CONTROLFLOW)
-        file(GLOB CONTROL_FLOW_ACTOR_SRC
-                ${CMAKE_CURRENT_SOURCE_DIR}/control_flow/actor/*.cc
-                )
-        set(LITE_SRC ${LITE_SRC} ${CONTROL_FLOW_ACTOR_SRC})
-    endif()
 elseif(TARGET_AOS_ARM)
     set(LITE_SRC ${LITE_SRC}
             ${CORE_DIR}/mindrt/src/thread/aos_worker.cc

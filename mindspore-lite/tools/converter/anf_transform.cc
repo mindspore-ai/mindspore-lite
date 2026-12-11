@@ -88,7 +88,6 @@
 #include "tools/optimizer/graph/update_conv2d_param_pass.h"
 #include "tools/optimizer/graph/infershape_pass.h"
 #include "tools/optimizer/graph/slice_prepose_pass.h"
-#include "tools/optimizer/graph/control_flow_pass.h"
 #include "tools/optimizer/graph/reduce_same_act_pass.h"
 #include "tools/optimizer/graph/split_one_pass.h"
 #include "tools/optimizer/graph/decrease_transpose_algo.h"
@@ -160,7 +159,6 @@
 #include "tools/optimizer/graph/add_variable_node_pass.h"
 #include "tools/optimizer/fusion/adjust_col2im_pass.h"
 #include "tools/optimizer/fusion/add_stream_label_pass.h"
-#include "tools/optimizer/fusion/adjust_controlflow_pass.h"
 #include "tools/optimizer/fusion/graph_split_pass.h"
 #include "mindspore/core/include/ir/graph_utils.h"
 #include "tools/optimizer/fusion/adjust_reducesum_pass.h"
@@ -599,10 +597,6 @@ int AnfTransform::RunGraphPass(const FuncGraphPtr &old_graph, const std::shared_
   CHECK_NULL_RETURN(optimizer);
   auto graph_pm = std::make_shared<opt::LitePassManager>("anf graph pass manager", true);
   CHECK_NULL_RETURN(graph_pm);
-  if (param->fmk_type == converter::kFmkTypeTflite || param->fmk_type == converter::kFmkTypeTf ||
-      param->fmk_type == converter::kFmkTypeOnnx) {
-    graph_pm->AddPass(std::make_shared<opt::ControlFlowPass>());
-  }
   auto slice_prepose_pass = std::make_shared<opt::SlicePreposePass>();
   CHECK_NULL_RETURN(slice_prepose_pass);
   slice_prepose_pass->SetFmkType(param->fmk_type);
@@ -887,9 +881,7 @@ int AnfTransform::RunPass(const FuncGraphPtr &old_graph, const std::shared_ptr<C
     MS_LOG(ERROR) << "Unsupported external extension with quantization.";
     return RET_ERROR;
   }
-  // QATTransform will infer all subgraphs and should be executed before ControlFlowPass.
-  // After ControlFlowPass, there will be some ops that cannot be handled in the main graph, therefore, The
-  // InferShapePass cannot be executed.
+  // QATTransform will infer all subgraphs.
   auto qat_transform = quant::QATTransform(old_graph, param);
   status = qat_transform.Transform();
   if (status != RET_OK) {
@@ -1013,7 +1005,6 @@ bool AnfTransform::StoreBuiltinPass(const std::shared_ptr<ConverterPara> &param)
     {"AdjustCol2imPass", std::make_shared<opt::AdjustCol2imPass>(), false},
     {"AdjustAscendQunatPass", std::make_shared<opt::AdjustAscendQunatPass>(), false},
     {"AddStreamLabelPass", std::make_shared<opt::AddStreamLabelPass>(param), false},
-    {"AdjustControlflowPass", std::make_shared<opt::AdjustControlflowPass>(), false},
     {"GraphSplitPass", std::make_shared<opt::GraphSplitPass>(param), false},
     {"AdjustReduceSumPass", std::make_shared<opt::AdjustReduceSumPass>(), false}};
   for (const auto &pass_info : pass_infos) {

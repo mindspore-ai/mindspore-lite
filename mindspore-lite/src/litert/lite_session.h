@@ -162,7 +162,6 @@ class MS_API LiteSession {
   int PrepareKernels(const Model *model);
   static int DrawGraph(kernel::SubGraphKernel *graph);
   int SetTensorInitRefCount();
-  int SetNonTaiCallSubgraphOutputInitRefCount();
   void SetInitRefCountOfPartialSubgraphInputs(const Model *model);
   static int ReSizeKernels(
     const std::vector<kernel::KernelExec *> &kernels,
@@ -250,18 +249,16 @@ class MS_API LiteSession {
   // will not be called when calling 'Resize', but be done along with running. And we will decide whether to call
   // shape-infer by judging whether existing input has changed. If false, the shape-infer will be pre-called when
   // calling 'Resize'. And we will judge the outputs to decide whether to call shape-infer when running. Currently, the
-  // value is true only in the pure CPU scenario, at the meantime, both of 'is_control_flow_' and 'is_train_session_'
-  // are false and 'runtime_allocator_' is a nullptr.
+  // value is true only in the pure CPU scenario, at the meantime, 'is_train_session_' is false and
+  // 'runtime_allocator_' is a nullptr.
   bool infer_along_running_{true};
   int is_infershape_{RET_ERROR};
-  bool is_control_flow_ = false;
   bool keep_model_buf_ = false;
   std::unique_ptr<SchedulerCb> sched_cb_;
   std::shared_ptr<Delegate> delegate_ = nullptr;
   int delegate_device_type_ = -1;  // -1: not specified; 0: CPU; 1: GPU; 2: NPU
   std::map<std::string, TypeId> *execution_plan_ = nullptr;
   const std::map<std::string, std::map<std::string, std::string>> *config_info_ = nullptr;
-  std::vector<kernel::KernelExec *> non_tail_call_kernels_;
   std::string model_id_;
   std::string runner_id_;
   int worker_id_;

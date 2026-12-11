@@ -154,8 +154,6 @@ set(LITE_SRC ${API_SRC}
         ${SRC_DIR}/litert/huffman_decode.cc
         ${SRC_DIR}/infer/primitive_type.cc
         ${LITE_DIR}/src/extendrt/mock/lite_runtime/populate/base_operator_populate_register.cc
-        ${SRC_DIR}/control_flow/control_flow_scheduler.cc
-        ${SRC_DIR}/control_flow/control_subgraph_creator.cc
         ${SRC_DIR}/extendrt/delegate/ascend_acl/ascend_allocator_plugin.cc
 )
 
@@ -222,13 +220,6 @@ if(MSLITE_ENABLE_DYNAMIC_THREAD_DISTRIBUTE)
         )
 endif()
 
-if(MSLITE_ENABLE_CONTROLFLOW)
-    file(GLOB CONTROL_FLOW_KERNEL_SRC
-            ${SRC_DIR}/control_flow/kernel/*.cc
-            )
-    set(LITE_SRC ${LITE_SRC} ${CONTROL_FLOW_KERNEL_SRC})
-endif()
-
 if(MSLITE_ENABLE_MINDRT)
     add_compile_definitions(ENABLE_MINDRT)
     include_directories(${CORE_DIR}/mindrt)
@@ -240,15 +231,7 @@ if(MSLITE_ENABLE_MINDRT)
             ${SRC_DIR}/litert/lite_mindrt.cc
             ${SRC_DIR}/litert/parallel_lite_actor.cc
             ${SRC_DIR}/litert/mindrt_executor.cc
-            ${SRC_DIR}/control_flow/control_actor_creator.cc
             )
-
-    if(MSLITE_ENABLE_CONTROLFLOW)
-        file(GLOB CONTROL_FLOW_ACTOR_SRC
-                ${SRC_DIR}/control_flow/actor/*.cc
-                )
-        set(LITE_SRC ${LITE_SRC} ${CONTROL_FLOW_ACTOR_SRC})
-    endif()
 endif()
 
 if(MSLITE_GPU_BACKEND STREQUAL opencl)

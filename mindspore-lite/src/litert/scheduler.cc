@@ -282,10 +282,6 @@ int Scheduler::CheckCpuValid(const std::vector<kernel::KernelExec *> *dst_kernel
 }
 
 int Scheduler::ConstructSubGraphs(std::vector<kernel::KernelExec *> *dst_kernels) {
-  if (*is_control_flow_) {
-    return ConstructControlFlowMainGraph(dst_kernels);
-  }
-
   auto src_kernel = *dst_kernels;
   dst_kernels->clear();
   std::map<const kernel::KernelExec *, bool> is_kernel_finish;
@@ -395,11 +391,6 @@ int Scheduler::Schedule(std::vector<kernel::KernelExec *> *dst_kernels) {
     return ret;
   }
 
-  if (*is_control_flow_) {
-    control_flow_scheduler_ = std::make_shared<ControlFlowScheduler>(context_, ms_context_, src_tensors_);
-    MS_CHECK_TRUE_MSG(control_flow_scheduler_ != nullptr, RET_ERROR, "new control scheduler failed.");
-  }
-
   ret = ScheduleGraphToKernels(dst_kernels);
   FreeOpParameters();
   op_parameters_.clear();
@@ -448,13 +439,6 @@ int Scheduler::Schedule(std::vector<kernel::KernelExec *> *dst_kernels) {
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "Process SubGraph with multi layout failed.";
     return ret;
-  }
-
-  if (*is_control_flow_) {
-    control_flow_scheduler_->SetSubgraphForPartialNode(&partial_kernel_subgraph_index_map_,
-                                                       &subgraph_index_subgraph_kernel_map_);
-    ret = control_flow_scheduler_->Schedule(dst_kernels);
-    MS_CHECK_TRUE_MSG(ret == RET_OK, ret, "control flow schedule failed.");
   }
 
   auto status = RuntimePass(dst_kernels, src_tensors_);
@@ -732,12 +716,6 @@ int Scheduler::InferNodeShape(const lite::LiteGraph::Node *node) {
   for (auto &output : outputs) {
     output->set_shape_changed(false);
   }
-  if (*is_control_flow_) {
-    for (auto &output : outputs) {
-      output->set_shape({-1});
-    }
-    return RET_INFER_INVALID;
-  }
 
   if (ret == RET_OK) {
     for (auto &output : outputs) {
@@ -851,13 +829,8 @@ int Scheduler::InferCallShape(const lite::LiteGraph::Node *node) {
   if (partial_input) {
     return InferPartialShape(partial_input);
   }
-  auto switch_input = NodeInputIsSwitchType(node);
-  if (switch_input) {
-    *is_control_flow_ = true;
-    return InferSwitchShape(switch_input);
-  }
 
-  MS_LOG(ERROR) << "call input is not partial and also not switch.";
+  MS_LOG(ERROR) << "call input is not partial.";
   return RET_ERROR;
 }
 
@@ -1567,23 +1540,6 @@ kernel::KernelExec *Scheduler::ScheduleNodeToKernel(const lite::LiteGraph::Node 
   return kernel;
 }
 
-bool Scheduler::IsControlFlowPattern(const lite::LiteGraph::Node &partial_node) {
-  lite::LiteGraph::Node *partial_node_output = nullptr;
-  for (auto output_index : partial_node.output_indices_) {
-    for (auto &node : src_model_->graph_.all_nodes_) {
-      if (IsContain(node->input_indices_, output_index)) {
-        partial_node_output = node;
-        break;
-      }
-    }
-  }
-
-  return partial_node_output != nullptr &&
-         (IsCallNode(partial_node_output->primitive_, context_->get_schema_version()) ||
-          IsSwitchNode(partial_node_output->primitive_, context_->get_schema_version()) ||
-          IsSwitchLayerNode(partial_node_output->primitive_, context_->get_schema_version()));
-}
-
 int Scheduler::ScheduleGraphToKernels(std::vector<kernel::KernelExec *> *dst_kernels, TypeId prefer_data_type) {
   subgraphs_to_schedule_.push_back(kMainSubGraphIndex);
   while (!subgraphs_to_schedule_.empty()) {
@@ -1609,25 +1565,10 @@ int Scheduler::ScheduleNodesInSubGraph(size_t subgraph_index, const lite::LiteGr
     kernel::KernelExec *kernel = nullptr;
 
     if (src_model_->model_type_ == ModelType_MSLite && IsPartialNode(primitive, context_->get_schema_version())) {
-      if (IsControlFlowPattern(*node)) {
-        kernel = ScheduleNodeToKernel(node, prefer_data_type);
-        auto partial_subgraph_index = GetPartialGraphIndex(primitive, context_->get_schema_version());
-        MS_CHECK_TRUE_MSG(control_flow_scheduler_ != nullptr, RET_ERROR, "control flow scheduler is nullptr.");
-        control_flow_scheduler_->RecordSubgraphCaller(partial_subgraph_index, kernel);
-        if (SubGraphHasScheduled(partial_subgraph_index)) {
-          partial_kernel_subgraph_index_map_[kernel] = static_cast<size_t>(partial_subgraph_index);
-          MS_LOG(INFO) << "subgraph has scheduled. ";
-        } else {
-          SubGraphMarkScheduled(partial_subgraph_index);
-          partial_kernel_subgraph_index_map_[kernel] = static_cast<size_t>(partial_subgraph_index);
-          subgraphs_to_schedule_.push_back(partial_subgraph_index);
-        }
-      } else {
-        MS_CHECK_TRUE_MSG(
-          subgraph_index != static_cast<size_t>(GetPartialGraphIndex(node->primitive_, context_->get_schema_version())),
-          RET_ERROR, "Unreasonable cycles exist in subgraph.");
-        kernel = SchedulePartialToKernel(node);
-      }
+      MS_CHECK_TRUE_MSG(
+        subgraph_index != static_cast<size_t>(GetPartialGraphIndex(node->primitive_, context_->get_schema_version())),
+        RET_ERROR, "Unreasonable cycles exist in subgraph.");
+      kernel = SchedulePartialToKernel(node);
     } else {
       kernel = ScheduleNodeToKernel(node, prefer_data_type);
     }
@@ -1827,91 +1768,9 @@ TypeId Scheduler::GetFirstFp32Fp16OrInt8Type(const std::vector<Tensor *> &in_ten
   return in_tensors[0]->data_type() == kObjectTypeTensorType ? kNumberTypeFloat32 : in_tensors[0]->data_type();
 }
 
-kernel::SubGraphType Scheduler::PartialSubGraphType(const std::vector<kernel::KernelExec *> &kernels) {
-  if (std::any_of(kernels.begin(), kernels.end(),
-                  [](const kernel::KernelExec *item) { return item->desc().data_type == kNumberTypeFloat16; })) {
-    return kernel::kCpuFP16SubGraph;
-  }
-  return kernel::kCpuFP32SubGraph;
-}
-
-int Scheduler::InferSwitchShape(const lite::LiteGraph::Node *switch_node) {
-  MS_ASSERT(src_model_ != nullptr);
-  MS_ASSERT(switch_node != nullptr);
-  std::deque<lite::LiteGraph::Node *> partial_cnode_to_infer{};
-  for (size_t i = 1; i < switch_node->input_indices_.size(); ++i) {
-    auto branch_output_index = switch_node->input_indices_.at(i);
-    for (auto &node : src_model_->graph_.all_nodes_) {
-      if (IsContain(node->output_indices_, branch_output_index) &&
-          IsPartialNode(node->primitive_, context_->get_schema_version()) &&
-          partial_cnode_inferred_.find(node) == partial_cnode_inferred_.end()) {
-        partial_cnode_inferred_.insert(node);
-        partial_cnode_to_infer.push_back(node);
-        break;
-      }
-    }
-  }
-
-  while (!partial_cnode_to_infer.empty()) {
-    auto &node = partial_cnode_to_infer.front();
-    partial_cnode_to_infer.pop_front();
-    int ret = InferPartialShape(node);
-    if (ret != RET_OK) {
-      MS_LOG(WARNING) << "partial infer not ok, ret: " << ret;
-    }
-  }
-  return RET_OK;
-}
-
-LiteGraph::Node *Scheduler::NodeInputIsSwitchType(const lite::LiteGraph::Node *node) {
-  MS_ASSERT(src_model_ != nullptr);
-  MS_ASSERT(node != nullptr);
-  for (auto &iter : src_model_->graph_.all_nodes_) {
-    if (iter->output_indices_ == node->input_indices_) {
-      if (IsSwitchNode(iter->primitive_, context_->get_schema_version()) ||
-          IsSwitchLayerNode(iter->primitive_, context_->get_schema_version())) {
-        return iter;
-      } else {
-        return nullptr;
-      }
-    }
-  }
-  return nullptr;
-}
-
 bool Scheduler::SubGraphHasScheduled(const int &index) {
   return scheduled_subgraph_index_.find(index) != scheduled_subgraph_index_.end();
 }
 
 void Scheduler::SubGraphMarkScheduled(const int &index) { scheduled_subgraph_index_.insert(index); }
-
-int Scheduler::ConstructControlFlowMainGraph(std::vector<kernel::KernelExec *> *kernels) {
-  auto back_kernels = *kernels;
-  kernels->clear();
-  std::vector<kernel::KernelExec *> main_graph_kernels{};
-  for (auto &kernel : back_kernels) {
-    if (kernel->subgraph_type() != kernel::kNotSubGraph) {
-      kernels->push_back(kernel);
-    } else {
-      main_graph_kernels.push_back(kernel);
-    }
-  }
-  auto cur_subgraph_type = PartialSubGraphType(main_graph_kernels);
-  auto subgraph_kernel = kernel::KernelExecUtil::CreateSubGraphKernel(
-    main_graph_kernels, nullptr, nullptr, cur_subgraph_type, *context_, context_->get_schema_version());
-  if (subgraph_kernel == nullptr) {
-    MS_LOG(ERROR) << "create main graph for control flow model failed.";
-    return RET_ERROR;
-  }
-  kernels->insert(kernels->begin(), subgraph_kernel);
-  return RET_OK;
-}
-
-std::vector<kernel::KernelExec *> Scheduler::NonTailCallNodes() {
-  std::vector<kernel::KernelExec *> ret{};
-  if (*is_control_flow_) {
-    ret = control_flow_scheduler_->GetNonTailCalls();
-  }
-  return ret;
-}
 }  // namespace mindspore::lite

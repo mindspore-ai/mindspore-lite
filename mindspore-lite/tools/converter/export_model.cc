@@ -32,7 +32,6 @@
 #include "tools/converter/graphdef_transform.h"
 #include "tools/converter/optimizer_manager.h"
 #include "tools/converter/parser/parser_utils.h"
-#include "tools/optimizer/graph/control_flow_pass.h"
 #include "tools/optimizer/graph/clip_convert_activation_pass.h"
 #include "nnacl_c/op_base.h"
 #include "src/common/log_util.h"
@@ -281,10 +280,6 @@ STATUS ExportModel(const FuncGraphPtr &graph, const std::shared_ptr<ConverterPar
   CHECK_NULL_RETURN(optimizer);
   auto graph_pm = std::make_shared<opt::LitePassManager>("anf graph pass manager", true);
   CHECK_NULL_RETURN(graph_pm);
-  if (param->fmk_type == converter::kFmkTypeTflite || param->fmk_type == converter::kFmkTypeTf ||
-      param->fmk_type == converter::kFmkTypeOnnx) {
-    graph_pm->AddPass(std::make_shared<opt::ControlFlowPass>());
-  }
   optimizer->AddPassManager(graph_pm);
   if (optimizer->Optimize(mirror_graph) == nullptr) {
     MS_LOG(ERROR) << "run  graph pass failed.";

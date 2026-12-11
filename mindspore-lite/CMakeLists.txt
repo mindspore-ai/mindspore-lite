@@ -28,7 +28,7 @@ option(MSLITE_ENABLE_SPARSE_COMPUTE "enable sparse kernel" off)
 
 # runtime
 option(MSLITE_ENABLE_MINDRT "enable mindrt use" on)
-option(MSLITE_ENABLE_CONTROLFLOW "enable control and tensorlist" on)
+option(MSLITE_ENABLE_CONTROLFLOW "enable tensorlist" on)
 
 option(MSLITE_ENABLE_DELEGATE "enable delegate use" on)
 option(MSLITE_ENABLE_CUSTOM_KERNEL "enable extend kernel registry" on)
@@ -642,10 +642,7 @@ message(STATUS "\tMSLITE_TARGET_RISCV                        = \t${MSLITE_TARGET
 message(STATUS "\tMSLITE_ENABLE_CROPPER                      = \t${MSLITE_ENABLE_CROPPER}")
 
 # MINDRT is not a link-level prerequisite of the converter (its sources are
-# pruned cleanly when off). CONTROLFLOW is: the converter builds the
-# control-flow scheduler unconditionally and references control_flow kernels
-# that are only pruned in the src scope, so controlflow off breaks the link.
-# Testcases need the full feature set as well.
+# pruned cleanly when off). Testcases need the full feature set as well.
 if(MSLITE_ENABLE_CONVERTER AND (
         NOT MSLITE_ENABLE_STRING_KERNEL
         OR NOT MSLITE_ENABLE_CONTROLFLOW
