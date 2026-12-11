@@ -310,7 +310,18 @@ class Kev4BInferencer:
             return conv
         array = np.pad(conv.get_data_to_numpy(), ((0, 0), (0, 0), (0, 0),
                                                   (self.conv_width - width, 0)))
-        return mslite.Tensor(array)
+        return self._cache_to_device(array, conv.dtype)
+
+    def _cache_to_device(self, array, dtype):
+        """Copy one state-cache array into a device tensor.
+
+        ``predict`` hands back host tensors unless device output buffers are supplied, and the
+        branch graph would then copy the conv / recurrent caches to the device on every call.
+        The caches are pinned once here instead.
+        """
+        buffer = mslite.Tensor(shape=list(array.shape), dtype=dtype, device=self.device)
+        buffer.set_data_from_numpy(array)
+        return buffer
 
     def _pad_kv(self, kv):
         """Zero-pad the state KV to the branch graph's fixed capacity, once per state pass.
@@ -333,14 +344,17 @@ class Kev4BInferencer:
         buffer.set_data_from_numpy(array)
         return buffer
 
+    def _promote_caches(self, caches):
+        """Pin both recurrent caches and pad the KV to the branch capacity."""
+        return [self._cache_to_device(cache.get_data_to_numpy(), cache.dtype)
+                for cache in caches[:2]] + [self._pad_kv(caches[2])]
+
     def state_pass(self, ids, pos):
         """Read the state row and leave its three caches on the device."""
         feed = {"input_ids": np.asarray(ids)[None], "position_ids": np.asarray(pos)[None],
                 "attention_mask": additive_mask(len(ids), 0)}
         _resize(self.state_model, feed)
-        caches = self.state_model.predict(_feed(self.state_model, feed))
-        caches[2] = self._pad_kv(caches[2])
-        return caches
+        return self._promote_caches(self.state_model.predict(_feed(self.state_model, feed)))
 
     def prefix_caches(self, ids, pos):
         """The state caches for this exact state row, computed again only when the state changes.
@@ -463,7 +477,8 @@ class Kev4BInferencer:
         rng = np.random.default_rng(PERF_SEED)
         for state_length in state_lengths:
             elapsed, caches = self._timed(self.state_model, self._state_feed(rng, state_length), iters)
-            caches[2] = self._pad_kv(caches[2])
+            # ``_timed`` bypasses ``state_pass``; pin the caches the way the scoring path does.
+            caches = self._promote_caches(caches)
             print(f"state  S={state_length:5d}                 {elapsed:8.1f} ms", flush=True)
             for branch_length in branch_lengths:
                 feed = self._branch_feed(rng, state_length, branch_length, caches)

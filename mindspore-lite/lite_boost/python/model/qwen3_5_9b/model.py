@@ -264,7 +264,7 @@ def _fused_inproj_ba_forward(
             if conv_bias is None:
                 conv_bias = self.conv1d.bias
             y, conv_state_tm = torch.ops.lite_boost.fused_causal_conv_silu(
-                x_conv, self._conv_w_t, conv_bias, seq_len8)
+                x_conv, self._conv_w_t, conv_bias, seq_len8, None)
             if cache_params is not None:
                 cache_params.update_conv_state(conv_state_tm.transpose(1, 2), self.layer_idx)
             mixed_qkv = y.transpose(1, 2)

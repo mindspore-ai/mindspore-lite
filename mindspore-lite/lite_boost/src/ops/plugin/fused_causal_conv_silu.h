@@ -19,6 +19,7 @@
 #ifndef LITE_BOOST_OPS_PLUGIN_FUSED_CAUSAL_CONV_SILU_H_
 #define LITE_BOOST_OPS_PLUGIN_FUSED_CAUSAL_CONV_SILU_H_
 
+#include <optional>
 #include <tuple>
 #include "ATen/Tensor.h"
 
@@ -26,15 +27,18 @@ namespace lite_boost {
 
 /* NPU implementation of FusedCausalConvSilu (ascend910b / ascend_a2 op spec).
  *
- * @param x       activations [B, T, S] (BTS layout, batch-major token rows)
- * @param weight  depthwise kernel [K=4, S]
- * @param bias    per-channel bias [S] (required by this op)
- * @param seq_len int32 valid-length vector (the fixed-shape harness pads with it)
+ * @param x             activations [B, T, S] (BTS layout, batch-major token rows)
+ * @param weight        depthwise kernel [K=4, S]
+ * @param bias          per-channel bias [S] (required by this op)
+ * @param seq_len       int32 valid-length vector (the fixed-shape harness pads with it)
+ * @param conv_state_in first window's left context [B, K, S] (rows 1..K-1); undefined
+ *                      tensor = fresh sequence, zero-padded
  * @returns (y [B, T, S], conv_state [B, K, S])
  */
 std::tuple<at::Tensor, at::Tensor> FusedCausalConvSiluLiteBoostImplNPU(const at::Tensor &x, const at::Tensor &weight,
                                                                        const at::Tensor &bias,
-                                                                       const at::Tensor &seq_len);
+                                                                       const at::Tensor &seq_len,
+                                                                       const std::optional<at::Tensor> &conv_state_in);
 
 }  // namespace lite_boost
 

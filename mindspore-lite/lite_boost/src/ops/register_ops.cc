@@ -97,15 +97,17 @@ TORCH_LIBRARY(lite_boost, m) {
   )str");
 
   // FusedCausalConvSilu: Qwen3.5 gated-DeltaNet short-conv + SiLU, fixed 4 taps.
-  // BTS layout: x [B, T, S], weight [K=4, S], bias [S], int32 seq_len [1..8].
-  // Returns (y [B, T, S], conv_state [B, K, S]) — the trailing K rows are the
-  // recurrent-state cache the decode path consumes.
+  // BTS layout: x [B, T, S], weight [K=4, S], bias [S], int32 seq_len [1..8],
+  // conv_state_in [B, K, S] carrying the first window's left context (rows 1..K-1); None
+  // means a fresh sequence and zero-pads. Returns (y [B, T, S], conv_state [B, K, S]) — the
+  // trailing K rows are the recurrent-state cache the decode path consumes.
   m.def(R"str(
     fused_causal_conv_silu(
       Tensor x,
       Tensor weight,
       Tensor bias,
-      Tensor seq_len
+      Tensor seq_len,
+      Tensor? conv_state_in=None
     ) -> (Tensor, Tensor)
   )str");
 

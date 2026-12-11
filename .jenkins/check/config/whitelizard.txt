@@ -302,6 +302,11 @@ mindspore-lite/mindspore-lite/lite_boost/python/model/qwen3_5_9b/graph_decode.py
 # one straight-line sequence of cube/vector steps.
 mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_silu/op_host/fused_causal_conv_silu_tiling.cpp:optiling::TilingFunc
 mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_silu/op_kernel/fused_causal_conv_silu.cpp:fused_causal_conv_silu
+# The panel loop is one producer/consumer pipeline: the deferred store and the prefetch of
+# the next unit are the same straight-line body as the compute they overlap with. The load and
+# conv-state helpers below it are single MTE2/MTE3 parameter builds each (strided DataCopy
+# layouts and their two syncs), not branch-heavy bodies worth splitting further.
+mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_silu/op_kernel/fused_causal_conv_silu_body.h:IssueLoad, EmitConvStateSlice, EmitConvState, RunKernel
 # q/k norm+RoPE: the shape and UB checks and the tiling budget walk form one
 # linear validation sequence.
 mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qk_norm_rope_bsh/op_host/fused_qk_norm_rope_bsh_tiling.cpp:optiling::FusedQKNormRopeBSHTiling::ParseAndCheck
