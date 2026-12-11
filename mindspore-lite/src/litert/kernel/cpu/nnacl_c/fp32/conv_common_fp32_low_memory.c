@@ -76,6 +76,8 @@ void ConvFp32LowMemory(const float *input_data, float *row2col_input, const floa
   if (end_hw <= 0) {
     return;
   }
+  // LeakyReLU is applied below on the whole output, so the matmul must not clamp.
+  ActType matmul_act = conv_param->act_type_ == ActType_LeakyRelu ? ActType_No : conv_param->act_type_;
   int out_stride = conv_param->output_channel_ * cal_num;
   int deep = conv_param->kernel_h_ * conv_param->kernel_w_ * conv_param->input_channel_;
   size_t input_size = deep * cal_num * sizeof(float);
@@ -88,8 +90,16 @@ void ConvFp32LowMemory(const float *input_data, float *row2col_input, const floa
       memset(row2col_input, 0, input_size);
       Im2ColPackUnitFp32Lowmemory(input_data + in_offset, conv_param, row2col_input, real_cal_row, i);
       float *gemm_output = output_data + out_offset;
-      MatmulLowMemory(row2col_input, weight, gemm_output, bias_data, (int)conv_param->act_type_, deep, real_cal_row,
-                      out_channel, false, true);
+      MatmulLowMemory(row2col_input, weight, gemm_output, bias_data, matmul_act, deep, real_cal_row, out_channel, false,
+                      true);
+    }
+  }
+  if (conv_param->act_type_ == ActType_LeakyRelu) {
+    int total = conv_param->input_batch_ * output_hw * conv_param->output_channel_;
+    for (int i = 0; i < total; i++) {
+      if (output_data[i] < 0.0f) {
+        output_data[i] *= conv_param->leaky_alpha_;
+      }
     }
   }
 }

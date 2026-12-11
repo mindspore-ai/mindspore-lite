@@ -15,6 +15,8 @@
  */
 
 #include "coder/opcoders/nnacl/fp32/convolution_fp32_coder.h"
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,8 +30,46 @@
 
 using mindspore::schema::PrimitiveType_Conv2DFusion;
 namespace mindspore::lite::micro::nnacl {
+namespace {
+void CodeStaticArray(NNaclFp32Serializer *code, const std::string &type, const std::string &name,
+                     const std::vector<int> &values) {
+  *code << "    static const " << type << " " << name << "[" << values.size() << "] = {";
+  for (size_t i = 0; i < values.size(); ++i) {
+    if (i > 0) {
+      *code << ", ";
+    }
+    *code << values[i];
+  }
+  *code << "};\n";
+}
+}  // namespace
+
+bool ConvolutionFP32Coder::UseLowMemoryConv() const {
+  // A weight-quantized model needs the init-time dequantization, which is tied to the packed kernels.
+  return (target_ == kRiscV || target_ == kARM32) && !de_quant_flag_;
+}
+
+bool ConvolutionFP32Coder::IsConv1dGeom() const {
+  const auto &in_shape = input_tensors_.at(kInputIndex)->shape();
+  const auto &out_shape = output_tensors_.at(kOutputIndex)->shape();
+  return in_shape.size() == DIMENSION_4D && out_shape.size() == DIMENSION_4D && in_shape[kNHWC_N] == 1 &&
+         in_shape[kNHWC_H] == 1 && out_shape[kNHWC_N] == 1 && out_shape[kNHWC_H] == 1;
+}
+
 int ConvolutionFP32Coder::InitTmpBuffer() {
   int in_channel = conv_param_->input_channel_;
+  if (UseLowMemoryConv()) {
+    // The 1D short cut reads the input in place. Otherwise only one row2col tile is needed,
+    // the low-memory kernel is single-threaded and needs no col-major buffer.
+    if (IsConv1dGeom()) {
+      return RET_OK;
+    }
+    packed_input_size_ = static_cast<size_t>(conv_param_->kernel_h_) * conv_param_->kernel_w_ * in_channel * C12NUM *
+                         DataTypeSize(data_type_);
+    packed_input_ = allocator_->Malloc(data_type_, packed_input_size_, kWorkspace);
+    MS_CHECK_PTR(packed_input_);
+    return RET_OK;
+  }
   int uint_size = conv_param_->kernel_h_ * conv_param_->kernel_w_ * in_channel * C12NUM * thread_num_;
   packed_input_size_ = uint_size * DataTypeSize(data_type_);
   packed_input_ = allocator_->Malloc(data_type_, packed_input_size_, kWorkspace);
@@ -63,6 +103,10 @@ int ConvolutionFP32Coder::InitWeightBias(CoderContext *const context) {
   int out_channel = filter_tensor_->Batch();
   conv_param_->input_channel_ = in_channel;
   conv_param_->output_channel_ = out_channel;
+  if (UseLowMemoryConv()) {
+    // The low-memory kernels read the original row-major weight and the bias tensor directly.
+    return RET_OK;
+  }
   int kernel_plane = kernel_h * kernel_w;
   int oc_block = C8NUM;
   if (target_ == kARM32) {
@@ -114,6 +158,11 @@ int ConvolutionFP32Coder::InitWeightBias(CoderContext *const context) {
 }
 
 void ConvolutionFP32Coder::CollectFilesForFunc(CoderContext *const context) {
+  if (UseLowMemoryConv()) {
+    Collect(context, {"nnacl_c/fp32/conv_common_fp32_low_memory.h"},
+            {"conv_common_fp32_low_memory.c", "conv_1d_low_memory.c", "matmul_fp32.c"});
+    return;
+  }
   if (target_ == kARM32) {
     Collect(context, {}, {},
             {
@@ -172,6 +221,9 @@ void ConvolutionFP32Coder::CollectFilesForFunc(CoderContext *const context) {
 
 int ConvolutionFP32Coder::DoCode(CoderContext *const context) {
   CollectFilesForFunc(context);
+  if (UseLowMemoryConv()) {
+    return CodeLowMemoryConv(context);
+  }
 
   NNaclFp32Serializer code;
   // call the op function
@@ -188,6 +240,50 @@ int ConvolutionFP32Coder::DoCode(CoderContext *const context) {
   } else {
     code.CodeFunction("ConvFp32", input_tensor_, packed_input_str, packed_weight_str, bias_data_, col_major_input_str,
                       output_tensor_, kDefaultTaskId, "&conv_parameter");
+  }
+  context->AppendCode(code.str());
+  return RET_OK;
+}
+
+int ConvolutionFP32Coder::CodeLowMemoryConv(CoderContext *const context) {
+  NNaclFp32Serializer code;
+  if (!IsConv1dGeom()) {
+    // ConvFp32LowMemory clears every im2col tile by itself, so the workspace needs no memset here.
+    auto row2col_str = MemoryAllocator::GetInstance()->GetRuntimeAddr(static_cast<float *>(packed_input_));
+    code.CodeStruct("conv_parameter", *conv_param_);
+    code.CodeFunction("ConvFp32LowMemory", input_tensor_, row2col_str, filter_tensor_, bias_tensor_, output_tensor_,
+                      "&conv_parameter");
+    context->AppendCode(code.str());
+    return RET_OK;
+  }
+
+  const auto &in_shape = input_tensors_.at(kInputIndex)->shape();
+  const auto &out_shape = output_tensors_.at(kOutputIndex)->shape();
+  std::vector<int> dims = {conv_param_->kernel_w_, conv_param_->stride_w_, conv_param_->dilation_w_,
+                           conv_param_->pad_l_};
+  dims.insert(dims.end(), in_shape.begin(), in_shape.end());
+  dims.insert(dims.end(), out_shape.begin(), out_shape.end());
+  bool fits_u8 = std::all_of(dims.begin(), dims.end(), [](int v) { return v >= 0 && v <= UINT8_MAX; });
+  if (fits_u8) {
+    Conv1DInferParameter infer_param = {static_cast<uint8_t>(conv_param_->kernel_w_),
+                                        static_cast<uint8_t>(conv_param_->stride_w_),
+                                        static_cast<uint8_t>(conv_param_->dilation_w_),
+                                        static_cast<uint8_t>(conv_param_->pad_l_),
+                                        conv_param_->act_type_,
+                                        conv_param_->leaky_alpha_};
+    code.CodeStruct("conv_parameter", infer_param);
+    CodeStaticArray(&code, "uint8_t", "input_shape", in_shape);
+    CodeStaticArray(&code, "uint8_t", "output_shape", out_shape);
+    code.CodeFunction("Conv1DFp32LowMemory", input_tensor_, filter_tensor_, bias_tensor_, output_tensor_, "input_shape",
+                      "output_shape", "conv_parameter");
+  } else {
+    Conv1DInferParameter32 infer_param = {conv_param_->kernel_w_, conv_param_->stride_w_, conv_param_->dilation_w_,
+                                          conv_param_->pad_l_,    conv_param_->act_type_, conv_param_->leaky_alpha_};
+    code.CodeStruct("conv_parameter", infer_param);
+    CodeStaticArray(&code, "int32_t", "input_shape", in_shape);
+    CodeStaticArray(&code, "int32_t", "output_shape", out_shape);
+    code.CodeFunction("Conv1DFp32LowMemory32", input_tensor_, filter_tensor_, bias_tensor_, output_tensor_,
+                      "input_shape", "output_shape", "conv_parameter");
   }
   context->AppendCode(code.str());
   return RET_OK;

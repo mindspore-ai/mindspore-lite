@@ -45,6 +45,14 @@ class ConvolutionFP32Coder : public Conv2DBaseCoder {
 
   int Resize();
 
+  // RISCV and ARM32 drop the weight/input packing and call the low-memory kernels directly.
+  bool UseLowMemoryConv() const;
+
+  // NHWC tensor with H == 1 and batch == 1, i.e. a 1D conv that needs no im2col.
+  bool IsConv1dGeom() const;
+
+  int CodeLowMemoryConv(CoderContext *const context);
+
   void *packed_weight_{nullptr};
 
   void *bias_data_{nullptr};

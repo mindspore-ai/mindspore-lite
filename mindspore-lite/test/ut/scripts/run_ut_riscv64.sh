@@ -172,6 +172,8 @@ log_info "Launching tests with QEMU (sysroot: ${QEMU_LIB_PATH})"
 declare -a TC_LIST=(
     "TestMatMulFp32*"
     "TestConvolutionFp32*"
+    "ConvLowMemoryFp32Test*"
+    "ConvInt8LowMemoryTest*"
 )
 
 tcs="$(IFS=:; echo "${TC_LIST[*]}")"

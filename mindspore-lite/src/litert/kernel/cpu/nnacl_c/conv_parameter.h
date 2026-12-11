@@ -55,7 +55,29 @@ typedef struct ConvParameter {
   int out_format_;
 
   bool dynamic_shape_;
+  // Must stay the last member: the micro serializers initialize ConvParameter positionally.
+  float leaky_alpha_; /* negative slope of the fused LeakyReLU activation */
 } ConvParameter;
+
+// Shape-baked parameters of the low-memory 1D conv, a compact subset of ConvParameter.
+typedef struct Conv1DInferParameter {
+  uint8_t kernel_w_;
+  uint8_t stride_w_;
+  uint8_t dilation_w_;
+  uint8_t pad_l_;
+  ActType act_type_;
+  float leaky_alpha_;
+} Conv1DInferParameter;
+
+// int32 variant, for shapes and geometry beyond the uint8 range.
+typedef struct Conv1DInferParameter32 {
+  int32_t kernel_w_;
+  int32_t stride_w_;
+  int32_t dilation_w_;
+  int32_t pad_l_;
+  ActType act_type_;
+  float leaky_alpha_;
+} Conv1DInferParameter32;
 
 typedef struct ConvComputeParam {
   int kernel_h_;
