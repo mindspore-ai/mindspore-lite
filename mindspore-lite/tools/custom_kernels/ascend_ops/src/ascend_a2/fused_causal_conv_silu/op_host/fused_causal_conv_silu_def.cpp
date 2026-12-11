@@ -22,13 +22,45 @@ namespace ops {
 class FusedCausalConvSilu : public OpDef {
  public:
   explicit FusedCausalConvSilu(const char *name) : OpDef(name) {
-    this->Input("x").ParamType(REQUIRED).DataType({ge::DT_BF16}).Format({ge::FORMAT_ND});
-    this->Input("weight").ParamType(REQUIRED).DataType({ge::DT_BF16}).Format({ge::FORMAT_ND});
-    this->Input("bias").ParamType(REQUIRED).DataType({ge::DT_BF16}).Format({ge::FORMAT_ND});
+    // x/weight/bias/y/conv_state accept BOTH BF16 and FP16 via DataTypeList/FormatList (the
+    // multi-dtype API); tiling rejects mixed combinations, so only the all-BF16 and all-FP16
+    // kernel binaries are ever selected. A single-dtype `DataType({...})` with a multi-element
+    // list trips "Inconsistent format/data type size" — DataTypeList is the correct API (same
+    // pattern as ChunkGatedDeltaRule).
+    this->Input("x")
+      .ParamType(REQUIRED)
+      .DataTypeList({ge::DT_BF16, ge::DT_FLOAT16})
+      .FormatList({ge::FORMAT_ND, ge::FORMAT_ND});
+    this->Input("weight")
+      .ParamType(REQUIRED)
+      .DataTypeList({ge::DT_BF16, ge::DT_FLOAT16})
+      .FormatList({ge::FORMAT_ND, ge::FORMAT_ND});
+    this->Input("bias")
+      .ParamType(REQUIRED)
+      .DataTypeList({ge::DT_BF16, ge::DT_FLOAT16})
+      .FormatList({ge::FORMAT_ND, ge::FORMAT_ND});
     this->Input("seq_len").ParamType(REQUIRED).DataType({ge::DT_INT32}).Format({ge::FORMAT_ND});
+    // conv_state_in ([B, K, C]) supplies the first window's left context (rows 1..K-1; row 0
+    // only feeds the following step's cache). Fresh sequences pass a zeros constant, whose
+    // rows reproduce the in-kernel zero pad. It is REQUIRED rather than OPTIONAL because GE's
+    // OM build compares the node-recorded input param types against the OpDef exactly and the
+    // CANN MindIR adapter stamps every Custom-node input Required — an Optional def input
+    // fails that check.
+    this->Input("conv_state_in")
+      .ParamType(REQUIRED)
+      .DataTypeList({ge::DT_BF16, ge::DT_FLOAT16})
+      .FormatList({ge::FORMAT_ND, ge::FORMAT_ND});
 
-    this->Output("y").ParamType(REQUIRED).DataType({ge::DT_BF16}).Format({ge::FORMAT_ND}).AutoContiguous();
-    this->Output("conv_state").ParamType(REQUIRED).DataType({ge::DT_BF16}).Format({ge::FORMAT_ND}).AutoContiguous();
+    this->Output("y")
+      .ParamType(REQUIRED)
+      .DataTypeList({ge::DT_BF16, ge::DT_FLOAT16})
+      .FormatList({ge::FORMAT_ND, ge::FORMAT_ND})
+      .AutoContiguous();
+    this->Output("conv_state")
+      .ParamType(REQUIRED)
+      .DataTypeList({ge::DT_BF16, ge::DT_FLOAT16})
+      .FormatList({ge::FORMAT_ND, ge::FORMAT_ND})
+      .AutoContiguous();
 
     OpAICoreConfig aicoreConfig;
     aicoreConfig.DynamicCompileStaticFlag(true)

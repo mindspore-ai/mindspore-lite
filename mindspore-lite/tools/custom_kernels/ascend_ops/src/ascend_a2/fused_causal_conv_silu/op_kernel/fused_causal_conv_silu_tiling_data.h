@@ -26,8 +26,17 @@
 // kernel; CANN's REGISTER_TILING_DEFAULT / GET_TILING_DATA accept the qualified type
 // (see the kernel entry).
 namespace fused_causal_conv_silu_tiling_detail {
-constexpr int64_t kFusedConvTileC = 512;
-constexpr int64_t kFusedConvTileTR = 16;
+// TILE_C is ONE vector repeat wide (64 fp32 = 256B), which is what lets the conv taps be a
+// single repeat-form instruction per tap: the 64-channel weight slice is the repeat length, so
+// src1RepStride=0 broadcasts it and every repeat walks the next panel row contiguously. With
+// TILE_C=512 the same op degenerated into TILE_C/64 group instructions of TR repeats, and the
+// 512-wide fp32 panels made each repeat stride over 2KB (measured 15.6 us/pass vs 9.1).
+// TR then trades x-window overlap (3 rows of 131, 2.3%) against UB traffic and unit count;
+// 128 rows keeps nUnits = (C/64)*(T/128) = 2048 at C=8192/T=2048, the same balance as before.
+constexpr int64_t kFusedConvTileC = 64;
+
+constexpr int64_t kFusedConvTileTR = 128;
+
 constexpr uint64_t kFusedCausalConvSiluAlign = 8;
 #pragma pack(push, 8)
 struct alignas(kFusedCausalConvSiluAlign) FusedCausalConvSiluTilingData {
@@ -36,9 +45,10 @@ struct alignas(kFusedCausalConvSiluAlign) FusedCausalConvSiluTilingData {
   int64_t S;
   int64_t K;
   int64_t usedCoreNum;
+  int64_t isFp16;  // 1 = x/weight/bias/conv_state_in/y/conv_state are FP16; 0 = BF16 (both share fp32 math)
 };
 #pragma pack(pop)
 }  // namespace fused_causal_conv_silu_tiling_detail
-static_assert(sizeof(fused_causal_conv_silu_tiling_detail::FusedCausalConvSiluTilingData) == 40, "tiling struct size");
+static_assert(sizeof(fused_causal_conv_silu_tiling_detail::FusedCausalConvSiluTilingData) == 48, "tiling struct size");
 
 #endif

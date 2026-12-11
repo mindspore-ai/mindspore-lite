@@ -29,17 +29,22 @@ namespace lite_boost {
 
 std::tuple<at::Tensor, at::Tensor> FusedCausalConvSiluLiteBoostImplNPU(const at::Tensor &x, const at::Tensor &weight,
                                                                        const at::Tensor &bias,
-                                                                       const at::Tensor &seq_len) {
+                                                                       const at::Tensor &seq_len,
+                                                                       const std::optional<at::Tensor> &conv_state_in) {
   // x [B, T, S] in, y [B, T, S] out (same options/format as x). conv_state keeps the
   // trailing K taps of the pre-SiLU convolution per channel so the decode path can seed
-  // the next step: [B, K, S].
+  // the next step: [B, K, S]. conv_state_in supplies the first window's left context;
+  // nullopt (fresh sequence) becomes a zeros constant, whose rows reproduce the kernel's
+  // zero pad.
   const int64_t T = x.size(1);
   const int64_t C = weight.size(1);
   const int64_t K = weight.size(0);
+  const at::Tensor state_in =
+    conv_state_in.has_value() ? conv_state_in.value() : at::zeros({x.size(0), K, C}, x.options());
   at::Tensor y = at_npu::native::empty_with_format({1, T, C}, x.options(), at_npu::native::get_npu_format(x));
   at::Tensor conv_state = at_npu::native::empty_with_format({1, K, C}, x.options(), at_npu::native::get_npu_format(x));
 
-  EXEC_NPU_CMD<kOpNameFusedCausalConvSilu>(x, weight, bias, seq_len, y, conv_state);
+  EXEC_NPU_CMD<kOpNameFusedCausalConvSilu>(x, weight, bias, seq_len, state_in, y, conv_state);
 
   return std::tuple<at::Tensor, at::Tensor>(y, conv_state);
 }
