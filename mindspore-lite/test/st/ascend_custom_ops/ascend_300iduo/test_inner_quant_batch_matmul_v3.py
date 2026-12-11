@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+# Copyright 2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
+"""InnerQuantBatchMatmulV3 single-operator case matrix (Atlas 300I Duo).
+
+W8A8 quantized batch matmul with the per-token dequantization epilogue
+(x1 int8 NZ [M, K], x2 int8 NZ [N, K] with transpose_x2=1, scale fp32 [N],
+pertoken_scale fp32 [M] required, optional int32 bias [N], y fp16 NZ [M, N]):
+
+    acc[m, n] = sum_k x1[m, k] * x2[n, k]          # int32 L0C accumulate
+    acc      += bias[n]                            # only when offset is absent
+    y[m, n]   = fp16( fp32(acc) * scale[n] * pertoken_scale[m] )
+
+The int32 accumulation is exact, so the golden is exact up to the single
+fp16 exit cast. Ports are detected by their DECLARED format (not the storage
+shape), so the standard [M, K] view registration drives the NZ kernel path
+correctly; only the origin shapes feed m / n / k.
+
+Contract highlights: k must be a multiple of 32 (int8 NZ C0); transpose_x2
+must be 1, quant_dtype must be float16 and group_size 0; the offset port
+takes part in binding only and drops bias on this per-token path.
+
+Rejection cases cover the guards that surface at GetWorkspaceSize: the shape
+contract in tiling (k a multiple of 32, x1/x2 k agreement, agreeing batch
+dims) and the op-def dtype/format contract (fp16 scale, ND x1). The attr
+contract (transpose_x1/transpose_x2, group_size, quant_dtype) and the
+scale/pertoken numel checks are NOT observable through aclnn: probe-verified,
+their failing tiling pass logs the error and a second tiling pass then
+accepts, so GetWorkspaceSize still returns success (a missing required
+pertoken_scale instead surfaces as a device fault at sync). Those guards
+bind on the GE path only and are not asserted here.
+"""
+import numpy as np
+
+from aclnn_runtime import ACL_FORMAT_ND, BaseCase, nz2nd
+from test_utils import salted_rng, smoke_metrics
+
+OP = "InnerQuantBatchMatmulV3"
+
+NRMSE_TOL = 1e-3
+COSINE_TOL = 0.9999
+INT8_FRACTAL_COLS = 32      # int8 NZ C0 (512B fractals)
+FP16_FRACTAL_COLS = 16
+
+INT8_PATTERNS = ("uniform", "small", "extremes", "zeros", "sparse", "const")
+SCALE_PATTERNS = ("uniform", "tiny", "large", "zeros")
+FP16_ABNORMAL = ("inf", "nan")
+
+
+def _int8_data(shape, pattern, rng):
+    """int8 activations/weights: full-range, small-range, saturation, ..."""
+    shape = tuple(shape)
+    if pattern == "uniform":
+        return rng.integers(-128, 128, shape, dtype=np.int8)
+    if pattern == "small":
+        return rng.integers(-16, 16, shape, dtype=np.int8)
+    if pattern == "zeros":
+        return np.zeros(shape, np.int8)
+    if pattern == "extremes":
+        flat = np.where(rng.random(shape) < 0.5, 127, -127)
+        return flat.astype(np.int8)
+    if pattern == "sparse":
+        data = np.zeros(shape, np.int8)
+        mask = rng.random(shape) < 0.02
+        data[mask] = rng.choice([-127, 127], size=int(mask.sum())).astype(np.int8)
+        return data
+    if pattern == "const":
+        return np.full(shape, 5, np.int8)
+    raise ValueError(f"unknown int8 pattern {pattern}")
+
+
+def _scale_data(shape, pattern, rng, use_abnormal=False):
+    """scale / pertoken_scale weights: uniform, tiny, large, zeros or inf."""
+    if use_abnormal:
+        return np.where(rng.random(shape) < 0.5, np.inf, -np.inf).astype(np.float32)
+    if pattern == "uniform":
+        return rng.uniform(0.01, 0.1, shape).astype(np.float32)
+    if pattern == "tiny":
+        return rng.uniform(1e-4, 1e-3, shape).astype(np.float32)
+    if pattern == "large":
+        return rng.uniform(1.0, 10.0, shape).astype(np.float32)
+    if pattern == "zeros":
+        return np.zeros(shape, np.float32)
+    raise ValueError(f"unknown scale pattern {pattern}")
+
+
+def _golden(x1, x2, scale, pertoken, bias):
+    """Exact int32 accumulation + the fixed two-multiply fp32 epilogue."""
+    acc = x1.astype(np.int32) @ np.swapaxes(x2.astype(np.int32), -1, -2)
+    if bias is not None:
+        acc = acc + bias.astype(np.int32)
+    y = acc.astype(np.float32) * scale[..., None, :] * pertoken[..., :, None]
+    return y.astype(np.float16)
+
+
+def _make(runtime, name, m_rows, n_out, kdim, batch=0, bias=False,
+          offset=False, act_pattern="uniform", scale_pattern="uniform",
+          abnormal=False, seed=0):
+    """Build one case: NZ int8 inputs, exact golden, fp16 gates."""
+    rng = salted_rng(seed)
+    lead = (batch,) if batch else ()
+    x1_shape = lead + (m_rows, kdim)
+    x2_shape = lead + (n_out, kdim)
+    x1 = _int8_data(x1_shape, act_pattern, rng)
+    x2 = _int8_data(x2_shape, act_pattern, rng)
+    scale = _scale_data((n_out,), scale_pattern, rng, use_abnormal=abnormal)
+    pertoken = _scale_data((m_rows,), scale_pattern, rng, use_abnormal=abnormal)
+    bias_data = rng.integers(-1000, 1000, (n_out,)).astype(np.int32) if bias else None
+
+    t_x1 = runtime.tensor_nz(x1, INT8_FRACTAL_COLS, "x1")
+    t_x2 = runtime.tensor_nz(x2, INT8_FRACTAL_COLS, "x2")
+    t_scale = runtime.tensor(scale, ACL_FORMAT_ND, "scale")
+    # The offset port binds but is ignored on the per-token path; when it is
+    # present the bias is dropped by contract.
+    t_offset = runtime.tensor(np.zeros(n_out, np.int32), ACL_FORMAT_ND, "offset") \
+        if offset else None
+    t_bias = runtime.tensor(bias_data, ACL_FORMAT_ND, "bias") \
+        if bias_data is not None else None
+    t_pertoken = runtime.tensor(pertoken, ACL_FORMAT_ND, "pertoken_scale")
+    t_y = runtime.out_nz(lead + (m_rows, n_out), np.float16, FP16_FRACTAL_COLS, "y")
+
+    ref = _golden(x1, x2, scale, pertoken,
+                  None if offset else bias_data)
+
+    def _decode(raw):
+        shape = lead + (m_rows, n_out)
+        blocks = batch if batch else 1
+        flat = np.asarray(raw).reshape(blocks, -1)
+        out = np.stack([nz2nd(flat[i], m_rows, n_out, FP16_FRACTAL_COLS, np.float16)
+                        for i in range(blocks)])
+        return out.reshape(shape)
+
+    def check(outs):
+        if abnormal:
+            return smoke_metrics(outs)
+        y = _decode(outs["y"])
+        y64 = np.asarray(y, np.float64).ravel()
+        r64 = np.asarray(ref, np.float64).ravel()
+        fin = np.isfinite(y64) & np.isfinite(r64)
+        mask_mismatch = int(np.count_nonzero(np.isfinite(y64) != np.isfinite(r64)))
+        if fin.any():
+            diff = y64[fin] - r64[fin]
+            nrmse = float(np.sqrt(np.mean(diff * diff))
+                          / (np.sqrt(np.mean(r64[fin] * r64[fin])) + 1e-12))
+            norm_y = float(np.linalg.norm(y64[fin]))
+            norm_r = float(np.linalg.norm(r64[fin]))
+            cos = 1.0 if norm_y == 0.0 and norm_r == 0.0 else \
+                float(y64[fin] @ r64[fin] / (norm_y * norm_r + 1e-12))
+            max_abs = float(np.abs(diff).max())
+        else:
+            nrmse, cos, max_abs = 0.0, 1.0, 0.0
+        return {
+            "nonfinite_mismatch": (mask_mismatch, mask_mismatch == 0),
+            "max_abs_err": (max_abs, True),
+            "nrmse": (nrmse, nrmse <= NRMSE_TOL),
+            "cosine": (cos, cos >= COSINE_TOL),
+        }
+
+    tag = (f"M{m_rows}xN{n_out}xK{kdim}"
+           + (f"_B{batch}" if batch else "")
+           + ("_bias" if bias and not offset else "")
+           + ("_offset" if offset else "")
+           + f"_{act_pattern}_{scale_pattern}")
+    return BaseCase(f"{name}__{tag}", OP,
+                    [t_x1, t_x2, t_scale, t_offset, t_bias, t_pertoken,
+                     1, 0, 1, 0, t_y], [t_y], tag, check,
+                    decode={"y": np.float16}, seed=seed, refs={"y": ref},
+                    repeat_check=not abnormal)
+
+
+def cases(runtime):
+    """Matrix: shape grid, K multiples, bias/offset, batch, patterns, reject."""
+    specs = []
+
+    def add(name, m_rows, n_out, kdim, **kw):
+        specs.append({"name": name, "m_rows": m_rows, "n_out": n_out,
+                      "kdim": kdim, "seed": 8000 + len(specs), **kw})
+
+    # A. Shape grid (M/N/K) with K a multiple of 32
+    for (m_rows, n_out, kdim) in ((16, 64, 64), (32, 128, 128), (64, 64, 256),
+                                  (128, 256, 256), (256, 512, 512),
+                                  (7, 33, 32), (1, 16, 96), (512, 512, 1024)):
+        add(f"grid_m{m_rows}_n{n_out}_k{kdim}", m_rows, n_out, kdim)
+    # B. Large-K accumulation (int32 exactness across many base blocks,
+    #    including the deployment K values); the full [1536, 12288, 4096]
+    #    deployment shape is left out only because its fp64-free int32 golden
+    #    matmul is too slow for CI -- the swizzle override it exercises is a
+    #    pure schedule change and does not alter numerics.
+    add("large_k2048", 32, 64, 2048)
+    add("large_k4096", 16, 32, 4096)
+    add("deploy_k8192", 16, 64, 8192)
+    add("deploy_k12288", 16, 64, 12288)
+    # C. Bias path (offset absent -> bias applies)
+    add("bias", 64, 128, 256, bias=True)
+    add("bias_large_m", 256, 64, 512, bias=True)
+    # D. Offset path (offset present -> bias dropped by contract)
+    add("offset_only", 64, 128, 256, offset=True)
+    add("offset_plus_bias_ignored", 64, 128, 256, bias=True, offset=True)
+    # E. Batch folding (leading batch dims)
+    add("batch2", 32, 64, 128, batch=2)
+    add("batch3_bias", 16, 32, 64, batch=3, bias=True)
+    # F. int8 data patterns
+    for pat in INT8_PATTERNS:
+        add(f"act_{pat}", 64, 128, 256, act_pattern=pat)
+    # G. scale / pertoken patterns (tiny / large / zeros -> y zero contract)
+    for pat in SCALE_PATTERNS:
+        add(f"scale_{pat}", 64, 128, 256, scale_pattern=pat)
+    # H. Abnormal scales (inf -> smoke only: no numeric contract)
+    add("abnormal_scale", 64, 128, 256, abnormal=True)
+    out = [_make(runtime, **spec) for spec in specs]
+    # I. Contract rejections: k not a 32 multiple / mismatched between x1 and
+    #    x2, disagreeing batch dims (tiling), fp16 scale dtype, ND x1 storage.
+    out.append(_rejected(runtime, "reject_k48", (64, 48), (128, 48),
+                         seed=8100))
+    out.append(_rejected(runtime, "reject_k_mismatch", (64, 256), (128, 288),
+                         seed=8101))
+    out.append(_rejected(runtime, "reject_batch_mismatch", (2, 32, 256),
+                         (3, 128, 256), seed=8102))
+    out.append(_rejected(runtime, "reject_scale_fp16", (64, 256), (128, 256),
+                         scale_dtype=np.float16, seed=8103))
+    out.append(_rejected(runtime, "reject_x1_nd", (64, 256), (128, 256),
+                         x1_nz=False, seed=8104))
+    return out
+
+
+def _rejected(runtime, name, x1_shape, x2_shape, scale_dtype=np.float32,
+              x1_nz=True, seed=0):
+    """A contract violation: GetWorkspaceSize must refuse it.
+
+    ``x2``'s K may differ from ``x1``'s (k mismatch); ``x1_nz`` registers x1
+    ND instead of FRACTAL_NZ (the ports are NZ-only); ``scale_dtype`` may be
+    fp16 (the op-def fixes fp32).
+    """
+    rng = salted_rng(seed)
+    x1 = rng.integers(-128, 128, x1_shape, dtype=np.int8)
+    x2 = rng.integers(-128, 128, x2_shape, dtype=np.int8)
+    m_rows = int(np.prod(x1_shape[:-1]))
+    n_out = int(np.prod(x2_shape[:-1]))
+    scale = rng.uniform(0.01, 0.1, n_out).astype(scale_dtype)
+    pertoken = rng.uniform(0.01, 0.1, m_rows).astype(np.float32)
+    t_x1 = (runtime.tensor_nz(x1, INT8_FRACTAL_COLS, "x1") if x1_nz
+            else runtime.tensor(x1, ACL_FORMAT_ND, "x1"))
+    t_x2 = runtime.tensor_nz(x2, INT8_FRACTAL_COLS, "x2")
+    t_scale = runtime.tensor(scale, ACL_FORMAT_ND, "scale")
+    t_pertoken = runtime.tensor(pertoken, ACL_FORMAT_ND, "pertoken_scale")
+    t_y = runtime.out_nz(x1_shape[:-1] + (x2_shape[-2],), np.float16,
+                         FP16_FRACTAL_COLS, "y")
+    return BaseCase(name, OP,
+                    [t_x1, t_x2, t_scale, None, None, t_pertoken,
+                     1, 0, 1, 0, t_y], [], "reject", lambda unused_outs: {},
+                    expect_error=True, seed=seed)
