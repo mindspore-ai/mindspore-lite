@@ -165,7 +165,9 @@ void SentencePieceCodec::SetVocab(const Vocabulary &vocabulary) {
 
 bool SentencePieceCodec::Load(const uint8_t *data, size_t size, size_t &offset) {
   uint32_t sp_model_size = ReadU32(data, offset, size);
-  if (offset + sp_model_size > size) return false;
+  if (offset + sp_model_size > size) {
+    return false;
+  }
 
   bool parsed = ParseModel(data + offset, sp_model_size);
   offset += sp_model_size;
@@ -199,7 +201,9 @@ bool SentencePieceCodec::ParseModel(const uint8_t *data, size_t size) {
 
     if (field_number == kSpFieldPieces && wire_type == kWtLenDelim) {
       uint64_t msg_len = ReadVarint(data, pos, size);
-      if (pos + msg_len > size) break;
+      if (pos + msg_len > size) {
+        break;
+      }
 
       size_t msg_end = pos + msg_len;
 
@@ -241,7 +245,9 @@ bool SentencePieceCodec::ParseModel(const uint8_t *data, size_t size) {
 
 std::vector<std::string> SentencePieceCodec::ViterbiEncode(const std::string &text) {
   size_t n = text.size();
-  if (n == 0) return {};
+  if (n == 0) {
+    return {};
+  }
 
   const float kNegInf = -1e10f;
   std::vector<float> best_score(n + 1, kNegInf);
@@ -249,12 +255,16 @@ std::vector<std::string> SentencePieceCodec::ViterbiEncode(const std::string &te
   best_score[0] = 0.0f;
 
   for (size_t i = 0; i < n; ++i) {
-    if (best_score[i] <= kNegInf + 1.0f) continue;
+    if (best_score[i] <= kNegInf + 1.0f) {
+      continue;
+    }
 
     for (size_t len = 1; len <= n - i && len <= kMaxViterbiPieceLen; ++len) {
       std::string piece = text.substr(i, len);
       auto score_it = piece_score_.find(piece);
-      if (score_it == piece_score_.end()) continue;
+      if (score_it == piece_score_.end()) {
+        continue;
+      }
 
       float score = best_score[i] + score_it->second;
       if (score > best_score[i + len]) {
@@ -287,7 +297,6 @@ std::vector<std::string> SentencePieceCodec::ByteFallbackEncode(const std::strin
   while (i < text.size()) {
     unsigned char c = static_cast<unsigned char>(text[i]);
     size_t char_len = Utf8CharLen(c);
-
     if (char_len == 1) {
       std::ostringstream oss;
       oss << "<0x" << std::uppercase << std::hex << std::setw(kHexDigitsPerByte) << std::setfill('0')
@@ -338,7 +347,9 @@ std::vector<std::string> SentencePieceCodec::ByteFallbackEncode(const std::strin
 }
 
 std::vector<std::string> SentencePieceCodec::Encode(const std::string &text) {
-  if (text.empty()) return {};
+  if (text.empty()) {
+    return {};
+  }
 
   std::string normalized;
   for (size_t i = 0; i < text.size();) {
@@ -355,7 +366,9 @@ std::vector<std::string> SentencePieceCodec::Encode(const std::string &text) {
     }
   }
 
-  if (normalized.empty()) return {};
+  if (normalized.empty()) {
+    return {};
+  }
 
   if (static_cast<unsigned char>(normalized[0]) != 0xe2) {
     bool starts_with_marker = normalized.compare(0, kSpMarkerLen, kSpMarker) == 0;

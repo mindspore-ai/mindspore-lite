@@ -23,7 +23,6 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <cstring>
 #include <string>
 #include <vector>
 #include <limits>
@@ -31,8 +30,12 @@
 #include "sampler/sampler.h"
 #include "sampler/sampler_npu.h"
 #include "backend/common/backend.h"
+#include "include/securec.h"
+#include "FakeSamplePort.h"
 
 namespace {
+using mslite_llm::test::FakeSamplePort;
+using mslite_llm::test::FloatToFp16Bits;
 
 mslite_llm::Sampler MakeSampler(float temperature = 0.0f, int32_t top_k = 0, float top_p = 0.0f,
                                 float repetition_penalty = 1.0f, int32_t seed = 0) {
@@ -113,7 +116,7 @@ TEST(Sampler, SignalingNanDoesNotEraseEarlierLaneMaximum) {
   std::vector<float> logits(33, -1.0f);
   logits[4] = 10.0f;
   const uint32_t signaling_nan = 0x7f800001U;
-  std::memcpy(&logits[20], &signaling_nan, sizeof(signaling_nan));
+  ASSERT_EQ(memcpy_s(&logits[20], sizeof(logits[20]), &signaling_nan, sizeof(signaling_nan)), EOK);
   EXPECT_EQ(sampler.Sample(logits), 4);
 }
 
@@ -253,73 +256,6 @@ TEST(Sampler, NextCanonical01ConsumesTwoWordsPerCall) {
 }
 
 // ─── Backend-sampling host logic (SamplerNpu / SampleGraphInputs) ────────────
-
-// Round-to-nearest-even float→fp16 for the normal range (the values asserted
-// here never reach subnormals or overflow; zero is special-cased).
-uint16_t FloatToFp16Bits(float value) {
-  uint32_t bits = 0;
-  std::memcpy(&bits, &value, sizeof(bits));
-  const uint16_t sign = static_cast<uint16_t>((bits >> 16) & 0x8000u);
-  const uint32_t biased_exp = (bits >> 23) & 0xffu;
-  if (biased_exp == 0x00u) {
-    return sign;  // zero (float subnormals are not used here)
-  }
-  if (biased_exp == 0xffu) {
-    return static_cast<uint16_t>(sign | 0x7c00u | ((bits & 0x7fffffu) ? 0x0200u : 0u));
-  }
-  uint32_t mantissa = (bits & 0x007fffffu) | 0x00800000u;  // 24-bit with implicit one
-  const uint32_t round = mantissa & 0x1fffu;
-  mantissa >>= 13;
-  if (round > 0x1000u || (round == 0x1000u && (mantissa & 1u) != 0u)) {
-    ++mantissa;
-  }
-  int32_t half_exp = static_cast<int32_t>(biased_exp) - 127 + 15;
-  if ((mantissa >> 11) != 0u) {  // rounding carried into the exponent
-    mantissa >>= 1;
-    ++half_exp;
-  }
-  if (half_exp >= 31) {
-    return static_cast<uint16_t>(sign | 0x7c00u);
-  }
-  if (half_exp <= 0) {
-    if (half_exp < -10) {
-      return sign;
-    }
-    return static_cast<uint16_t>(sign | (mantissa >> (1 - half_exp)));
-  }
-  return static_cast<uint16_t>(sign | (static_cast<uint16_t>(half_exp) << 10) | (mantissa & 0x03ffu));
-}
-
-class FakeSamplePort : public mslite_llm::SampleTensorPort {
- public:
-  uint16_t Fp16Bits(float value) const override {
-    converted.push_back(value);
-    return FloatToFp16Bits(value);
-  }
-  bool WriteSlot(size_t slot, const void *data, size_t bytes) override {
-    if (slot >= mslite_llm::kSampleSlotCount) {
-      return false;
-    }
-    const auto *first = static_cast<const uint8_t *>(data);
-    slots[slot].assign(first, first + bytes);
-    ++counts[slot];
-    return true;
-  }
-  int32_t SlotI32(size_t slot) const {
-    int32_t value = 0;
-    std::memcpy(&value, slots[slot].data(), sizeof(value));
-    return value;
-  }
-  uint16_t SlotF16(size_t slot) const {
-    uint16_t bits = 0;
-    std::memcpy(&bits, slots[slot].data(), sizeof(bits));
-    return bits;
-  }
-
-  mutable std::vector<float> converted;
-  std::vector<std::vector<uint8_t>> slots{mslite_llm::kSampleSlotCount};
-  std::vector<size_t> counts = std::vector<size_t>(mslite_llm::kSampleSlotCount, 0);
-};
 
 mslite_llm::SamplingParams MakeStepParams(const std::vector<int32_t> &history, const std::vector<int32_t> &bias_tokens,
                                           const std::vector<float> &bias_values, float repetition_penalty = 1.0f) {
@@ -513,7 +449,7 @@ TEST(SampleGraphInputs, DegradationWarningsFireOnce) {
   int bias_clip = 0;
   int bias_id = 0;
   int history_clip = 0;
-  auto warn = [&](const char *message) {
+  auto warn = [&bias_clip, &bias_id, &history_clip](const char *message) {
     const std::string text(message);
     if (text.find("logit_bias has") != std::string::npos) {
       ++bias_clip;

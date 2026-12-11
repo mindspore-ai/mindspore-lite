@@ -23,11 +23,22 @@
 #include "tokenizer/tokenizer.h"
 
 int main(int argc, char **argv) {
-  if (argc != 3) return 2;
+  constexpr int kExpectedArgumentCount = 3;
+  if (argc != kExpectedArgumentCount) {
+    constexpr int kInvalidArgumentCount = 2;
+    return kInvalidArgumentCount;
+  }
   auto tokenizer = mslite_llm::CreateTokenizer(argv[1]);
-  if (tokenizer == nullptr) return 3;
-  std::ifstream input(argv[2]);
-  if (!input) return 4;
+  constexpr int kTokenizerCreationFailed = 3;
+  if (tokenizer == nullptr) {
+    return kTokenizerCreationFailed;
+  }
+  constexpr int kInputFileArgument = 2;
+  std::ifstream input(argv[kInputFileArgument]);
+  constexpr int kInputOpenFailed = 4;
+  if (!input) {
+    return kInputOpenFailed;
+  }
   std::string text((std::istreambuf_iterator<char>(input)), {});
   auto ids = tokenizer->Encode(text);
   for (auto id : ids) std::cout << id << " ";

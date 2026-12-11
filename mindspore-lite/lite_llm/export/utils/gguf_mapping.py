@@ -48,8 +48,8 @@ def open_gguf_reader(path):
         def _build_tensors(self, start_offs, fields):
             for field in fields:
                 name = bytes(field.parts[1]).decode("utf-8")
-                if (name.startswith("blk.") and name.endswith(".weight")
-                        and not name.endswith("_norm.weight") and int(field.parts[4][0]) == LEGACY_Q3_TYPE1024):
+                is_weight = name.startswith("blk.") and name.endswith(".weight")
+                if is_weight and not name.endswith("_norm.weight") and int(field.parts[4][0]) == LEGACY_Q3_TYPE1024:
                     raise ValueError(LEGACY_Q3_TYPE1024_ERROR)
             return super()._build_tensors(start_offs, fields)
 
@@ -58,11 +58,11 @@ def open_gguf_reader(path):
 
 def detect_gguf_quantization(reader):
     """Detect uniform Q3_0/Q4_0 decoder weights; embedding stays Q4_0."""
-    decoder_types = {
-        int(tensor.tensor_type) for tensor in reader.tensors
-        if tensor.name.startswith("blk.") and tensor.name.endswith(".weight")
-        and not tensor.name.endswith("_norm.weight")
-    }
+    decoder_types = set()
+    for tensor in reader.tensors:
+        is_decoder_weight = tensor.name.startswith("blk.") and tensor.name.endswith(".weight")
+        if is_decoder_weight and not tensor.name.endswith("_norm.weight"):
+            decoder_types.add(int(tensor.tensor_type))
     if LEGACY_Q3_TYPE1024 in decoder_types:
         raise ValueError(LEGACY_Q3_TYPE1024_ERROR)
     embeddings = [tensor for tensor in reader.tensors if tensor.name == "token_embd.weight"]

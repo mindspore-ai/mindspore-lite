@@ -35,6 +35,8 @@ namespace {
 
 // Default W4A16 embedding scale group size when the manifest omits it.
 constexpr int kDefaultScaleGroupSize = 32;
+constexpr int kS16S4ScaleGroupSize = 128;
+constexpr int kRgbChannels = 3;
 // Manifest metadata holds short config strings/numbers; 1 MiB is far above any real value
 // and bounds memory when a malformed manifest declares a huge token.
 constexpr size_t kMaxTokenLen = 1 << 20;
@@ -470,7 +472,7 @@ void ReadIntAlias(const JsonValue &object, const std::string &first, const std::
 bool ValidVisionGeometry(const VisionConfig &v) {
   const int patch = v.patch_size;
   const int merge = v.spatial_merge_size;
-  if (patch <= 0 || merge <= 0 || v.temporal_patch_size <= 0 || v.in_channels != 3 || v.image_size <= 0 ||
+  if (patch <= 0 || merge <= 0 || v.temporal_patch_size <= 0 || v.in_channels != kRgbChannels || v.image_size <= 0 ||
       v.image_width < 0 || v.image_size % patch != 0 || v.Width() % patch != 0) {
     return false;
   }
@@ -801,7 +803,7 @@ bool ValidateQ4Layout(const NpuConfig &config, std::string *error_message) {
     return false;
   }
   if (IsS16S4Embedding(config.embedding_format)) {
-    if (config.embedding_quant && config.scale_gp_size == 128) {
+    if (config.embedding_quant && config.scale_gp_size == kS16S4ScaleGroupSize) {
       return true;
     }
     if (error_message != nullptr) {
@@ -993,6 +995,31 @@ MSLlmStatus ValidateManifestIdentity(ModelManifest &parsed, std::string *error_m
   return MSLLM_SUCCESS;
 }
 
+bool ParseManifestVision(const JsonValue &architecture, ModelManifest *parsed, std::string *error_message) {
+  const JsonValue *vision = Find(architecture, "vision");
+  if (vision == nullptr || !vision->IsObject()) {
+    return true;
+  }
+  auto &out = parsed->vision;
+  out.present = true;
+  GetInt(*vision, "image_size", &out.image_size);
+  GetInt(*vision, "image_width", &out.image_width);
+  GetInt(*vision, "patch_size", &out.patch_size);
+  GetInt(*vision, "temporal_patch_size", &out.temporal_patch_size);
+  GetInt(*vision, "spatial_merge_size", &out.spatial_merge_size);
+  GetInt(*vision, "in_channels", &out.in_channels);
+  GetInt(*vision, "image_token_id", &out.image_token_id);
+  GetInt(*vision, "vision_start_token_id", &out.vision_start_token_id);
+  GetInt(*vision, "vision_end_token_id", &out.vision_end_token_id);
+  if (!ValidVisionGeometry(out)) {
+    if (error_message != nullptr) {
+      *error_message = "invalid vision geometry";
+    }
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 MSLlmStatus ParseManifest(const std::string &content, ModelManifest *manifest, std::string *error_message) {
@@ -1034,38 +1061,13 @@ MSLlmStatus ParseManifest(const std::string &content, ModelManifest *manifest, s
   }
 
   const JsonValue *architecture = Find(root, "architecture");
-  if (architecture != nullptr && architecture->IsObject()) {
-    ParseArchitectureFrom(*architecture, &parsed.architecture);
-    // Nested vision block of multimodal packages (grid geometry + special
-    // token ids; defaults are the Qwen3-VL family values).
-    const JsonValue *vision = Find(*architecture, "vision");
-    if (vision != nullptr && vision->IsObject()) {
-      auto &out = parsed.vision;
-      out.present = true;
-      GetInt(*vision, "image_size", &out.image_size);
-      GetInt(*vision, "image_width", &out.image_width);
-      GetInt(*vision, "patch_size", &out.patch_size);
-      GetInt(*vision, "temporal_patch_size", &out.temporal_patch_size);
-      GetInt(*vision, "spatial_merge_size", &out.spatial_merge_size);
-      GetInt(*vision, "in_channels", &out.in_channels);
-      GetInt(*vision, "image_token_id", &out.image_token_id);
-      GetInt(*vision, "vision_start_token_id", &out.vision_start_token_id);
-      GetInt(*vision, "vision_end_token_id", &out.vision_end_token_id);
-      if (!ValidVisionGeometry(out)) {
-        if (error_message != nullptr) {
-          *error_message = "invalid vision geometry";
-        }
-        return MSLLM_ERROR_INVALID_ARGS;
-      }
-    }
-  } else {
-    ParseArchitectureFrom(root, &parsed.architecture);
+  const bool has_architecture = architecture != nullptr && architecture->IsObject();
+  const JsonValue &arch_source = has_architecture ? *architecture : root;
+  ParseArchitectureFrom(arch_source, &parsed.architecture);
+  if (has_architecture && !ParseManifestVision(arch_source, &parsed, error_message)) {
+    return MSLLM_ERROR_INVALID_ARGS;
   }
-
-  {
-    const JsonValue &arch_source = (architecture != nullptr && architecture->IsObject()) ? *architecture : root;
-    parsed.embedding_instruction = GetString(arch_source, "embedding_instruction");
-  }
+  parsed.embedding_instruction = GetString(arch_source, "embedding_instruction");
 
   if (!ParseGenerationPolicy(root, &parsed, error_message) || !ParseLiteRtManifest(root, &parsed, error_message)) {
     return MSLLM_ERROR_INVALID_ARGS;

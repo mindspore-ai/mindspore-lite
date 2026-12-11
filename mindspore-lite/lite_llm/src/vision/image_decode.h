@@ -32,9 +32,14 @@ namespace vision {
 /// hidden colors. Only built on HarmonyOS. Failures leave outputs unchanged.
 bool LoadImageFileRgb(const char *path, std::vector<uint8_t> *rgb, int32_t *height, int32_t *width, std::string *error);
 
+struct DecodedRgbImage {
+  std::vector<uint8_t> pixels;
+  int32_t height = 0;
+  int32_t width = 0;
+};
+
 /// Decode encoded image bytes; no filesystem access.
-bool DecodeImageRgb(const void *bytes, size_t size, std::vector<uint8_t> *rgb, int32_t *height, int32_t *width,
-                    std::string *error);
+bool DecodeImageRgb(const void *bytes, size_t size, DecodedRgbImage *decoded, std::string *error);
 
 }  // namespace vision
 }  // namespace mslite

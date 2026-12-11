@@ -15,6 +15,7 @@
  */
 #include "tokenizer/tokenizer.h"
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -164,7 +165,8 @@ class Tokenizer : public TokenizerBase {
     ifs.seekg(0, std::ios::beg);
 
     std::vector<uint8_t> data(data_size);
-    if (!ifs.read(reinterpret_cast<char *>(data.data()), data_size)) {
+    auto *buffer = static_cast<char *>(static_cast<void *>(data.data()));
+    if (!ifs.read(buffer, static_cast<std::streamsize>(data_size))) {
       return false;
     }
 

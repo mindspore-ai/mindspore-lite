@@ -24,14 +24,25 @@ promotion.
 import argparse
 import json
 import logging
+from importlib import import_module
 from pathlib import Path
 
 import numpy as np
 
-from .generation_policy import GGUF_GENERATION_CONFIG_KEY, load_generation_policy
-from .q3_0 import BLOCK_BYTES as Q3_0_BLOCK_BYTES, BLOCK_SIZE as Q3_0_BLOCK_SIZE
-from .q3_0 import decoder_matmul_shapes
-from .q3_0 import quantize_q3_0_blocks, register_private_q3_0_type, validate_q3_0_geometry
+# The source tree uses quant; the wheel installs it as mslite_llm_quant.
+# Resolve the absolute names under the package that loaded this entry point.
+_package_name = __package__ or "mslite_llm_quant"
+_generation_policy = import_module(f"{_package_name}.generation_policy")
+_q3_0 = import_module(f"{_package_name}.q3_0")
+
+GGUF_GENERATION_CONFIG_KEY = _generation_policy.GGUF_GENERATION_CONFIG_KEY
+load_generation_policy = _generation_policy.load_generation_policy
+Q3_0_BLOCK_BYTES = _q3_0.BLOCK_BYTES
+Q3_0_BLOCK_SIZE = _q3_0.BLOCK_SIZE
+decoder_matmul_shapes = _q3_0.decoder_matmul_shapes
+quantize_q3_0_blocks = _q3_0.quantize_q3_0_blocks
+register_private_q3_0_type = _q3_0.register_private_q3_0_type
+validate_q3_0_geometry = _q3_0.validate_q3_0_geometry
 
 
 def config_geometry(config):
@@ -45,10 +56,13 @@ def config_geometry(config):
         geometry[name] = value
     head_dim = getattr(config, "head_dim", None)
     if head_dim is None:
-        if geometry["hidden_size"] % geometry["num_attention_heads"]:
-            raise ValueError(f"HF config hidden_size={geometry['hidden_size']} is not divisible by "
-                             f"num_attention_heads={geometry['num_attention_heads']}")
-        head_dim = geometry["hidden_size"] // geometry["num_attention_heads"]
+        hidden_size = geometry.get("hidden_size")
+        num_heads = geometry.get("num_attention_heads")
+        if hidden_size is None or num_heads is None:
+            raise ValueError("HF config must define hidden_size and num_attention_heads")
+        head_dim, remainder = divmod(hidden_size, num_heads)
+        if remainder:
+            raise ValueError(f"HF config hidden_size={hidden_size} is not divisible by num_attention_heads={num_heads}")
     geometry["head_dim"] = int(head_dim)
     return geometry
 
@@ -284,8 +298,10 @@ def _validate_gguf_vectors(tensors, geometry, layer_count):
         if (tensor is None or tuple(tensor.shape) != (geometry["hidden_size"],)
                 or tensor.tensor_type not in (gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16)):
             raise ValueError(f"GGUF requires compatible normalization tensor {name}")
+    shapes = decoder_matmul_shapes(geometry)
     for layer in range(layer_count):
-        for role, _, width in decoder_matmul_shapes(geometry)[:3]:
+        for role in ("attn_q", "attn_k", "attn_v"):
+            _, width = shapes[role]
             name = f"blk.{layer}.{role}.bias"
             tensor = tensors.get(name)
             if (tensor is None or tuple(tensor.shape) != (width,)
@@ -300,7 +316,7 @@ def _validate_gguf_tensors(reader, geometry, layer_count):
     expected = {
         f"blk.{layer}.{role}.weight": (k_dim, n_dim)
         for layer in range(layer_count)
-        for role, k_dim, n_dim in decoder_matmul_shapes(geometry)
+        for role, (k_dim, n_dim) in decoder_matmul_shapes(geometry).items()
     }
     tensors = {tensor.name: tensor for tensor in reader.tensors}
     _validate_gguf_embedding(reader, tensors, geometry)

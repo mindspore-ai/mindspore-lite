@@ -1,35 +1,38 @@
+# Copyright 2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Host-side checks for the Kirin 9030 MatmulS16S4 materializer."""
 
-import sys
-from pathlib import Path
+import importlib
 
 import numpy as np
 import pytest
 
-_EXPORT_DIR = Path(__file__).resolve().parents[2] / "export"
-sys.path.insert(0, str(_EXPORT_DIR))
-
 onnx = pytest.importorskip("onnx")
-from onnx import helper, numpy_helper  # pylint: disable=wrong-import-position
-
-from utils.export_quant import (  # pylint: disable=wrong-import-position
-    quantize_weight_s16s4_rtn128,
-    unpack_s16s4_nz,
-)
-from utils.export_quant import QuantizationConfig  # pylint: disable=wrong-import-position
-from utils.export_quant import quant_node_s16s4  # pylint: disable=wrong-import-position
+export_quant = importlib.import_module("utils.export_quant")
 
 
 @pytest.mark.parametrize("k_dim,n_dim", [(768, 384), (2432, 768), (128, 16512)])
 def test_minimind_signed_s4_pack_round_trip(k_dim, n_dim):
     """Validate minimind s16s4 pack"""
     rng = np.random.default_rng(k_dim + n_dim)
-    result = quantize_weight_s16s4_rtn128(rng.normal(0, 0.1, (k_dim, n_dim)).astype(np.float16))
+    result = export_quant.quantize_weight_s16s4_rtn128(rng.normal(0, 0.1, (k_dim, n_dim)).astype(np.float16))
     logical = result["weight_s4"].T
     packed = result["w"]
     assert packed.dtype == np.int8
     assert packed.shape == (n_dim, k_dim // 2)
-    np.testing.assert_array_equal(unpack_s16s4_nz(packed, k_dim, n_dim), logical)
+    np.testing.assert_array_equal(export_quant.unpack_s16s4_nz(packed, k_dim, n_dim), logical)
     effective = (result["scales"].astype(np.float32) / 1024).astype(np.float16)
     records = result["w_scale"].view(np.float16).reshape(n_dim // 128, k_dim // 128, 128)
     restored = records.transpose(1, 0, 2).reshape(k_dim // 128, n_dim)
@@ -43,7 +46,7 @@ def test_rtn128_materializer_shapes_and_fp16_records():
     """Validate materialized weights and FP16 scale records."""
     rng = np.random.default_rng(7)
     weight = rng.normal(0.0, 0.1, size=(768, 384)).astype(np.float16)
-    result = quantize_weight_s16s4_rtn128(weight)
+    result = export_quant.quantize_weight_s16s4_rtn128(weight)
 
     assert result["x_scale"].dtype == np.float16
     assert result["x_scale"].tolist() == [1024.0]
@@ -56,12 +59,13 @@ def test_rtn128_materializer_shapes_and_fp16_records():
     np.testing.assert_allclose(
         effective, (result["scales"].astype(np.float32) / 1024.0).astype(np.float16), rtol=0, atol=0
     )
-    recovered = unpack_s16s4_nz(result["w"], 768, 384).T
+    recovered = export_quant.unpack_s16s4_nz(result["w"], 768, 384).T
     np.testing.assert_array_equal(recovered, result["weight_s4"])
 
 
 def test_zero_weight_is_deterministic_and_finite():
-    result = quantize_weight_s16s4_rtn128(
+    """Verify all-zero weights produce finite and deterministic output."""
+    result = export_quant.quantize_weight_s16s4_rtn128(
         np.zeros((768, 128), dtype=np.float16)
     )
     assert not np.any(result["w"])
@@ -70,7 +74,8 @@ def test_zero_weight_is_deterministic_and_finite():
 
 
 def test_s16s4_quant_config_is_group128():
-    config = QuantizationConfig("S16S4")
+    """Verify that S16S4 selects groups of 128 weights."""
+    config = export_quant.QuantizationConfig("S16S4")
     assert config.is_quant
     assert config.bits == 4
     assert config.group_size == 128
@@ -79,17 +84,17 @@ def test_s16s4_quant_config_is_group128():
 def test_quant_node_has_five_input_abi_and_attrs():
     """Check the five-input S16S4 node contract."""
     weight = np.ones((768, 128), dtype=np.float16)
-    initializer = numpy_helper.from_array(weight, "decoder.weight")
-    matmul = helper.make_node(
+    initializer = onnx.numpy_helper.from_array(weight, "decoder.weight")
+    matmul = onnx.helper.make_node(
         "MatMul", ["hidden", initializer.name], ["out"], name="decoder/MatMul"
     )
-    nodes, initializers = quant_node_s16s4(
+    nodes, initializers = export_quant.quant_node_s16s4(
         matmul, {initializer.name: initializer}, activation_scale=128.0
     )
     assert len(nodes) == 1
     node = next(node for node in nodes if node.op_type == "MsMatmulS16S4")
     assert node.input[0] == "hidden" and list(node.output) == ["out"]
-    attrs = {attr.name: helper.get_attribute_value(attr) for attr in node.attribute}
+    attrs = {attr.name: onnx.helper.get_attribute_value(attr) for attr in node.attribute}
     assert node.op_type == "MsMatmulS16S4"
     assert node.domain == "custom"
     assert len(node.input) == 5
@@ -104,8 +109,8 @@ def test_quant_node_has_five_input_abi_and_attrs():
 def test_static_scale_updates_bias_and_fp16_scales_together(activation_scale):
     """Changing activation range preserves weights and compensation algebra."""
     weight = np.random.default_rng(37).normal(0, 0.1, (256, 128)).astype(np.float16)
-    baseline = quantize_weight_s16s4_rtn128(weight)
-    result = quantize_weight_s16s4_rtn128(weight, activation_scale)
+    baseline = export_quant.quantize_weight_s16s4_rtn128(weight)
+    result = export_quant.quantize_weight_s16s4_rtn128(weight, activation_scale)
     np.testing.assert_array_equal(result["w"], baseline["w"])
     np.testing.assert_array_equal(result["scales"], baseline["scales"])
     assert result["x_scale"].tolist() == [activation_scale]
@@ -120,20 +125,21 @@ def test_static_scale_updates_bias_and_fp16_scales_together(activation_scale):
 
 @pytest.mark.parametrize("scale", [0, -1, np.nan, np.inf, 65536, 1e-12, 1.0001])
 def test_static_scale_rejects_invalid_fp16_values(scale):
+    """Reject nonrepresentable or invalid static scales."""
     with pytest.raises(ValueError, match="activation scale"):
-        quantize_weight_s16s4_rtn128(np.ones((128, 128), np.float16), scale)
+        export_quant.quantize_weight_s16s4_rtn128(np.ones((128, 128), np.float16), scale)
 
 
 def test_static_scale_rejects_correction_bias_overflow():
     """A representable multiplier must also produce finite FP16 compensation."""
     with np.errstate(over="raise"), pytest.raises(ValueError, match="correction bias overflow"):
-        quantize_weight_s16s4_rtn128(np.ones((128, 128), np.float16), 0.125)
+        export_quant.quantize_weight_s16s4_rtn128(np.ones((128, 128), np.float16), 0.125)
 
 
 def test_fp16_subnormal_rounding_is_shared_with_bias():
     """A rounded effective scale must not leave the old FP32 correction bias."""
     weight = np.full((256, 128), 0.00123, dtype=np.float16)
-    result = quantize_weight_s16s4_rtn128(weight, 128.0)
+    result = export_quant.quantize_weight_s16s4_rtn128(weight, 128.0)
     before = result["scales"].astype(np.float32) / 128.0
     effective = result["w_scale"].view(np.float16).reshape(2, 128).astype(np.float64)
     assert np.any(before != effective)

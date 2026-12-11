@@ -14,19 +14,19 @@
 # ============================================================================
 """Qwen3 model admission and exported architecture regression tests."""
 
-import sys
-from pathlib import Path
+import importlib
 from types import SimpleNamespace
 
 import pytest
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("onnx")
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "export"))
 
-from transformers import Qwen3Config  # pylint: disable=wrong-import-position
-from models.qwen3.qwen3_exporter import Qwen3Onnx, _set_static_activation_scales  # pylint: disable=wrong-import-position
-from utils.export_quant import QuantizationConfig  # pylint: disable=wrong-import-position
+Qwen3Config = importlib.import_module("transformers").Qwen3Config
+_qwen3_exporter = importlib.import_module("models.qwen3.qwen3_exporter")
+Qwen3Onnx = _qwen3_exporter.Qwen3Onnx
+configure_static_activation_scales = _qwen3_exporter.configure_static_activation_scales
+QuantizationConfig = importlib.import_module("utils.export_quant").QuantizationConfig
 
 
 def _qwen3_06b_config():
@@ -48,12 +48,15 @@ class _EmbeddingModel:
         self.tie_called = False
 
     def get_input_embeddings(self):
+        """Return the input embedding test double."""
         return self.input_embeddings
 
     def get_output_embeddings(self):
+        """Return the output embedding test double."""
         return self.output_embeddings
 
     def tie_weights(self):
+        """Make the output and input embeddings share the same weight."""
         self.tie_called = True
         self.output_embeddings.weight = self.input_embeddings.weight
 
@@ -121,7 +124,7 @@ def test_model_activation_ranges(geometry, decoder_scale, head_scale, embedding_
         ("hidden_size", "intermediate_size", "num_attention_heads", "num_key_value_heads"), geometry)))
     embedding = QuantizationConfig("s16s4")
     decoder = QuantizationConfig("s16s4")
-    _set_static_activation_scales(config, embedding, decoder)
+    configure_static_activation_scales(config, embedding, decoder)
     assert decoder.activation_scale == decoder_scale
     assert embedding.activation_scale == head_scale
     assert embedding.embedding_format.value == embedding_format

@@ -19,15 +19,19 @@
 #include <algorithm>
 #include <cfenv>
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <vector>
 #include "backend/nnrt/nnrt_embedding.h"
+#include "include/securec.h"
 
+namespace {
 using mslite::backend::nnrt::DequantizeS16S4EmbeddingRow;
 using mslite::backend::nnrt::Fp16BitsToFp32;
 using mslite::backend::nnrt::Fp32ToFp16Bits;
 using mslite::backend::nnrt::S16S4EmbeddingView;
+
+constexpr int kWeightsPerByte = 2;
+constexpr size_t kScaleBytes = sizeof(uint16_t);
 
 class S16S4RoundingTest : public ::testing::Test {
  protected:
@@ -46,8 +50,8 @@ class S16S4RoundingTest : public ::testing::Test {
 
 TEST_F(S16S4RoundingTest, UnusedValuesDoNotRaiseOverflow) {
   constexpr int kSize = 128;
-  std::vector<uint8_t> weights(kSize * kSize / 2);
-  std::vector<uint8_t> scales(kSize * 2, 0);
+  std::vector<uint8_t> weights(kSize * kSize / kWeightsPerByte);
+  std::vector<uint8_t> scales(kSize * kScaleBytes, 0);
   S16S4EmbeddingView view{weights.data(), weights.size(), scales.data(), scales.size(), kSize, kSize, 1.0f};
   std::vector<uint16_t> output(kSize);
   ASSERT_EQ(std::fesetround(FE_TONEAREST), 0);
@@ -58,7 +62,7 @@ TEST_F(S16S4RoundingTest, UnusedValuesDoNotRaiseOverflow) {
     for (float scale : {8188.0f, 8192.0f, 16384.0f, -16384.0f, std::numeric_limits<float>::max()}) {
       const uint16_t expected = Fp32ToFp16Bits(value * scale);
       const uint16_t bits = Fp32ToFp16Bits(scale < 0 ? -1.0f : 1.0f);
-      std::memcpy(scales.data(), &bits, sizeof(bits));
+      ASSERT_EQ(memcpy_s(scales.data(), scales.size(), &bits, sizeof(bits)), EOK);
       view.activation_scale = std::fabs(scale);
       ASSERT_EQ(std::feclearexcept(FE_ALL_EXCEPT), 0);
       ASSERT_TRUE(DequantizeS16S4EmbeddingRow(view, 0, output.data()));
@@ -70,11 +74,11 @@ TEST_F(S16S4RoundingTest, UnusedValuesDoNotRaiseOverflow) {
 
 TEST_F(S16S4RoundingTest, UsedValuesRetainScalarOverflow) {
   constexpr int kSize = 128;
-  std::vector<uint8_t> weights(kSize * kSize / 2, 0x22);
-  std::vector<uint8_t> scales(kSize * 2, 0);
+  std::vector<uint8_t> weights(kSize * kSize / kWeightsPerByte, 0x22);
+  std::vector<uint8_t> scales(kSize * kScaleBytes, 0);
   const float scale = std::numeric_limits<float>::max();
   const uint16_t bits = 0x3c00;  // effective scale 1
-  std::memcpy(scales.data(), &bits, sizeof(bits));
+  ASSERT_EQ(memcpy_s(scales.data(), scales.size(), &bits, sizeof(bits)), EOK);
   S16S4EmbeddingView view{weights.data(), weights.size(), scales.data(), scales.size(), kSize, kSize, scale};
   std::vector<uint16_t> output(kSize);
   ASSERT_EQ(std::fesetround(FE_TONEAREST), 0);
@@ -86,14 +90,14 @@ TEST_F(S16S4RoundingTest, UsedValuesRetainScalarOverflow) {
 
 TEST_F(S16S4RoundingTest, UnusedValuesDoNotRaiseUnderflowOrInexact) {
   constexpr int kSize = 128;
-  std::vector<uint8_t> weights(kSize * kSize / 2, 0);
-  std::vector<uint8_t> scales(kSize * 2, 0);
+  std::vector<uint8_t> weights(kSize * kSize / kWeightsPerByte, 0);
+  std::vector<uint8_t> scales(kSize * kScaleBytes, 0);
   S16S4EmbeddingView view{weights.data(), weights.size(), scales.data(), scales.size(), kSize, kSize, 1.0f};
   std::vector<uint16_t> output(kSize);
   ASSERT_EQ(std::fesetround(FE_TONEAREST), 0);
   for (float scale : {0x1p-25f, 0x1p-149f, 1.0f / 3}) {
     const uint16_t bits = 0x3c00;
-    std::memcpy(scales.data(), &bits, sizeof(bits));
+    ASSERT_EQ(memcpy_s(scales.data(), scales.size(), &bits, sizeof(bits)), EOK);
     view.activation_scale = scale;
     ASSERT_EQ(std::feclearexcept(FE_ALL_EXCEPT), 0);
     ASSERT_TRUE(DequantizeS16S4EmbeddingRow(view, 0, output.data()));
@@ -104,19 +108,21 @@ TEST_F(S16S4RoundingTest, UnusedValuesDoNotRaiseUnderflowOrInexact) {
 
 TEST_F(S16S4RoundingTest, LookupPreservesScalarRoundingModes) {
   constexpr int kSize = 128;
-  std::vector<uint8_t> weights(kSize * kSize / 2, 0);
-  for (int k = 0; k < kSize; k += 2) {
+  std::vector<uint8_t> weights(kSize * kSize / kWeightsPerByte, 0);
+  for (int k = 0; k < kSize; k += kWeightsPerByte) {
     const size_t offset = (k / 64 * kSize) * 32 + k % 64 / 2;
-    weights[offset] = static_cast<uint8_t>((k % 16) | (((k + 1) % 16) << 4));
+    constexpr int kNibbleValueCount = 16;
+    constexpr int kBitsPerWeight = 4;
+    weights[offset] = static_cast<uint8_t>((k % kNibbleValueCount) | (((k + 1) % kNibbleValueCount) << kBitsPerWeight));
   }
-  std::vector<uint8_t> scales(kSize * 2, 0);
+  std::vector<uint8_t> scales(kSize * kScaleBytes, 0);
   S16S4EmbeddingView view{weights.data(), weights.size(), scales.data(), scales.size(), kSize, kSize, 1.0f};
   std::vector<uint16_t> output(kSize);
   for (int mode : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
     ASSERT_EQ(std::fesetround(mode), 0);
     for (float scale : {1.0f + 0x1p-11f, 0x1p-25f}) {
       const uint16_t bits = 0x3c00;
-      std::memcpy(scales.data(), &bits, sizeof(bits));
+      ASSERT_EQ(memcpy_s(scales.data(), scales.size(), &bits, sizeof(bits)), EOK);
       view.activation_scale = scale;
       ASSERT_TRUE(DequantizeS16S4EmbeddingRow(view, 0, output.data()));
       for (int k = 0; k < kSize; ++k) {
@@ -125,7 +131,8 @@ TEST_F(S16S4RoundingTest, LookupPreservesScalarRoundingModes) {
         EXPECT_EQ(output[k], Fp32ToFp16Bits(value * scale)) << "mode=" << mode << ", k=" << k;
       }
       if (mode == FE_UPWARD && scale > 1.0f) {
-        EXPECT_EQ(output[15], 0xbc01);
+        constexpr int kLastInTile = 15;
+        EXPECT_EQ(output[kLastInTile], 0xbc01);
       }
     }
   }
@@ -143,7 +150,7 @@ TEST(S16S4Embedding, LookupMatchesScalarForRoundingAndSpecialScales) {
   std::vector<uint16_t> output(kSize);
   for (float scale : {1.0f / 3, -1.0f / 3, 0x1p-24f, 1.0e-8f, 65504.0f, 0.0f, -0.0f}) {
     const uint16_t bits = Fp32ToFp16Bits(scale);
-    std::memcpy(scales.data(), &bits, sizeof(bits));
+    ASSERT_EQ(memcpy_s(scales.data(), scales.size(), &bits, sizeof(bits)), EOK);
     const float encoded_scale = Fp16BitsToFp32(bits);
     ASSERT_TRUE(DequantizeS16S4EmbeddingRow(view, 0, output.data()));
     for (int k = 0; k < kSize; ++k) {
@@ -154,7 +161,7 @@ TEST(S16S4Embedding, LookupMatchesScalarForRoundingAndSpecialScales) {
   }
   for (float invalid : {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
     const uint16_t bits = Fp32ToFp16Bits(invalid);
-    std::memcpy(scales.data(), &bits, sizeof(bits));
+    ASSERT_EQ(memcpy_s(scales.data(), scales.size(), &bits, sizeof(bits)), EOK);
     EXPECT_FALSE(DequantizeS16S4EmbeddingRow(view, 0, output.data()));
   }
 }
@@ -179,7 +186,7 @@ TEST(S16S4Embedding, TileBoundariesAndSignedNibbles) {
   std::vector<uint8_t> scales(kVocab * kHidden / 64, 0);
   for (size_t i = 0; i < scales.size(); i += 2) {
     const uint16_t scale = 0x1400;  // FP16 1/1024
-    std::memcpy(scales.data() + i, &scale, sizeof(scale));
+    ASSERT_EQ(memcpy_s(scales.data() + i, scales.size() - i, &scale, sizeof(scale)), EOK);
   }
   S16S4EmbeddingView view{weights.data(), weights.size(), scales.data(), scales.size(), kHidden, kVocab, 1024.0f};
   std::vector<uint16_t> output(kHidden);
@@ -199,7 +206,7 @@ TEST(S16S4Embedding, TileBoundariesAndSignedNibbles) {
   view.activation_scale = 128.0f;
   for (size_t i = 0; i < scales.size(); i += 2) {
     const uint16_t scale = Fp32ToFp16Bits(1.0f / view.activation_scale);
-    std::memcpy(scales.data() + i, &scale, sizeof(scale));
+    ASSERT_EQ(memcpy_s(scales.data() + i, scales.size() - i, &scale, sizeof(scale)), EOK);
   }
   ASSERT_TRUE(DequantizeS16S4EmbeddingRow(view, 128, output.data()));
   for (int k = 0; k < kHidden; ++k) {
@@ -209,3 +216,4 @@ TEST(S16S4Embedding, TileBoundariesAndSignedNibbles) {
   --view.weight_bytes;
   EXPECT_FALSE(DequantizeS16S4EmbeddingRow(view, 0, output.data()));
 }
+}  // namespace

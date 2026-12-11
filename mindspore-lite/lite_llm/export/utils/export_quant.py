@@ -619,11 +619,10 @@ def _apply_shared_s16s4_weight(model):
     head = heads[0]
     initializers = {value.name: value for value in model.graph.initializer}
     _validate_shared_s16s4_weight(head, initializers)
-    parameters = [(2, "embedding_weight"), (4, "embedding_scale")]
     inputs = []
     removed = set()
     buffers = []
-    for index, name in parameters:
+    for index, name in ((2, "embedding_weight"), (4, "embedding_scale")):
         value = initializers[head.input[index]]
         if value.data_type != onnx.TensorProto.INT8:
             raise ValueError("S16S4 shared parameters must be INT8 byte tensors")
@@ -646,6 +645,20 @@ def _apply_shared_s16s4_weight(model):
     attrs = {attr.name: helper.get_attribute_value(attr) for attr in head.attribute}
     hidden, vocab = attrs["w_shape"]
     return EmbeddingAsset(QuantType.S16S4, (vocab, hidden), buffers)
+
+
+def _legacy_embedding_input(node, initializer, quant_type):
+    """Build the input and asset for FP16 or single-buffer embedding layouts."""
+    weight = onnx.numpy_helper.to_array(initializer)
+    if quant_type is not None:
+        attrs = {attr.name: helper.get_attribute_value(attr) for attr in node.attribute}
+        hidden, vocab = map(int, attrs["input1_shape"].decode("ascii").split(","))
+        asset = EmbeddingAsset(quant_type, (vocab, hidden), [weight])
+        return asset, helper.make_tensor_value_info("embedding_weight", TensorProto.UINT8, weight.shape)
+
+    embedding = np.ascontiguousarray(weight.T, dtype=np.float16)
+    asset = EmbeddingAsset(None, embedding.shape, [embedding])
+    return asset, helper.make_tensor_value_info("embedding_weight", TensorProto.FLOAT16, embedding.shape)
 
 
 def apply_shared_weight(model):
@@ -680,19 +693,7 @@ def apply_shared_weight(model):
         if init.name != weight_name:
             continue
 
-        weight_data = onnx.numpy_helper.to_array(init)
-
-        if is_quant:
-            attrs = {attr.name: helper.get_attribute_value(attr) for attr in node.attribute}
-            hidden, vocab = map(int, attrs["input1_shape"].decode("ascii").split(","))
-            asset = EmbeddingAsset(quant_type, (vocab, hidden), [weight_data])
-            embedding_input = helper.make_tensor_value_info("embedding_weight", TensorProto.UINT8, weight_data.shape)
-        else:
-            embedding_weight = np.ascontiguousarray(weight_data.T, dtype=np.float16)
-            asset = EmbeddingAsset(None, embedding_weight.shape, [embedding_weight])
-            embedding_input = helper.make_tensor_value_info(
-                "embedding_weight", TensorProto.FLOAT16, weight_data.T.shape
-            )
+        asset, embedding_input = _legacy_embedding_input(node, init, quant_type)
 
         node_input = "embedding_weight"
         if not is_quant:
@@ -738,8 +739,8 @@ def _collect_quantized_linears(graph, lmhead, embedding_config, decoder_config):
     shape_info = get_shape_info(graph)
     initializers = {init.name: init for init in graph.initializer}
     q2_constant = None
-    methods = (getattr(embedding_config, "quant_method", None), getattr(decoder_config, "quant_method", None))
-    if QuantType.W2A16 in methods:
+    if QuantType.W2A16 in (getattr(embedding_config, "quant_method", None),
+                          getattr(decoder_config, "quant_method", None)):
         q2_constant = load_q2_constant()
 
     nodes = []
@@ -749,11 +750,11 @@ def _collect_quantized_linears(graph, lmhead, embedding_config, decoder_config):
     if lmhead is not None and embedding_config.is_quant:
         if embedding_config.quant_method == QuantType.Q3_0:
             raise RuntimeError(f"quant method: {embedding_config.quant_method} not supported")
-        head_nodes, head_weights = _quantize_linear_node(
+        quant_nodes, quant_weights = _quantize_linear_node(
             lmhead, embedding_config, shape_info, initializers, q2_constant
         )
-        nodes.extend(head_nodes)
-        weights.extend(head_weights)
+        nodes.extend(quant_nodes)
+        weights.extend(quant_weights)
         replaced.add(id(lmhead))
 
     # Keep these references alive so protobuf wrapper identities stay stable.
@@ -914,6 +915,49 @@ def unpack_s16s4_nz(packed, k, n):
     )
 
 
+def _quantize_s16s4_groups(weight):
+    """Quantize each K group and return signed weights and scales."""
+    k, n = weight.shape
+    weight_nk = weight.T.astype(np.float32, copy=False)
+    groups = k // S16S4_GROUP_SIZE
+    grouped = weight_nk.reshape(n, groups, S16S4_GROUP_SIZE)
+    signed_max = _signed_max_per_group(grouped)
+    scales_ng, inverse_ng = _inverse_scale(signed_max, 8)
+    quantized = np.minimum(
+        15, (grouped * inverse_ng[..., None] + np.float32(8.5)).astype(np.int64)
+    ) - 8
+    weight_nk_s4 = np.ascontiguousarray(quantized.reshape(n, k), dtype=np.int8)
+    scales_gn = np.ascontiguousarray(scales_ng.T, dtype=np.float16)
+    return weight_nk_s4, scales_gn
+
+
+def _pack_s16s4_groups(weight_nk_s4, effective_scales, x_scale):
+    """Reorder S4 groups with the operator adapter and verify its packed output."""
+    adapter = load_custom_op("MsMatmulS16S4")
+    n, k = weight_nk_s4.shape
+    groups = k // S16S4_GROUP_SIZE
+    packed = np.empty((n, k // 2), dtype=np.int8)
+    bias = np.empty(n, dtype=np.float16)
+    scale_records = np.empty((n // S16S4_N_TILE, groups, S16S4_N_TILE, 2), dtype=np.int8)
+    # Bound the plugin's FP64 bias scratch while producing one complete head.
+    reorder_rows = 8192
+    for start in range(0, n, reorder_rows):
+        end = min(start + reorder_rows, n)
+        with np.errstate(over="ignore"):
+            buffers = adapter.offline_reorder(
+                [None, x_scale, weight_nk_s4[start:end].T,
+                 np.zeros(end - start, dtype=np.float16), effective_scales[:, start:end]],
+                (k, end - start), S16S4_GROUP_SIZE,
+            )
+        packed[start:end], bias[start:end] = buffers[2:4]
+        scale_records[start // S16S4_N_TILE:end // S16S4_N_TILE] = buffers[4]
+    if not np.isfinite(bias).all():
+        raise ValueError("S16S4 activation scale causes FP16 correction bias overflow")
+    if not np.array_equal(unpack_s16s4_nz(packed, k, n).T, weight_nk_s4):
+        raise RuntimeError("internal S16S4 pack/unpack verification failed")
+    return packed, bias, scale_records
+
+
 def quantize_weight_s16s4_rtn128(weight, activation_scale=S16S4_ACTIVATION_SCALE):
     """Materialize one FP16/FP32 [K,N] projection for MsMatmulS16S4."""
     weight = np.ascontiguousarray(weight)
@@ -932,44 +976,15 @@ def quantize_weight_s16s4_rtn128(weight, activation_scale=S16S4_ACTIVATION_SCALE
     if float(scale_fp16) != activation_scale:
         raise ValueError("S16S4 activation scale must be exactly representable in FP16")
 
-    weight_nk = weight.T.astype(np.float32, copy=False)
-    groups = k // S16S4_GROUP_SIZE
-    grouped = weight_nk.reshape(n, groups, S16S4_GROUP_SIZE)
-    signed_max = _signed_max_per_group(grouped)
-    scales_ng, inverse_ng = _inverse_scale(signed_max, 8)
-    quantized = np.minimum(
-        15, (grouped * inverse_ng[..., None] + np.float32(8.5)).astype(np.int64)
-    ) - 8
-    weight_nk_s4 = np.ascontiguousarray(quantized.reshape(n, k), dtype=np.int8)
-    scales_gn = np.ascontiguousarray(scales_ng.T, dtype=np.float16)
+    weight_nk_s4, scales_gn = _quantize_s16s4_groups(weight)
     # FP16 is the kernel's external scale representation. Bias must compensate
     # the same rounded values, including subnormal rounding, rather than FP32 originals.
     with np.errstate(over="ignore", under="ignore"):
         effective_scales = (scales_gn.astype(np.float32) / np.float32(scale_fp16)).astype(np.float16)
     if not np.isfinite(effective_scales).all():
         raise ValueError("S16S4 effective scales overflow FP16")
-    adapter = load_custom_op("MsMatmulS16S4")
     x_scale = np.array([scale_fp16], dtype=np.float16)
-    packed = np.empty((n, k // 2), dtype=np.int8)
-    bias = np.empty(n, dtype=np.float16)
-    scale_records = np.empty((n // S16S4_N_TILE, groups, S16S4_N_TILE, 2), dtype=np.int8)
-    # Bound the plugin's FP64 bias scratch while producing one complete head.
-    reorder_rows = 8192
-    for start in range(0, n, reorder_rows):
-        end = min(start + reorder_rows, n)
-        with np.errstate(over="ignore"):
-            _, _, block_weight, block_bias, block_scale = adapter.offline_reorder(
-                [None, x_scale, weight_nk_s4[start:end].T,
-                 np.zeros(end - start, dtype=np.float16), effective_scales[:, start:end]],
-                (k, end - start), S16S4_GROUP_SIZE,
-            )
-        packed[start:end] = block_weight
-        bias[start:end] = block_bias
-        scale_records[start // S16S4_N_TILE:end // S16S4_N_TILE] = block_scale
-    if not np.isfinite(bias).all():
-        raise ValueError("S16S4 activation scale causes FP16 correction bias overflow")
-    if not np.array_equal(unpack_s16s4_nz(packed, k, n).T, weight_nk_s4):
-        raise RuntimeError("internal S16S4 pack/unpack verification failed")
+    packed, bias, scale_records = _pack_s16s4_groups(weight_nk_s4, effective_scales, x_scale)
     return {
         "w": packed,
         "bias": np.ascontiguousarray(bias),

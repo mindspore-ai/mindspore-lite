@@ -28,43 +28,56 @@
 #include "vision/image_decode.h"
 #include "vision/image_preprocess.h"
 
-struct MSLLMEmbedder : mslite_llm::pipeline::InternalEngine {
-  MSLLMEmbedder() : InternalEngine(mslite_llm::pipeline::EngineTask::kEmbedding) {}
+namespace mslite_llm {
+namespace pipeline {
+namespace {
+
+struct EmbedderState : InternalEngine {
+  EmbedderState() : InternalEngine(EngineTask::kEmbedding) {}
   MSLLMEmbedConfig embed_config{true, 0};
 };
 
-namespace mslite_llm {
-namespace pipeline {
+EmbedderState *GetEmbedder(MSLLMEmbedderHandle handle) {
+  // Both opaque engine handles carry the base pointer, so check the task before downcasting.
+  auto *engine = reinterpret_cast<InternalEngine *>(handle);
+  if (engine == nullptr || engine->task != EngineTask::kEmbedding) {
+    return nullptr;
+  }
+  return static_cast<EmbedderState *>(engine);
+}
+}  // namespace
 
-static bool IsEmbeddingHandle(MSLLMEmbedderHandle embedder) {
-  const auto *engine = reinterpret_cast<const InternalEngine *>(embedder);
-  return engine != nullptr && engine->task == EngineTask::kEmbedding;
+extern "C" MSLLMEmbedderHandle MSLLMCreateEmbedder(void) {
+  InternalEngine *engine = new (std::nothrow) EmbedderState();
+  return reinterpret_cast<MSLLMEmbedderHandle>(engine);
 }
 
-extern "C" MSLLMEmbedderHandle MSLLMCreateEmbedder(void) { return new (std::nothrow) MSLLMEmbedder(); }
-
 extern "C" MSLLMStatus MSLLMDestroyEmbedder(MSLLMEmbedderHandle *embedder) {
-  if (embedder == nullptr || !IsEmbeddingHandle(*embedder)) {
+  if (embedder == nullptr) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
-  delete *embedder;
+  auto *engine = GetEmbedder(*embedder);
+  if (engine == nullptr) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  delete engine;
   *embedder = nullptr;
   return kMSLLM_SUCCESS;
 }
 
 extern "C" MSLLMStatus MSLLMBuildEmbedder(MSLLMEmbedderHandle embedder, const char *path) {
-  auto *engine = embedder;
-  if (!IsEmbeddingHandle(embedder)) {
+  auto *engine = GetEmbedder(embedder);
+  if (engine == nullptr) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
   return BuildEngine(engine, path, EngineTask::kEmbedding, &engine->embed_config.truncate_dim);
 }
 
 extern "C" MSLLMStatus MSLLMSetEmbedConfig(MSLLMEmbedderHandle embedder, const MSLLMEmbedConfig config) {
-  if (!IsEmbeddingHandle(embedder)) {
+  auto *e = GetEmbedder(embedder);
+  if (e == nullptr) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
-  auto *e = embedder;
   std::lock_guard<std::mutex> lock(e->engine_mutex);
   if (e->state.load() == EngineState::Value::kGenerating) {
     return kMSLLM_ERROR_BUSY;
@@ -78,10 +91,10 @@ extern "C" MSLLMStatus MSLLMSetEmbedConfig(MSLLMEmbedderHandle embedder, const M
 }
 
 extern "C" MSLLMStatus MSLLMGetEmbedConfig(MSLLMEmbedderHandle embedder, MSLLMEmbedConfig *config) {
-  if (!IsEmbeddingHandle(embedder) || config == nullptr) {
+  auto *e = GetEmbedder(embedder);
+  if (e == nullptr || config == nullptr) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
-  auto *e = embedder;
   std::lock_guard<std::mutex> lock(e->engine_mutex);
   *config = e->embed_config;
   return kMSLLM_SUCCESS;
@@ -294,17 +307,16 @@ MSLLMStatus PrepareEmbedPixels(InternalEngine *e, const std::vector<MSLLMImageBy
   cfg.in_channels = vision.in_channels;
   pixels->reserve(images.size());
   for (const auto &image : images) {
-    std::vector<uint8_t> rgb;
-    int32_t src_h = 0;
-    int32_t src_w = 0;
+    mslite::vision::DecodedRgbImage decoded;
     std::string decode_error;
-    if (!mslite::vision::DecodeImageRgb(image.data, image.size, &rgb, &src_h, &src_w, &decode_error)) {
+    if (!mslite::vision::DecodeImageRgb(image.data, image.size, &decoded, &decode_error)) {
       SetError(e, decode_error);
       return kMSLLM_ERROR_INVALID_ARGS;
     }
     std::vector<uint16_t> pixel_values;
     std::string preprocess_error;
-    if (!mslite::vision::PreprocessRgbImage(rgb.data(), src_h, src_w, cfg, &pixel_values, &preprocess_error)) {
+    if (!mslite::vision::PreprocessRgbImage(decoded.pixels.data(), decoded.height, decoded.width, cfg, &pixel_values,
+                                            &preprocess_error)) {
       SetError(e, preprocess_error);
       return kMSLLM_ERROR_INVALID_ARGS;
     }
@@ -416,51 +428,59 @@ static bool IsEmbedderReady(const InternalEngine &engine) {
   return engine.state.load() == EngineState::Value::kReady && engine.model && engine.tokenizer;
 }
 
-extern "C" MSLLMStatus MSLLMEmbed(MSLLMEmbedderHandle embedder, const MSLLMEmbedInput *inputs, size_t input_count,
-                                  float *generated_embedding, size_t output_capacity, int *embedding_dim) {
-  if (!IsEmbeddingHandle(embedder)) {
-    return kMSLLM_ERROR_INVALID_ARGS;
-  }
-  auto *e = embedder;
-  std::unique_lock<std::mutex> lock(e->engine_mutex);
-  if (e->state.load() == EngineState::Value::kGenerating) {
-    return kMSLLM_ERROR_BUSY;
-  }
-  if (!IsEmbedderReady(*e)) {
-    return kMSLLM_ERROR_INVALID_ARGS;
-  }
-  const auto config = e->embed_config;
-  const int32_t model_dim = e->manifest.architecture.hidden_size;
-  const int32_t truncate = config.truncate_dim;
-  const int32_t dimension = truncate > 0 ? truncate : model_dim;
-  const EmbedBufferRequest request{input_count, generated_embedding, output_capacity, embedding_dim};
-  const auto buffer_status = ValidateEmbedBuffer(request, model_dim, truncate, dimension);
-  if (generated_embedding != nullptr && inputs == nullptr) {
-    return kMSLLM_ERROR_INVALID_ARGS;
-  }
-  if (buffer_status != kMSLLM_SUCCESS || generated_embedding == nullptr) {
-    return buffer_status;
-  }
-  const auto validation = ValidateEmbedInputs(e, inputs, input_count);
-  if (validation != kMSLLM_SUCCESS) {
-    return validation;
-  }
-  e->state.store(EngineState::Value::kGenerating);
+static MSLLMStatus ExecuteEmbedBatch(InternalEngine *engine, const MSLLMEmbedInput *inputs,
+                                     const EmbedBufferRequest &request, const MSLLMEmbedConfig &config,
+                                     std::unique_lock<std::mutex> &lock) {
+  engine->state.store(EngineState::Value::kGenerating);
   lock.unlock();
-
   MSLLMStatus status;
   try {
-    status = RunEmbedBatch(e, inputs, request, config);
+    status = RunEmbedBatch(engine, inputs, request, config);
   } catch (const std::bad_alloc &) {
     status = kMSLLM_ERROR_OOM;
   } catch (const std::length_error &) {
     status = kMSLLM_ERROR_INVALID_ARGS;
   }
-  ReleaseEmbedState(e, lock);
-  if (status == kMSLLM_SUCCESS && embedding_dim != nullptr) {
-    *embedding_dim = dimension;
+  ReleaseEmbedState(engine, lock);
+  return status;
+}
+
+static MSLLMStatus Embed(EmbedderState *engine, const MSLLMEmbedInput *inputs, const EmbedBufferRequest &request) {
+  if (engine == nullptr) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  std::unique_lock<std::mutex> lock(engine->engine_mutex);
+  if (engine->state.load() == EngineState::Value::kGenerating) {
+    return kMSLLM_ERROR_BUSY;
+  }
+  if (!IsEmbedderReady(*engine)) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  const auto config = engine->embed_config;
+  const int32_t model_dim = engine->manifest.architecture.hidden_size;
+  const int32_t truncate = config.truncate_dim;
+  const int32_t dimension = truncate > 0 ? truncate : model_dim;
+  const auto buffer_status = ValidateEmbedBuffer(request, model_dim, truncate, dimension);
+  if (request.generated_embedding != nullptr && inputs == nullptr) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  if (buffer_status != kMSLLM_SUCCESS || request.generated_embedding == nullptr) {
+    return buffer_status;
+  }
+  const auto validation = ValidateEmbedInputs(engine, inputs, request.input_count);
+  if (validation != kMSLLM_SUCCESS) {
+    return validation;
+  }
+  const auto status = ExecuteEmbedBatch(engine, inputs, request, config, lock);
+  if (status == kMSLLM_SUCCESS && request.embedding_dim != nullptr) {
+    *request.embedding_dim = dimension;
   }
   return status;
+}
+
+extern "C" MSLLMStatus MSLLMEmbed(MSLLMEmbedderHandle embedder, const MSLLMEmbedInput *inputs, size_t input_count,
+                                  float *generated_embedding, size_t output_capacity, int *embedding_dim) {
+  return Embed(GetEmbedder(embedder), inputs, {input_count, generated_embedding, output_capacity, embedding_dim});
 }
 
 static std::vector<double> SquaredRowNorms(const float *embeddings, size_t count, int dimension) {
@@ -501,25 +521,30 @@ static bool FitsCosineMatrices(size_t left_rows, size_t right_rows, int dim) {
          FitsFloatMatrix(left_rows, right_rows);
 }
 
-extern "C" MSLLMStatus MSLLMCosineSimilarity(const float *embeddings1, size_t count1, const float *embeddings2,
-                                             size_t count2, int dim, float *similarity, size_t output_capacity) {
-  if (embeddings1 == nullptr || embeddings2 == nullptr || similarity == nullptr) {
+static MSLLMStatus CosineSimilarity(const EmbeddingMatrixView &left, const EmbeddingMatrixView &right, int dim,
+                                    float *similarity, size_t output_capacity) {
+  if (left.data == nullptr || right.data == nullptr || similarity == nullptr) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
-  if (count1 == 0 || count2 == 0 || dim <= 0) {
+  if (left.rows == 0 || right.rows == 0 || dim <= 0) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
-  if (!FitsCosineMatrices(count1, count2, dim) || output_capacity < count1 * count2) {
+  if (!FitsCosineMatrices(left.rows, right.rows, dim) || output_capacity < left.rows * right.rows) {
     return kMSLLM_ERROR_BUFFER_TOO_SMALL;
   }
   try {
-    ComputeCosineSimilarities({embeddings1, count1}, {embeddings2, count2}, dim, similarity);
+    ComputeCosineSimilarities(left, right, dim, similarity);
   } catch (const std::bad_alloc &) {
     return kMSLLM_ERROR_OOM;
   } catch (const std::length_error &) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
   return kMSLLM_SUCCESS;
+}
+
+extern "C" MSLLMStatus MSLLMCosineSimilarity(const float *embeddings1, size_t count1, const float *embeddings2,
+                                             size_t count2, int dim, float *similarity, size_t output_capacity) {
+  return CosineSimilarity({embeddings1, count1}, {embeddings2, count2}, dim, similarity, output_capacity);
 }
 
 // ── MSLLMEmbed multimodal helpers ──────────────────────────────────────────

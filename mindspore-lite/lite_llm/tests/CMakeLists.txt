@@ -119,12 +119,12 @@ target_compile_definitions(test_msl_golden PRIVATE
     MSL_GOLDEN_FILE="${CMAKE_CURRENT_SOURCE_DIR}/data/golden_v1.msl")
 add_test(NAME llm_msl_golden COMMAND test_msl_golden)
 
-mslite_llm_add_unit_test(test_s16s4_embedding ut/test_s16s4_embedding.cc)
+mslite_llm_add_unit_test(test_s16s4_embedding ut/S16S4RoundingTest.cc)
 target_sources(test_s16s4_embedding PRIVATE ${MSLITE_LLM_ROOT}/src/backend/nnrt/nnrt_embedding.cc)
 
 # File export tests exercise the real executor without loading the NPU runtime.
 # Host builds omit NNRT from the engine, so link its implementation into the test.
-mslite_llm_add_unit_test(test_nnrt_external_weight ut/test_nnrt_external_weight.cc)
+mslite_llm_add_unit_test(test_nnrt_external_weight ut/ExternalWeightExportTest.cc)
 if(NOT MSLITE_LLM_ENABLE_NNRT)
     target_sources(test_nnrt_external_weight PRIVATE
         ${MSLITE_LLM_ROOT}/src/backend/nnrt/models/single_graph_decoder.cc

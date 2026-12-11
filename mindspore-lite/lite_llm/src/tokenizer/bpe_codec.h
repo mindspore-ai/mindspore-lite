@@ -28,6 +28,8 @@
 namespace mslite_llm {
 
 class BPECodec {
+  static constexpr size_t kQwenRuleFields = 3;
+
  public:
   BPECodec();
   ~BPECodec();
@@ -37,7 +39,7 @@ class BPECodec {
   std::string Decode(const std::vector<std::string> &tokens);
 
   void SetVocab(const Vocabulary &vocabulary);
-  void SetQwenRules(std::vector<std::array<uint32_t, 3>> rules) { qwen_rules_ = std::move(rules); }
+  void SetQwenRules(std::vector<std::array<uint32_t, kQwenRuleFields>> rules) { qwen_rules_ = std::move(rules); }
 
  private:
   void InitByteEncoder();
@@ -58,7 +60,7 @@ class BPECodec {
 
   std::unordered_map<uint64_t, int32_t> merge_rank_;
   const TokenToIdMap *token_to_id_{nullptr};
-  std::vector<std::array<uint32_t, 3>> qwen_rules_;
+  std::vector<std::array<uint32_t, kQwenRuleFields>> qwen_rules_;
 
   std::unordered_map<uint8_t, std::string> byte_encoder_;
   std::unordered_map<uint32_t, uint8_t> byte_decoder_cp_;

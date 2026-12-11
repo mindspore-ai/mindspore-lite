@@ -29,17 +29,17 @@ namespace nnrt {
 namespace {
 // NNRT/NPU KV tensors use a uniform 4-dim layout [1, kv_heads, max_len, head_dim].
 constexpr size_t kKvTensorRank = 4;
+constexpr size_t kMinFixedInputs = 6;
 
 // Create one ION tensor of the fixed KV shape. Returns nullptr on failure.
-NN_Tensor *CreateKvTensor(size_t device_id, OH_NNExecutor *executor, size_t input_index, int kv_heads, int max_len,
-                          int head_dim) {
+NN_Tensor *CreateKvTensor(size_t device_id, OH_NNExecutor *executor, size_t input_index,
+                          const int32_t (&shape)[kKvTensorRank]) {
   const auto &api = NNRTWrapper::GetApi();
   NN_TensorDesc *desc = api.Executor_CreateInputTensorDesc(executor, input_index);
   if (desc == nullptr) {
     MS_LOG(ERROR) << "CreateInputTensorDesc failed for KV input " << input_index;
     return nullptr;
   }
-  int32_t shape[kKvTensorRank] = {1, kv_heads, max_len, head_dim};
   if (api.TensorDesc_SetShape(desc, shape, kKvTensorRank) != 0 || api.TensorDesc_SetDataType(desc, kOhNnFloat16) != 0) {
     MS_LOG(ERROR) << "KV TensorDesc SetShape/SetDataType failed";
     api.TensorDesc_Destroy(&desc);
@@ -55,14 +55,15 @@ NN_Tensor *CreateKvTensor(size_t device_id, OH_NNExecutor *executor, size_t inpu
 }
 }  // namespace
 
-bool KVCacheManager::Alloc(int num_layers, int kv_heads, int max_len, int head_dim, size_t device_id,
-                           OH_NNExecutor *executor, size_t fixed_inputs) {
+bool NnrtKvCache::Alloc(int num_layers, int kv_heads, int max_len, int head_dim, size_t device_id,
+                        OH_NNExecutor *executor, size_t fixed_inputs) {
   // Generation graphs carry 7/8/9 fixed inputs (6 base + embedding_weight
   // [+embedding_scale] [+skip_lmhead]); the embedding task has 6 base + K
   // deepstack inputs instead. Any offset >= 6 lays out the interleaved KV tail
   // identically.
-  if (num_layers <= 0 || kv_heads <= 0 || max_len <= 0 || head_dim <= 0 || executor == nullptr || fixed_inputs < 6) {
-    MS_LOG(ERROR) << "KVCacheManager::Alloc invalid params";
+  if (num_layers <= 0 || kv_heads <= 0 || max_len <= 0 || head_dim <= 0 || executor == nullptr ||
+      fixed_inputs < kMinFixedInputs) {
+    MS_LOG(ERROR) << "NnrtKvCache::Alloc invalid params";
     return false;
   }
   Free();
@@ -73,12 +74,12 @@ bool KVCacheManager::Alloc(int num_layers, int kv_heads, int max_len, int head_d
 
   // KV input index layout: after the fixed non-KV inputs, key/value caches are interleaved
   // (key_cache_0, value_cache_0, key_cache_1, value_cache_1, ...).
-  const size_t kFixedInputs = fixed_inputs;
+  const int32_t shape[kKvTensorRank] = {1, kv_heads, max_len, head_dim};
   for (int i = 0; i < num_layers; ++i) {
-    size_t key_idx = kFixedInputs + static_cast<size_t>(2 * i);
-    size_t val_idx = kFixedInputs + static_cast<size_t>(2 * i) + 1;
-    key_tensors_[i] = CreateKvTensor(device_id, executor, key_idx, kv_heads, max_len, head_dim);
-    value_tensors_[i] = CreateKvTensor(device_id, executor, val_idx, kv_heads, max_len, head_dim);
+    size_t key_idx = fixed_inputs + static_cast<size_t>(2 * i);
+    size_t val_idx = fixed_inputs + static_cast<size_t>(2 * i) + 1;
+    key_tensors_[i] = CreateKvTensor(device_id, executor, key_idx, shape);
+    value_tensors_[i] = CreateKvTensor(device_id, executor, val_idx, shape);
     if (key_tensors_[i] == nullptr || value_tensors_[i] == nullptr) {
       MS_LOG(ERROR) << "KV tensor creation failed at layer " << i;
       Free();
@@ -92,7 +93,7 @@ bool KVCacheManager::Alloc(int num_layers, int kv_heads, int max_len, int head_d
   return true;
 }
 
-void KVCacheManager::Free() {
+void NnrtKvCache::Free() {
   const auto &api = NNRTWrapper::GetApi();
   for (auto *t : key_tensors_) {
     if (t != nullptr && api.Tensor_Destroy != nullptr) {
@@ -109,7 +110,7 @@ void KVCacheManager::Free() {
   byte_count_per_layer_ = 0;
 }
 
-bool KVCacheManager::Reset() {
+bool NnrtKvCache::Reset() {
   const auto &api = NNRTWrapper::GetApi();
   if (api.Tensor_GetDataBuffer == nullptr && !key_tensors_.empty()) {
     MS_LOG(ERROR) << "KV tensor data buffer API unavailable";
@@ -127,10 +128,10 @@ bool KVCacheManager::Reset() {
   return true;
 }
 
-NN_Tensor *KVCacheManager::GetKeyTensor(size_t layer) {
+NN_Tensor *NnrtKvCache::GetKeyTensor(size_t layer) {
   return (layer < key_tensors_.size()) ? key_tensors_[layer] : nullptr;
 }
-NN_Tensor *KVCacheManager::GetValueTensor(size_t layer) {
+NN_Tensor *NnrtKvCache::GetValueTensor(size_t layer) {
   return (layer < value_tensors_.size()) ? value_tensors_[layer] : nullptr;
 }
 

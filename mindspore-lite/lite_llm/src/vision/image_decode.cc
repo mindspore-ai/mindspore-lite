@@ -28,6 +28,8 @@
 #include <limits>
 #include <utility>
 
+#include "include/securec.h"
+
 namespace mslite {
 namespace vision {
 namespace {
@@ -196,7 +198,7 @@ bool NormalizeGrayscale(const uint8_t *header, const std::vector<uint8_t> &compr
         auto *pixel = row + 1 + x * bpp;
         if (header[kPngColorTypeIndex] == kPngGrayscaleAlpha) {
           const size_t sample_bytes = bpp / kGrayAlphaChannels;
-          std::fill_n(pixel + sample_bytes, sample_bytes, 255);
+          std::fill_n(pixel + sample_bytes, sample_bytes, std::numeric_limits<uint8_t>::max());
         } else {
           // Pillow opens 16-bit gray as mode I. convert("RGB") clamps its
           // integer values to 255 instead of taking their high byte.
@@ -378,9 +380,8 @@ bool LoadSymbol(void *library, const char *name, T *function, std::string *error
   void *symbol = dlsym(library, name);
   // POSIX dlsym returns function addresses as void pointers.
   static_assert(sizeof(*function) == sizeof(symbol), "incompatible function pointer size");
-  std::memcpy(function, &symbol, sizeof(symbol));
   const char *message = dlerror();
-  return (*function != nullptr && message == nullptr) ||
+  return (message == nullptr && memcpy_s(function, sizeof(T), &symbol, sizeof(T)) == EOK && *function != nullptr) ||
          Fail(error, std::string("dlsym ") + name + ": " + (message != nullptr ? message : "missing symbol"));
 }
 
@@ -563,10 +564,9 @@ bool DecodeRgba(const void *bytes, size_t size, ImageResources *image, RgbaImage
 }
 }  // namespace
 
-bool DecodeImageRgb(const void *bytes, size_t size, std::vector<uint8_t> *rgb, int32_t *height, int32_t *width,
-                    std::string *error) {
-  if (bytes == nullptr || size == 0 || size > static_cast<size_t>(std::numeric_limits<int>::max()) || rgb == nullptr ||
-      height == nullptr || width == nullptr) {
+bool DecodeImageRgb(const void *bytes, size_t size, DecodedRgbImage *decoded, std::string *error) {
+  if (bytes == nullptr || size == 0 || size > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+      decoded == nullptr) {
     return Fail(error, "invalid image decode argument");
   }
   static const ImageSourceApi api;
@@ -583,11 +583,12 @@ bool DecodeImageRgb(const void *bytes, size_t size, std::vector<uint8_t> *rgb, i
   }
   ImageResources image(api);
   RgbaImage rgba;
-  if (!DecodeRgba(bytes, size, &image, &rgba, error) || !ConvertRgb(rgba, input.composite_alpha, rgb, error)) {
+  if (!DecodeRgba(bytes, size, &image, &rgba, error) ||
+      !ConvertRgb(rgba, input.composite_alpha, &decoded->pixels, error)) {
     return false;
   }
-  *height = static_cast<int32_t>(rgba.height);
-  *width = static_cast<int32_t>(rgba.width);
+  decoded->height = static_cast<int32_t>(rgba.height);
+  decoded->width = static_cast<int32_t>(rgba.width);
   return true;
 }
 
@@ -609,7 +610,14 @@ bool LoadImageFileRgb(const char *path, std::vector<uint8_t> *rgb, int32_t *heig
   if (!file.read(encoded.data(), static_cast<std::streamsize>(encoded.size()))) {
     return Fail(error, "cannot read image file");
   }
-  return DecodeImageRgb(encoded.data(), encoded.size(), rgb, height, width, error);
+  DecodedRgbImage decoded;
+  if (!DecodeImageRgb(encoded.data(), encoded.size(), &decoded, error)) {
+    return false;
+  }
+  *rgb = std::move(decoded.pixels);
+  *height = decoded.height;
+  *width = decoded.width;
+  return true;
 }
 }  // namespace vision
 }  // namespace mslite

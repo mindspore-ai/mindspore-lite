@@ -41,7 +41,7 @@ class MiniCpmNnrtWrapper(NnrtDecoderWrapper):
 
     def forward(self, input_ids=None, valid_seq_len=None, lmhead_idx=None,
                 rope_cos=None, rope_sin=None, inputs_embeds=None,
-                attention_mask=None, past_key_values=None):
+                attention_mask=None, past_key_values=None, deepstack_embeds=None):
         if self.scale_emb != 1.0:
             inputs_embeds = inputs_embeds * self.scale_emb
         return super().forward(
@@ -53,4 +53,5 @@ class MiniCpmNnrtWrapper(NnrtDecoderWrapper):
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
             past_key_values=past_key_values,
+            deepstack_embeds=deepstack_embeds,
         )

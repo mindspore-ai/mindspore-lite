@@ -68,6 +68,9 @@ from mslite_llm_quant.q3_0 import (
 )
 from lora.apply_lora import apply_lora_file
 from lora.lora_layout import END_TO_END_RANK, LORA_WEIGHTS_INPUT, load_lora_meta
+from models._base.decoder_export import (
+    DecoderGraph, decoder_trace_names, write_decoder_assets, write_decoder_config,
+)
 from utils.onnx_postprocess import (
     _save_onnx,
     duplicate_shared_initializers,
@@ -150,7 +153,8 @@ def validate_attention_shapes(max_seq_len, chunk_size, head_dim):
         raise ValueError(f"max_seq_len={max_seq_len} must be positive and divisible by {ATTENTION_CACHE_ALIGNMENT}")
     if head_dim <= 0 or head_dim % ATTENTION_TILE_ALIGNMENT:
         raise ValueError(f"head_dim={head_dim} must be positive and divisible by {ATTENTION_TILE_ALIGNMENT}")
-    if chunk_size <= 0 or chunk_size > max_seq_len or (chunk_size != 1 and chunk_size % ATTENTION_TILE_ALIGNMENT):
+    chunk_out_of_range = chunk_size <= 0 or chunk_size > max_seq_len
+    if chunk_out_of_range or (chunk_size != 1 and chunk_size % ATTENTION_TILE_ALIGNMENT):
         raise ValueError(f"chunk_size={chunk_size} must fit max_seq_len={max_seq_len} and be 1 or divisible by 16")
 
 
@@ -177,7 +181,7 @@ def validate_quant_capability(geometry, quant_type):
     else:
         raise ValueError(f"decoder quantization {quant_type} is not supported for qwen2.5; "
                          f"supported: {[QuantType.Q4_0.value, QuantType.Q3_0.value]}")
-    for role, k_dim, n_dim in decoder_matmul_shapes(geometry):
+    for role, (k_dim, n_dim) in decoder_matmul_shapes(geometry).items():
         if k_dim % k_align:
             raise ValueError(f"quant_type {quant_type.value}: {role}.weight K={k_dim} must be divisible by "
                              f"{k_align} ({k_name}); derived from hidden_size="
@@ -309,7 +313,7 @@ class Qwen2Onnx:
             if key_length is not None:
                 self.config.head_dim = int(key_length.contents())
             self.config.tie_word_embeddings = True
-            validate_qwen2_5_geometry(self.config)
+            gguf_geometry = validate_qwen2_5_geometry(self.config)
             self.model = AutoModelForCausalLM.from_config(self.config, torch_dtype=dtype, attn_implementation="eager")
             if key_length is not None:
                 attention = self.model.model.layers[0].self_attn
@@ -320,6 +324,8 @@ class Qwen2Onnx:
                         or attention.o_proj.in_features != expected_q):
                     raise ValueError("Installed Transformers cannot construct the GGUF attention head dimension")
             _preserve_gguf_bias_slots(self.model)
+            if layers is not None and layers != gguf_geometry["num_hidden_layers"]:
+                raise ValueError(f"requested layers={layers}, GGUF config layers={gguf_geometry['num_hidden_layers']}")
         else:
             self.config = AutoConfig.from_pretrained(model_path)
             if layers is not None:
@@ -334,14 +340,13 @@ class Qwen2Onnx:
             )
             self.tokenizer = AutoTokenizer.from_pretrained(model_path)
 
-        if is_gguf and layers is not None and layers != self.config.num_hidden_layers:
-            raise ValueError(f"requested layers={layers}, GGUF config layers={self.config.num_hidden_layers}")
-        validate_qwen2_5_geometry(self.config)
+        geometry = validate_qwen2_5_geometry(self.config)
         self.model = self.model.eval()
 
         self.num_layers = self.model.config.num_hidden_layers
         self.hidden_size = self.model.config.hidden_size
         self.num_kv_heads = self.model.config.num_key_value_heads
+        logger.debug("validated Qwen2.5 source geometry: %s", geometry)
         logger.info("model loaded: %s", model_path)
 
     def export(self, model_path, max_seq_len=1024, chunk_size=128):
@@ -354,42 +359,21 @@ class Qwen2Onnx:
             raise ValueError(f"max_seq_len={max_seq_len} exceeds "
                              f"max_position_embeddings={self.model.config.max_position_embeddings}")
 
-        input_names = [
-            "valid_seq_len",
-            "lmhead_idx",
-            "rope_cos",
-            "rope_sin",
-            "inputs_embeds",
-            "attention_mask",
-        ]
-        kv_names = [(f"past_key_{i}", f"past_val_{i}") for i in range(self.num_layers)]
-        kv_names = [name for kv in kv_names for name in kv]
-        input_names = input_names + kv_names
-        out_kv_names = [(f"out_key_{i}", f"out_val_{i}") for i in range(self.num_layers)]
-        out_kv_names = [name for kv in out_kv_names for name in kv]
-
-        valid_seq_len = torch.tensor([0], dtype=torch.int32).to(DEVICE)
-        lmhead_idx = torch.tensor([0], dtype=torch.int32).to(DEVICE)
-
-        rope_cos = torch.zeros((1, chunk_size, head_dim), device=DEVICE, dtype=dtype)
-        rope_sin = torch.zeros((1, chunk_size, head_dim), device=DEVICE, dtype=dtype)
+        input_names, output_names = decoder_trace_names(self.num_layers)
 
         past_key_or_value = torch.zeros(
             (1, self.num_kv_heads, max_seq_len, head_dim), device=DEVICE, dtype=dtype
         )
         past_key_values = [[past_key_or_value] * 2] * self.num_layers
 
-        inputs_embeds = torch.zeros((1, chunk_size, self.hidden_size), device=DEVICE, dtype=dtype)
-        attention_mask = torch.zeros(1, 1, chunk_size, max_seq_len, dtype=dtype)
-
         inputs = (
-            None,  # input_ids (not an input: embedding lookup is CPU-side)
-            valid_seq_len,
-            lmhead_idx,
-            rope_cos,
-            rope_sin,
-            inputs_embeds,
-            attention_mask,
+            None,  # input_ids (embedding lookup is CPU-side)
+            torch.tensor([0], dtype=torch.int32).to(DEVICE),
+            torch.tensor([0], dtype=torch.int32).to(DEVICE),
+            torch.zeros((1, chunk_size, head_dim), device=DEVICE, dtype=dtype),
+            torch.zeros((1, chunk_size, head_dim), device=DEVICE, dtype=dtype),
+            torch.zeros((1, chunk_size, self.hidden_size), device=DEVICE, dtype=dtype),
+            torch.zeros(1, 1, chunk_size, max_seq_len, dtype=dtype),
             past_key_values,
         )
         # Trace the NNRT wrapper (Ms* ops + submodule refs) instead of the HF
@@ -406,7 +390,7 @@ class Qwen2Onnx:
                 model_path,
                 input_names=input_names,
                 do_constant_folding=True,
-                output_names=["logits", *out_kv_names],
+                output_names=output_names,
                 opset_version=18,
                 operator_export_type=OperatorExportTypes.ONNX_FALLTHROUGH,
                 dynamo=False,  # legacy TorchScript exporter: required for Ms* custom symbolic ops
@@ -418,11 +402,10 @@ class Qwen2Onnx:
         # buffers and expects logits as the sole graph output.
         traced = onnx.load(model_path)
         traced_outputs = [out.name for out in traced.graph.output]
-        expected_outputs = ["logits", *out_kv_names]
-        if traced_outputs != expected_outputs:
+        if traced_outputs != output_names:
             raise ValueError(
                 f"traced graph outputs {traced_outputs} do not match the expected "
-                f"logits + per-layer KV aliases {expected_outputs}; refusing to drop outputs"
+                f"logits + per-layer KV aliases {output_names}; refusing to drop outputs"
             )
         del traced.graph.output[1:]
         _save_onnx(traced, model_path)
@@ -437,7 +420,8 @@ class Qwen2Onnx:
         _save_onnx(new_model, model_path)
         logger.info("Export + slim + add-rmsnorm fusion done: %s", model_path)
 
-    def embedding_weight_save(self, embedding_weight_save_path, embedding_asset: EmbeddingAsset):
+    @staticmethod
+    def embedding_weight_save(embedding_weight_save_path, embedding_asset: EmbeddingAsset):
         """Save the shared graph payload without repeating quantization."""
         embedding_asset.save(embedding_weight_save_path)
         logger.info("Saved embedding weight to %s", embedding_weight_save_path)
@@ -523,6 +507,47 @@ class Qwen2Onnx:
         }
 
 
+def _prepare_decoder_graph(exporter, onnx_path, max_length, chunk_size,
+                           embedding_quant_config, decoder_quant_config, lora_meta):
+    """Quantize the graph, extract its shared embedding and validate the NNRT interface."""
+    exporter.export(onnx_path, max_seq_len=max_length, chunk_size=chunk_size)
+    if embedding_quant_config.is_quant or decoder_quant_config.is_quant:
+        model_config = ModelConfig(
+            max_length=max_length,
+            chunk_size=chunk_size,
+            vocab_size=exporter.config.vocab_size,
+            hidden_size=exporter.config.hidden_size,
+            num_attention_heads=exporter.config.num_attention_heads,
+            num_key_value_heads=exporter.config.num_key_value_heads,
+            head_dim=resolve_head_dim(exporter.config),
+            eos_id=exporter.config.eos_token_id,
+            embedding_quant=embedding_quant_config,
+            decoder_quant=decoder_quant_config,
+        )
+        path, name = os.path.split(onnx_path)
+        name, ext = os.path.splitext(name)
+        quant_model_path = os.path.join(path, name + "_quant" + ext)
+        apply_quant(onnx_path, quant_model_path, model_config)
+        onnx_path = quant_model_path  # the .omc is compiled from the quantized graph
+
+    model = onnx.load(onnx_path)
+    embedding_asset = apply_shared_weight(model)
+    _save_onnx(model, onnx_path)
+
+    if lora_meta:
+        apply_lora_file(onnx_path, lora_meta, onnx_path)
+
+    validate_contract(
+        onnx_path,
+        exporter.num_layers,
+        embedding_quant_method=embedding_quant_config.quant_method,
+        embedding_format=embedding_quant_config.embedding_format,
+        inplace_cache=True,
+        has_lora=bool(lora_meta),
+    )
+    return DecoderGraph(onnx_path, embedding_asset)
+
+
 def export_qwen2_5(
     model_dir: str,
     output_dir: str,
@@ -554,8 +579,6 @@ def export_qwen2_5(
         raise ValueError("q3_0 is decoder-only; use q4_0 for embedding/lm_head")
     if max_length <= 0 or chunk_size <= 0 or max_length % chunk_size != 0:
         raise ValueError(f"max_length {max_length} must be a positive multiple of chunk_size {chunk_size}")
-    if max_length % chunk_size != 0:
-        raise ValueError("max_length must be a multiple of chunk_size (NNRT chunked prefill contract)")
 
     os.makedirs(output_dir, exist_ok=True)
 
@@ -563,52 +586,18 @@ def export_qwen2_5(
     exporter.load(model_dir, layers)
     exporter.model_name = model_name if model_name is not None else exporter.model_name
     # Capability check on the metadata-derived geometry (no size table).
-    geometry = validate_qwen2_5_geometry(exporter.config)
-    validate_quant_capability(geometry, decoder_quant)
+    validate_quant_capability(validate_qwen2_5_geometry(exporter.config), decoder_quant)
 
-    onnx_path = os.path.join(output_dir, onnx_name)
-    exporter.export(onnx_path, max_seq_len=max_length, chunk_size=chunk_size)
-
-    if embedding_quant_config.is_quant or decoder_quant_config.is_quant:
-        model_config = ModelConfig(
-            max_length=max_length,
-            chunk_size=chunk_size,
-            vocab_size=exporter.config.vocab_size,
-            hidden_size=exporter.config.hidden_size,
-            num_attention_heads=exporter.config.num_attention_heads,
-            num_key_value_heads=exporter.config.num_key_value_heads,
-            head_dim=geometry["head_dim"],
-            eos_id=exporter.config.eos_token_id,
-            embedding_quant=embedding_quant_config,
-            decoder_quant=decoder_quant_config,
-        )
-        path, name = os.path.split(onnx_path)
-        name, ext = os.path.splitext(name)
-        quant_model_path = os.path.join(path, name + "_quant" + ext)
-        apply_quant(onnx_path, quant_model_path, model_config)
-        onnx_path = quant_model_path  # the .omc is compiled from the quantized graph
-
-    embedding_bin = os.path.join(output_dir, "embedding_quant.bin" if embedding_quant else "embedding.bin")
-    model = onnx.load(onnx_path)
-    embedding_asset = apply_shared_weight(model)
-    _save_onnx(model, onnx_path)
-
-    if lora_meta:
-        apply_lora_file(onnx_path, lora_meta, onnx_path)
-
-    validate_contract(
-        onnx_path,
-        exporter.num_layers,
-        embedding_quant_method=embedding_quant_config.quant_method,
-        embedding_format=embedding_quant_config.embedding_format,
-        inplace_cache=True,
-        has_lora=bool(lora_meta),
+    graph = _prepare_decoder_graph(
+        exporter, os.path.join(output_dir, onnx_name), max_length, chunk_size,
+        embedding_quant_config, decoder_quant_config, lora_meta,
     )
-
     config = exporter.build_config(max_length, chunk_size, embedding_quant_config, decoder_quant_config)
     _attach_lora_config(config, lora_meta)
-    return _write_qwen2_5_sidecar_artifacts(config, output_dir, exporter, embedding_bin, embedding_asset,
-                                           max_length, onnx_path)
+    write_decoder_assets(exporter, output_dir, max_length, config, graph.embedding, embedding_quant)
+    config_path = write_decoder_config(output_dir, "qwen2_5_config.json", config, graph.onnx_path)
+    logger.info("Qwen2.5 export complete. Config: %s", config_path)
+    return config_path
 
 
 def _attach_lora_config(config, lora_meta):
@@ -622,35 +611,3 @@ def _attach_lora_config(config, lora_meta):
         "total_bytes": int(lora_meta_data["total_bytes"]),
         "rank": END_TO_END_RANK,
     }
-
-
-def _write_qwen2_5_sidecar_artifacts(config, output_dir, exporter, embedding_bin, embedding_asset,
-                                     max_length, onnx_path):
-    """Write packager-consumable JSON and binary fragments; return the config path."""
-    with open(os.path.join(output_dir, "architecture.json"), "w", encoding="utf-8") as f:
-        json.dump(config["architecture"], f, indent=2)
-    with open(os.path.join(output_dir, "generation_policy.json"), "w", encoding="utf-8") as f:
-        json.dump(config["generation"], f, indent=2)
-
-    exporter.embedding_weight_save(embedding_bin, embedding_asset)
-
-    cos_path = os.path.join(output_dir, "rope_cos.bin")
-    sin_path = os.path.join(output_dir, "rope_sin.bin")
-    exporter.rope_sin_cos_save(cos_path, sin_path, max_length)
-
-    mask_path = os.path.join(output_dir, "attention_mask.bin")
-    exporter.attention_mask_save(mask_path, max_length)
-
-    config["assets"] = {
-        "embedding": os.path.basename(embedding_bin),
-        "rope_sin": os.path.basename(sin_path),
-        "rope_cos": os.path.basename(cos_path),
-        "attention_mask": os.path.basename(mask_path),
-    }
-    config["onnx"] = os.path.basename(onnx_path)
-
-    config_path = os.path.join(output_dir, "qwen2_5_config.json")
-    with open(config_path, "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=2)
-    logger.info("Qwen2.5 export complete. Config: %s", config_path)
-    return config_path

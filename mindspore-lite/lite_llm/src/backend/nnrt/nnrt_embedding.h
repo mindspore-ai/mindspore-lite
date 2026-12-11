@@ -24,12 +24,10 @@
 #include <string>
 #include <vector>
 
+#include "backend/nnrt/nnrt_config.h"
+#include "backend/nnrt/nnrt_wrapper.h"
 #include "manifest/model_manifest.h"
-
-struct NN_Tensor;
-namespace mslite_llm {
-class MslPackageReader;
-}
+#include "manifest/msl_package_reader.h"
 
 namespace mslite {
 namespace backend {
@@ -45,8 +43,6 @@ constexpr size_t kQ4PackedBytesPerGroup = 16;
 constexpr size_t kQ4ScaleBytesPerGroup = 2;
 constexpr size_t kQ4BytesPerGroup = kQ4PackedBytesPerGroup + kQ4ScaleBytesPerGroup;
 constexpr size_t kQ4NzFractalRows = 16;
-
-struct NnrtConfig;
 
 // Owns the upload source until shared tensors are ready, then borrows their
 // CPU-accessible buffers for row lookup. The caller owns the returned tensors

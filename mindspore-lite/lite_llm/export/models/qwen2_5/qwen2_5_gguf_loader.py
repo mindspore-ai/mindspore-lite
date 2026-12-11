@@ -96,10 +96,14 @@ def read_gguf_geometry(fields):
         geometry[name] = value
     head_dim = _metadata_int(fields, f"{arch}.attention.key_length")
     if head_dim is None:
-        if geometry["hidden_size"] % geometry["num_attention_heads"]:
-            raise ValueError(f"GGUF metadata {arch}.embedding_length={geometry['hidden_size']} is not divisible "
-                             f"by {arch}.attention.head_count={geometry['num_attention_heads']}")
-        head_dim = geometry["hidden_size"] // geometry["num_attention_heads"]
+        hidden_size = geometry.get("hidden_size")
+        num_heads = geometry.get("num_attention_heads")
+        if hidden_size is None or num_heads is None:
+            raise ValueError(f"GGUF metadata must define {arch}.embedding_length and {arch}.attention.head_count")
+        head_dim, remainder = divmod(hidden_size, num_heads)
+        if remainder:
+            raise ValueError(f"GGUF metadata {arch}.embedding_length={hidden_size} is not divisible "
+                             f"by {arch}.attention.head_count={num_heads}")
     if head_dim <= 0:
         raise ValueError(f"GGUF metadata {arch}.attention.key_length must be positive, got {head_dim}")
     geometry["head_dim"] = head_dim

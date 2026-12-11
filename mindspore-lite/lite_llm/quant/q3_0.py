@@ -59,9 +59,9 @@ def register_private_q3_0_type():
         return occupied[0]
     if "Q3_0" in members or GGUF_TYPE in gguf.GGML_QUANT_SIZES:
         raise ValueError("GGUF Q3_0 name or type 41 is already occupied")
-    modules = [import_module(name) for name in (
+    modules = list(map(import_module, (
         "gguf", "gguf.constants", "gguf.gguf_reader", "gguf.gguf_writer", "gguf.quants"
-    )]
+    )))
     extended = IntEnum("GGMLQuantizationType", {
         **{name: member.value for name, member in members.items()}, "Q3_0": GGUF_TYPE
     })
@@ -80,7 +80,8 @@ def _shape(input1_shape):
            for v in input1_shape):
         raise ValueError("input1_shape must contain integers")
     k_dim, n_dim = map(int, input1_shape)
-    if k_dim <= 0 or k_dim > MAX_K or k_dim % BLOCK_SIZE or n_dim <= 0 or n_dim % N_ALIGN:
+    valid_k = 0 < k_dim <= MAX_K and k_dim % BLOCK_SIZE == 0
+    if not valid_k or n_dim <= 0 or n_dim % N_ALIGN:
         raise ValueError("input1_shape requires 0<K<=16384, K%32==0 and positive N%16==0")
     if n_dim * k_dim // BLOCK_SIZE * BLOCK_BYTES > np.iinfo(np.uint32).max:
         raise ValueError("weight exceeds kernel address limits")
@@ -88,7 +89,7 @@ def _shape(input1_shape):
 
 
 def decoder_matmul_shapes(geometry):
-    """Enumerate the quantized decoder matmuls as ``(role, K, N)`` triples.
+    """Enumerate the quantized decoder matmuls by role, with each shape as (K, N).
 
     ``geometry`` is a derived mapping (config.json or GGUF metadata), never a
     hard-coded size table: ``hidden_size``, ``intermediate_size``, ``head_dim``,
@@ -98,15 +99,15 @@ def decoder_matmul_shapes(geometry):
     intermediate = int(geometry["intermediate_size"])
     q_width = int(geometry["head_dim"]) * int(geometry["num_attention_heads"])
     kv_width = int(geometry["head_dim"]) * int(geometry["num_key_value_heads"])
-    return (
-        ("attn_q", hidden, q_width),
-        ("attn_k", hidden, kv_width),
-        ("attn_v", hidden, kv_width),
-        ("attn_output", q_width, hidden),
-        ("ffn_gate", hidden, intermediate),
-        ("ffn_up", hidden, intermediate),
-        ("ffn_down", intermediate, hidden),
-    )
+    return {
+        "attn_q": (hidden, q_width),
+        "attn_k": (hidden, kv_width),
+        "attn_v": (hidden, kv_width),
+        "attn_output": (q_width, hidden),
+        "ffn_gate": (hidden, intermediate),
+        "ffn_up": (hidden, intermediate),
+        "ffn_down": (intermediate, hidden),
+    }
 
 
 def validate_q3_0_geometry(geometry):
@@ -116,7 +117,7 @@ def validate_q3_0_geometry(geometry):
     own metadata must satisfy the reduction-axis grouping/limit and the
     output-axis fractal alignment.
     """
-    for role, k_dim, n_dim in decoder_matmul_shapes(geometry):
+    for role, (k_dim, n_dim) in decoder_matmul_shapes(geometry).items():
         if k_dim % BLOCK_SIZE:
             raise ValueError(f"q3_0 {role}.weight: K={k_dim} must be divisible by BLOCK_SIZE={BLOCK_SIZE}")
         if k_dim > MAX_K:

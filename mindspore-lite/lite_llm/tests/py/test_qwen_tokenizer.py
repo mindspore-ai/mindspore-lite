@@ -17,7 +17,6 @@ import json
 import shutil
 import struct
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -25,8 +24,6 @@ import pytest
 transformers = pytest.importorskip("transformers")
 tokenizers = pytest.importorskip("tokenizers")
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "export"))
-from utils.export_tokenizer import _export_bpe, _GGUFTokenizerAdapter  # pylint: disable=wrong-import-position
 
 TEXTS = [
     "Hello", "加拿大的首都是哪里？", "17加25等于多少？/no_think",
@@ -41,6 +38,17 @@ PATTERN = (
 )
 
 
+def _load_export_helpers():
+    """Load the tokenizer exporter after checking optional parity dependencies."""
+    from utils.export_tokenizer import _export_bpe as export_bpe
+    from utils.export_tokenizer import _GGUFTokenizerAdapter as GGUFTokenizerAdapter
+
+    return export_bpe, GGUFTokenizerAdapter
+
+
+_export_bpe, _GGUFTokenizerAdapter = _load_export_helpers()
+
+
 @pytest.fixture(scope="module", name="cpp_probe")
 def make_cpp_probe(tmp_path_factory):
     """Build the production tokenizer with a small command-line test driver."""
@@ -48,9 +56,9 @@ def make_cpp_probe(tmp_path_factory):
     if compiler is None:
         pytest.skip("C++ compiler unavailable")
     output = tmp_path_factory.mktemp("qwen-probe") / "probe"
-    sources = [ROOT / "tests/data/tokenizer_probe.cc"] + [
-        ROOT / "src/tokenizer" / name for name in
-        ("tokenizer.cc", "bpe_codec.cc", "sentencepiece_codec.cc", "chat_template.cc")]
+    tokenizer_sources = ("tokenizer.cc", "bpe_codec.cc", "sentencepiece_codec.cc", "chat_template.cc")
+    sources = [ROOT / "tests/data/tokenizer_probe.cc"]
+    sources.extend(ROOT / "src/tokenizer" / name for name in tokenizer_sources)
     # The tokenizer sources use securec (*_s + EOK); reuse the .mslib cache
     # provisioned by the unit-test build (same recipe as tests/CMakeLists.txt).
     securec_dirs = sorted((ROOT / "build" / ".mslib").glob("securec_*/"))

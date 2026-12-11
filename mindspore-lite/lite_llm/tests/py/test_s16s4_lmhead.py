@@ -1,19 +1,30 @@
+# Copyright 2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Regression checks for S16S4 head quantization and shared graph inputs."""
 
-import sys
-from pathlib import Path
 import numpy as np
 import onnx
 from onnx import helper, numpy_helper, TensorProto
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "export"))
-from utils.export_quant import (  # pylint: disable=wrong-import-position
+from utils.export_quant import (
     quantize_linear_ops,
     QuantizationConfig,
-)  # pylint: disable=wrong-import-position
-from utils.omc_compiler import build_omg_command  # pylint: disable=wrong-import-position
-from utils.quantization import QuantType  # pylint: disable=wrong-import-position
+)
+from utils.omc_compiler import build_omg_command
+from utils.quantization import QuantType
 
 
 @pytest.mark.parametrize("name,expected,group_size", [
@@ -65,9 +76,9 @@ def test_lmhead_follows_embedding_quant_config(embedding_quant, decoder_quant):
     onnx.checker.check_model(quant)
     op_types = {None: "MatMul", QuantType.Q4_0: "MsQuant4N0Group32", QuantType.S16S4: "MsMatmulS16S4"}
     head = next(node for node in quant.graph.node if "lm_head" in node.name and node.op_type in op_types.values())
-    assert head.op_type == op_types[QuantType.parse(embedding_quant)]
+    assert head.op_type == op_types.get(QuantType.parse(embedding_quant))
     decoder = next(node for node in quant.graph.node if "/decoder/" in node.name and node.op_type in op_types.values())
-    assert decoder.op_type == op_types[QuantType.parse(decoder_quant)]
+    assert decoder.op_type == op_types.get(QuantType.parse(decoder_quant))
     initializers = {i.name: i for i in quant.graph.initializer}
     if QuantType.parse(decoder_quant) is QuantType.S16S4:
         assert numpy_helper.to_array(initializers[decoder.input[1]]).tolist() == [128.0]
@@ -142,13 +153,47 @@ def test_graph_contract_shared_embedding_and_kv_order(tmp_path, embedding_format
         validate_contract(str(path), 1, **args)
 
 
+def _assert_shared_s16s4_graph(model):
+    """Check the shell's ranked inputs and verify the constants were removed."""
+    assert [value.name for value in model.graph.input[6:]] == [
+        "embedding_weight", "embedding_scale", "skip_lmhead"]
+    skip_input = model.graph.input[8]
+    assert skip_input.type.tensor_type.elem_type == TensorProto.INT32
+    assert [d.dim_value for d in skip_input.type.tensor_type.shape.dim] == [1]
+    head = next(node for node in model.graph.node if node.op_type == "MsLMHeadS16S4")
+    assert head.input[2] == "embedding_weight"
+    assert head.input[4] == "embedding_scale"
+    assert head.input[5] == "skip_lmhead"
+    remaining = {value.name for value in model.graph.initializer}
+    assert head.input[1] in remaining and head.input[3] in remaining
+    assert head.input[2] not in remaining and head.input[4] not in remaining
+
+
+def _assert_shared_s16s4_metadata(tmp_path, hidden, vocab, activation_scale):
+    """Confirm the metadata survives conversion and packaging."""
+    from utils.msl_pack import build_manifest, manifest_to_kv
+
+    manifest = build_manifest("test", {"vocab_size": vocab, "hidden_size": hidden}, {"max_length": 64, "chunk_size": 1,
+        "embedding_quant": True, "scale_gp_size": 128, "skip_lmhead": True,
+        "embedding_format": QuantizationConfig("s16s4", activation_scale).embedding_format}, {}, "model.omc")
+    assert manifest_to_kv(manifest)["npu.embedding_format"] == "S16S4"
+    assert manifest_to_kv(manifest)["npu.skip_lmhead"] is True
+    assert "npu.activation_scale" not in manifest_to_kv(manifest)
+    from utils.msl_pack import pack, unpack
+    package = tmp_path / "scale.msl"
+    pack(str(package), manifest_to_kv(manifest), [])
+    metadata = unpack(str(package), str(tmp_path / "unpacked"))
+    assert metadata["npu.embedding_format"] == "S16S4"
+    assert metadata["npu.skip_lmhead"] is True
+    assert "npu.activation_scale" not in metadata
+
+
 @pytest.mark.parametrize("hidden,vocab", [(128, 256), (256, 384)])
 @pytest.mark.parametrize("activation_scale", [128.0, 256.0, 1024.0])
 def test_shared_s16s4_asset_matches_head(tmp_path, hidden, vocab, activation_scale):
     """Shared inputs replace head constants without changing packed bytes."""
     from utils.export_quant import quant_node_s16s4
     from utils.export_quant import apply_shared_weight
-    from utils.msl_pack import build_manifest, manifest_to_kv
     weights = numpy_helper.from_array(np.ones((hidden, vocab), np.float16), "head.weight")
     nodes, constants = quant_node_s16s4(
         helper.make_node("MatMul", ["inputs_embeds", weights.name], ["y"], name="/lm_head/MatMul"),
@@ -170,31 +215,8 @@ def test_shared_s16s4_asset_matches_head(tmp_path, hidden, vocab, activation_sca
     embedding_asset.save(asset)
     onnx.checker.check_model(model)
     assert asset.read_bytes() == expected
-    assert [value.name for value in model.graph.input[6:]] == [
-        "embedding_weight", "embedding_scale", "skip_lmhead"]
-    skip_input = model.graph.input[8]
-    assert skip_input.type.tensor_type.elem_type == TensorProto.INT32
-    assert [d.dim_value for d in skip_input.type.tensor_type.shape.dim] == [1]
-    head = next(node for node in model.graph.node if node.op_type == "MsLMHeadS16S4")
-    assert head.input[2] == "embedding_weight"
-    assert head.input[4] == "embedding_scale"
-    assert head.input[5] == "skip_lmhead"
-    remaining = {value.name for value in model.graph.initializer}
-    assert head.input[1] in remaining and head.input[3] in remaining
-    assert head.input[2] not in remaining and head.input[4] not in remaining
-    manifest = build_manifest("test", {"vocab_size": vocab, "hidden_size": hidden}, {"max_length": 64, "chunk_size": 1,
-        "embedding_quant": True, "scale_gp_size": 128, "skip_lmhead": True,
-        "embedding_format": QuantizationConfig("s16s4", activation_scale).embedding_format}, {}, "model.omc")
-    assert manifest_to_kv(manifest)["npu.embedding_format"] == "S16S4"
-    assert manifest_to_kv(manifest)["npu.skip_lmhead"] is True
-    assert "npu.activation_scale" not in manifest_to_kv(manifest)
-    from utils.msl_pack import pack, unpack
-    package = tmp_path / "scale.msl"
-    pack(str(package), manifest_to_kv(manifest), [])
-    metadata = unpack(str(package), str(tmp_path / "unpacked"))
-    assert metadata["npu.embedding_format"] == "S16S4"
-    assert metadata["npu.skip_lmhead"] is True
-    assert "npu.activation_scale" not in metadata
+    _assert_shared_s16s4_graph(model)
+    _assert_shared_s16s4_metadata(tmp_path, hidden, vocab, activation_scale)
 
 
 def test_shared_s16s4_compiler_shapes():

@@ -48,54 +48,96 @@ import os
 import shutil
 import sys
 import tempfile
-
-# Register the export-tree top-level packages by content so ``models.*``,
-# ``utils.*``, and ``lora.*`` resolve without mutating sys.path. Unconditional registration
-# mirrors the previous sys.path.insert(0, export_dir) bootstrap: the source
-# tree wins over any installed copy.
-_PACKAGE_ROOT = os.path.dirname(os.path.abspath(__file__))
+from importlib import import_module
+from pathlib import Path
+from typing import NamedTuple
 
 
-def _bootstrap_package(name):
-    """Register an export-tree top-level package without touching sys.path."""
-    pkg_dir = os.path.join(_PACKAGE_ROOT, name)
-    spec = importlib.util.spec_from_file_location(name, os.path.join(pkg_dir, "__init__.py"),
-                                                  submodule_search_locations=[pkg_dir])
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
+def _is_local_module(module, package_dir):
+    """Check the origin of a cached module under an export package."""
+    filename = getattr(module, "__file__", None)
+    return filename is not None and Path(filename).resolve().is_relative_to(package_dir)
 
 
-_bootstrap_package("models")
-_bootstrap_package("utils")
-_bootstrap_package("lora")
+def _package_modules(name, modules):
+    """Collect the root and any cached descendants of a top-level package."""
+    prefix = name + "."
+    return {key: module for key, module in modules.items() if key == name or key.startswith(prefix)}
 
-# pylint: disable=wrong-import-position  # packages bootstrapped above, not via sys.path
-from models.qwen2_5.qwen2_5_exporter import (  # noqa: E402
-    QWEN2_5_NEUTRAL_NAMES, export_qwen2_5, resolve_qwen2_5_artifact_names, validate_qwen2_5_source_layers,
-)
-from models.qwen2_5.qwen2_5_gguf_loader import gguf_loader as qwen2_5_gguf_loader  # noqa: E402
-from models.qwen3.qwen3_exporter import Qwen3Onnx, export_qwen3  # noqa: E402
-from models.qwen3.qwen3_gguf_loader import gguf_loader as qwen3_gguf_loader  # noqa: E402
-from models.minicpm.minicpm_exporter import export_minicpm  # noqa: E402
-from models.minicpm.minicpm_gguf_loader import gguf_loader as minicpm_gguf_loader  # noqa: E402
-from models.qwen3_vl_embedding.qwen3_vl_embedding_exporter import (  # noqa: E402
-    export_qwen3_vl_embedding,
-)
-from models.qwen3_vl_embedding.qwen3_vl_embedding_gguf_loader import (  # noqa: E402
-    gguf_loader as qwen3_vl_pair_loader,
-)
-from models.qwen3_vl_embedding.export_helpers import (  # noqa: E402
-    run_embedding_pipeline,
-)
-from utils.omc_compiler import EXTERNAL_WEIGHT_FILE, compile_omc, resolve_omg  # noqa: E402
-from utils.msl_pack import SingleFileMslRequest, build_single_file_msl  # noqa: E402
-from utils.onnx_postprocess import append_sample_node  # noqa: E402
-from utils.quantization import (  # noqa: E402
-    EXPORT_QUANT_TYPES, EmbeddingFormat, QuantType, get_quant_preset, quant_support_skip_lmhead,
-)
-from utils.export_tokenizer import export_tokenizer  # noqa: E402
-from utils.gguf_mapping import detect_gguf_quantization, open_gguf_reader  # noqa: E402
+
+def _register_export_packages(export_dir):
+    """Register an aligned set of dependencies for file-path and wheel entry points."""
+    packages = {name: export_dir / name for name in ("models", "utils", "lora")}
+    # Setuptools installs the sibling source directory under this package name.
+    quant_dir = export_dir / "mslite_llm_quant"
+    if not (quant_dir / "__init__.py").is_file() and (export_dir / "pyproject.toml").is_file():
+        quant_dir = export_dir.parent / "quant"
+    if (quant_dir / "__init__.py").is_file():
+        packages["mslite_llm_quant"] = quant_dir
+
+    modules = sys.modules.copy()
+    caches = {name: _package_modules(name, modules) for name in packages}
+    for name, directory in packages.items():
+        cached = caches[name]
+        if not cached:
+            continue
+        if name in cached and all(_is_local_module(module, directory) for module in cached.values()):
+            continue
+        # Clear the related trees together: modules can retain references to each other.
+        for package_cache in caches.values():
+            for key in package_cache:
+                sys.modules.pop(key, None)
+        break
+
+    for name, directory in packages.items():
+        if name in sys.modules:
+            continue
+        spec = importlib.util.spec_from_file_location(name, directory / "__init__.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+
+
+_register_export_packages(Path(__file__).resolve().parent)
+
+# File-path invocation needs the same package roots as the installed entry point.
+# Resolve those dependencies only after registering the source package roots.
+_qwen2_exporter = import_module("models.qwen2_5.qwen2_5_exporter")
+_qwen3_exporter = import_module("models.qwen3.qwen3_exporter")
+_compiler = import_module("utils.omc_compiler")
+_pack = import_module("utils.msl_pack")
+_quantization = import_module("utils.quantization")
+_gguf_mapping = import_module("utils.gguf_mapping")
+
+QWEN2_5_NEUTRAL_NAMES = _qwen2_exporter.QWEN2_5_NEUTRAL_NAMES
+export_qwen2_5 = _qwen2_exporter.export_qwen2_5
+resolve_qwen2_5_artifact_names = _qwen2_exporter.resolve_qwen2_5_artifact_names
+validate_qwen2_5_source_layers = _qwen2_exporter.validate_qwen2_5_source_layers
+qwen2_5_gguf_loader = import_module("models.qwen2_5.qwen2_5_gguf_loader").gguf_loader
+Qwen3Onnx = _qwen3_exporter.Qwen3Onnx
+export_qwen3 = _qwen3_exporter.export_qwen3
+qwen3_gguf_loader = import_module("models.qwen3.qwen3_gguf_loader").gguf_loader
+export_minicpm = import_module("models.minicpm.minicpm_exporter").export_minicpm
+minicpm_gguf_loader = import_module("models.minicpm.minicpm_gguf_loader").gguf_loader
+_qwen3_vl_exporter = import_module("models.qwen3_vl_embedding.qwen3_vl_embedding_exporter")
+export_qwen3_vl_embedding = _qwen3_vl_exporter.export_qwen3_vl_embedding
+qwen3_vl_pair_loader = import_module("models.qwen3_vl_embedding.qwen3_vl_embedding_gguf_loader").gguf_loader
+run_embedding_pipeline = import_module("models.qwen3_vl_embedding.export_helpers").run_embedding_pipeline
+
+EXTERNAL_WEIGHT_FILE = _compiler.EXTERNAL_WEIGHT_FILE
+compile_omc = _compiler.compile_omc
+resolve_omg = _compiler.resolve_omg
+SingleFileMslRequest = _pack.SingleFileMslRequest
+build_single_file_msl = _pack.build_single_file_msl
+append_sample_node = import_module("utils.onnx_postprocess").append_sample_node
+EXPORT_QUANT_TYPES = _quantization.EXPORT_QUANT_TYPES
+EmbeddingFormat = _quantization.EmbeddingFormat
+QuantType = _quantization.QuantType
+get_quant_preset = _quantization.get_quant_preset
+quant_support_skip_lmhead = _quantization.quant_support_skip_lmhead
+export_tokenizer = import_module("utils.export_tokenizer").export_tokenizer
+detect_gguf_quantization = _gguf_mapping.detect_gguf_quantization
+open_gguf_reader = _gguf_mapping.open_gguf_reader
 
 logger = logging.getLogger(__name__)
 
@@ -317,7 +359,6 @@ def _apply_resolved_names(model_type, mt, resolve_names, model_path):
     return dict(mt, **names)
 
 
-
 def _base_lora_manifest(args, export_config):
     """Return base-package LoRA KV, omitting group_size from MSL metadata."""
     if not getattr(args, "input_lora_meta", None):
@@ -348,43 +389,45 @@ def _packed_lora_total_bytes(args, export_config):
     return int(lora_cfg["total_bytes"])
 
 
-def run_pipeline(args, work_dir):
-    """Execute the full export pipeline inside ``work_dir``. Returns the .msl path."""
-    if getattr(args, "input_lora_meta", None) and args.target != "kirin9030":
+def _validate_lora_export_options(args):
+    """Validate base-model LoRA options before opening the model source."""
+    if not getattr(args, "input_lora_meta", None):
+        return
+    if args.target != "kirin9030":
         raise ValueError("--input-lora-meta requires kirin9030: MsLoraA/MsLoraB are not available on this target")
-    if getattr(args, "input_lora_meta", None):
-        if args.chunk_size not in (1, 64, 128):
-            raise ValueError("LoRA --chunk-size must be 1, 64, or 128")
-        from lora.lora_pack import _validate_distinct_paths
-        _validate_distinct_paths((args.input_lora_meta, args.output))
-    model_kind = detect_model_kind(args.model)
-    model_type, model_layers = detect_model_type(args.model)
-    logger.info("model kind: %s (%s), type: %s layers: %d", model_kind, args.model, model_type, model_layers)
-    mt = MODEL_TYPES[model_type]
-    if getattr(args, "input_lora_meta", None):
-        if model_type != "qwen2_5":
-            raise ValueError("--input-lora-meta is only supported for Qwen2.5 in this prototype")
-        from lora.lora_layout import load_lora_meta_bytes
-        _, payload = load_lora_meta_bytes(args.input_lora_meta)
-        args = copy.copy(args)
-        with tempfile.NamedTemporaryFile(prefix=".lora_meta_", suffix=".json", dir=work_dir, delete=False) as snapshot:
-            snapshot.write(payload)
-            args.input_lora_meta = snapshot.name
-    validate_source = mt.get("validate_source")
-    if validate_source:
-        validate_source(args.model, model_layers)
-    resolve_names = mt.get("resolve_names")
-    if resolve_names:
-        mt = _apply_resolved_names(model_type, mt, resolve_names, args.model)
-    use_external_weights = bool(mt.get("external_weights", False))
+    if args.chunk_size not in (1, 64, 128):
+        raise ValueError("LoRA --chunk-size must be 1, 64, or 128")
+    from lora.lora_pack import _validate_distinct_paths
 
-    if mt.get("task") == "embedding":
-        if getattr(args, "backend_sampling", False):
-            raise RuntimeError("--backend-sampling applies to generation models only; "
-                               "embedding models have no sampling stage")
-        return run_embedding_pipeline(args, work_dir, mt, model_kind)
+    _validate_distinct_paths((args.input_lora_meta, args.output))
 
-    # ── Step 1: skeleton export (HF/GGUF -> ONNX + assets) ────────────────
+
+def _snapshot_lora_meta(args, model_type, work_dir):
+    """Use one copy of the layout for graph compilation and package metadata."""
+    if not getattr(args, "input_lora_meta", None):
+        return args
+    if model_type != "qwen2_5":
+        raise ValueError("--input-lora-meta is only supported for Qwen2.5 in this prototype")
+    from lora.lora_layout import load_lora_meta_bytes
+
+    _, payload = load_lora_meta_bytes(args.input_lora_meta)
+    args = copy.copy(args)
+    with tempfile.NamedTemporaryFile(prefix=".lora_meta_", suffix=".json", dir=work_dir, delete=False) as snapshot:
+        snapshot.write(payload)
+        args.input_lora_meta = snapshot.name
+    return args
+
+
+class _GenerationGraph(NamedTuple):
+    """Paths and configuration produced by the decoder export stage."""
+
+    onnx_path: str
+    embedding_path: str
+    config: dict
+
+
+def _resolve_generation_quantization(args, mt, model_type, model_kind, model_layers):
+    """Validate the quantization selection against the source and target."""
     quant_type = QuantType(args.quant_type)
     if quant_type not in EXPORT_QUANT_TYPES:
         raise ValueError(f"unsupported quant_type: {quant_type}; choose from {list(EXPORT_QUANT_TYPES)}")
@@ -394,7 +437,6 @@ def run_pipeline(args, work_dir):
     preset = get_quant_preset(quant_type)
     preset.validate_target(args.target)
     embedding_quant = QuantType.Q4_0 if quant_type is QuantType.Q3_0 else quant_type
-    embedding_preset = get_quant_preset(embedding_quant)
     if model_kind == "gguf" and model_type == "qwen2_5":
         decoder, _ = detect_gguf_quantization(open_gguf_reader(args.model))
         if decoder != quant_type:
@@ -403,6 +445,11 @@ def run_pipeline(args, work_dir):
         validate_s16s4_source(args.model, model_layers)
 
     logger.info("export quantization: %s, group size: %d", quant_type, preset.group_size)
+    return quant_type, embedding_quant
+
+
+def _export_generation_graph(args, work_dir, mt, model_kind, model_layers, quant_type, embedding_quant):
+    """Export the ONNX graph and keep the original GGUF blocks when applicable."""
     exporter_kwargs = {}
     if getattr(args, "input_lora_meta", None):
         exporter_kwargs["lora_meta"] = args.input_lora_meta
@@ -438,42 +485,49 @@ def run_pipeline(args, work_dir):
             embedding_quantize_config=QuantType.Q4_0,
             decoder_quantize_config=quant_type,
         )
+    return _GenerationGraph(onnx_path, embedding_bin, export_config)
 
+
+def _compile_generation_graph(args, work_dir, mt, graph, embedding_quant):
+    """Compile the decoder graph and return its architecture for packaging."""
     arch_path = os.path.join(work_dir, "architecture.json")
     with open(arch_path, encoding="utf-8") as f:
         architecture = json.load(f)
     if getattr(args, "input_lora_meta", None):
         from utils.onnx_postprocess import validate_contract
+        embedding_preset = get_quant_preset(embedding_quant)
         validate_contract(
-            onnx_path,
+            graph.onnx_path,
             int(architecture["num_layers"]),
             embedding_quant_method=embedding_quant,
-            embedding_format=export_config["npu"].get("embedding_format", embedding_preset.embedding_format),
+            embedding_format=graph.config["npu"].get("embedding_format", embedding_preset.embedding_format),
             inplace_cache=True,
             has_lora=True,
         )
 
-    # ── Step 1b: backend sampling (optional, default off) ─────────────────
     backend_sampling = bool(getattr(args, "backend_sampling", False))
     if backend_sampling:
-        append_sample_node(onnx_path, max_new_tokens=args.max_length)
+        append_sample_node(graph.onnx_path, max_new_tokens=args.max_length)
 
     # ── Step 2: omg compile (ONNX -> .omc, unconditional) ─────────────────
 
     omc_path = compile_omc(
-        onnx_path=onnx_path,
+        onnx_path=graph.onnx_path,
         config=architecture,
         max_seq_len=args.max_length,
         chunk_sizes=(DECODE_GEAR, args.chunk_size),  # decode=1 / prefill=chunk_size
         embedding_quant=embedding_quant,
         omc_path=os.path.join(work_dir, "model"),
         platform=args.target,
-        save_external_weights=use_external_weights,
-        lora_total_bytes=_packed_lora_total_bytes(args, export_config),
+        save_external_weights=bool(mt.get("external_weights", False)),
+        lora_total_bytes=_packed_lora_total_bytes(args, graph.config),
         backend_sampling=backend_sampling,
     )
+    return omc_path, architecture
 
-    # ── Step 3: tokenizer -> vocab.bin ────────────────────────────────────
+
+def _export_generation_tokenizer(args, work_dir, mt):
+    """Export the tokenizer and load its generation policy."""
     # Chat template is pinned per model type (Qwen: canonical ChatML IR;
     # MiniCPM: its own turn format).  Real GGUF metadata templates
     # (tool-call Jinja) are outside the v1 IR subset.
@@ -486,18 +540,20 @@ def run_pipeline(args, work_dir):
     policy_path = os.path.join(tokenizer_dir, "generation_policy.json")
     with open(policy_path, encoding="utf-8") as f:
         generation_policy = json.load(f)
+    return vocab_path, generation_policy
 
-    # ── Step 4: package into single-file .msl ─────────────────────────────
-    package_name = os.path.splitext(os.path.basename(args.output))[0]
-    # Runtime architecture policies use the canonical family, independent of the package name.
-    architecture["name"] = mt["model_name"]
+
+def _generation_npu_config(args, graph, embedding_quant):
+    """Build the runtime metadata for the exported embedding layout."""
+    embedding_preset = get_quant_preset(embedding_quant)
+    backend_sampling = bool(getattr(args, "backend_sampling", False))
     npu_config = {
         "max_length": args.max_length,
         "chunk_size": args.chunk_size,
         "embedding_quant": embedding_quant is not None,
         # Group size and runtime layout follow the selected quantization.
         "scale_gp_size": embedding_preset.group_size,
-        "embedding_format": (export_config["npu"].get("embedding_format", embedding_preset.embedding_format)
+        "embedding_format": (graph.config["npu"].get("embedding_format", embedding_preset.embedding_format)
                              if embedding_quant is not None else EmbeddingFormat.FP16),
     }
     if quant_support_skip_lmhead(embedding_quant):
@@ -508,8 +564,18 @@ def run_pipeline(args, work_dir):
     if backend_sampling:
         # Off exports omit the key entirely (manifest readers default off).
         npu_config["backend_sampling"] = True
+    return npu_config
+
+
+def _package_generation(args, work_dir, mt, graph, omc_path, architecture, embedding_quant):
+    """Package the compiled decoder, tokenizer and constants as a single MSL."""
+    vocab_path, generation_policy = _export_generation_tokenizer(args, work_dir, mt)
+    # Runtime architecture policies use the canonical family, independent of the package name.
+    architecture["name"] = mt["model_name"]
+    package_name = os.path.splitext(os.path.basename(args.output))[0]
+    npu_config = _generation_npu_config(args, graph, embedding_quant)
     external_weight_path = None
-    if use_external_weights:
+    if mt.get("external_weights", False):
         external_weight_path = os.path.join(os.path.dirname(omc_path), EXTERNAL_WEIGHT_FILE)
         if not os.path.isfile(external_weight_path):
             raise RuntimeError(f"omg did not produce external weights at {external_weight_path}")
@@ -518,7 +584,7 @@ def run_pipeline(args, work_dir):
         SingleFileMslRequest(
             omc_path=omc_path,
             vocab_path=vocab_path,
-            embedding_path=embedding_bin,
+            embedding_path=graph.embedding_path,
             rope_cos=os.path.join(work_dir, "rope_cos.bin"),
             rope_sin=os.path.join(work_dir, "rope_sin.bin"),
             attention_mask=os.path.join(work_dir, "attention_mask.bin"),
@@ -528,7 +594,7 @@ def run_pipeline(args, work_dir):
             package_name=package_name,
             output_path=args.output,
             external_weight_path=external_weight_path,
-            lora=_base_lora_manifest(args, export_config),
+            lora=_base_lora_manifest(args, graph.config),
             package_kind="base_model" if getattr(args, "input_lora_meta", None) else None,
             lora_id=_base_lora_id(args),
             lora_meta_path=args.input_lora_meta if getattr(args, "input_lora_meta", None) else None,
@@ -536,6 +602,33 @@ def run_pipeline(args, work_dir):
     )
     logger.info("exported %s", result)
     return result
+
+
+def run_pipeline(args, work_dir):
+    """Execute the full export pipeline inside ``work_dir``. Returns the .msl path."""
+    _validate_lora_export_options(args)
+    model_kind = detect_model_kind(args.model)
+    model_type, model_layers = detect_model_type(args.model)
+    logger.info("model kind: %s (%s), type: %s layers: %d", model_kind, args.model, model_type, model_layers)
+    mt = MODEL_TYPES[model_type]
+    args = _snapshot_lora_meta(args, model_type, work_dir)
+    validate_source = mt.get("validate_source")
+    if validate_source:
+        validate_source(args.model, model_layers)
+    resolve_names = mt.get("resolve_names")
+    if resolve_names:
+        mt = _apply_resolved_names(model_type, mt, resolve_names, args.model)
+
+    if mt.get("task") == "embedding":
+        if getattr(args, "backend_sampling", False):
+            raise RuntimeError("--backend-sampling applies to generation models only; "
+                               "embedding models have no sampling stage")
+        return run_embedding_pipeline(args, work_dir, mt, model_kind)
+
+    quant_type, embedding_quant = _resolve_generation_quantization(args, mt, model_type, model_kind, model_layers)
+    graph = _export_generation_graph(args, work_dir, mt, model_kind, model_layers, quant_type, embedding_quant)
+    omc_path, architecture = _compile_generation_graph(args, work_dir, mt, graph, embedding_quant)
+    return _package_generation(args, work_dir, mt, graph, omc_path, architecture, embedding_quant)
 
 
 def _parse_quant_type(value):
