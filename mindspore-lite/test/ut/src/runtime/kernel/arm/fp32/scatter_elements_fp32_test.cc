@@ -212,8 +212,11 @@ TEST_F(TestScatterElementsFp32, Fp32NegativeIndices) {
   DestroyTensors(outputs);
 }
 
-// Out-of-range indices are skipped and the copied input is kept at that position.
-TEST_F(TestScatterElementsFp32, Fp32OutOfRangeIndicesSkipped) {
+// Out-of-range indices are illegal per the ONNX spec: the kernel must fail
+// instead of silently skipping the update. Only the first invalid index (5) is
+// evaluated because the kernel returns immediately; the lower bound
+// (index < -axis_size) is covered by Fp32NegativeOutOfRangeIndexRejected.
+TEST_F(TestScatterElementsFp32, Fp32OutOfRangeIndicesRejected) {
   std::vector<lite::Tensor *> inputs;
   inputs.push_back(CreateTensor<float>(kNumberTypeFloat32, {2, 2}, {1, 2, 3, 4}));  // input_x
   inputs.push_back(CreateTensor<int>(kNumberTypeInt32, {1, 2}, {5, -3}));           // indices (both invalid)
@@ -226,11 +229,27 @@ TEST_F(TestScatterElementsFp32, Fp32OutOfRangeIndicesSkipped) {
   auto *kernel = CreateScatterElementsKernel(&inputs, &outputs, 0, kNumberTypeFloat32, ctx.get());
   ASSERT_NE(kernel, nullptr);
   ASSERT_EQ(kernel->Prepare(), RET_OK);
-  ASSERT_EQ(kernel->Run(), RET_OK);
+  ASSERT_EQ(kernel->Run(), RET_PARAM_INVALID);
+  delete kernel;
+  DestroyTensors(inputs);
+  DestroyTensors(outputs);
+}
 
-  std::vector<float> expect_result = {1, 2, 3, 4};
-  ASSERT_EQ(0, CompareOutputData(static_cast<float *>(outputs[0]->data()), expect_result.data(),
-                                 outputs[0]->ElementsNum(), 0.000001));
+// An index below -axis_size is rejected even without a positive overflow.
+TEST_F(TestScatterElementsFp32, Fp32NegativeOutOfRangeIndexRejected) {
+  std::vector<lite::Tensor *> inputs;
+  inputs.push_back(CreateTensor<float>(kNumberTypeFloat32, {2, 2}, {1, 2, 3, 4}));  // input_x
+  inputs.push_back(CreateTensor<int>(kNumberTypeInt32, {1, 2}, {-3, 0}));           // indices (-3 invalid)
+  inputs.push_back(CreateTensor<float>(kNumberTypeFloat32, {1, 2}, {7, 8}));        // updates
+
+  std::vector<lite::Tensor *> outputs;
+  outputs.push_back(CreateTensor<float>(kNumberTypeFloat32, {2, 2}, {}));
+
+  auto ctx = std::make_shared<lite::InnerContext>();
+  auto *kernel = CreateScatterElementsKernel(&inputs, &outputs, 0, kNumberTypeFloat32, ctx.get());
+  ASSERT_NE(kernel, nullptr);
+  ASSERT_EQ(kernel->Prepare(), RET_OK);
+  ASSERT_EQ(kernel->Run(), RET_PARAM_INVALID);
   delete kernel;
   DestroyTensors(inputs);
   DestroyTensors(outputs);
@@ -365,8 +384,9 @@ TEST_F(TestScatterElementsFp32, Fp16NotRegistered) {
 }
 
 // If a kernel instance is constructed directly with fp16 data tensors anyway,
-// Run() must reject it explicitly instead of misinterpreting the 2-byte data.
-TEST_F(TestScatterElementsFp32, RunRejectsFp16) {
+// Prepare() must reject it explicitly instead of misinterpreting the 2-byte
+// data with the 4-byte element width used by the registered kernels.
+TEST_F(TestScatterElementsFp32, Fp16DataPrepareRejected) {
   std::vector<lite::Tensor *> inputs;
   inputs.push_back(CreateTensor<int16_t>(kNumberTypeFloat16, {2, 3}, {1, 2, 3, 4, 5, 6}));  // input_x (fp16)
   inputs.push_back(CreateTensor<int>(kNumberTypeInt32, {2, 2}, {0, 1, 1, 0}));              // indices
@@ -378,8 +398,27 @@ TEST_F(TestScatterElementsFp32, RunRejectsFp16) {
   auto ctx = std::make_shared<lite::InnerContext>();
   auto *kernel = CreateScatterElementsKernel(&inputs, &outputs, 0, kNumberTypeFloat32, ctx.get());
   ASSERT_NE(kernel, nullptr);
-  ASSERT_EQ(kernel->Prepare(), RET_OK);
-  ASSERT_EQ(kernel->Run(), RET_ERROR);
+  ASSERT_EQ(kernel->Prepare(), RET_INPUT_PARAM_INVALID);
+  delete kernel;
+  DestroyTensors(inputs);
+  DestroyTensors(outputs);
+}
+
+// int64 data/updates are not supported by this kernel: Prepare() must reject a
+// directly constructed instance with an explicit input type error.
+TEST_F(TestScatterElementsFp32, Int64DataPrepareRejected) {
+  std::vector<lite::Tensor *> inputs;
+  inputs.push_back(CreateTensor<int64_t>(kNumberTypeInt64, {2, 3}, {1, 2, 3, 4, 5, 6}));  // input_x (int64)
+  inputs.push_back(CreateTensor<int>(kNumberTypeInt32, {2, 2}, {0, 1, 1, 0}));            // indices
+  inputs.push_back(CreateTensor<int64_t>(kNumberTypeInt64, {2, 2}, {10, 20, 30, 40}));    // updates (int64)
+
+  std::vector<lite::Tensor *> outputs;
+  outputs.push_back(CreateTensor<int64_t>(kNumberTypeInt64, {2, 3}, {}));
+
+  auto ctx = std::make_shared<lite::InnerContext>();
+  auto *kernel = CreateScatterElementsKernel(&inputs, &outputs, 0, kNumberTypeFloat32, ctx.get());
+  ASSERT_NE(kernel, nullptr);
+  ASSERT_EQ(kernel->Prepare(), RET_INPUT_PARAM_INVALID);
   delete kernel;
   DestroyTensors(inputs);
   DestroyTensors(outputs);

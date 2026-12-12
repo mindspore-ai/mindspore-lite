@@ -48,6 +48,10 @@ int ScatterElementsCPUKernel::Prepare() {
     MS_LOG(ERROR) << "Invalid indices data type, only support int32 and int64, but got: " << indices->data_type();
     return lite::RET_INPUT_PARAM_INVALID;
   }
+  if (input->data_type() != kNumberTypeFloat32 && input->data_type() != kNumberTypeInt32) {
+    MS_LOG(ERROR) << "ScatterElements only supports float32 and int32 input, but got: " << input->data_type();
+    return lite::RET_INPUT_PARAM_INVALID;
+  }
   if (input->data_type() != update->data_type()) {
     MS_LOG(ERROR) << "input_x and update should have same data_type, but input_x got: " << input->data_type()
                   << " and update got: " << update->data_type();
@@ -126,9 +130,12 @@ int ScatterElementsCPUKernel::Calculate(size_t *output_offset, size_t remain, si
     remain %= this->indices_stride_[i];
     if (i == this->axis_) {
       int64_t axis_index = static_cast<int64_t>(indices[index]);
-      if (axis_index >= static_cast<int64_t>(this->input_axis_size_) ||
-          axis_index < -static_cast<int64_t>(this->input_axis_size_)) {
-        return lite::RET_NO_CHANGE;
+      int64_t axis_size = static_cast<int64_t>(this->input_axis_size_);
+      if (axis_index >= axis_size || axis_index < -axis_size) {
+        MS_LOG(ERROR) << "ScatterElements index out of range: index value " << axis_index << " at position " << index
+                      << " on axis " << this->axis_ << ", the valid range is [" << -axis_size << ", " << axis_size - 1
+                      << "].";
+        return lite::RET_PARAM_INVALID;
       }
       if (axis_index < 0) {
         axis_index += static_cast<int64_t>(this->input_axis_size_);
@@ -164,9 +171,11 @@ int ScatterElementsCPUKernel::ScatterElementsImpl(int task_id) {
   for (size_t index = begin; index < end; index++) {
     size_t remain = index;
     size_t output_offset = 0;
-    if (Calculate<I>(&output_offset, remain, index, indices) == RET_OK) {
-      *(output + output_offset) = *(updates + index);
+    auto ret = Calculate<I>(&output_offset, remain, index, indices);
+    if (ret != RET_OK) {
+      return ret;
     }
+    *(output + output_offset) = *(updates + index);
   }
   return RET_OK;
 }
