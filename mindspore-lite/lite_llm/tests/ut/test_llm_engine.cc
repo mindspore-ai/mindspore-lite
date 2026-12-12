@@ -518,7 +518,8 @@ TEST(BackendSampling, UsesInGraphTokenId) {
     return std::unique_ptr<mslite_llm::Backend>(b);
   });
 
-  auto fixture = mslite_llm_test::WriteMinimalModelDir(64, /*backend_sampling=*/true);
+  constexpr bool kBackendSampling = true;
+  auto fixture = mslite_llm_test::WriteMinimalModelDir(64, kBackendSampling);
   ASSERT_FALSE(fixture.dir.empty());
 
   auto *h = MSLLMCreateModel();
@@ -548,7 +549,8 @@ TEST(BackendSampling, GatesFilterKnobsByHostStrategy) {
     return std::unique_ptr<mslite_llm::Backend>(b);
   });
 
-  auto fixture = mslite_llm_test::WriteMinimalModelDir(64, /*backend_sampling=*/true);
+  constexpr bool kBackendSampling = true;
+  auto fixture = mslite_llm_test::WriteMinimalModelDir(64, kBackendSampling);
   ASSERT_FALSE(fixture.dir.empty());
 
   auto *h = MSLLMCreateModel();
@@ -1659,6 +1661,36 @@ TEST_F(EmbedApiTest, BusyRejectsMutationAndQueryButAllowsGet) {
   thread.join();
   EXPECT_TRUE(entered);
   EXPECT_EQ(result, kMSLLM_SUCCESS);
+  EXPECT_EQ(MSLLMDestroyEmbedder(&handle_), kMSLLM_SUCCESS);
+  EXPECT_EQ(handle_, nullptr);
+}
+
+TEST_F(EmbedApiTest, DestroyDuringBatchReturnsBusy) {
+  Build();
+  backend_->BlockExecute();
+  const auto original_handle = handle_;
+  const MSLLMEmbedInput inputs[kBatchSize] = {{&text_, 1, nullptr}, {&text_, 1, nullptr}};
+  float output[kBatchCapacity] = {};
+  int dim = 0;
+  MSLLMStatus result = kMSLLM_ERROR_INFERENCE;
+  std::thread worker([original_handle, &inputs, &output, &dim, &result] {
+    result = MSLLMEmbed(original_handle, inputs, kBatchSize, output, kBatchCapacity, &dim);
+  });
+  const bool entered = backend_->WaitForEmbed();
+  if (entered) {
+    EXPECT_EQ(MSLLMDestroyEmbedder(&handle_), kMSLLM_ERROR_BUSY);
+    EXPECT_EQ(handle_, original_handle);
+  }
+  backend_->UnblockExecute();
+  worker.join();
+
+  ASSERT_TRUE(entered);
+  ASSERT_EQ(result, kMSLLM_SUCCESS);
+  ASSERT_EQ(dim, kEmbeddingDim);
+  for (size_t i = 0; i < kBatchSize; ++i) {
+    EXPECT_FLOAT_EQ(output[i * kEmbeddingDim], 0.6f);
+    EXPECT_FLOAT_EQ(output[i * kEmbeddingDim + 1], 0.8f);
+  }
   EXPECT_EQ(MSLLMDestroyEmbedder(&handle_), kMSLLM_SUCCESS);
   EXPECT_EQ(handle_, nullptr);
 }

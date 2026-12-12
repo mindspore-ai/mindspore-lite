@@ -448,9 +448,11 @@ MSLLMStatus MSLLMAbort(MSLLMModelHandle llm_model);
   `output_capacity` 以 float 元素计。维度查询要求正数 `input_count`、空输出缓冲区、
   零容量和非空 `embedding_dim`，此时无需提供样本。容量不足返回
   `kMSLLM_ERROR_BUFFER_TOO_SMALL`。参数或容量错误不写输出，推理失败时整批结果无效。
-- 编码期间，同实例上的编码（含维度查询）、Build 和 Set 返回 `kMSLLM_ERROR_BUSY`，
-  Get 仍可读取配置。调用方须等待所有针对该实例的调用返回，并阻止后续调用，再执行
-  `MSLLMDestroyEmbedder`。这也适用于句柄副本。销毁成功后，传入的句柄变量被置空。
+- 编码期间，同实例上的编码（含维度查询）、Build、Set 和 Destroy 返回
+  `kMSLLM_ERROR_BUSY`，Get 仍可读取配置。若编码仍在进行或引擎锁被其他操作占用，
+  `MSLLMDestroyEmbedder` 返回 `kMSLLM_ERROR_BUSY` 并保留原句柄，需等待该操作返回后再重试。
+  调用方须在开始销毁前停止新调用，并同步所有针对该实例的其他使用（含句柄副本）。
+  销毁成功后，传入的句柄变量被置空。
 - `MSLLMCosineSimilarity` 在 CPU 计算两组向量的两两余弦相似度，输出行主序
   `[count1,count2]` 矩阵，容量以 float 元素计。零向量得分为 0。两组输入可以
   共用内存，输出缓冲区须与输入分离。

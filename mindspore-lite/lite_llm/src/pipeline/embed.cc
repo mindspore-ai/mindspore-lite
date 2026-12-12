@@ -60,6 +60,13 @@ extern "C" MSLLMStatus MSLLMDestroyEmbedder(MSLLMEmbedderHandle *embedder) {
   if (engine == nullptr) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
+
+  std::unique_lock<std::mutex> lock(engine->engine_mutex, std::try_to_lock);
+  if (!lock.owns_lock() || engine->state.load() == EngineState::Value::kGenerating) {
+    return kMSLLM_ERROR_BUSY;
+  }
+  lock.unlock();
+
   delete engine;
   *embedder = nullptr;
   return kMSLLM_SUCCESS;
