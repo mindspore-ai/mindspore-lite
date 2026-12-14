@@ -126,7 +126,7 @@ void CreateSplitConstantTensors(const tensor::TensorPtr &constant_tensor, const 
   for (int64_t i = static_cast<int64_t>(constant_shape.size()) - 1; i > split_dim; i--) {
     inner_stride *= constant_shape[i];
   }
-  auto constant_tensor_ptr = reinterpret_cast<char *>(constant_tensor->data_c());
+  auto constant_tensor_ptr = static_cast<char *>(constant_tensor->data_c());
   // init split_constant_tensor_data
   SplitConstantData(constant_tensor_ptr, split_constant_tensors_ptr.data(), split_num, split_dim_size, element_bytes,
                     outer_total_dim, inner_stride, start_indices.data(), end_indices.data());

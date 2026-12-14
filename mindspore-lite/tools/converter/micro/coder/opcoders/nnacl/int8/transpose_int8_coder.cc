@@ -34,8 +34,10 @@ int TransposeInt8Coder::Prepare(CoderContext *const context) {
 
   auto perm_tensor = input_tensors_.at(1);
   int *perm_data = reinterpret_cast<int *>(perm_tensor->data());
-  MS_ASSERT(perm_data != nullptr);
+  MS_CHECK_TRUE_RET(perm_data != nullptr, RET_ERROR);
   param_->num_axes_ = perm_tensor->ElementsNum();
+  MS_CHECK_TRUE_MSG(param_->num_axes_ > 0 && param_->num_axes_ <= MAX_TRANSPOSE_DIM_SIZE, RET_ERROR,
+                    "perm elements num is invalid.");
   for (int i = 0; i < param_->num_axes_; ++i) {
     param_->perm_[i] = perm_data[i];
   }

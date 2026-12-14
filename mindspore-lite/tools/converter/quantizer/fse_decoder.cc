@@ -180,32 +180,32 @@ int FSEDecoder::DeCompress(const SchemaTensorWrapper &src_tensor, Tensor *dst_te
   auto data8 = reinterpret_cast<int8_t *>(const_cast<void *>(src_tensor.data()));
   CHECK_NULL_RETURN(data8);
   // 16bit for frequency_count
+  if (i + sizeof(uint16_t) > total_size) {
+    MS_LOG(ERROR) << "index over total size"
+                  << " index:" << i << " total size:" << total_size;
+    return RET_ERROR;
+  }
   uint16_t frequency_count = *(reinterpret_cast<uint16_t *>(&data8[i]));
   i += sizeof(uint16_t);
-  if (i > total_size) {
+  // 16bit for table_log
+  if (i + sizeof(uint16_t) > total_size) {
     MS_LOG(ERROR) << "index over total size"
                   << " index:" << i << " total size:" << total_size;
     return RET_ERROR;
   }
-  // 16bit for table_log
   size_t table_log = *(reinterpret_cast<uint16_t *>(&data8[i]));
   i += sizeof(uint16_t);
-  if (i > total_size) {
+  // 32bit for ChunkCount
+  if (i + sizeof(uint32_t) > total_size) {
     MS_LOG(ERROR) << "index over total size"
                   << " index:" << i << " total size:" << total_size;
     return RET_ERROR;
   }
-  // 32bit for ChunkCount
   bs.SetChunkCount(*(reinterpret_cast<uint32_t *>(&data8[i])));
   const int offset = 2;
   // 32bit for CurrChunkIndex
   bs.SetCurrChunkIndex(bs.GetChunkCount() - offset);
   i += sizeof(uint32_t);
-  if (i > total_size) {
-    MS_LOG(ERROR) << "index over total size"
-                  << " index:" << i << " total size:" << total_size;
-    return RET_ERROR;
-  }
   // 32bit * frequency_count for frequency
   auto *frequency = reinterpret_cast<uint32_t *>(&data8[i]);
   i += frequency_count * sizeof(uint32_t);

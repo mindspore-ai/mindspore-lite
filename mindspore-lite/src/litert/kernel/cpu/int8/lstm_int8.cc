@@ -15,10 +15,12 @@
  */
 
 #include "src/litert/kernel/cpu/int8/lstm_int8.h"
+#include <memory>
 #include <vector>
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
+#include "include/securec.h"
 #include "nnacl_c/int8/quant_dtype_cast_int8.h"
 #include "nnacl_c/memory/mem_utils.h"
 
@@ -87,49 +89,72 @@ int LstmInt8CPUKernel::QuantizeOutputs() {
   return RET_OK;
 }
 
-int LstmInt8CPUKernel::Prepare() {
-  orig_in_tensors_ = in_tensors_;
-  orig_out_tensors_ = out_tensors_;
-
-  shadow_in_tensors_.clear();
-  shadow_out_tensors_.clear();
-
+int LstmInt8CPUKernel::PrepareShadowBuffers() {
   for (auto *t : orig_in_tensors_) {
     // int8 inputs are dequantized into a fp32 shadow; other dtypes (int32 seq_lens,
     // float/int32 bias) keep their dtype and copy the original bytes so the kernel
     // never sees uninitialized data.
     bool need_dequant = t->data_type() == kNumberTypeInt8;
-    auto *shadow = new lite::Tensor(need_dequant ? kNumberTypeFloat32 : t->data_type(), t->shape(), t->format());
+    auto shadow =
+      std::make_unique<lite::Tensor>(need_dequant ? kNumberTypeFloat32 : t->data_type(), t->shape(), t->format());
     auto *buf = malloc(shadow->Size());
     if (buf == nullptr) {
       MS_LOG(ERROR) << "malloc shadow buffer failed";
       return RET_ERROR;
     }
+    shadow->set_data(buf);
     if (!need_dequant) {
       MS_CHECK_TRUE_RET(t->data() != nullptr && t->Size() <= shadow->Size(), RET_ERROR);
-      memcpy(buf, t->data(), t->Size());
+      if (memcpy_s(buf, shadow->Size(), t->data(), t->Size()) != EOK) {
+        MS_LOG(ERROR) << "memcpy shadow buffer failed.";
+        return RET_ERROR;
+      }
     }
-    shadow->set_data(buf);
-    shadow_in_tensors_.push_back(shadow);
+    shadow_in_tensors_.push_back(shadow.get());
+    shadow.release();
   }
   for (auto *t : orig_out_tensors_) {
     bool need_quant = t->data_type() == kNumberTypeInt8;
-    auto *shadow = new lite::Tensor(need_quant ? kNumberTypeFloat32 : t->data_type(), t->shape(), t->format());
+    auto shadow =
+      std::make_unique<lite::Tensor>(need_quant ? kNumberTypeFloat32 : t->data_type(), t->shape(), t->format());
     auto *buf = malloc(shadow->Size());
     if (buf == nullptr) {
       MS_LOG(ERROR) << "malloc shadow out buffer failed";
       return RET_ERROR;
     }
     shadow->set_data(buf);
-    shadow_out_tensors_.push_back(shadow);
+    shadow_out_tensors_.push_back(shadow.get());
+    shadow.release();
   }
 
-  in_tensors_ = shadow_in_tensors_;
-  out_tensors_ = shadow_out_tensors_;
+  return RET_OK;
+}
 
-  auto ret = DequantizeInputs();
-  if (ret != RET_OK) return ret;
-  ret = LstmNonMindirFp32CPUKernel::Prepare();
+int LstmInt8CPUKernel::Prepare() {
+  if (in_tensors_ == shadow_in_tensors_) {
+    in_tensors_ = orig_in_tensors_;
+  }
+  if (out_tensors_ == shadow_out_tensors_) {
+    out_tensors_ = orig_out_tensors_;
+  }
+  FreeShadowBuffers();
+  orig_in_tensors_ = in_tensors_;
+  orig_out_tensors_ = out_tensors_;
+
+  auto ret = PrepareShadowBuffers();
+  if (ret == RET_OK) {
+    in_tensors_ = shadow_in_tensors_;
+    out_tensors_ = shadow_out_tensors_;
+    ret = DequantizeInputs();
+    if (ret == RET_OK) {
+      ret = LstmNonMindirFp32CPUKernel::Prepare();
+    }
+  }
+  if (ret != RET_OK) {
+    in_tensors_ = orig_in_tensors_;
+    out_tensors_ = orig_out_tensors_;
+    FreeShadowBuffers();
+  }
   return ret;
 }
 

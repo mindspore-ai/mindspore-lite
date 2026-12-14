@@ -24,6 +24,7 @@
 #include <vector>
 #include "src/common/log_adapter.h"
 #include "include/errorcode.h"
+#include "include/securec.h"
 #include "nnacl_c/op_base.h"
 
 namespace mindspore {
@@ -202,10 +203,9 @@ bool CheckSqueeze(schema::MetaGraphT *graph, uint32_t node_index) {
   int axis = 0;
   if (node->inputIndex.size() == kInputSize1) {
     const auto &data = graph->allTensors[node->inputIndex[1]]->data;
-    if (data.size() != sizeof(int)) {
+    if (data.size() != sizeof(axis) || memcpy_s(&axis, sizeof(axis), data.data(), data.size()) != EOK) {
       return false;
     }
-    axis = *(reinterpret_cast<const int *>(data.data()));
   } else {
     const auto &value = node->primitive->value;
     const auto squeeze_attr = static_cast<const schema::SqueezeT *>(value.value);

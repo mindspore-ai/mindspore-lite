@@ -32,9 +32,9 @@ namespace mindspore {
 namespace opt {
 STATUS DoFusion(CNodePtr cur_cnode, const CNodePtr &pre_cnode) {
   auto cur_act_prim = ops::GetOperator<mindspore::ops::Activation>(cur_cnode->input(0));
-  MS_ASSERT(cur_act_prim != nullptr);
+  MS_CHECK_TRUE_MSG(cur_act_prim != nullptr, RET_ERROR, "cur_act_prim is nullptr");
   auto pre_act_prim = ops::GetOperator<mindspore::ops::Activation>(pre_cnode->input(0));
-  MS_ASSERT(pre_act_prim != nullptr);
+  MS_CHECK_TRUE_MSG(pre_act_prim != nullptr, RET_ERROR, "pre_act_prim is nullptr");
   MS_CHECK_TRUE_MSG(cur_act_prim->GetAttr(ops::kActivationType) != nullptr, RET_ERROR, "Get activation type failed.");
   MS_CHECK_TRUE_MSG(pre_act_prim->GetAttr(ops::kActivationType) != nullptr, RET_ERROR, "Get activation type failed.");
   auto cur_act_type = cur_act_prim->get_activation_type();

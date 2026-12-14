@@ -337,7 +337,7 @@ CNodePtr CreateResizeCNodeFor3D(const FuncGraphPtr &func_graph, const CNodePtr &
     MS_LOG(INFO) << "not support data type, " << shape_tensor->data_type();
     return nullptr;
   }
-  float *tensor_data = reinterpret_cast<float *>(shape_tensor->data_c());
+  float *tensor_data = static_cast<float *>(shape_tensor->data_c());
   if (tensor_data == nullptr) {
     MS_LOG(INFO) << "tensor_data is nullptr!";
     return nullptr;

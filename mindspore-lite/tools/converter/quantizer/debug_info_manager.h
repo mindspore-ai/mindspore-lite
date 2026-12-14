@@ -176,18 +176,20 @@ class DebugInfoManager {
 
   template <typename T>
   void GetStatByTensor(const T *tensor_data, size_t element_num, QuantDebugInfo *infos) {
-    MS_ASSERT(infos != nullptr);
+    if (tensor_data == nullptr || element_num == 0 || infos == nullptr) {
+      return;
+    }
     std::vector<T> bak_data(tensor_data, tensor_data + element_num);
-    auto size = bak_data.size();
+    const auto size = bak_data.size();
     auto const Q1 = static_cast<int>(0.25 * size);
     auto const Q2 = static_cast<int>(0.50 * size);
     auto const Q3 = static_cast<int>(0.75 * size);
     infos->min = mindspore::lite::GetMinValue(bak_data);
-    std::nth_element(bak_data.begin() + 1, bak_data.begin() + Q1, bak_data.end());
+    std::nth_element(bak_data.begin(), bak_data.begin() + Q1, bak_data.end());
     infos->quartile1 = bak_data.at(Q1);
-    std::nth_element(bak_data.begin() + Q1 + 1, bak_data.begin() + Q2, bak_data.end());
+    std::nth_element(bak_data.begin(), bak_data.begin() + Q2, bak_data.end());
     infos->median = bak_data.at(Q2);
-    std::nth_element(bak_data.begin() + Q2 + 1, bak_data.begin() + Q3, bak_data.end());
+    std::nth_element(bak_data.begin(), bak_data.begin() + Q3, bak_data.end());
     infos->quartile3 = bak_data.at(Q3);
     infos->max = mindspore::lite::GetMaxValue(bak_data);
     auto mean_var = mindspore::lite::GetMeanVar(bak_data);

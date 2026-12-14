@@ -34,7 +34,7 @@ class SpaceToBatchCPUKernel : public LiteKernel {
   int Prepare() override;
   int ReSize() override;
   int Run() override;
-  void ProcessInput();
+  int ProcessInput();
 
   int DoRun(int task_id);
 

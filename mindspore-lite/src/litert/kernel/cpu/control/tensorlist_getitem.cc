@@ -46,7 +46,7 @@ int TensorListGetItemCPUKernel::Run() {
     return RET_ERROR;
   }
   auto src_ptr = input0->GetTensor(index_);
-  MS_ASSERT(src_ptr != nullptr);
+  MS_CHECK_TRUE_RET(src_ptr != nullptr, RET_ERROR);
   if (src_ptr->data_type() != kTypeUnknown) {
     if (src_ptr->ElementsNum() != out_tensors_.at(0)->ElementsNum()) {
       MS_LOG(ERROR) << "src_ptr->ElementsNum():" << src_ptr->ElementsNum()

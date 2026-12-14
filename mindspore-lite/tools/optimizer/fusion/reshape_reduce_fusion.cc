@@ -172,7 +172,7 @@ bool ReshapeReduceFusion::CheckReduceReshapeFusion(const FuncGraphPtr &func_grap
 }
 
 bool ReshapeReduceFusion::CheckReduce(const CNodePtr &reduce) {
-  MS_ASSERT(reduce != nullptr);
+  MS_CHECK_TRUE_RET(reduce != nullptr, false);
   if (IsMarkedTrainOp(reduce)) {
     return false;
   }

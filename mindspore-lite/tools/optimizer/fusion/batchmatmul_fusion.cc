@@ -172,7 +172,7 @@ bool IsTensorZero(const tensor::TensorPtr &tensor) {
   if (tensor->data_type() != TypeId::kNumberTypeFloat32) {
     return false;
   }
-  auto data = reinterpret_cast<float *>(tensor->data_c());
+  auto data = static_cast<float *>(tensor->data_c());
   for (size_t i = 0; i < tensor->DataSize(); i++) {
     if (data[i] > kFpPrecision) {
       return false;
@@ -311,9 +311,9 @@ int ResetReshapeParameters(const AnfNodePtr &reshape_node) {
     return RET_ERROR;
   }
 
-  int *tensor_data = reinterpret_cast<int *>(tensor_info->data_c());
+  int *tensor_data = static_cast<int *>(tensor_info->data_c());
   tensor_data[0] = 1;
-  int *reshape_data = reinterpret_cast<int *>(shape_tensor->data_c());
+  int *reshape_data = static_cast<int *>(shape_tensor->data_c());
   for (int64_t i = 1; i < shape[0]; ++i) {
     tensor_data[i] = reshape_data[i - 1];
   }

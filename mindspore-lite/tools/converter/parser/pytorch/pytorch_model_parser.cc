@@ -272,7 +272,7 @@ STATUS CopyDataFromTorchTensor(char *dst_data, const at::Tensor &torch_tensor, T
     data_shape.push_back(1);
     stride.push_back(1);
   }
-  char *data_ptr = reinterpret_cast<char *>(torch_tensor.data_ptr());
+  char *data_ptr = static_cast<char *>(torch_tensor.data_ptr());
   if (data_ptr == nullptr) {
     MS_LOG(ERROR) << "The tensor data is nullptr.";
     return RET_ERROR;

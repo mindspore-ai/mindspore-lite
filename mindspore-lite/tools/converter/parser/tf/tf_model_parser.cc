@@ -134,7 +134,7 @@ STATUS SetFloatTensorInfo(const tensorflow::TensorProto &tensor_proto, tensor::T
     MS_LOG(ERROR) << "create tensor data failed.";
     return RET_ERROR;
   }
-  auto tensor_data = reinterpret_cast<float *>((*tensor_info)->data_c());
+  auto tensor_data = static_cast<float *>((*tensor_info)->data_c());
   if (tensor_data == nullptr) {
     MS_LOG(ERROR) << "new data failed";
     return RET_ERROR;
@@ -150,8 +150,8 @@ STATUS SetFloatTensorInfo(const tensorflow::TensorProto &tensor_proto, tensor::T
     return RET_ERROR;
   }
   if (tensor_proto.tensor_content().size() == shape_size * sizeof(float)) {
-    const auto addr = reinterpret_cast<const float *>(tensor_proto.tensor_content().data());
-    if (::memcpy_s(tensor_data, (*tensor_info)->Size(), addr, shape_size * sizeof(float)) != EOK) {
+    if (::memcpy_s(tensor_data, (*tensor_info)->Size(), tensor_proto.tensor_content().data(),
+                   shape_size * sizeof(float)) != EOK) {
       MS_LOG(ERROR) << "memcpy_s failed";
       return RET_ERROR;
     }
@@ -172,7 +172,7 @@ STATUS SetFloat16TensorInfo(const tensorflow::TensorProto &tensor_proto, tensor:
     MS_LOG(ERROR) << "create tensor data failed.";
     return RET_ERROR;
   }
-  auto tensor_data = reinterpret_cast<int16_t *>((*tensor_info)->data_c());
+  auto tensor_data = static_cast<int16_t *>((*tensor_info)->data_c());
   if (tensor_data == nullptr) {
     MS_LOG(ERROR) << "new data failed";
     return RET_ERROR;
@@ -210,7 +210,7 @@ STATUS SetInt32TensorInfo(const tensorflow::TensorProto &tensor_proto, tensor::T
     MS_LOG(ERROR) << "create tensor data failed.";
     return RET_ERROR;
   }
-  auto tensor_data = reinterpret_cast<int *>((*tensor_info)->data_c());
+  auto tensor_data = static_cast<int *>((*tensor_info)->data_c());
   if (tensor_data == nullptr) {
     MS_LOG(ERROR) << "new data failed";
     return RET_ERROR;
@@ -236,8 +236,8 @@ STATUS SetInt32TensorInfo(const tensorflow::TensorProto &tensor_proto, tensor::T
       return RET_ERROR;
     }
     MS_CHECK_GE(tensor_proto.tensor_content().size(), shape_size * sizeof(int32_t), RET_ERROR);
-    const auto addr = reinterpret_cast<const int32_t *>(tensor_proto.tensor_content().data());
-    if (::memcpy_s(tensor_data, (*tensor_info)->Size(), addr, shape_size * sizeof(int32_t)) != EOK) {
+    if (::memcpy_s(tensor_data, (*tensor_info)->Size(), tensor_proto.tensor_content().data(),
+                   shape_size * sizeof(int32_t)) != EOK) {
       MS_LOG(ERROR) << "memcpy_s failed";
       return RET_ERROR;
     }
@@ -257,7 +257,7 @@ STATUS SetBoolTensorInfo(const tensorflow::TensorProto &tensor_proto, tensor::Te
     MS_LOG(ERROR) << "create tensor data failed.";
     return RET_ERROR;
   }
-  auto tensor_data = reinterpret_cast<bool *>((*tensor_info)->data_c());
+  auto tensor_data = static_cast<bool *>((*tensor_info)->data_c());
   if (tensor_data == nullptr) {
     MS_LOG(ERROR) << "new data failed";
     return RET_ERROR;

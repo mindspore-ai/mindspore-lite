@@ -67,7 +67,7 @@ STATUS GetShapeVectorFromStringTensor(const tensor::TensorPtr &tensor_info, Shap
   }
   shape_vector->clear();
   MS_CHECK_TRUE_MSG(tensor_info->data_c() != nullptr, RET_ERROR, "tensor_info->data_c() is nullptr");
-  auto tensor_data = reinterpret_cast<uint8_t *>(tensor_info->data_c());
+  auto tensor_data = static_cast<uint8_t *>(tensor_info->data_c());
   std::string shape_str;
   std::string shape_size_str;
   *offset = 0;

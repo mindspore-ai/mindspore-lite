@@ -14,10 +14,12 @@
  * limitations under the License.
  */
 #include "tools/converter/import/cast_op_adjust.h"
+#include <limits>
 #include <vector>
 #include "mindspore/ops/op_def/array_ops.h"
 #include "tools/lite_exporter/fetch_content.h"
 #include "include/errorcode.h"
+#include "include/securec.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_c.h"
 #include "mindspore/core/include/ir/graph_utils.h"
 
@@ -60,25 +62,29 @@ bool GetInOutDataTypeValue(const CNodePtr &cast_cnode, int *output_type_value, i
   }
   switch (data_info.data_type_) {
     case kNumberTypeInt:
-    case kNumberTypeInt32:
-      if (data_info.data_.size() < sizeof(int32_t)) {
-        MS_LOG(ERROR) << "Data and datatype of data-info not match.";
+    case kNumberTypeInt32: {
+      int32_t value = 0;
+      if (data_info.data_.size() < sizeof(value) ||
+          memcpy_s(&value, sizeof(value), data_info.data_.data(), sizeof(value)) != EOK) {
         return false;
       }
-      *output_type_value = reinterpret_cast<int *>(data_info.data_.data())[0];
-      break;
-    case kNumberTypeInt64:
-      if (data_info.data_.size() < sizeof(int64_t)) {
-        MS_LOG(ERROR) << "Data and datatype of data-info not match.";
+      *output_type_value = value;
+      return true;
+    }
+    case kNumberTypeInt64: {
+      int64_t value = 0;
+      if (data_info.data_.size() < sizeof(value) ||
+          memcpy_s(&value, sizeof(value), data_info.data_.data(), sizeof(value)) != EOK ||
+          value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max()) {
         return false;
       }
-      *output_type_value = reinterpret_cast<int64_t *>(data_info.data_.data())[0];
-      break;
+      *output_type_value = static_cast<int>(value);
+      return true;
+    }
     default:
       MS_LOG(ERROR) << "Unsupported output data type.";
       return false;
   }
-  return true;
 }
 
 bool MatchRemoveCastOpRule(int input_type_value, int output_type_value, bool strict_mode_flag) {

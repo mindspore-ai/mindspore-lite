@@ -438,6 +438,28 @@ STATUS BuildSubGraph(const FuncGraphPtr &original_graph, const std::unordered_se
   return RET_OK;
 }
 
+STATUS BuildSubgraphInferPaths(const std::vector<std::vector<std::string>> &subgraph_output_names,
+                               const std::vector<std::vector<std::string>> &subgraph_input_names,
+                               const std::vector<std::vector<std::vector<std::string>>> &infer_path_root_nodes,
+                               std::vector<std::vector<int32_t>> *subgraph_infer_paths) {
+  std::map<std::string, size_t> subgraph_output_map;
+  for (size_t subgraph_id = 0; subgraph_id < subgraph_output_names.size(); subgraph_id++) {
+    auto current_subgraph_output_names = subgraph_output_names[subgraph_id];
+    for (auto name : current_subgraph_output_names) {
+      subgraph_output_map[name] = subgraph_id;
+    }
+  }
+  for (auto input_output_pair : infer_path_root_nodes) {
+    std::vector<int32_t> infer_path;
+    if (GetInferPath(subgraph_output_map, subgraph_input_names, input_output_pair, &infer_path) != lite::RET_OK) {
+      MS_LOG(ERROR) << "GetInferPath failed!";
+      return RET_ERROR;
+    }
+    subgraph_infer_paths->push_back(infer_path);
+  }
+  return RET_OK;
+}
+
 STATUS RecordModelInfos(
   const FuncGraphPtr &original_graph, const std::vector<std::vector<std::string>> &subgraph_output_names,
   const std::vector<std::vector<std::string>> &subgraph_input_names,
@@ -452,13 +474,6 @@ STATUS RecordModelInfos(
     MS_LOG(ERROR) << "build input output map failed!";
     return RET_ERROR;
   }
-  std::map<std::string, size_t> subgraph_output_map;
-  for (size_t subgraph_id = 0; subgraph_id < subgraph_output_names.size(); subgraph_id++) {
-    auto current_subgraph_output_names = subgraph_output_names[subgraph_id];
-    for (auto name : current_subgraph_output_names) {
-      subgraph_output_map[name] = subgraph_id;
-    }
-  }
   std::vector<std::vector<int32_t>> subgraph_infer_paths;
   std::vector<std::vector<std::vector<std::string>>> extended_subgraph_input_output;
   std::vector<std::vector<std::vector<std::string>>> infer_path_root_nodes;
@@ -468,13 +483,10 @@ STATUS RecordModelInfos(
     MS_LOG(ERROR) << "ExtendSubgraphInputOutput failed!";
     return RET_ERROR;
   }
-  for (auto input_output_pair : infer_path_root_nodes) {
-    std::vector<int32_t> infer_path;
-    if (GetInferPath(subgraph_output_map, subgraph_input_names, input_output_pair, &infer_path) != lite::RET_OK) {
-      MS_LOG(ERROR) << "GetInferPath failed!";
-      return RET_ERROR;
-    }
-    subgraph_infer_paths.push_back(infer_path);
+  if (BuildSubgraphInferPaths(subgraph_output_names, subgraph_input_names, infer_path_root_nodes,
+                              &subgraph_infer_paths) != lite::RET_OK) {
+    MS_LOG(ERROR) << "BuildSubgraphInferPaths failed!";
+    return RET_ERROR;
   }
   original_graph->set_attr("input_map", MakeValue<std::vector<std::vector<int>>>(subgraph_input_to_main_graph_map));
   original_graph->set_attr("output_map", MakeValue<std::vector<std::vector<int>>>(subgraph_output_to_main_graph_map));

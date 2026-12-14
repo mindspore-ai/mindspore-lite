@@ -131,7 +131,7 @@ STATUS GetIntParameterData(const ParameterPtr &param_ptr, std::vector<int> *resu
     MS_LOG(DEBUG) << "default param is not int";
     return RET_ERROR;
   }
-  auto ptr = reinterpret_cast<int *>(default_param_ptr->data_c());
+  auto ptr = static_cast<int *>(default_param_ptr->data_c());
   int64_t shape_size =
     std::accumulate(default_param_ptr->shape().begin(), default_param_ptr->shape().end(), 1, std::multiplies<>());
   for (int64_t i = 0; i < shape_size; i++) {

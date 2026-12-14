@@ -44,7 +44,7 @@ STATUS SetBiasDataInfo(const api::CNodePtr &cnode, mapper::BiasOperator *bias_op
     }
     auto tensor_info = param_node->default_param()->cast<api::TensorPtr>();
     if (tensor_info != nullptr && tensor_info->DataSize() != 0) {
-      auto data = reinterpret_cast<float *>(tensor_info->data());
+      auto data = static_cast<float *>(tensor_info->data());
       MS_CHECK_TRUE_MSG(data != nullptr, RET_ERROR, "data is nullptr.");
       bias_operator->SetBiasPtr(data);
       ShapeVector shape_vector;

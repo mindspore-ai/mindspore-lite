@@ -299,7 +299,14 @@ STATUS TfliteModelParser::ConvertOps(const std::unique_ptr<tflite::SubGraphT> &t
     ops::PrimitiveCPtr primitive_c;
     auto node_parser = registry::NodeParserRegistry::GetNodeParser(kFmkTypeTflite, op_type);
     if (node_parser != nullptr) {
-      primitive_c = node_parser->Parse(op, tflite_subgraph, tflite_model_)->GetPrim();
+      auto parsed_node = node_parser->Parse(op, tflite_subgraph, tflite_model_);
+      if (parsed_node == nullptr) {
+        NotSupportOp::GetInstance()->InsertOp(op_type);
+        status = (status == RET_OK ? RET_NULL_PTR : status);
+        MS_LOG(ERROR) << "Parse " << op_type << " op failed.";
+        continue;
+      }
+      primitive_c = parsed_node->GetPrim();
     } else {
       auto node_parser_builtin = TfliteNodeParserRegistry::GetInstance()->GetNodeParser(tflite_op_type);
       if (node_parser_builtin == nullptr) {

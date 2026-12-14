@@ -100,14 +100,14 @@ int TensorListFromTensorCPUKernel::Run() {
   // copy data from input0(tensor) to output(tensorlist) vector<*tensor>
   for (int i = 0; i < dim0; ++i) {
     auto out_ptr = output0->GetTensor(i);
-    MS_ASSERT(out_ptr != nullptr);
+    MS_CHECK_TRUE_RET(out_ptr != nullptr, RET_ERROR);
     if (out_ptr->ElementsNum() != devision_dim0) {
       MS_LOG(ERROR) << "tensors_[" << i << "].ElementsNum():" << out_ptr->ElementsNum()
                     << " must be euqal to devision_dim0:" << devision_dim0;
       return RET_ERROR;
     }
     auto out_data = out_ptr->data();
-    MS_ASSERT(out_data != nullptr);
+    MS_CHECK_TRUE_RET(out_data != nullptr, RET_ERROR);
     memcpy(out_data, in_data, data_offset);
     out_ptr->set_data_type(dtype_);
     in_data += data_offset;

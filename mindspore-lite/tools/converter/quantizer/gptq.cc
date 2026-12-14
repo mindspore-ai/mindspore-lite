@@ -20,6 +20,7 @@
 #include "tools/converter/quantizer/eigen_util.h"
 #include "tools/common/statistic_utils.h"
 #include "src/common/quant_utils.h"
+#include "src/litert/inner_allocator.h"
 
 namespace mindspore::lite::quant {
 int Gptq::Init() {
@@ -198,74 +199,86 @@ int Gptq::QuantizePerBlock(std::vector<float> *weight_data, std::vector<int> *qu
  * 3 calculate error
  * 4 update weights unquantized
  * */
+bool Gptq::HasValidDimensions(int64_t weight_count) const {
+  constexpr int64_t kMaxFloatCount = MAX_MALLOC_SIZE / static_cast<int64_t>(sizeof(float));
+  return weight_count > 0 && weight_count <= kMaxFloatCount && rows_ > 0 && columns_ > 0 &&
+         static_cast<int64_t>(rows_) * columns_ == weight_count && hessian_length_ == columns_ &&
+         hessian_length_ <= kMaxFloatCount / hessian_length_;
+}
+
+void Gptq::ApplyBlockError(int start, int end, const std::vector<float> &error, const std::vector<float> &hinv) {
+  const int count = end - start;
+  for (int r = 0; r < rows_; ++r) {
+    for (int c = end; c < columns_; ++c) {
+      float delta = 0;
+      for (int i = 0; i < count; ++i) {
+        delta += error[r * count + i] * hinv[(start + i) * hessian_length_ + c];
+      }
+      weight_data_[r * columns_ + c] -= delta;
+    }
+  }
+}
+
+int Gptq::QuantizeBlock(int start, int end, const std::vector<float> &hinv, std::vector<float> *loss) {
+  int count = end - start;
+
+  const auto elements_num = static_cast<size_t>(rows_) * count;
+  std::vector<float> local_weight_data(elements_num, 0);
+  std::vector<int> local_quant_data(elements_num, 0);
+  std::vector<float> local_error(elements_num, 0);
+  std::vector<float> local_loss(elements_num, 0);
+  std::vector<float> local_hinv(count * count, 0);
+  if (CloneMatrix(local_weight_data.data(), rows_, count, weight_data_, rows_, columns_, 0, rows_, start, end) !=
+      RET_OK) {
+    MS_LOG(ERROR) << "Clone weight data failed.";
+    return RET_ERROR;
+  }
+  if (CloneMatrix(local_hinv.data(), count, count, hinv.data(), hessian_length_, hessian_length_, start, end, start,
+                  end) != RET_OK) {
+    MS_LOG(ERROR) << "Clone hessian inv data failed.";
+    return RET_ERROR;
+  }
+  if (QuantizePerBlock(&local_weight_data, &local_quant_data, &local_error, &local_loss, &local_hinv, count) !=
+      RET_OK) {
+    MS_LOG(ERROR) << "QuantizePerBlock failed.";
+    return RET_ERROR;
+  }
+
+  // Update the quantized weights and loss.
+  for (int i = start; i < end; i++) {
+    for (int r = 0; r < rows_; r++) {
+      // formula: Q[:, start:end] = Q1
+      *(quant_data_ + r * columns_ + i) = local_quant_data[r * count + (i - start)];
+      // formula: Losses[:, start:end] = Losses1 / 2
+      (*loss)[r * columns_ + i] = local_loss[r * count + (i - start)] / 2;
+    }
+  }
+  ApplyBlockError(start, end, local_error, hinv);
+  return RET_OK;
+}
+
 int Gptq::DoQuantize() {
+  CHECK_NULL_RETURN(weight_tensor_);
+  const auto weight_count = weight_tensor_->ElementsNum();
+  if (!HasValidDimensions(weight_count)) {
+    MS_LOG(ERROR) << "Invalid GPTQ weight or Hessian dimensions.";
+    return RET_ERROR;
+  }
   if (Init() != RET_OK) {
     MS_LOG(ERROR) << "Initialize weight data failed.";
     return RET_ERROR;
   }
-  size_t elements_num = static_cast<size_t>(weight_tensor_->ElementsNum());
-  std::vector<float> loss(elements_num, 0);
-  std::vector<float> hinv(hessian_length_ * hessian_length_, 0);
+  std::vector<float> loss(static_cast<size_t>(weight_count), 0);
+  const auto hessian_count = static_cast<size_t>(hessian_length_) * hessian_length_;
+  std::vector<float> hinv(hessian_count, 0);
   if (CalculateHessianInv(hessian_data_, hinv.data(), hessian_length_, percdamp_) != RET_OK) {
     MS_LOG(ERROR) << "Calculate hessian inverse failed, tensor: " << weight_tensor_->tensor_name();
     return RET_ERROR;
   }
-  // quantize per block
-  for (int i1 = 0; i1 < columns_; i1 += block_size_) {
-    int i2 = MSMIN(i1 + block_size_, columns_);
-    int count = i2 - i1;
-
-    elements_num = static_cast<size_t>(rows_ * count);
-    std::vector<float> local_weight_data(elements_num, 0);
-    std::vector<int> local_quant_data(elements_num, 0);
-    std::vector<float> local_error(elements_num, 0);
-    std::vector<float> local_loss(elements_num, 0);
-    std::vector<float> local_hinv(count * count, 0);
-    if (CloneMatrix(local_weight_data.data(), rows_, count, weight_data_, rows_, columns_, 0, rows_, i1, i2) !=
-        RET_OK) {
-      MS_LOG(ERROR) << "Clone weight data failed.";
+  for (int start = 0; start < columns_; start += block_size_) {
+    const int end = MSMIN(start + block_size_, columns_);
+    if (QuantizeBlock(start, end, hinv, &loss) != RET_OK) {
       return RET_ERROR;
-    }
-    if (CloneMatrix(local_hinv.data(), count, count, hinv.data(), hessian_length_, hessian_length_, i1, i2, i1, i2) !=
-        RET_OK) {
-      MS_LOG(ERROR) << "Clone hessian inv data failed.";
-      return RET_ERROR;
-    }
-    if (QuantizePerBlock(&local_weight_data, &local_quant_data, &local_error, &local_loss, &local_hinv, count) !=
-        RET_OK) {
-      MS_LOG(ERROR) << "QuantizePerBlock failed.";
-      return RET_ERROR;
-    }
-
-    // updata quant_data_ and loss
-    for (int i = i1; i < i2; i++) {
-      for (int r = 0; r < rows_; r++) {
-        // formula: Q[:, i1:i2] = Q1
-        *(quant_data_ + r * columns_ + i) = local_quant_data[r * count + (i - i1)];
-        // formula: Losses[:, i1:i2] = Losses1 / 2
-        loss[r * columns_ + i] = local_loss[r * count + (i - i1)] / 2;
-      }
-    }
-
-    elements_num = static_cast<size_t>(rows_ * (columns_ - i2));
-    std::vector<float> delta(elements_num, 0);
-    // Err1[:,:].matmul(Hinv[i1:i2, i2:])
-    for (int r = 0; r < rows_; r++) {
-      for (int c = 0; c < (columns_ - i2); c++) {
-        float tmp = 0;
-        for (int i = 0; i < count; i++) {
-          tmp += local_error[r * count + i] * hinv[(i + i1) * hessian_length_ + (c + i2)];
-        }
-        delta[r * (columns_ - i2) + c] = tmp;
-      }
-    }
-
-    // update weights unquantized
-    // W[:, i2:] -= Err1[:,:].matmul(Hinv[i1:i2, i2:])
-    for (int i = i2; i < columns_; i++) {
-      for (int r = 0; r < rows_; r++) {
-        *(weight_data_ + r * columns_ + i) -= delta[r * (columns_ - i2) + (i - i2)];
-      }
     }
   }
   float loss_tmp = 0;

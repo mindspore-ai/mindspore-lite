@@ -107,13 +107,13 @@ int InitLstmWeight(const ParameterPtr &parameter, void *data, size_t data_size, 
   return RET_OK;
 }
 
-int ConvertBiWeight(char *flatten_weight, size_t hh_weight_size, size_t ih_weight_size) {
+int ConvertBiWeight(uint8_t *flatten_weight, size_t hh_weight_size, size_t ih_weight_size) {
   MS_CHECK_TRUE_MSG(flatten_weight != nullptr, RET_ERROR, "flatten_weight is nullptr.");
   // convert weight
   if (hh_weight_size == 0) {
     return RET_ERROR;
   }
-  auto hh_temp_ptr = reinterpret_cast<char *>(malloc(hh_weight_size));
+  auto hh_temp_ptr = static_cast<char *>(malloc(hh_weight_size));
   if (hh_temp_ptr == nullptr) {
     MS_LOG(ERROR) << "tensor_data is nullptr";
     return RET_ERROR;
@@ -195,7 +195,7 @@ int ReplaceLstmNode(const FuncGraphManagerPtr &manager, const FuncGraphPtr &func
     return RET_ERROR;
   }
   auto data_type = static_cast<TypeId>(data_info.data_type_);
-  auto *flatten_weight = reinterpret_cast<char *>(data_info.data_.data());
+  auto *flatten_weight = data_info.data_.data();
   // bidirection flatten weight arrange is ih_fd weight,hh_fd_weight,ih_bd_weight,hh_bd_weight,fd_bias,bd_bias
   // need first convert to ih_fd weight,ih_bd weight,hh_fd_weight,hh_bd_weight,fd_bias,bd_bias
   auto ret = RET_OK;

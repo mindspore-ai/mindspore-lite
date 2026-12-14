@@ -188,6 +188,7 @@ STATUS ToFormatBase::InsertPostTransNode(const FuncGraphPtr &func_graph, const C
         continue;
       }
       auto post_cnode = post_node->cast<CNodePtr>();
+      MS_CHECK_TRUE_RET(post_cnode != nullptr, lite::RET_ERROR);
       if (GenNewInput(func_graph, post_cnode, perm, false) != lite::RET_OK) {
         MS_LOG(ERROR) << "generate a new input failed.";
         return lite::RET_ERROR;

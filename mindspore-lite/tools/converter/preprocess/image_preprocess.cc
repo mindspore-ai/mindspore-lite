@@ -236,7 +236,7 @@ int PreProcessBatch(const preprocess::DataPreProcessParam &data_pre_process_para
       return RET_ERROR;
     }
     if (tensor->data_type() == kNumberTypeFloat32 || tensor->data_type() == kNumberTypeFloat) {
-      auto data = reinterpret_cast<float *>(tensor->MutableData());
+      auto data = static_cast<float *>(tensor->MutableData());
       CHECK_NULL_RETURN(data);
       if (memcpy_s(data + image_index * tensor->ElementsNum(), tensor->Size(), data_buffer, size) != EOK) {
         MS_LOG(ERROR) << "memcpy data failed.";
@@ -264,11 +264,11 @@ int PreProcess(const DataPreProcessParam &data_pre_process_param, const std::str
     // The calibrate_path key in the quant cfg is often a generic name (e.g. "input") rather than the
     // model tensor name; for single-input models fall back to the only configured entry.
     if (data_pre_process_param.calibrate_path_vector.size() != 1) {
-      MS_LOG(ERROR) << "Cant find input:" << input_name;
+      MS_LOG(ERROR) << "Can't find input:" << input_name;
       return RET_INPUT_PARAM_INVALID;
     }
     calibrate_iter = data_pre_process_param.calibrate_path_vector.begin();
-    MS_LOG(WARNING) << "Cant find input:" << input_name
+    MS_LOG(WARNING) << "Can't find input:" << input_name
                     << ", use the only calibrate path of input:" << calibrate_iter->first;
   }
   auto data_path = calibrate_iter->second.at(image_index);

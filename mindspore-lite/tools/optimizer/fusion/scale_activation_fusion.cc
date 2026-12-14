@@ -63,7 +63,7 @@ const AnfNodePtr ScaleActivationFusion::Process(const FuncGraphPtr &func_graph, 
     return nullptr;
   }
   auto scale_prim = ops::GetOperator<ops::ScaleFusion>(scale_cnode->input(FIRST_INPUT));
-  MS_ASSERT(scale_prim != nullptr);
+  MS_CHECK_TRUE_RET(scale_prim != nullptr, nullptr);
   auto scale_prim_c = scale_prim->GetPrim();
   MS_CHECK_TRUE_RET(scale_prim_c != nullptr, nullptr);
   ActivationType act_type = act_prim->get_activation_type();

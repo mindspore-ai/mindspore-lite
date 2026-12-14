@@ -40,7 +40,7 @@ int CalNewCnodeScale(const CNodePtr &mul_cnode, const CNodePtr &matmul_cnode) {
     return RET_ERROR;
   }
 
-  auto mul_weight_data = reinterpret_cast<float *>(mul_weight_tensor->data_c());
+  auto mul_weight_data = static_cast<float *>(mul_weight_tensor->data_c());
   MS_CHECK_TRUE_RET(mul_weight_data != nullptr, RET_ERROR);
 
   auto matmul_weight_node = matmul_cnode->input(kInputIndexTwo);
@@ -51,10 +51,11 @@ int CalNewCnodeScale(const CNodePtr &mul_cnode, const CNodePtr &matmul_cnode) {
     return RET_ERROR;
   }
   std::vector<int64_t> matmul_weight_shape = matmul_weight_tensor->shape();
-  auto matmul_weight_data = reinterpret_cast<float *>(matmul_weight_tensor->data_c());
+  auto matmul_weight_data = static_cast<float *>(matmul_weight_tensor->data_c());
   MS_CHECK_TRUE_RET(matmul_weight_data != nullptr, RET_ERROR);
 
   auto matmul_prim = ops::GetOperator<ops::MatMulFusion>(matmul_cnode->input(0));
+  MS_CHECK_TRUE_RET(matmul_prim != nullptr, RET_ERROR);
   MS_CHECK_TRUE_RET(matmul_prim->GetAttr(ops::kTransposeB) != nullptr, RET_ERROR);
   bool transpose_b = matmul_prim->get_transpose_b();
 
@@ -86,7 +87,7 @@ int CalNewCnodeBias(const CNodePtr &mul_cnode, const CNodePtr &matmul_cnode) {
     return RET_ERROR;
   }
   std::vector<int64_t> mul_weight_shape = mul_weight_tensor->shape();
-  auto mul_weight_data = reinterpret_cast<float *>(mul_weight_tensor->data_c());
+  auto mul_weight_data = static_cast<float *>(mul_weight_tensor->data_c());
   MS_CHECK_TRUE_RET(mul_weight_data != nullptr, RET_ERROR);
   auto mutmul_bias_node = matmul_cnode->input(kInputIndexThree);
   MS_CHECK_TRUE_RET(mutmul_bias_node != nullptr, RET_ERROR);
@@ -98,7 +99,7 @@ int CalNewCnodeBias(const CNodePtr &mul_cnode, const CNodePtr &matmul_cnode) {
   }
   std::vector<int64_t> matmul_bias_shape = mutmul_bias_tensor->shape();
   MS_CHECK_TRUE_RET(matmul_bias_shape[0] == mul_weight_shape[0], RET_ERROR);
-  float *mutmul_bias_data = reinterpret_cast<float *>(mutmul_bias_tensor->data_c());
+  float *mutmul_bias_data = static_cast<float *>(mutmul_bias_tensor->data_c());
   MS_CHECK_TRUE_RET(mutmul_bias_data != nullptr, RET_ERROR);
 
   int64_t elem_size = matmul_bias_shape[0];
@@ -171,6 +172,7 @@ bool IsPrimitiveProper(const CNodePtr &mul_cnode, const CNodePtr &matmul_cnode) 
   std::vector<int64_t> matmul_weight_shape = matmul_weight_tensor->shape();
   MS_CHECK_TRUE_RET(matmul_weight_shape.size() >= KMatmulWeightDims, false);
   auto matmul_prim = ops::GetOperator<ops::MatMulFusion>(matmul_cnode->input(0));
+  MS_CHECK_TRUE_RET(matmul_prim != nullptr, false);
   MS_CHECK_TRUE_RET(matmul_prim->GetAttr(ops::kTransposeB) != nullptr, false);
   int64_t last_dim_size = matmul_prim->get_transpose_b()
                             ? matmul_weight_shape[matmul_weight_shape.size() - kSecondToLastDim]

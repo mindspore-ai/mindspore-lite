@@ -56,6 +56,7 @@ int MatMulScaleFusion::CalNewBiasImpl(float *curr_weight_data, float *curr_bias_
 int MatMulScaleFusion::CalNewScaleImpl(float *curr_weight_data, std::vector<int64_t> prev_weight_shape,
                                        float *prev_weight_data, const AnfNodePtr &prim) const {
   auto matmul_prim = ops::GetOperator<ops::MatMul>(prim);
+  MS_CHECK_TRUE_RET(matmul_prim != nullptr, RET_ERROR);
   auto trans_attr = matmul_prim->GetAttr(ops::kTransposeB);
   MS_CHECK_TRUE_RET(trans_attr != nullptr, RET_ERROR);
   bool transpose_b = matmul_prim->get_transpose_b();

@@ -41,7 +41,7 @@ class Buffer::Impl {
     if (data != nullptr) {
       (void)SetData(data, data_len);
     } else {
-      ResizeData(data_len);
+      (void)ResizeData(data_len);
     }
   }
 
@@ -49,11 +49,17 @@ class Buffer::Impl {
   void *MutableData() { return data_.data(); }
   size_t DataSize() const { return data_.size(); }
 
-  void ResizeData(size_t data_len) { data_.resize(data_len); }
+  bool ResizeData(size_t data_len) {
+    if (data_len > MAX_MALLOC_SIZE || data_len > data_.max_size()) {
+      MS_LOG(ERROR) << "Buffer size is out of range: " << data_len;
+      return false;
+    }
+    data_.resize(data_len);
+    return true;
+  }
 
   bool SetData(const void *data, size_t data_len) {
-    ResizeData(data_len);
-    if (DataSize() != data_len) {
+    if (!ResizeData(data_len)) {
       MS_LOG(ERROR) << "Set data failed, tensor current data size " << DataSize() << " not match data len " << data_len;
       return false;
     }
@@ -717,8 +723,7 @@ bool Buffer::ResizeData(size_t data_len) {
     MS_LOG(ERROR) << "impl is nullptr.";
     return false;
   }
-  impl_->ResizeData(data_len);
-  return true;
+  return impl_->ResizeData(data_len);
 }
 
 bool Buffer::SetData(const void *data, size_t data_len) {

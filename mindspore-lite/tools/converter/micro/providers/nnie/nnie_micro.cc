@@ -112,7 +112,7 @@ static int NnieKernel(TensorC *inputs, int input_num, TensorC *outputs, int outp
     .load_model_ = 0,
     .roi_used_ = 0,
   };
-  handle.model_buf_ = reinterpret_cast<char *>(inputs[input_num - 1].data_);
+  handle.model_buf_ = static_cast<char *>(inputs[input_num - 1].data_);
   if (data_type_size_map.find(inputs[input_num - 1].data_type_) == data_type_size_map.end()) {
     printf("Unsupported data type: %d\n", inputs[input_num - 1].data_type_);
     return kMSStatusLiteError;
@@ -194,7 +194,7 @@ static int ProposalKernel(TensorC *inputs, int input_num, TensorC *outputs, int 
     return kMSStatusLiteError;
   }
   for (int i = 0; i < kNumInput2; i++) {
-    pparam.inputs_[i] = reinterpret_cast<float *>(reorder_inputs[i]->data_);
+    pparam.inputs_[i] = static_cast<float *>(reorder_inputs[i]->data_);
   }
   pparam.rpn_bounding_box_.data_ = outputs[0].data_;
   if (ProposalRun(&pparam)) {

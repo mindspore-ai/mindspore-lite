@@ -36,6 +36,7 @@ class LstmInt8CPUKernel : public LstmNonMindirFp32CPUKernel {
   int Run() override;
 
  private:
+  int PrepareShadowBuffers();
   int DequantizeInputs();
   int QuantizeOutputs();
   void FreeShadowBuffers();

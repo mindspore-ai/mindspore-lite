@@ -33,15 +33,15 @@ static int FillRoiPooling(NnieRunCfg *cfg, NnieTensors *inputs, int idx) {
     return HI_FAILURE;
   }
 
-  if (roi_shape[0] > (int64_t)(cfg->cfg_.max_roi_num_)) {
+  if (roi_shape[0] > static_cast<int64_t>(cfg->cfg_.max_roi_num_)) {
     LOGE("NNIE_RUNTIME_CONFIG_PATH: The maximum [max_roi_num] value set is less than the actual value: %d < %d.",
-         cfg->cfg_.max_roi_num_, (int)(roi_shape[0]));
+         cfg->cfg_.max_roi_num_, static_cast<int>(roi_shape[0]));
     return HI_FAILURE;
   }
   cfg->param_.rpn_bbox_.unShape.stWhc.u32Height = roi_shape[0];
   HI_U32 dst_stride = cfg->param_.rpn_bbox_.u32Stride;
   HI_S32 *proposal_result = NNIE_CONVERT_64BIT_ADDR(HI_S32, cfg->param_.rpn_bbox_.u64VirAddr);
-  float *float_src_data = reinterpret_cast<float *>(inputs->data_[idx]);
+  float *float_src_data = static_cast<float *>(inputs->data_[idx]);
   constexpr int kIndexLeft = 0;
   constexpr int kIndexRight = 1;
   constexpr int kIndexWidth = 2;
@@ -218,7 +218,7 @@ int NnieRun(NnieHandle *h, NnieTensors *outputs) {
       for (int n = 0; n < outputs->shape_len_[j]; n++) {
         output_size *= outputs->shape_[j][n];
       }
-      if (NnieCommGetOutputData(&h->cfg_, reinterpret_cast<float *>(outputs->data_[j]), output_size, i) != HI_SUCCESS) {
+      if (NnieCommGetOutputData(&h->cfg_, static_cast<float *>(outputs->data_[j]), output_size, i) != HI_SUCCESS) {
         return HI_FAILURE;
       }
     } else {

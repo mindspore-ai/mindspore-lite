@@ -83,7 +83,7 @@ int ArithmeticSelfNPUOp::Init(const schema::Primitive *primitive, const std::vec
 
 template <typename T>
 void SetInputs(const std::vector<ge::Operator *> &npu_inputs, ge::Operator *op) {
-  auto cur_op = reinterpret_cast<T *>(op);
+  auto cur_op = static_cast<T *>(op);
   cur_op->set_input_x(*npu_inputs[0]);
   return;
 }

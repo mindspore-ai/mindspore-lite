@@ -60,7 +60,7 @@ int CalNewCnodeScale(const AnfNodePtr &curr_weight_node, const AnfNodePtr &prev_
     return RET_ERROR;
   }
   std::vector<int64_t> curr_tensor_shape = curr_weight_tensor->shape();
-  auto curr_weight_data = reinterpret_cast<float *>(curr_weight_tensor->data_c());
+  auto curr_weight_data = static_cast<float *>(curr_weight_tensor->data_c());
   MS_CHECK_TRUE_RET(curr_weight_data != nullptr, RET_ERROR);
 
   std::shared_ptr<tensor::Tensor> prev_weight_tensor = GetTensorInfo(prev_weight_node);
@@ -70,7 +70,7 @@ int CalNewCnodeScale(const AnfNodePtr &curr_weight_node, const AnfNodePtr &prev_
     return RET_ERROR;
   }
   std::vector<int64_t> prev_tensor_shape = prev_weight_tensor->shape();
-  auto prev_weight_data = reinterpret_cast<float *>(prev_weight_tensor->data_c());
+  auto prev_weight_data = static_cast<float *>(prev_weight_tensor->data_c());
   MS_CHECK_TRUE_RET(prev_weight_data != nullptr, RET_ERROR);
 
   if (curr_tensor_shape.size() != kFcParameterDims || prev_tensor_shape.size() != kFcParameterDims ||
@@ -123,7 +123,7 @@ int CalNewCnodeBias(const FuncGraphPtr &func_graph, const CNodePtr &curr_cnode, 
   }
   std::vector<int64_t> prev_bias_shape = prev_bias_tensor->shape();
   MS_CHECK_TRUE_RET(prev_bias_shape.size() > 0, RET_ERROR);
-  auto prev_bias_data = reinterpret_cast<float *>(prev_bias_tensor->data_c());
+  auto prev_bias_data = static_cast<float *>(prev_bias_tensor->data_c());
   MS_CHECK_TRUE_RET(prev_bias_data != nullptr, RET_ERROR);
 
   AnfNodePtr curr_weight_node = curr_cnode->input(kInputIndexTwo);
@@ -134,7 +134,7 @@ int CalNewCnodeBias(const FuncGraphPtr &func_graph, const CNodePtr &curr_cnode, 
     return RET_ERROR;
   }
   std::vector<int64_t> curr_weight_shape = curr_weight_tensor->shape();
-  auto curr_weight_data = reinterpret_cast<float *>(curr_weight_tensor->data_c());
+  auto curr_weight_data = static_cast<float *>(curr_weight_tensor->data_c());
   MS_CHECK_TRUE_RET(curr_weight_data != nullptr, RET_ERROR);
 
   AnfNodePtr curr_bias_node = nullptr;
@@ -150,7 +150,7 @@ int CalNewCnodeBias(const FuncGraphPtr &func_graph, const CNodePtr &curr_cnode, 
       return RET_ERROR;
     }
     std::vector<int64_t> curr_bias_shape = curr_bias_tensor->shape();
-    curr_bias_data = reinterpret_cast<float *>(curr_bias_tensor->data_c());
+    curr_bias_data = static_cast<float *>(curr_bias_tensor->data_c());
     MS_CHECK_TRUE_RET(curr_bias_data != nullptr, RET_ERROR);
     if (curr_bias_shape[0] != curr_weight_shape[0]) {
       MS_LOG(ERROR) << "weight with bias shape of fullconnected node don't match.";
@@ -163,7 +163,7 @@ int CalNewCnodeBias(const FuncGraphPtr &func_graph, const CNodePtr &curr_cnode, 
     std::vector<int64_t> shape_vector(curr_weight_shape[0]);
     auto tensor_info = lite::CreateTensorInfo(nullptr, 0, shape_vector, prev_bias_tensor->data_type());
     MS_CHECK_TRUE_RET(tensor_info != nullptr, RET_ERROR);
-    curr_bias_data = reinterpret_cast<float *>(tensor_info->data_c());
+    curr_bias_data = static_cast<float *>(tensor_info->data_c());
     MS_CHECK_TRUE_RET(
       memset_s(curr_bias_data, curr_weight_shape[0] * sizeof(float), 0, curr_weight_shape[0] * sizeof(float)) == EOK,
       RET_ERROR);

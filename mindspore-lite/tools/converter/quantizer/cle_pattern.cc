@@ -36,6 +36,7 @@ std::unordered_map<std::string, VectorRef> CLEPattern::DefinePatterns() const {
 }
 
 bool IsLinearActivation(const api::SharedPtr<ops::Conv2DFusion> &conv2d) {
+  MS_CHECK_TRUE_RET(conv2d != nullptr, false);
   std::set<ActivationType> liner_activations = {RELU, NO_ACTIVATION};
   auto value_ptr = conv2d->GetAttr(ops::kActivationType);
   if (value_ptr == nullptr || liner_activations.find(conv2d->get_activation_type()) != liner_activations.end()) {

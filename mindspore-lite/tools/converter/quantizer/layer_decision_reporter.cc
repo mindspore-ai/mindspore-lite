@@ -120,7 +120,8 @@ std::string JoinVector(const std::vector<std::string> &items, const std::string 
 }
 
 size_t EditDistance(const std::string &a, const std::string &b) {
-  std::vector<size_t> prev(b.size() + 1), curr(b.size() + 1);
+  std::vector<size_t> prev(b.size() + 1);
+  std::vector<size_t> curr(b.size() + 1);
   for (size_t j = 0; j <= b.size(); ++j) {
     prev[j] = j;
   }
@@ -315,39 +316,46 @@ std::string LayerDecisionReporter::PredictCoderAvailable(const CNodePtr &cnode) 
 }
 
 namespace {
-// Fills Scale/ZeroPoint/BitNum for a quantized layer: full quant stores per-tensor params as the
-// quant_param attr (a ValueList of QuantizationParam); the legacy QuantParamHolder is the fallback
-// for other quant paths.
+ValuePtr FirstQuantParamValue(const mindspore::QuantizationParamPtr &quantization, const std::string &key) {
+  auto list = std::dynamic_pointer_cast<mindspore::ValueList>(quantization->GetAttr(key));
+  if (list == nullptr || list->value().empty()) {
+    return nullptr;
+  }
+  return list->value().front();
+}
+
+bool FillFullQuantSummary(const PrimitivePtr &prim, int bit_num, ReportRow *row) {
+  if (prim == nullptr) {
+    return false;
+  }
+  auto quant_attr = std::dynamic_pointer_cast<mindspore::ValueList>(prim->GetAttr(quant::kQuantParam));
+  if (quant_attr == nullptr || quant_attr->value().empty()) {
+    return false;
+  }
+  auto quantization = std::dynamic_pointer_cast<mindspore::QuantizationParam>(quant_attr->value().front());
+  if (quantization == nullptr) {
+    return false;
+  }
+  auto scale = FirstQuantParamValue(quantization, quant::kScaleList);
+  auto zero_point = FirstQuantParamValue(quantization, quant::kZeroPointList);
+  if (scale == nullptr || zero_point == nullptr) {
+    return false;
+  }
+  try {
+    row->scale = std::to_string(GetValue<double>(scale));
+    row->zero_point = std::to_string(GetValue<int32_t>(zero_point));
+  } catch (const std::exception &) {
+    row->scale = scale->ToString();
+    row->zero_point = zero_point->ToString();
+  }
+  row->bit_num = std::to_string(bit_num);
+  return true;
+}
+
 void FillQuantParamSummary(const CNodePtr &cnode, int bit_num, ReportRow *row) {
-  auto prim = (cnode->size() > 0) ? GetValueNode<PrimitivePtr>(cnode->input(0)) : nullptr;
-  if (prim != nullptr) {
-    auto quant_attr = std::dynamic_pointer_cast<mindspore::ValueList>(prim->GetAttr(quant::kQuantParam));
-    if (quant_attr != nullptr && !quant_attr->value().empty()) {
-      auto quantization = std::dynamic_pointer_cast<mindspore::QuantizationParam>(quant_attr->value().front());
-      if (quantization != nullptr) {
-        auto first_value = [&quantization](const std::string &key) -> ValuePtr {
-          auto list = std::dynamic_pointer_cast<mindspore::ValueList>(quantization->GetAttr(key));
-          if (list == nullptr || list->value().empty()) {
-            return nullptr;
-          }
-          return list->value().front();
-        };
-        auto scale = first_value(quant::kScaleList);
-        auto zero_point = first_value(quant::kZeroPointList);
-        if (scale != nullptr && zero_point != nullptr) {
-          try {
-            row->scale = std::to_string(GetValue<double>(scale));
-            row->zero_point = std::to_string(GetValue<int32_t>(zero_point));
-          } catch (const std::exception &) {
-            // Imm subtypes vary by write path; fall back to the canonical string form.
-            row->scale = scale->ToString();
-            row->zero_point = zero_point->ToString();
-          }
-          row->bit_num = std::to_string(bit_num);
-          return;
-        }
-      }
-    }
+  auto prim = cnode->size() > 0 ? GetValueNode<PrimitivePtr>(cnode->input(0)) : nullptr;
+  if (FillFullQuantSummary(prim, bit_num, row)) {
+    return;
   }
   auto holder = GetCNodeQuantHolder(cnode);
   if (holder != nullptr) {
