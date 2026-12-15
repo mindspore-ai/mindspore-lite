@@ -1,0 +1,325 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://example.org/mindspore-lite/manifest.schema.json",
+  "title": "MindSpore Lite LLM Graph Manifest",
+  "description": "由静态 spec 表与选项表同源维护，完整覆盖 manifest；role 等语义值为封闭枚举。",
+  "type": "object",
+  "required": ["format_version", "model", "graphs", "pipelines"],
+  "properties": {
+    "format_version": { "const": "1.0" },
+    "model":      { "$ref": "#/definitions/model" },
+    "generation": { "$ref": "#/definitions/generation" },
+    "graphs":     { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/graph" } },
+    "pipelines":  { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/pipeline" } }
+  },
+
+  "definitions": {
+    "dim_ref": {
+      "oneOf": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "string", "pattern": "^\\s*[A-Za-z_][A-Za-z0-9_]*(\\s*\\*\\s*[A-Za-z_][A-Za-z0-9_]*)*\\s*$" }
+      ]
+    },
+
+    "package_path": {
+      "type": "string",
+      "pattern": "^(?![\\\\/])(?!.*:)(?!.*(^|[/\\\\])\\.\\.($|[/\\\\])).+$"
+    },
+
+    "model": {
+      "type": "object",
+      "required": ["task"],
+      "properties": {
+        "name":      { "type": "string" },
+        "version":   { "type": "string" },
+        "task":      { "enum": ["generation", "embedding"] },
+        "tokenizer": { "$ref": "#/definitions/package_path" }
+      }
+    },
+
+    "generation": {
+      "type": "object",
+      "properties": {
+        "stop_token_ids":     { "type": "array", "uniqueItems": true,
+                                "items": { "type": "integer", "minimum": 0, "maximum": 2147483647 } },
+        "suppress_token_ids": { "type": "array", "uniqueItems": true,
+                                "items": { "type": "integer", "minimum": 0, "maximum": 2147483647 } }
+      }
+    },
+
+    "input_role": {
+      "enum": ["seq_len", "lmhead_index", "skip_lmhead", "rope_cos", "rope_sin", "attention_mask",
+               "token_embeds", "zero_fill", "kv_cache", "embedding_weight",
+               "embedding_scale", "pixels", "passthrough", "lora",
+               "sample_do_sample", "sample_temperature", "sample_top_k", "sample_top_p",
+               "sample_repetition_penalty", "sample_presence_penalty", "sample_frequency_penalty",
+               "sample_generated_tokens", "sample_valid_len", "sample_bias_tokens", "sample_bias_values",
+               "sample_bias_len", "sample_random"]
+    },
+    "output_role": { "enum": ["logits", "embedding", "feature", "token"] },
+
+    "shape": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/dim_ref" } },
+
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["height"],
+      "properties": {
+        "height":              { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "width":               { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "patch_size":          { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "temporal_patch_size": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "spatial_merge_size":  { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "in_channels":         { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+      }
+    },
+
+    "input_tensor": {
+      "type": "object",
+      "required": ["name", "role", "dtype"],
+      "properties": {
+        "name":    { "type": "string" },
+        "role":    { "$ref": "#/definitions/input_role" },
+        "dtype":   { "type": "string" },
+        "shape":   { "$ref": "#/definitions/shape" },
+        "table":   { "$ref": "#/definitions/package_path" },
+        "inplace": { "type": "boolean" },
+        "image":   { "$ref": "#/definitions/image" }
+      },
+      "allOf": [
+        { "if": { "properties": { "role": { "const": "pixels" } } },
+          "then": { "oneOf": [ { "required": ["image"] }, { "required": ["shape"] } ],
+                    "not": { "required": ["table"] } } },
+        { "if": { "properties": { "role": { "not": { "const": "pixels" } } } },
+          "then": { "required": ["shape"], "not": { "required": ["image"] } } },
+        { "if": { "properties": { "role": { "const": "kv_cache" } } },
+          "then": { "required": ["inplace"] } },
+        { "if": { "properties": { "role": { "enum": ["rope_cos", "rope_sin", "attention_mask",
+                                                      "embedding_weight", "embedding_scale"] } } },
+          "then": { "required": ["table"] } },
+        { "if": { "properties": { "role": { "not": { "enum": ["rope_cos", "rope_sin", "attention_mask",
+                                                               "embedding_weight", "embedding_scale",
+                                                               "token_embeds"] } } } },
+          "then": { "not": { "required": ["table"] } } },
+        { "if": { "properties": { "role": { "const": "lora" } } },
+          "then": { "not": { "required": ["inplace"] } } }
+      ]
+    },
+
+    "output_tensor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role"],
+      "properties": {
+        "name": { "type": "string" },
+        "role": { "$ref": "#/definitions/output_role" },
+        "shape": { "$ref": "#/definitions/shape" },
+        "dtype": { "type": "string" }
+      },
+      "if": { "required": ["shape"] },
+      "then": { "required": ["dtype"] }
+    },
+
+    "repeat": {
+      "type": "object",
+      "required": ["var", "count"],
+      "properties": {
+        "var":   { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "count": { "oneOf": [
+          { "type": "integer", "minimum": 1, "maximum": 65536 },
+          { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+        ] }
+      }
+    },
+
+    "input_entry": {
+      "oneOf": [
+        { "$ref": "#/definitions/input_tensor" },
+        {
+          "type": "object",
+          "required": ["repeat", "tensors"],
+          "properties": {
+            "repeat":  { "$ref": "#/definitions/repeat" },
+            "tensors": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/input_tensor" } }
+          }
+        }
+      ]
+    },
+    "output_entry": {
+      "oneOf": [
+        { "$ref": "#/definitions/output_tensor" },
+        {
+          "type": "object",
+          "required": ["repeat", "tensors"],
+          "properties": {
+            "repeat":  { "$ref": "#/definitions/repeat" },
+            "tensors": { "type": "array", "minItems": 1,
+                         "items": { "allOf": [ { "$ref": "#/definitions/output_tensor" },
+                                               { "properties": { "role": { "const": "feature" } } } ] } }
+          }
+        }
+      ]
+    },
+
+    "graph": {
+      "type": "object",
+      "required": ["id", "kind", "backend", "file", "inputs", "outputs"],
+      "properties": {
+        "id":              { "type": "string" },
+        "kind":            { "type": "string" },
+        "backend":         { "type": "string" },
+        "file":            { "$ref": "#/definitions/package_path" },
+        "weights":         { "$ref": "#/definitions/package_path" },
+        "options":         { "$ref": "#/definitions/options" },
+        "backend_options": { "$ref": "#/definitions/backend_options" },
+        "dims":            { "$ref": "#/definitions/dims" },
+        "gears":           { "$ref": "#/definitions/gears" },
+        "inputs":          { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/input_entry" } },
+        "outputs":         { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/output_entry" } }
+      }
+    },
+
+    "dims": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+      "additionalProperties": { "type": "integer", "minimum": 1 }
+    },
+
+    "gears": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "additionalProperties": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+          ]
+        }
+      }
+    },
+
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "logical_context_length":      { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "mask_token_id":               { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "rope_type":                   { "enum": ["default", "mrope"] },
+        "mrope_section":               { "type": "array", "minItems": 3, "maxItems": 3,
+                                         "items": { "type": "integer", "minimum": 1, "maximum": 2147483647 } },
+        "embedding_format":            { "enum": ["fp16", "w4a16", "s16s4"] },
+        "embedding_activation_scale":  { "type": "number", "exclusiveMinimum": 0 }
+      },
+      "allOf": [
+        { "if": { "required": ["embedding_format"],
+                  "properties": { "embedding_format": { "const": "s16s4" } } },
+          "then": { "required": ["embedding_activation_scale"] },
+          "else": { "not": { "required": ["embedding_activation_scale"] } } }
+      ]
+    },
+
+    "backend_options": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "extreme_performance":     { "type": "boolean" },
+        "extract_sibling_weights": { "type": "boolean" }
+      }
+    },
+
+    "stage": {
+      "type": "object",
+      "required": ["id", "graph", "iterate"],
+      "properties": {
+        "id":      { "type": "string" },
+        "graph":   { "type": "string" },
+        "gear":    { "type": "string" },
+        "iterate": { "enum": ["once", "per_chunk", "per_step", "per_image"] },
+        "when":    { "enum": ["has_images"] }
+      }
+    },
+
+    "binding_source": {
+      "type": "object",
+      "required": ["stage", "output"],
+      "properties": {
+        "stage":  { "type": "string" },
+        "output": { "type": "string" }
+      }
+    },
+
+    "binding_target": {
+      "type": "object",
+      "required": ["stage", "input"],
+      "properties": {
+        "stage": { "type": "string" },
+        "input": { "type": "string" }
+      }
+    },
+
+    "binding": {
+      "type": "object",
+      "required": ["id", "from", "to"],
+      "properties": {
+        "id":     { "type": "string" },
+        "from":   { "$ref": "#/definitions/binding_source" },
+        "to":     { "$ref": "#/definitions/binding_target" },
+        "mode":   { "enum": ["scatter_rows", "whole"] },
+        "expand": { "$ref": "#/definitions/repeat" }
+      }
+    },
+
+    "sharing_end": {
+      "type": "object",
+      "required": ["stage", "inputs"],
+      "properties": {
+        "stage":  { "type": "string" },
+        "inputs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+
+    "sharing": {
+      "type": "object",
+      "required": ["id", "from", "to"],
+      "properties": {
+        "id":   { "type": "string" },
+        "from": { "$ref": "#/definitions/sharing_end" },
+        "to":   { "$ref": "#/definitions/sharing_end" }
+      }
+    },
+
+    "image_tokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "vision_start", "vision_end"],
+      "properties": {
+        "image":        { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "vision_start": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "vision_end":   { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+      }
+    },
+
+    "request": {
+      "type": "object",
+      "properties": {
+        "instruction":  { "type": "string" },
+        "image_tokens": { "$ref": "#/definitions/image_tokens" }
+      }
+    },
+
+    "pipeline": {
+      "type": "object",
+      "required": ["id", "request", "stages"],
+      "properties": {
+        "id":       { "type": "string" },
+        "request":  { "$ref": "#/definitions/request" },
+        "stages":   { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/stage" } },
+        "bindings": { "type": "array", "items": { "$ref": "#/definitions/binding" } },
+        "sharing":  { "type": "array", "items": { "$ref": "#/definitions/sharing" } }
+      }
+    }
+  }
+}

@@ -1,5 +1,6 @@
 # MindSpore Lite
-build/
+build*/
+.cache/
 output/
 .idea/
 .claude/settings.local.json

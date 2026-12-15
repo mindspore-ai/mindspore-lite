@@ -2,7 +2,7 @@
 
 > 适用范围：`mindspore-lite/lite_llm/export/`
 > 读者：需要新增/迁移大模型导出的开发者、CI 维护者、NPU 部署联调人员
-> 关联文档：[DESIGN.md](DESIGN.md)（.msl 格式与运行时设计）、[PROTOCOL.md](PROTOCOL.md)（C API 协议）、export/README.md（快速上手）
+> 关联文档：[DESIGN.md](DESIGN.md)（架构与分层设计）、[PROTOCOL.md](PROTOCOL.md)（`.msl` 格式与 manifest 字段规范）、export/README.md（快速上手）
 
 ---
 
@@ -28,7 +28,7 @@ python mslite_llm_export.py \
 | Step 1 skeleton export | HF/GGUF 加载 → trace ONNX → 后处理/量化 → 资产导出 | `*.onnx` + `embedding*.bin` + `rope_*.bin` + `attention_mask.bin` + `*_config.json` |
 | Step 2 omg compile | DDK `omg` 把 ONNX 编译为离线模型 | `model/*.omc`（`--framework=5 --target=omc`） |
 | Step 3 tokenizer | tokenizer → `vocab.bin` + chat template IR 编译 | `tokenizer/vocab.bin` |
-| Step 4 package | `msl_pack.py` 打包为单文件 `.msl`（v1 格式，STORE-only，无外部 manifest） | `out.msl` |
+| Step 4 package | `msl_pack.py` 打包为单文件 `.msl`（STORE-only，manifest.json 作为包内资源） | `out.msl` |
 
 模型类型经 `config.model_type` 自动路由（`MODEL_TYPE_BY_ARCH`），无需手工指定。
 
@@ -254,7 +254,7 @@ GGUF Q4_0 的 unsigned split-half nibble 不能原样作为 NPU 权重：注入�
 
 Kirin 9020 W4A16 要求 DDK 中的 `MsQuant4N0Group32` 支持 `q4_0_nzf_compact_phase4` 布局，并与导出器、Torch 权重接口和 CPU embedding 解码保持一致。布局及兼容性要求见 [PROTOCOL.md](PROTOCOL.md)。
 
-使用同一套 DDK 完成算子注册和 omg 编译，确保整网所需算子均已安装；不要用 Q4-only 安装包覆盖整网共享 host 库和注册配置。算子依赖见 [导出工具说明](../export/README.md#附录-addk-自定义算子依赖)。
+使用同一套 DDK 完成算子注册和 omg 编译，确保整网所需算子均已安装；不要用 Q4-only 安装包覆盖整网共享 host 库和注册配置。算子依赖见 [导出工具说明](../export/README.md#附录-a-ddk-自定义算子依赖)。
 
 NNRT 在 `SetDevice` 后、`Compilation_Build` 前设置 `EXTREME=4`；缺少接口或设置失败时明确报错，不静默回退。该策略可能增加功耗和温度。
 
@@ -283,3 +283,34 @@ NNRT 在 `SetDevice` 后、`Compilation_Build` 前设置 `EXTREME=4`；缺少接
 | GGUF 张量 shape 与 numpy 相反 | `ReaderTensor.shape` 是 ggml ne 倒序，`.data` 保持 numpy 序 | 一律以 `np.asarray(tensor.data).shape` 为准 |
 | 从 GGUF 读数组字段只得单值 | 数组字段每元素占一个 part，`parts[-1]` 只是末元素 | 用 `[field.parts[i] for i in field.data]` 取全量 |
 | golden 测试 FileNotFoundError | fixture gitignore | conftest/CMake 已自动生成，无需手工 |
+
+## 11. LoRA 导出（三阶段）
+
+> 完整契约见 [DESIGN.md](DESIGN.md) §5（设计决策与状态机）、[LLM-API.md](LLM-API.md)「LoRA 接口」（API 与错误码）、[PROTOCOL.md](PROTOCOL.md)（`lora` 角色与 feed 约束）；CLI 说明见 [export/README.md](../export/README.md)「Qwen2.5 LoRA」。本节只提炼 exporter 侧流程与硬约束。
+
+LoRA 不是独立执行路径，而是基模图上的一个输入角色（manifest `role: "lora"`，运行时 `Feed::kLora`）。导出必须**布局先行**：适配器先产出共享布局，基模按该布局编译，其余适配器复用同一布局。顺序颠倒或中途改布局都要重编基模。
+
+```bash
+# ① 任务权重 + 布局（--lora 无 --model，提前返回）
+python mslite_llm_export.py --lora ./task_a.gguf \
+    --output ./task_a.msl --output-lora-meta ./lora_meta.json
+# ② 用该布局编译基模
+python mslite_llm_export.py --model ./qwen2.5-0.5b-q3_0.gguf \
+    --target kirin9030 --quant-type q3_0 --chunk-size 64 --max-length 1024 \
+    --input-lora-meta ./lora_meta.json --output ./base.msl
+# ③ 用同一布局导其它任务
+python mslite_llm_export.py --lora ./task_b.gguf \
+    --input-lora-meta ./lora_meta.json --output ./task_b.msl
+```
+
+| 阶段 | 产出 | 关键契约 |
+|---|---|---|
+| ① | `task_a.msl` + `lora_meta.json` | 适配器包 `package.kind=lora`；JCS 规范化布局；`lora_id = SHA-256(meta 原始字节)` |
+| ② | `base.msl` | 基模 KV 写 `lora.present / lora.input_name=lora_weights / lora.rank / lora.total_bytes / lora_id`；`lora.present=true` 时导出侧强制内嵌阶段①的布局快照，打包前 fail-fast 校验快照存在、非空且 `SHA-256==lora_id`；原生导出（`lora.present` 缺省/false）不携带任何 LoRA 资源 |
+| ③ | `task_b.msl` | 独立推导布局须与 `--input-lora-meta` 逐字节一致，否则出包前 `--input-lora-meta mismatch` |
+
+前置条件：`--input-lora-meta` 当前仅支持 **Qwen2.5**；LoRA 算子 `MsLoraA/MsLoraB` 仅 **kirin9030** 可用；基模量化只能 **q4_0 / q3_0**（q3_0 的 embedding / LM head 仍走 q4_0）；带布局的基模 `--chunk-size` 只能取 **1 / 64 / 128**。
+
+布局硬约束（`lora_meta.json`）：根恰好 6 键（`format_name/format_version/rank/num_tensors/total_bytes/tensors`）、张量恰好 5 键（`name/shape/dtype/offset/size`）；`format_name=mslite_lora`、`format_version=0.1`、`rank=16`；`dtype ∈ {int8,float16}`；`offset % 32 == 0`；`size = dtype 字节宽 × shape[0] × shape[1]`；`total_bytes` 等于 `lora_weights.bin` 实际大小；JCS 规范化、无 BOM、无尾换行。A 为 `[K,16]` int8 + scale `[K/32,16]` fp16，B 为 `[16,N]` fp16，`K/N` 均 128 整除；GGUF 侧 A 必须 Q8_0、B 必须 F16。
+
+包与运行时：适配器复用 `.msl` 容器（`model.format_version=1.0`、`package.kind=lora`、`lora_id`、`lora.total_bytes`），只带 `lora_meta.json` + `lora_weights.bin` 两个只读资源，不含 `manifest.json` 和图。`MSLLMBuildModel(base.msl)` → `MSLLMSetLora(adapter.msl)` → `MSLLMResetLora`；`lora_id` 不同 → `kMSLLM_ERROR_MISMATCHED_LORA`，meta/长度不符 → `kMSLLM_ERROR_MODEL_LOAD`，基模无契约 → `kMSLLM_ERROR_NOT_SUPPORTED`。同一基模的所有适配器布局必须完全一致，任务权重可不同且不做摘要校验。

@@ -2,7 +2,7 @@
 
 一键把 Qwen2.5-0.5B / dense Qwen3 / MiniCPM-2B / Qwen3-VL-Embedding-2B 的
 HF / GGUF 模型导出为单文件 `.msl`
-（v1 格式：KV 元数据 + 资源表，无外部 manifest.json）。打包由内置的
+（容器：资源表 + 数据区，manifest.json 作为包内资源，无外部文件）。打包由内置的
 `msl_pack.py`（Python）完成，不依赖外部 C++ 工具。设计见
 `../DESIGN.md` 与本文档。
 
@@ -23,17 +23,29 @@ export/
 │   │   ├── qwen3_wrapper.py      # Qwen3NnrtWrapper（per-head q_norm/k_norm）
 │   │   ├── qwen3_exporter.py     # Qwen3Onnx 类 + export_qwen3 编排
 │   │   └── qwen3_gguf_loader.py  # MiniMind-3 GGUF Q4_0 权重注入
-│   └── minicpm/              # MiniCPM-2B（LLaMA 派生, scale_emb=12），结构同 qwen2_5/
-│       ├── minicpm_wrapper.py    # MiniCpmNnrtWrapper（scale_emb 输入缩放）
-│       ├── minicpm_exporter.py   # MiniCpmOnnx 类 + export_minicpm 编排
-│       └── minicpm_gguf_loader.py  # GGUF Q4_0 权重注入（llama.cpp 标准命名，复用族内 map）
+│   ├── qwen3_4b_dflash/      # Qwen3-4B DFlash
+│   │   ├── merge_dflash_target_inject.py  # 合并 target 与 inject ONNX
+│   │   ├── dflash_norm.py                 # encoder RMSNorm 转换
+│   │   ├── dflash_manifest.py             # 生成双图 manifest
+│   │   └── package_dflash_v2.py           # 打包已编译的 target+inject 和 predict
+│   ├── minicpm/              # MiniCPM-2B（LLaMA 派生, scale_emb=12），结构同 qwen2_5/
+│   │   ├── minicpm_wrapper.py    # MiniCpmNnrtWrapper（scale_emb 输入缩放）
+│   │   ├── minicpm_exporter.py   # MiniCpmOnnx 类 + export_minicpm 编排
+│   │   └── minicpm_gguf_loader.py  # GGUF Q4_0 权重注入（llama.cpp 标准命名，复用族内 map）
+│   └── qwen3_vl_embedding/   # Qwen3-VL-Embedding-2B（文本 + 视觉双图）
+│       ├── qwen3_vl_embedding_wrapper.py   # 文本图 NNRT wrapper
+│       ├── qwen3_vl_vision_wrapper.py      # 视觉塔 NNRT wrapper
+│       ├── qwen3_vl_embedding_exporter.py  # 双图导出编排
+│       ├── qwen3_vl_embedding_gguf_loader.py # GGUF（LLM + mmproj）权重注入
+│       ├── export_helpers.py               # 导出辅助
+│       └── config.py                       # 模型配置
 └── utils/                    # 跨模型通用（均为内部 API，无 CLI）
     ├── onnx_postprocess.py   # MsAddRmsNorm 融合 / NNRT 契约校验 / 共享 initializer 复制
     ├── gguf_mapping.py       # Q4_0 g32 重排等模型无关 GGUF 张量映射
     ├── export_quant.py       # 量化导出：配置类 + 位打包内核 + 图变换
     ├── export_tokenizer.py   # tokenizer → vocab.bin + policy（含 chat template IR 编译器）
     ├── omc_compiler.py       # DDK omg → .omc
-    └── msl_pack.py           # .msl v1 单文件容器 pack/unpack + 资源组装（内置工具）
+    └── msl_pack.py           # .msl 单文件容器 pack/unpack + 资源组装（内置工具）
 ```
 
 `export/` 的一键导出接口为 `mslite_llm_export.py`，只负责模型 -> `.omc` / `.msl`，
@@ -143,20 +155,30 @@ python mslite_llm_export.py --lora ./task_b.gguf \
 布局指定的每个投影必须在基模中唯一匹配。端到端 rank 为 16。
 
 `lora_meta.json` 必须保持导出时的规范化字节，不要格式化、重排或添加尾换行。
-非规范化输入在导出前报错，不会自动重写。任务权重可以不同，但同一基模配套的
+非规范化输入在导出前报错，不会自动重写。
+
+阶段②的 `base.msl` 只有在 KV 写了 `lora.present=true` 时才内嵌这份布局快照；
+打包前会校验快照存在、非空且 SHA-256 与 `lora_id` 一致，不满足直接报错、不落产物。
+未启用 LoRA 的原生导出不携带任何 LoRA 资源，也不会读取 `--input-lora-meta`。
+单文件 `.msl` 部署从包内资源读取布局；目录部署未内嵌时才回退读同目录旁挂文件。
+
+任务权重可以不同，但同一基模配套的
 任务包必须使用完全相同的布局；偏移、形状或目标投影改变后需要重新编译基模。
-运行时直接比较基模和任务包中 `lora_meta.json` 的原始字节，并校验布局和权重长度。
-`lora_id` 是规范化布局字节的 SHA-256 标识，不用于代替布局字节比较。
+适配器包是 `.msl` 容器（版本 1、`model.format_version` 1.0、`package.kind=lora`），
+内嵌 `lora_meta.json` 与 `lora_weights.bin` 两个只读资源，不含模型图。
+运行时比对基模和适配器包的 `lora_meta.json` 原始字节与 `lora_id`（规范化布局
+字节的 SHA-256），并校验权重长度与基模声明一致。
 任务权重不生成或校验摘要，加载时不会检测权重内容是否被修改。
 
 运行时先调用 `MSLLMBuildModel` 加载 `base.msl`，再用 `MSLLMSetLora`
-设置任务包。`MSLLMResetLora` 恢复全零 LoRA 输入。
-成功切换使旧 KVCache 失效。参数或包校验失败时，原权重和 KVCache 不变。
-若后端绑定或清理 KVCache 失败，句柄不能继续生成或设置 LoRA；调用方须成功执行
-`MSLLMResetLora` 清零权重并清理 KVCache 后才能继续使用。Reset 失败时可重试或销毁句柄。
+绑定任务包，`MSLLMResetLora` 恢复全零 LoRA 输入。
+包校验失败时原权重不变；权重写入失败后句柄进入失败态，必须成功执行
+`MSLLMResetLora` 清零全部 LoRA 目标后才能继续生成，Reset 失败可重试或销毁句柄。
 同一句柄生成、Set 和 Reset 互斥，冲突返回 `kMSLLM_ERROR_BUSY`。
-文件打开或读取失败返回 `kMSLLM_ERROR_IO`，内存不足返回
-`kMSLLM_ERROR_OOM`，损坏或格式不符的包返回 `kMSLLM_ERROR_MODEL_LOAD`。
+文件无法打开或读取失败返回 `kMSLLM_ERROR_IO`（路径不存在返回
+`kMSLLM_ERROR_INVALID_ARGS`），内存不足返回 `kMSLLM_ERROR_OOM`，
+绑定到其它基模返回 `kMSLLM_ERROR_MISMATCHED_LORA`，
+损坏或格式不符的包返回 `kMSLLM_ERROR_MODEL_LOAD`。
 
 ---
 

@@ -38,9 +38,9 @@ namespace mslite_llm {
 namespace {
 
 constexpr uint32_t kMagic = 0x4D534C54;
-// v2: custom template payload is restricted IR; v1 packages (raw
-// Jinja / builtin types) are rejected at load and must be re-exported.
-constexpr uint32_t kVersion = 2;
+// The chat template payload is restricted IR (the only on-disk tokenizer
+// package format).
+constexpr uint32_t kVersion = 1;
 constexpr uint32_t kCodecBPE = 0;
 constexpr uint32_t kCodecQwenBPE = 2;
 constexpr uint32_t kCodecSentencePiece = 1;

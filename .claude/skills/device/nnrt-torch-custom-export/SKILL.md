@@ -1,6 +1,6 @@
 ---
 name: "nnrt-torch-custom-export"
-description: "将 HuggingFace/GGUF 大模型导出为带 Ms* 自定义算子的 NNRT ONNX（麒麟 NPU）。当需要新增/迁移 LLM 导出、替换融合算子集、或排查导出图节点名/量化/GGUF 注入问题时调用。"
+description: "将 HuggingFace/GGUF 大模型导出为带 Ms* 自定义算子的 NNRT ONNX（麒麟 NPU），并生成 manifest.json 打包 .msl；也覆盖 LoRA 适配器与带 LoRA 布局的基模导出（三阶段 CLI）。当需要新增/迁移 LLM 导出、替换融合算子集、编写或校验 manifest/msl 打包、导出 LoRA/基模 LoRA 包，或排查导出图节点名/量化/GGUF 注入问题时调用。"
 ---
 
 # NNRT 自定义算子 ONNX 导出
@@ -58,14 +58,14 @@ description: "将 HuggingFace/GGUF 大模型导出为带 Ms* 自定义算子的 
 - `__init__.py`
 
 ### Step 3 资产导出（exporter 内完成）
-`embedding(.bin/_quant.bin)`、`rope_cos/sin.bin`（调 HF 模型自身 `rotary_emb` 预计算）、`attention_mask.bin`、`<name>_config.json`（architecture/generation/npu/sampling/assets）。
+`embedding(.bin/_quant.bin)`、`rope_cos/sin.bin`（调 HF 模型自身 `rotary_emb` 预计算）、`attention_mask.bin`。这些 bin 在 manifest 里以 `table` 字段引用，见 §6。
 
 ### Step 4 注册入口
 `export/mslite_llm_export.py`：`MODEL_TYPES["<name>"] = {exporter, gguf_loader, onnx_name, ...}` + `MODEL_TYPE_BY_ARCH["<config.model_type>"] = "<name>"`。
 
 ### Step 5 验证（不可跳过）
-1. `cd mindspore-lite/lite_llm && python -m pytest tests/py/ -q`（38 个；golden fixture 由 `tests/py/conftest.py` 自动生成）
-2. `validate_contract` 通过（7 输入 + 2L KV 输出契约）
+1. `cd mindspore-lite/lite_llm && python -m pytest tests/py/ -q`（golden fixture 由 `tests/py/conftest.py` 自动生成）
+2. `validate_contract` 通过：输入按名字和个数，输出只按个数；KV 是 `inplace` 输入，不在输出列表里
 3. fake 小模型对比法（迁移/重构时）：同一份随机权重分别跑参考实现与新 wrapper，断言 logits+KV `torch.equal` 逐位一致、ONNX 节点名集合一致、算子 multiset 一致、量化后 GGUF map key 全部可解析。已固化模式：`tests/py/test_minicpm_wrapper.py`（tiny LlamaForCausalLM 参考实现 + wrapper 数值/结构/量化/GGUF key 四层断言）。
 
 ## 3. 替换/扩展算子集（不同规格用不同融合算子）
@@ -84,10 +84,11 @@ class UnfusedSpecOpSet(NnrtOpSet):
 
 ## 4. 关键契约速查
 
-- **图输入**（顺序固定）：`valid_seq_len, lmhead_idx, rope_cos, rope_sin, inputs_embeds, attention_mask, embedding_weight` + `past_key_{i}/past_val_{i}`；**输出**：`logits` + `out_key_{i}/out_val_{i}`（KV 设备侧原地写回）。embedding lookup 在 CPU 侧，故 `input_ids` 不是图输入。
+- **图输入按张量声明，不按固定位置**。generation 模板（`qwen3_generation.json`）的输入是 `valid_seq_len, lmhead_idx, rope_cos, rope_sin, inputs_embeds, attention_mask, embedding_weight` 加 `past_key_{i}/past_val_{i}`，输出只有 `logits`。这是该模板的实例，不是所有图的契约。
+- **I/O 校验契约**（输入按名字+个数、输出只按个数、KV `inplace` 不进 `outputs`）见 skill `lite-llm-msl-integration` 的 `manifest-schema.md` §5/§8，此处不重复。exporter 侧补充：embedding lookup 在 CPU 侧，`input_ids` 不是图输入。
 - **KV scatter**：纯 `MsScatterND`，`past[:, :, pos:pos+seq, :] = state`，无 mask 输入，状态 cast fp16，layout 参数 `"BNSD"`。
 - **版本约束**：`transformers>=4.57,<5`（GGUF `gguf_file=` 为下限来源）、`torch>=2.0`；导出前必须安装与算子 `.run` 版本匹配的 `mslite_llm_ops` wheel。
-- **下游**：量化后的 ONNX 经 `omg` 编译为 `.omc` 离线模型（`--framework=5 --target=omc`），再由 `utils/msl_pack.py` 打包 `.msl`。
+- **下游**：量化后的 ONNX 经 `omg` 编译为 `.omc`（`--framework=5 --target=omc`），再打包 `.msl`。`utils/msl_pack.py` 产出容器（`version 1` header、空 KV 区、`manifest.json` 作为包内资源），见 §6。
 
 ## 5. 常见坑
 
@@ -97,4 +98,101 @@ class UnfusedSpecOpSet(NnrtOpSet):
 | 导出图无 `custom::` 节点 | 用了 dynamo exporter 或未设 `ONNX_FALLTHROUGH` | `dynamo=False` + `operator_export_type=ONNX_FALLTHROUGH` |
 | transformers 升级后崩 | 某处调了 HF 模块 `forward` 或内部 API | 只读属性；GGUF 映射探测包 try/except 降级 |
 | golden 测试 FileNotFoundError | fixture 被 gitignore | 已由 conftest/CMake 自动生成，无需手工跑 `gen_golden.py` |
-| `max_length` 校验失败 | 非 chunk_size 整数倍 | NNRT chunked prefill 要求整除 |
+
+manifest 侧的静默错误（`rope_type=mrope`、`per_step` 不在末尾、`when: has_images`、`weights`、`suppress_token_ids`、`max_length`/`chunk_size` 整除）统一见 [manifest-schema.md](../../lite-llm-msl-integration/references/manifest-schema.md) §12，不在此重复。
+
+## 6. manifest 与 .msl 打包
+
+`export/utils/msl_pack.py` 产出运行时接受的唯一格式（`.msl` 容器 + `manifest.json`）。出包产物、R1–R5 导出准则、场景模板、om dump→字段映射、三道门禁集中在 [references/manifest-principles-and-constraints.md](references/manifest-principles-and-constraints.md)（exporter delta）；manifest 字段 / role / 约束 / 静默错误 / 报错的 schema 单一来源是 skill `lite-llm-msl-integration` 的 `references/manifest-schema.md`，不在这里重复。
+
+---
+
+## 7. LoRA 导出（三阶段）
+
+> 契约分层：可观测行为、状态机与错误码的 doc 单一来源为 [DESIGN.md](../../../../mindspore-lite/lite_llm/docs/DESIGN.md) §5 与 [LLM-API.md](../../../../mindspore-lite/lite_llm/docs/LLM-API.md)「LoRA 接口」；runtime 实现层精确约束（KV 类型、适配器包校验顺序、`lora_meta.json` 布局、严格 JSON、代码地图、测试入口）见 [lora-runtime.md](../lite-llm-msl-integration/references/lora-runtime.md)。CLI 逐项说明见 [export/README.md](../../../../mindspore-lite/lite_llm/export/README.md)「Qwen2.5 LoRA」。本节只提炼 exporter 侧三阶段流程与自检点，不重复定义。
+
+LoRA 不是独立执行路径，而是基模图上的一个输入角色（manifest `role: "lora"`，运行时 `Feed::kLora`）。导出必须**布局先行**：先由适配器产出共享布局，再让基模按该布局编译，最后所有适配器复用同一布局。顺序颠倒或中途改布局都要重编基模。
+
+### 7.1 前置条件（不满足先停）
+
+| 条件 | 约束 |
+|---|---|
+| 架构 | `--input-lora-meta` 当前仅支持 **Qwen2.5**（`_snapshot_lora_meta` 硬校验，其它架构直接报错） |
+| 目标芯片 | LoRA 算子 `MsLoraA/MsLoraB` 只在 **kirin9030** 可用，基模必须 `--target kirin9030` |
+| 基模量化 | 只能是 **q4_0 或 q3_0**（Qwen2.5 `quant_types` 白名单；q3_0 的 embedding / LM head 仍走 q4_0） |
+| chunk-size | 带 `--input-lora-meta` 的基模只能取 **1 / 64 / 128** |
+| 算子包 | 安装含 9030 LoRA 内核的 `mslite_llm_ops` wheel，算子注册与 omg 编译用同一套 DDK |
+| 投影覆盖 | 布局可只覆盖需要适配的投影（q/k/v/o/up/gate/down 子集）；布局中每个投影必须在基模图里唯一匹配 |
+
+### 7.2 三阶段命令与产出
+
+```bash
+# ① 导出任务权重 + 布局（--lora 无 --model，提前返回，不受 target 约束）
+python mslite_llm_export.py --lora ./task_a.gguf \
+    --output ./task_a.msl --output-lora-meta ./lora_meta.json
+
+# ② 用该布局编译基模（LoRA 算子要求 Kirin 9030，量化 q4_0 / q3_0）
+python mslite_llm_export.py --model ./qwen2.5-0.5b-q3_0.gguf \
+    --target kirin9030 --quant-type q3_0 --chunk-size 64 --max-length 1024 \
+    --input-lora-meta ./lora_meta.json --output ./base.msl
+
+# ③ 用同一布局导其它任务的适配器（任务权重可不同，布局必须逐字节相同）
+python mslite_llm_export.py --lora ./task_b.gguf \
+    --input-lora-meta ./lora_meta.json --output ./task_b.msl
+```
+
+| 阶段 | 产出 | 关键契约 |
+|---|---|---|
+| ① | `task_a.msl` + `lora_meta.json` | 适配器包 `package.kind=lora`；布局为 JCS 规范化字节；`lora_id = SHA-256(meta 原始字节)` |
+| ② | `base.msl` | 基模 KV 写 `lora.present / lora.input_name=lora_weights / lora.rank / lora.total_bytes / lora_id`；`lora.present=true` 时导出侧强制内嵌阶段①的布局快照，打包前校验快照存在、非空且 `SHA-256==lora_id`，失败即 `MslPackError` 且不落产物；原生导出（缺省/false）不携带任何 LoRA 资源 |
+| ③ | `task_b.msl` | 适配器独立推导的布局必须与 `--input-lora-meta` 逐字节一致，否则**出包前**报错 |
+
+阶段 ① 可省略 `--output-lora-meta`，但后续基模/其它适配器没有参考布局；也可在阶段 ③ 重复给 `--output-lora-meta` 得到同一份布局。阶段 ③ 的 `--input-lora-meta` 只做比对，不写进适配器包。
+
+> 交付时必须保证运行时能找到基模布局：阶段② 导出的 `base.msl` 在 `lora.present=true` 时已内嵌同一份 `lora_meta.json`；只有目录部署且容器未内嵌时，才需要把同源 `lora_meta.json` 放在 `base.msl` 同目录旁挂。原生导出不带布局，也没有旁挂回退。
+
+### 7.3 `lora_meta.json` 布局硬约束
+
+- 根对象**恰好 6 键**：`format_name`、`format_version`、`rank`、`num_tensors`、`total_bytes`、`tensors`。
+- 每个张量**恰好 5 键**：`name`、`shape`、`dtype`、`offset`、`size`；张量非空、`name` 唯一、`shape` 为 2 维正数。
+- 固定值：`format_name=mslite_lora`、`format_version=0.1`、`rank=16`（强制），`num_tensors == len(tensors)`。
+- `dtype ∈ {int8, float16}`，且按后缀固定：`/lora_a/weight`→int8、`/lora_a/scale`→float16、`/lora_b/weight`→float16。
+- `size = dtype 字节宽 × shape[0] × shape[1]`；`offset % 32 == 0`；`offset + size ≤ total_bytes`；区间不重叠。
+- `total_bytes > 0`，必须等于 `lora_weights.bin` 实际字节数（含对齐填充）。
+- 字节层面：JCS 规范化、无 BOM、无尾换行；禁止格式化/重排/加尾换行，非规范化输入在导出前报错而非自动重写。
+- A/B 形状：A 为 `[K,16]` int8、scale 为 `[K/32,16]` fp16、B 为 `[16,N]` fp16；`K`、`N` 均须 128 整除且 `K % 32 == 0`。
+
+### 7.4 权重来源与打包契约
+
+- `--lora` 的 GGUF 必须同时含 `blk.<n>.<proj>.weight.lora_a`（**Q8_0**）与 `.lora_b`（**F16**）；alpha 取自 GGUF 元数据，`scale = alpha / r`（rsLoRA 为 `alpha / sqrt(r)`）折进 B。
+- 支持 q/k/v/o/up/gate/down 投影；布局可只声明部分投影，但适配器必须为布局里**每个**投影提供 A/scale/B，缺一即报错，不补零；非 LoRA 张量跳过记日志，命名不合规的 `.lora_a/.lora_b` 与重复张量报错。
+- 适配器包复用 `.msl` 容器：`model.format_version=1.0`、`package.kind=lora`、`lora_id`、`lora.total_bytes`；只带 `lora_meta.json` + `lora_weights.bin` 两个只读资源，**不含 `manifest.json` 和可执行图**。
+- 同一基模的所有适配器必须布局完全一致；偏移 / 形状 / 目标投影任一变化都要重新编译基模。任务权重内容可不同，且不做摘要校验（加载时不检测权重被改）。
+
+### 7.5 运行时绑定与失败语义
+
+- 流程：`MSLLMBuildModel(base.msl)` → `MSLLMSetLora(adapter.msl)` → `MSLLMResetLora`；基模无 `lora.present` 时 Set/Reset 返回 `kMSLLM_ERROR_NOT_SUPPORTED`。
+- 绑定双校验：适配器内嵌 `lora_meta.json` 原始字节算出 `lora_id`，与基模 KV 的 `lora_id` 比对；同时适配器 meta 原始字节须与基模 `lora_meta.json`（包内或旁挂）逐字节相等；权重长度须等于基模 `lora.total_bytes`。`lora_id` 不同 → `kMSLLM_ERROR_MISMATCHED_LORA`；meta 字节/长度不符或包损坏 → `kMSLLM_ERROR_MODEL_LOAD`；基模无 LoRA 契约 → `kMSLLM_ERROR_NOT_SUPPORTED`。
+- 包校验失败原权重不变；权重写入失败句柄进入失败态，只有 `MSLLMResetLora` 清零全部目标后才能继续生成；Reset 失败可重试或销毁句柄。
+- 同一句柄生成 / Set / Reset 互斥，冲突返回 `kMSLLM_ERROR_BUSY`；多图字节数必须一致，同一块原样写所有目标并跨 gear 共享。
+
+### 7.6 常见报错速查
+
+| 报错 | 根因 | 处理 |
+|---|---|---|
+| `--input-lora-meta requires kirin9030` | 基模 target 不是 9030 | 加 `--target kirin9030` |
+| `--input-lora-meta is only supported for Qwen2.5 in this prototype` | 基模架构不支持 | 仅用 Qwen2.5 基模 |
+| `LoRA --chunk-size must be 1, 64, or 128` | chunk-size 取值非法 | 改用 1/64/128 |
+| `--input-lora-meta mismatch at ...` | 阶段 ③ 适配器布局与参考不一致 | 核对投影/形状/rank，或重编基模 |
+| `lora.present=true requires lora_meta_path` | 基模声明了 LoRA 却未给布局快照 | 阶段 ② 必须传 `--input-lora-meta` |
+| `lora_meta_path requires lora.present=true` | 原生导出误传了布局快照 | 去掉 `--input-lora-meta`，或按阶段 ② 重新导出 |
+| `lora_meta.json not found` / `is empty` | 布局快照缺失或为空 | 用阶段 ① 产出的 `lora_meta.json` |
+| `lora_meta.json hash ... does not match lora_id` | 快照在契约推导后又被改动 | 用同一份未改动的布局重新导出基模 |
+| `paths refer to the same file: ...` | 输入布局 / 输出包 / 输出布局指向同一文件 | 换独立输出路径 |
+| `LoRA meta rank must be 16` / `shape ... divisible by 128` | 适配器 rank / 维度不符合契约 | 用 r=16、K/N 128 整除的适配器 |
+| `incomplete LoRA module ... missing [...]` | 某投影缺 A/scale/B | 补全 GGUF 或调整投影子集 |
+| `LoRA GGUF is missing lora alpha ...` | GGUF 无 alpha 元数据 | 补 alpha 或换含 alpha 的适配器 |
+| 运行时 `MISMATCHED_LORA` | 适配器为其它基模导出 | 用该基模的 `lora_meta.json` 重导适配器 |
+| 运行时 `MODEL_LOAD` | meta 字节/长度不符或包损坏 | 保持 meta 原始字节，重导适配器 |
+| 运行时 `NOT_SUPPORTED` | 基模未按布局编译 | 阶段 ② 补 `--input-lora-meta` 重编 |
+

@@ -107,11 +107,13 @@ This project provides the following Claude Code skills:
 | `lite-converter` | Model conversion, parser, optimizer, quantization |
 | `lite-debug-test` | Debugging, testing, benchmarking, profiling |
 | `lite-device-side-infer` | Device-side inference (LiteRT), Android/iOS, Micro, training |
+| `lite-llm-msl-integration` | lite_llm msl integration: manifest authoring (graphs/pipelines/bindings), model onboarding, new GraphExecutor backend, GraphNode kind |
+| `nnrt-torch-custom-export` | Export HuggingFace/GGUF LLMs to NNRT ONNX (Ms* custom ops) + manifest.json/.msl packaging |
 
 **Cross-cutting skill (`.claude/skills/common/`):**
 
 | Skill | Description |
 |-------|-------------|
-| `clean-code-check` | C++/Python/Shell/CMake clean code checks, CI 8-tool gate, design principles, common PR issues |
+| `clean-code-check` | C++/Python/Shell/CMake clean code checks, CI 10-tool gate, design principles, common PR issues |
 
 Use these skills when the task matches their description. Each skill provides detailed context and code examples for its domain.

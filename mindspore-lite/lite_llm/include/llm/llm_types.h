@@ -127,7 +127,7 @@ typedef struct {
 } MSLLMGenerationConfig;
 
 /**
- * @brief Streaming callback, invoked once per generated token.
+ * @brief Streaming callback, invoked once per confirmed token batch.
  *
  * Runs on the caller's thread, inside the MSLLMStreamGenerate call.
  * Contract:

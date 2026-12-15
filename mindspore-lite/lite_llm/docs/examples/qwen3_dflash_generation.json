@@ -1,0 +1,479 @@
+{
+  "format_version": "1.0",
+  "model": {
+    "name": "Qwen3-4B-DFlash-b16",
+    "version": "1.0",
+    "task": "generation",
+    "tokenizer": "vocab/vocab.bin"
+  },
+  "generation": {
+    "stop_token_ids": [
+      151645
+    ],
+    "suppress_token_ids": []
+  },
+  "graphs": [
+    {
+      "id": "target",
+      "kind": "dflash_target",
+      "backend": "nnrt",
+      "backend_options": {
+        "extreme_performance": true
+      },
+      "file": "target_inject/model.omc",
+      "weights": "target_inject/SubGraph_0.weight",
+      "dims": {
+        "hidden_size": 2560,
+        "vocab_size": 151936,
+        "head_dim": 128,
+        "kv_heads": 8,
+        "cache_capacity": 1152,
+        "feature_width": 12800,
+        "target_kv_heads": 8
+      },
+      "options": {
+        "embedding_format": "s16s4",
+        "embedding_activation_scale": 128.0,
+        "logical_context_length": 1024
+      },
+      "gears": {
+        "prefill": {
+          "seq": 64
+        },
+        "verify": {
+          "seq": 16
+        }
+      },
+      "inputs": [
+        {
+          "name": "valid_seq_len",
+          "role": "seq_len",
+          "dtype": "int32",
+          "shape": [
+            1
+          ]
+        },
+        {
+          "name": "lmhead_idx",
+          "role": "lmhead_index",
+          "dtype": "int32",
+          "shape": [
+            "seq"
+          ]
+        },
+        {
+          "name": "rope_cos",
+          "role": "rope_cos",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "seq",
+            "head_dim"
+          ],
+          "table": "assets/rope_cos.bin"
+        },
+        {
+          "name": "rope_sin",
+          "role": "rope_sin",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "seq",
+            "head_dim"
+          ],
+          "table": "assets/rope_sin.bin"
+        },
+        {
+          "name": "inputs_embeds",
+          "role": "token_embeds",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "seq",
+            "hidden_size"
+          ]
+        },
+        {
+          "name": "attention_mask",
+          "role": "attention_mask",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            1,
+            "seq",
+            "cache_capacity"
+          ],
+          "table": "assets/attention_mask.bin"
+        },
+        {
+          "name": "embedding_weight",
+          "role": "embedding_weight",
+          "dtype": "int8",
+          "shape": [
+            151936,
+            1280
+          ],
+          "table": "assets/embedding_quant.bin"
+        },
+        {
+          "name": "embedding_scale",
+          "role": "embedding_scale",
+          "dtype": "int8",
+          "shape": [
+            1187,
+            20,
+            128,
+            2
+          ],
+          "table": "assets/embedding_quant.bin"
+        },
+        {
+          "repeat": {
+            "var": "layer",
+            "count": 36
+          },
+          "tensors": [
+            {
+              "name": "past_key_{layer}",
+              "role": "kv_cache",
+              "dtype": "fp16",
+              "shape": [
+                1,
+                "target_kv_heads",
+                "cache_capacity",
+                "head_dim"
+              ],
+              "inplace": true
+            },
+            {
+              "name": "past_val_{layer}",
+              "role": "kv_cache",
+              "dtype": "fp16",
+              "shape": [
+                1,
+                "target_kv_heads",
+                "cache_capacity",
+                "head_dim"
+              ],
+              "inplace": true
+            }
+          ]
+        },
+        {
+          "repeat": {
+            "var": "layer",
+            "count": 5
+          },
+          "tensors": [
+            {
+              "name": "draft_past_key_{layer}",
+              "role": "kv_cache",
+              "dtype": "fp16",
+              "shape": [
+                1,
+                "kv_heads",
+                "cache_capacity",
+                "head_dim"
+              ],
+              "inplace": true
+            },
+            {
+              "name": "draft_past_val_{layer}",
+              "role": "kv_cache",
+              "dtype": "fp16",
+              "shape": [
+                1,
+                "kv_heads",
+                "cache_capacity",
+                "head_dim"
+              ],
+              "inplace": true
+            }
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "logits",
+          "role": "logits",
+          "dtype": "fp32",
+          "shape": [
+            1,
+            "seq",
+            "vocab_size"
+          ]
+        },
+        {
+          "name": "inject_q_0",
+          "role": "feature",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "kv_heads",
+            "seq",
+            "head_dim"
+          ]
+        },
+        {
+          "name": "inject_q_1",
+          "role": "feature",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "kv_heads",
+            "seq",
+            "head_dim"
+          ]
+        },
+        {
+          "name": "inject_q_2",
+          "role": "feature",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "kv_heads",
+            "seq",
+            "head_dim"
+          ]
+        },
+        {
+          "name": "inject_q_3",
+          "role": "feature",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "kv_heads",
+            "seq",
+            "head_dim"
+          ]
+        },
+        {
+          "name": "inject_q_4",
+          "role": "feature",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "kv_heads",
+            "seq",
+            "head_dim"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "predict",
+      "kind": "dflash_predict",
+      "backend": "nnrt",
+      "backend_options": {
+        "extreme_performance": true
+      },
+      "file": "draft/model.omc",
+      "weights": "draft/SubGraph_0.weight",
+      "dims": {
+        "hidden_size": 2560,
+        "vocab_size": 151936,
+        "head_dim": 128,
+        "kv_heads": 8,
+        "cache_capacity": 1152,
+        "feature_width": 12800
+      },
+      "options": {
+        "mask_token_id": 151669,
+        "embedding_format": "s16s4",
+        "embedding_activation_scale": 128.0,
+        "logical_context_length": 1024
+      },
+      "gears": {
+        "block": {
+          "seq": 16
+        }
+      },
+      "inputs": [
+        {
+          "name": "embeddings",
+          "role": "token_embeds",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "seq",
+            "hidden_size"
+          ]
+        },
+        {
+          "name": "rope_cos",
+          "role": "rope_cos",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "seq",
+            "head_dim"
+          ],
+          "table": "assets/rope_cos.bin"
+        },
+        {
+          "name": "rope_sin",
+          "role": "rope_sin",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "seq",
+            "head_dim"
+          ],
+          "table": "assets/rope_sin.bin"
+        },
+        {
+          "name": "cache_position",
+          "role": "seq_len",
+          "dtype": "int32",
+          "shape": [
+            1
+          ]
+        },
+        {
+          "name": "attention_mask",
+          "role": "attention_mask",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            1,
+            "seq",
+            "cache_capacity"
+          ],
+          "table": "assets/attention_mask.bin"
+        },
+        {
+          "name": "embedding_weight",
+          "role": "embedding_weight",
+          "dtype": "int8",
+          "shape": [
+            151936,
+            1280
+          ],
+          "table": "assets/embedding_quant.bin"
+        },
+        {
+          "name": "embedding_scale",
+          "role": "embedding_scale",
+          "dtype": "int8",
+          "shape": [
+            1187,
+            20,
+            128,
+            2
+          ],
+          "table": "assets/embedding_quant.bin"
+        },
+        {
+          "repeat": {
+            "var": "layer",
+            "count": 5
+          },
+          "tensors": [
+            {
+              "name": "past_key_{layer}",
+              "role": "kv_cache",
+              "dtype": "fp16",
+              "shape": [
+                1,
+                "kv_heads",
+                "cache_capacity",
+                "head_dim"
+              ],
+              "inplace": true
+            },
+            {
+              "name": "past_val_{layer}",
+              "role": "kv_cache",
+              "dtype": "fp16",
+              "shape": [
+                1,
+                "kv_heads",
+                "cache_capacity",
+                "head_dim"
+              ],
+              "inplace": true
+            }
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "logits",
+          "role": "logits",
+          "dtype": "fp32",
+          "shape": [
+            1,
+            "seq",
+            "vocab_size"
+          ]
+        }
+      ]
+    }
+  ],
+  "pipelines": [
+    {
+      "id": "generation",
+      "request": {},
+      "stages": [
+        {
+          "id": "prefill",
+          "graph": "target",
+          "gear": "prefill",
+          "iterate": "per_chunk"
+        },
+        {
+          "id": "predict",
+          "graph": "predict",
+          "gear": "block",
+          "iterate": "per_step"
+        },
+        {
+          "id": "verify",
+          "graph": "target",
+          "gear": "verify",
+          "iterate": "per_step"
+        }
+      ],
+      "sharing": [
+        {
+          "id": "draft_state_and_head",
+          "from": {
+            "stage": "prefill",
+            "inputs": [
+              "draft_past_key_0",
+              "draft_past_val_0",
+              "draft_past_key_1",
+              "draft_past_val_1",
+              "draft_past_key_2",
+              "draft_past_val_2",
+              "draft_past_key_3",
+              "draft_past_val_3",
+              "draft_past_key_4",
+              "draft_past_val_4",
+              "embedding_weight",
+              "embedding_scale"
+            ]
+          },
+          "to": {
+            "stage": "predict",
+            "inputs": [
+              "past_key_0",
+              "past_val_0",
+              "past_key_1",
+              "past_val_1",
+              "past_key_2",
+              "past_val_2",
+              "past_key_3",
+              "past_val_3",
+              "past_key_4",
+              "past_val_4",
+              "embedding_weight",
+              "embedding_scale"
+            ]
+          }
+        }
+      ],
+      "bindings": []
+    }
+  ]
+}

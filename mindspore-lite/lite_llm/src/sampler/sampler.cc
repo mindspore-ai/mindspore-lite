@@ -19,7 +19,6 @@
 #include <cmath>
 #include <numeric>
 
-#include "backend/common/backend.h"
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -53,7 +52,12 @@ float32x4_t MaxIgnoringNaN(float32x4_t maximum, float32x4_t values) {
 }
 #endif
 
+}  // namespace
+
 int32_t GreedyArgMax(const float *logits, size_t size) {
+  if (logits == nullptr || size == 0) {
+    return -1;
+  }
   float best_value = logits[0];
 #if defined(__aarch64__)
   // Match scalar argmax: a leading NaN wins, later NaNs are ignored,
@@ -106,6 +110,8 @@ int32_t GreedyArgMax(const float *logits, size_t size) {
   return static_cast<int32_t>(best_index);
 #endif
 }
+
+namespace {
 
 // Single source of truth for the sampler strategy, shared by the constructor
 // and ApplyConfigOverrides. Priority: greedy (temperature <= 0) > top_k >
@@ -177,13 +183,6 @@ Sampler::~Sampler() = default;
 void Sampler::Reset() { generated_tokens_.clear(); }
 
 int32_t Sampler::Sample(const std::vector<float> &logits) { return Sample(logits.data(), logits.size()); }
-
-int32_t Sampler::Sample(const BackendOutput &output) {
-  if (output.logits_view != nullptr) {
-    return Sample(output.logits_view, output.logits_view_size);
-  }
-  return Sample(output.logits);
-}
 
 int32_t Sampler::Sample(const float *logits, size_t size) {
   if (logits == nullptr || size == 0) {

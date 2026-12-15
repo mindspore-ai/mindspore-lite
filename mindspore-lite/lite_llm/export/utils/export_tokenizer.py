@@ -37,9 +37,9 @@ from mslite_llm_quant.generation_policy import GGUF_GENERATION_CONFIG_KEY, load_
 logger = logging.getLogger(__name__)
 
 MSLT_MAGIC = 0x4D534C54
-# v2: custom chat template payload switched from raw Jinja to restricted IR
-# Old runtimes reject v2 packages at load (tokenizer.cpp kVersion).
-MSLT_VERSION = 2
+# The chat template payload is restricted IR (the only on-disk tokenizer
+# package format).
+MSLT_VERSION = 1
 
 CODEC_BPE = 0
 CODEC_QWEN_BPE = 2
@@ -427,10 +427,11 @@ def _qwen_bpe_backend(tokenizer):
     stages = config.get("pre_tokenizer", {}).get("pretokenizers", [])
     if len(stages) != 2 or stages[0].get("pattern", {}).get("Regex") != QWEN_BPE_PATTERN:
         raise ValueError("Unsupported Qwen BPE pre-tokenizer pattern")
-    if (stages[0].get("behavior") != "Isolated" or stages[0].get("invert", False)
-            or stages[1].get("type") != "ByteLevel" or stages[1].get("add_prefix_space", False)
-            or stages[1].get("use_regex", False)
-            or config.get("normalizer") not in (None, {"type": "NFC"})):
+    isolated = stages[0].get("behavior") == "Isolated" and not stages[0].get("invert", False)
+    byte_level = (stages[1].get("type") == "ByteLevel" and not stages[1].get("add_prefix_space", False)
+                  and not stages[1].get("use_regex", False))
+    normalizer_ok = config.get("normalizer") in (None, {"type": "NFC"})
+    if not (isolated and byte_level and normalizer_ok):
         raise ValueError("Unsupported Qwen BPE pre-tokenizer configuration")
     return config
 

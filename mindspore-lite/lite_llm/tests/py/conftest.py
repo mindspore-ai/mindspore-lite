@@ -14,13 +14,13 @@
 # ============================================================================
 """Shared pytest hooks for the lite_llm Python test suite.
 
-``tests/data/golden_v1.msl`` is gitignored and deterministically
+``tests/data/golden.msl`` is gitignored and deterministically
 regenerable (``gen_golden.py``).  Without provisioning a fresh checkout
-fails the three ``test_msl_golden`` tests with ``FileNotFoundError`` —
+fails the ``test_msl_golden`` tests with ``FileNotFoundError`` —
 both here and in the C++ suite.  This hook generates it once per session
 when missing; an existing file is left untouched (so an externally
 provisioned golden, if any, wins).  Byte-level correctness is still
-guarded by the committed ``golden_v1.expected.json`` cross-check.
+guarded by the committed ``golden.expected.json`` cross-check.
 """
 
 import importlib.util
@@ -34,7 +34,7 @@ logging.basicConfig(level=logging.INFO)
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(TESTS_DIR, "..", "data")
 GEN_GOLDEN = os.path.join(DATA_DIR, "gen_golden.py")
-GOLDEN_MSL = os.path.join(DATA_DIR, "golden_v1.msl")
+GOLDEN_MSL = os.path.join(DATA_DIR, "golden.msl")
 
 # Register the export-tree top-level packages by content so test modules can
 # keep plain ``from utils.x import`` / ``from models.y import`` statements
@@ -61,7 +61,7 @@ _register_package("mslite_llm_quant", os.path.join(EXPORT_DIR, "..", "quant"))
 
 
 def pytest_sessionstart(session):
-    """Generate ``golden_v1.msl`` if missing (deterministic; see gen_golden.py)."""
+    """Generate ``golden.msl`` if missing (deterministic; see gen_golden.py)."""
     del session  # hook signature; not used
     if os.path.exists(GOLDEN_MSL):
         return
@@ -71,7 +71,7 @@ def pytest_sessionstart(session):
     )
     if proc.returncode != 0 or not os.path.exists(GOLDEN_MSL):
         raise RuntimeError(
-            f"auto-generating golden_v1.msl failed (rc={proc.returncode}):\n"
+            f"auto-generating golden.msl failed (rc={proc.returncode}):\n"
             f"{proc.stdout}\n{proc.stderr}"
         )
     logging.info("[conftest] generated missing golden fixture: %s", GOLDEN_MSL)

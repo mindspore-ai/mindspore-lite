@@ -28,8 +28,8 @@
 #include <limits>
 
 #include "sampler/sampler.h"
-#include "sampler/sampler_npu.h"
-#include "backend/common/backend.h"
+#include "sampler/sampler_ingraph.h"
+#include "graph/graph_node_base.h"
 #include "include/securec.h"
 #include "FakeSamplePort.h"
 
@@ -255,7 +255,7 @@ TEST(Sampler, NextCanonical01ConsumesTwoWordsPerCall) {
   EXPECT_DOUBLE_EQ(sampler.NextCanonical01(), expect3);
 }
 
-// ─── Backend-sampling host logic (SamplerNpu / SampleGraphInputs) ────────────
+// ─── Backend-sampling host logic (InGraphSampler / SampleGraphInputs) ────────────
 
 mslite_llm::SamplingParams MakeStepParams(const std::vector<int32_t> &history, const std::vector<int32_t> &bias_tokens,
                                           const std::vector<float> &bias_values, float repetition_penalty = 1.0f) {
@@ -272,45 +272,45 @@ mslite_llm::SamplingParams MakeStepParams(const std::vector<int32_t> &history, c
   return sp;
 }
 
-TEST(SamplerNpu, PrepareStepGatesUnselectedKnobs) {
+TEST(InGraphSampler, PrepareStepGatesUnselectedKnobs) {
   // The in-graph filter chooses by value (top_k > 0 first), so the snapshot
   // must zero the knob the host strategy did not select.
   auto top_p_sampler = MakeSampler(1.0f, 50, 0.9f, 1.0f, 7);
   top_p_sampler.SetStrategy(MSLLM_SAMPLER_TOP_P);
-  mslite_llm::SamplerNpu npu(true);
-  const auto *sp = npu.PrepareStep(top_p_sampler);
+  mslite_llm::InGraphSampler device(true);
+  const auto *sp = device.PrepareStep(top_p_sampler);
   ASSERT_NE(sp, nullptr);
   EXPECT_EQ(sp->top_k, 0);
   EXPECT_FLOAT_EQ(sp->top_p, 0.9f);
 
   auto top_k_sampler = MakeSampler(1.0f, 50, 0.9f, 1.0f, 7);
   top_k_sampler.SetStrategy(MSLLM_SAMPLER_TOP_K);
-  sp = npu.PrepareStep(top_k_sampler);
+  sp = device.PrepareStep(top_k_sampler);
   ASSERT_NE(sp, nullptr);
   EXPECT_EQ(sp->top_k, 50);
   EXPECT_EQ(sp->top_p, 0.0f);
 }
 
-TEST(SamplerNpu, PrepareStepDisabledReturnsNull) {
+TEST(InGraphSampler, PrepareStepDisabledReturnsNull) {
   auto sampler = MakeSampler(1.0f, 50, 0.9f, 1.0f, 7);
-  mslite_llm::SamplerNpu npu(false);
-  EXPECT_EQ(npu.PrepareStep(sampler), nullptr);
+  mslite_llm::InGraphSampler device(false);
+  EXPECT_EQ(device.PrepareStep(sampler), nullptr);
 }
 
-TEST(SamplerNpu, GreedyPrepareDoesNotConsumeRng) {
+TEST(InGraphSampler, GreedyPrepareDoesNotConsumeRng) {
   auto prepared = MakeSampler(0.0f, 0, 0.0f, 1.0f, 3);
   auto twin = MakeSampler(0.0f, 0, 0.0f, 1.0f, 3);
-  mslite_llm::SamplerNpu npu(true);
-  const auto *sp = npu.PrepareStep(prepared);
+  mslite_llm::InGraphSampler device(true);
+  const auto *sp = device.PrepareStep(prepared);
   ASSERT_NE(sp, nullptr);
   EXPECT_EQ(sp->do_sample, 0);
   EXPECT_DOUBLE_EQ(prepared.NextCanonical01(), twin.NextCanonical01());
 }
 
-TEST(SamplerNpu, StochasticPrepareConsumesTwoRngWords) {
+TEST(InGraphSampler, StochasticPrepareConsumesTwoRngWords) {
   auto sampler = MakeSampler(1.0f, 0, 0.0f, 1.0f, 11);
-  mslite_llm::SamplerNpu npu(true);
-  const auto *sp = npu.PrepareStep(sampler);
+  mslite_llm::InGraphSampler device(true);
+  const auto *sp = device.PrepareStep(sampler);
   ASSERT_NE(sp, nullptr);
   EXPECT_EQ(sp->do_sample, 1);
   EXPECT_LE(sp->random, mslite_llm::kSampleRandomFp16Max);
@@ -321,13 +321,13 @@ TEST(SamplerNpu, StochasticPrepareConsumesTwoRngWords) {
   EXPECT_DOUBLE_EQ(sampler.NextCanonical01(), expect_next);
 }
 
-TEST(SamplerNpu, RecordTokenFeedsInGraphHistory) {
+TEST(InGraphSampler, RecordTokenFeedsInGraphHistory) {
   auto sampler = MakeSampler(1.0f, 0, 0.0f, 1.0f, 5);
-  mslite_llm::SamplerNpu npu(true);
-  npu.RecordToken(4);
-  npu.RecordToken(9);
-  npu.RecordToken(4);
-  const auto *sp = npu.PrepareStep(sampler);
+  mslite_llm::InGraphSampler device(true);
+  device.RecordToken(4);
+  device.RecordToken(9);
+  device.RecordToken(4);
+  const auto *sp = device.PrepareStep(sampler);
   ASSERT_NE(sp, nullptr);
   ASSERT_EQ(sp->valid_len, 3);
   EXPECT_EQ(sp->generated_tokens[0], 4);
@@ -335,48 +335,50 @@ TEST(SamplerNpu, RecordTokenFeedsInGraphHistory) {
   EXPECT_EQ(sp->generated_tokens[2], 4);
 }
 
-TEST(SamplerNpu, PickTokenGraphPathAndVocabBoundary) {
+TEST(InGraphSampler, PickTokenGraphPathAndVocabBoundary) {
   auto sampler = MakeSampler(1.0f, 0, 0.0f, 1.0f, 5);
-  mslite_llm::SamplerNpu npu(true);
-  mslite_llm::BackendOutput output;
+  mslite_llm::InGraphSampler device(true);
+  mslite_llm::PipelineOutput output;
   int32_t token = -1;
 
   output.next_token_id = 7;  // token id 0 is valid too; 7 probes the plain path
-  EXPECT_TRUE(npu.PickToken(sampler, output, 10, &token));
+  EXPECT_TRUE(device.PickToken(sampler, output, 10, &token));
   EXPECT_EQ(token, 7);
 
   output.next_token_id = 0;  // id 0 is a valid id, not "absent"
-  EXPECT_TRUE(npu.PickToken(sampler, output, 10, &token));
+  EXPECT_TRUE(device.PickToken(sampler, output, 10, &token));
   EXPECT_EQ(token, 0);
 
   output.next_token_id = 10;  // graph-sourced id outside the tokenizer vocab
-  EXPECT_FALSE(npu.PickToken(sampler, output, 10, &token));
+  EXPECT_FALSE(device.PickToken(sampler, output, 10, &token));
 }
 
-TEST(SamplerNpu, PickTokenHostFallback) {
+TEST(InGraphSampler, PickTokenHostFallback) {
   // Without an in-graph result (or with the backend path disabled) the host
   // sampler decides from the logits.
   auto sampler = MakeSampler(0.0f);  // greedy argmax
-  mslite_llm::SamplerNpu npu(true);
-  mslite_llm::BackendOutput output;
+  mslite_llm::InGraphSampler device(true);
+  mslite_llm::PipelineOutput output;
   int32_t token = -1;
 
   output.next_token_id = -1;
-  output.logits = {0.1f, 0.2f, 0.9f};
-  EXPECT_TRUE(npu.PickToken(sampler, output, 10, &token));
+  const float logits[] = {0.1f, 0.2f, 0.9f};
+  output.logits = logits;
+  output.logits_size = 3;
+  EXPECT_TRUE(device.PickToken(sampler, output, 10, &token));
   EXPECT_EQ(token, 2);
 
   const float view[] = {0.5f, 0.8f, 0.1f};
-  output.logits.clear();
-  output.logits_view = view;
-  output.logits_view_size = 3;
-  EXPECT_TRUE(npu.PickToken(sampler, output, 10, &token));
+  output.logits = view;
+  output.logits_size = 3;
+  EXPECT_TRUE(device.PickToken(sampler, output, 10, &token));
   EXPECT_EQ(token, 1);
 
-  mslite_llm::SamplerNpu disabled(false);  // graph result ignored when disabled
+  mslite_llm::InGraphSampler disabled(false);  // graph result ignored when disabled
   output.next_token_id = 9;
-  output.logits_view = nullptr;
-  output.logits = {0.3f, 0.7f, 0.1f};
+  const float other[] = {0.3f, 0.7f, 0.1f};
+  output.logits = other;
+  output.logits_size = 3;
   EXPECT_TRUE(disabled.PickToken(sampler, output, 10, &token));
   EXPECT_EQ(token, 1);
 }
@@ -393,8 +395,8 @@ TEST(SampleGraphInputs, WriteClampsRandomSlot) {
   // The slot-12 conversion is the last one performed by Write.
   ASSERT_FALSE(port.converted.empty());
   EXPECT_EQ(port.converted.back(), mslite_llm::kSampleRandomFp16Max);
-  EXPECT_EQ(port.SlotF16(mslite_llm::kSampleSlotRandom), 0x3BFF);  // 1 - 2^-11 in fp16
-  EXPECT_EQ(port.SlotF16(mslite_llm::kSampleSlotRandom), FloatToFp16Bits(mslite_llm::kSampleRandomFp16Max));
+  EXPECT_EQ(port.SlotF16(mslite_llm::SampleSlot::kRandom), 0x3BFF);  // 1 - 2^-11 in fp16
+  EXPECT_EQ(port.SlotF16(mslite_llm::SampleSlot::kRandom), FloatToFp16Bits(mslite_llm::kSampleRandomFp16Max));
 }
 
 TEST(SampleGraphInputs, WriteClampsHistoryToGraphBuffer) {
@@ -405,8 +407,8 @@ TEST(SampleGraphInputs, WriteClampsHistoryToGraphBuffer) {
   std::vector<float> no_values;
   auto sp = MakeStepParams(history, no_bias, no_values);
   ASSERT_TRUE(inputs.Write(sp, port, 5000, 1024));
-  EXPECT_EQ(port.SlotI32(mslite_llm::kSampleSlotValidLen), 1024);
-  EXPECT_EQ(port.slots[mslite_llm::kSampleSlotGeneratedTokens].size(), 1024 * sizeof(int32_t));
+  EXPECT_EQ(port.SlotI32(mslite_llm::SampleSlot::kValidLen), 1024);
+  EXPECT_EQ(port.slots[static_cast<size_t>(mslite_llm::SampleSlot::kGeneratedTokens)].size(), 1024 * sizeof(int32_t));
 }
 
 TEST(SampleGraphInputs, WriteClampsBiasLenAndFiltersIds) {
@@ -421,9 +423,9 @@ TEST(SampleGraphInputs, WriteClampsBiasLenAndFiltersIds) {
   }
   auto sp = MakeStepParams(history, bias_tokens, bias_values);
   ASSERT_TRUE(inputs.Write(sp, port, 200, 1024));
-  EXPECT_EQ(port.SlotI32(mslite_llm::kSampleSlotBiasLen), 62);  // 64 clamped, 2 dropped
-  EXPECT_EQ(port.slots[mslite_llm::kSampleSlotBiasTokens].size(), 62 * sizeof(int32_t));
-  EXPECT_EQ(port.slots[mslite_llm::kSampleSlotBiasValues].size(), 62 * sizeof(uint16_t));
+  EXPECT_EQ(port.SlotI32(mslite_llm::SampleSlot::kBiasLen), 62);  // 64 clamped, 2 dropped
+  EXPECT_EQ(port.slots[static_cast<size_t>(mslite_llm::SampleSlot::kBiasTokens)].size(), 62 * sizeof(int32_t));
+  EXPECT_EQ(port.slots[static_cast<size_t>(mslite_llm::SampleSlot::kBiasValues)].size(), 62 * sizeof(uint16_t));
 }
 
 TEST(SampleGraphInputs, BiasTableCacheSkipsUnchangedRewrite) {
@@ -434,15 +436,15 @@ TEST(SampleGraphInputs, BiasTableCacheSkipsUnchangedRewrite) {
   std::vector<float> bias_values = {0.25f, -0.5f, 0.75f};
   auto sp = MakeStepParams(history, bias_tokens, bias_values);
   ASSERT_TRUE(inputs.Write(sp, port, 100, 1024));
-  EXPECT_EQ(port.counts[mslite_llm::kSampleSlotBiasTokens], 1);
+  EXPECT_EQ(port.counts[static_cast<size_t>(mslite_llm::SampleSlot::kBiasTokens)], 1);
   ASSERT_TRUE(inputs.Write(sp, port, 100, 1024));
-  EXPECT_EQ(port.counts[mslite_llm::kSampleSlotBiasTokens], 1);
-  EXPECT_EQ(port.counts[mslite_llm::kSampleSlotTemperature], 2);
+  EXPECT_EQ(port.counts[static_cast<size_t>(mslite_llm::SampleSlot::kBiasTokens)], 1);
+  EXPECT_EQ(port.counts[static_cast<size_t>(mslite_llm::SampleSlot::kTemperature)], 2);
 
   bias_values[1] = 0.5f;
   sp = MakeStepParams(history, bias_tokens, bias_values);
   ASSERT_TRUE(inputs.Write(sp, port, 100, 1024));
-  EXPECT_EQ(port.counts[mslite_llm::kSampleSlotBiasTokens], 2);
+  EXPECT_EQ(port.counts[static_cast<size_t>(mslite_llm::SampleSlot::kBiasTokens)], 2);
 }
 
 TEST(SampleGraphInputs, DegradationWarningsFireOnce) {

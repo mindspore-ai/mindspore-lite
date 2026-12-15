@@ -145,7 +145,6 @@ def _package_inputs(tmp_path, layout):
         files[name] = str(path)
     npu = {
         "max_length": 128, "chunk_size": 32, "embedding_quant": layout is not None,
-        "om_weight_dir": "stale_directory",
     }
     if layout is not None:
         npu["q4_0_weight_layout"] = layout
@@ -165,65 +164,76 @@ def test_external_weight_package_is_opt_in(tmp_path, layout, weight_dir):
     common = _package_inputs(tmp_path, layout)
     external = tmp_path / "SubGraph_0.weight"
     external.write_bytes(b"external-weights")
+
+    # Embedded: the text graph declares no weights resource and none is packed.
     embedded = tmp_path / "embedded.msl"
     msl_pack.build_single_file_msl(msl_pack.SingleFileMslRequest(output_path=str(embedded), **common))
     embedded_dir = tmp_path / "embedded"
-    embedded_kv = msl_pack.unpack(str(embedded), str(embedded_dir))
-    assert "npu.om_weight_dir" not in embedded_kv
-    assert not (embedded_dir / "SubGraph_0.weight").exists()
-    assert embedded_kv.get("npu.q4_0_weight_layout") == layout
+    embedded_manifest = msl_pack.unpack(str(embedded), str(embedded_dir))
+    text = embedded_manifest["graphs"][0]
+    assert "weights" not in text
+    assert not (embedded_dir / weight_dir / "SubGraph_0.weight").exists()
 
+    # Split: the weights resource is named "{dir}/SubGraph_0.weight" and present.
     split = tmp_path / "split.msl"
     msl_pack.build_single_file_msl(msl_pack.SingleFileMslRequest(
         output_path=str(split), external_weight_path=str(external),
         external_weight_dir=weight_dir, **common
     ))
     split_dir = tmp_path / "split"
-    split_kv = msl_pack.unpack(str(split), str(split_dir))
-    assert split_kv["npu.om_weight_dir"] == weight_dir
-    assert (split_dir / "SubGraph_0.weight").read_bytes() == b"external-weights"
-    assert split_kv["npu.embedding_quant"] is (layout is not None)
-    assert split_kv.get("npu.q4_0_weight_layout") == layout
-    assert (split_dir / split_kv["litert.prefill.path"]).read_bytes() == b"model.omc"
-    assert common["npu_config"]["om_weight_dir"] == "stale_directory"
+    split_manifest = msl_pack.unpack(str(split), str(split_dir))
+    split_text = split_manifest["graphs"][0]
+    assert split_text["weights"] == f"{weight_dir}/SubGraph_0.weight"
+    assert (split_dir / weight_dir / "SubGraph_0.weight").read_bytes() == b"external-weights"
+    assert (split_dir / split_text["file"]).read_bytes() == b"model.omc"
+    # The caller's npu_config is not mutated by packaging.
+    assert "om_weight_dir" not in common["npu_config"]
 
 
 @pytest.mark.parametrize("layout,embedding_quant", [
     (None, False), (None, True), (COMPACT_LAYOUT, True), ("q4_0_nzf_phase4", True),
     ("q4_0_nzf", True), ("planar", True), ("future_layout_v2", True),
 ])
-def test_manifest_preserves_layout_for_runtime_validation(tmp_path, layout, embedding_quant):
-    """Packaging never upgrades legacy/unknown blobs by rewriting their marker.
+def test_manifest_does_not_leak_weight_layout(tmp_path, layout, embedding_quant):
+    """The q4_0 weight layout is a request field; it never enters the manifest.
 
-    The runtime, not the generic KV serializer, rejects missing/legacy markers
-    for W4A16. FP16 serialization must not invent a quantized layout either.
+    Packaging must build a valid manifest for any layout marker (including
+    legacy/unknown values) without copying it into the graph ``options`` — the
+    runtime reads the layout from the request, not the manifest.
     """
     npu_config = {"max_length": 128, "chunk_size": 32, "embedding_quant": embedding_quant}
     if layout is not None:
         npu_config["q4_0_weight_layout"] = layout
     manifest = msl_pack.build_manifest("qwen", _architecture(), npu_config, {}, "model.omc")
-    kv = msl_pack.manifest_to_kv(manifest)
     package = tmp_path / "metadata.msl"
-    msl_pack.pack(str(package), kv, [])
+    msl_pack.build_single_file_msl(msl_pack.SingleFileMslRequest(
+        output_path=str(package),
+        omc_path=str(_touch(tmp_path, "model.omc")),
+        vocab_path=str(_touch(tmp_path, "vocab.bin")),
+        embedding_path=str(_touch(tmp_path, "embedding.bin")),
+        rope_cos=str(_touch(tmp_path, "cos.bin")),
+        rope_sin=str(_touch(tmp_path, "sin.bin")),
+        attention_mask=str(_touch(tmp_path, "mask.bin")),
+        architecture=_architecture(), npu_config=npu_config,
+        generation_policy={}, package_name="qwen",
+    ))
     decoded = msl_pack.unpack(str(package), str(tmp_path / "unpacked"))
-    assert decoded == kv
-    if layout is None:
-        assert "q4_0_weight_layout" not in manifest["npu"]
-        assert "npu.q4_0_weight_layout" not in decoded
-    else:
-        assert manifest["npu"]["q4_0_weight_layout"] == layout
-        assert decoded["npu.q4_0_weight_layout"] == layout
-    assert "om_weight_dir" not in npu_config
+    text = decoded["graphs"][0]
+    # The layout marker is never emitted as a manifest field.
+    assert "q4_0_weight_layout" not in text.get("options", {})
+    assert "q4_0_weight_layout" not in text
+    assert manifest["graphs"][0] == text
 
 
-@pytest.mark.parametrize("family", [
-    ("models.qwen2_5.qwen2_5_exporter", "Qwen2Onnx", "Qwen2"),
-    ("models.qwen3.qwen3_exporter", "Qwen3Onnx", "Qwen3"),
-    ("models.minicpm.minicpm_exporter", "MiniCpmOnnx", "Llama"),
-])
-@pytest.mark.parametrize("quant_method,layout", [(None, None), ("W4A8", None), ("W4A16", COMPACT_LAYOUT)])
-def test_quantized_exporter_fragment_preserves_layout_in_package(tmp_path, family, quant_method, layout):
-    """Each producer's layout declaration must survive both package-entry paths."""
+def _touch(tmp_path, name):
+    """Create a tiny real asset and return its path."""
+    path = tmp_path / name
+    path.write_bytes(name.encode())
+    return path
+
+
+def _build_tiny_fragment(family, quant_method):
+    """Build a config fragment from a tiny randomly initialized exporter."""
     module_name, exporter_name, hf_family = family
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
@@ -239,13 +249,25 @@ def test_quantized_exporter_fragment_preserves_layout_in_package(tmp_path, famil
         exporter.model = model_type(config)
     quant = export_quant.QuantizationConfig(quant_method)
     extra = {"model_name": "tiny"} if hf_family == "Qwen3" else {}
-    fragment = exporter.build_config(128, 32, quant, quant, **extra)
+    return exporter.build_config(128, 32, quant, quant, **extra)
+
+
+@pytest.mark.parametrize("family", [
+    ("models.qwen2_5.qwen2_5_exporter", "Qwen2Onnx", "Qwen2"),
+    ("models.qwen3.qwen3_exporter", "Qwen3Onnx", "Qwen3"),
+    ("models.minicpm.minicpm_exporter", "MiniCpmOnnx", "Llama"),
+])
+@pytest.mark.parametrize("quant_method,fmt", [(None, None), ("W4A8", None), ("W4A16", "w4a16")])
+def test_quantized_exporter_fragment_builds_valid_manifest(tmp_path, family, quant_method, fmt):  # pylint: disable=unused-argument
+    """Each producer's config fragment must build a valid graph manifest."""
+    fragment = _build_tiny_fragment(family, quant_method)
     manifest = msl_pack.build_manifest(
         "tiny", fragment["architecture"], fragment["npu"], fragment["generation"], "model.omc"
     )
-    for name, metadata in (("fragment", fragment), ("manifest", manifest)):
-        package = tmp_path / f"{name}.msl"
-        msl_pack.pack(str(package), msl_pack.manifest_to_kv(metadata), [])
-        decoded = msl_pack.unpack(str(package), str(tmp_path / name))
-        assert decoded["npu.embedding_quant"] is (quant_method is not None)
-        assert decoded.get("npu.q4_0_weight_layout") == layout
+    assert manifest["format_version"] == "1.0"
+    assert manifest["model"]["task"] == "generation"
+    options = manifest["graphs"][0].get("options", {})
+    if fmt is None:
+        assert "embedding_format" not in options
+    else:
+        assert options["embedding_format"] == fmt

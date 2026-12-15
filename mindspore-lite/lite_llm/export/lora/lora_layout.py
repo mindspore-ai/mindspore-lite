@@ -42,7 +42,9 @@ LORA_META_RESOURCE = "lora_meta.json"
 LORA_WEIGHTS_RESOURCE = "lora_weights.bin"
 PACKAGE_KIND_BASE = "base_model"
 PACKAGE_KIND_LORA = "lora"
-MODEL_FORMAT_VERSION_LORA = "1.1"
+# Container ``model.format_version`` for adapter packages.  The runtime's LoRA
+# loader pins this to the v1 baseline ("1.0") like every other package.
+MODEL_FORMAT_VERSION_LORA = "1.0"
 
 META_TOP_LEVEL_FIELDS = (
     "format_name",

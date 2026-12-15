@@ -12,11 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""msl_pack — pack/unpack single-file ``.msl`` (MindSpore Lite model) format v1.
+"""msl_pack — pack/unpack single-file ``.msl`` (MindSpore Lite model) containers.
 
-Single-file, self-contained model container: header + KV metadata +
-resource table + data region.  There is no external ``manifest.json``:
-metadata travels inside the file as key-value entries.
+Single-file, self-contained model container: header + an empty key-value
+region + resource table + data region.  The model contract travels inside
+the file as the ``manifest.json`` resource (access=read), a graph manifest
+with ``format_version`` ``"1.0"`` that the runtime loads through
+``ParseGraphManifest``.
 
 Byte layout (little-endian), mirrors the C++ schema consumed by the
 runtime (``src/manifest/msl_format.h``):
@@ -46,41 +48,48 @@ runtime (``src/manifest/msl_format.h``):
     Data region: payloads, each starting at an offset aligned to
     ``alignment`` and laid out consecutively by ``size``.
 
-KV value types (v1 closed set; unknown types are rejected on unpack):
+The key-value region is part of the container layout and is written empty
+(``kv_count`` 0).  Its value types are a closed set; unknown types are
+rejected on unpack:
+
     bool / uint32 / uint64 / float32 / string / string[]
 
-Extensibility: adding a *key* does not bump the version (readers skip
-unknown keys); adding a *value type* or changing the layout requires a
-new ``version`` (readers reject unknown versions).
+Adding a value type or changing the layout requires a new header
+``version`` (readers reject unknown versions).  The header version is the
+constant ``VERSION`` (1); it is independent of the manifest's
+``format_version`` string.
 
-Also maps the export artifacts onto the v1 KV schema (see
-``build_manifest`` / ``manifest_to_kv``): the .omc graph is mmap'd at
-runtime (access 0); tokenizer/rope/mask assets are read (access 1); the
-quantized embedding is mmap'd too.
+``build_manifest`` turns the export artifacts into the graph manifest the
+runtime executes: the .omc graph is mmap'd at runtime (access 0);
+tokenizer/rope/mask assets are read (access 1); the quantized embedding is
+mmap'd too.
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import os
 import struct
-import tempfile
 import sys
+import tempfile
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 MAGIC = b".MSL"
 VERSION = 1
-LORA_CONTAINER_VERSION = 2
+# Manifest schema version written into ``manifest.json``.  Matches the value
+# accepted by the runtime's ``ParseGraphManifest`` (``kManifestFormatVersion``).
 FORMAT_VERSION = "1.0"
-LORA_FORMAT_VERSION = "1.1"
 HEADER_SIZE = 24
 ENTRY_SIZE = 88
 NAME_MAX = 64
 DEFAULT_ALIGNMENT = 4096
 U32_SIZE = 4
+# Rows of the logit-bias tables of the in-graph sampler (MsSample OpDef).
+SAMPLE_BIAS_MAX = 64
 
-# ─── KV value types (v1 closed set) ────────────────────────────────────────
+# ─── KV value types (closed set; the region is written empty) ──────────────
 TYPE_BOOL = 0
 TYPE_UINT32 = 1
 TYPE_UINT64 = 2
@@ -122,7 +131,7 @@ def _encode_string_array(value: Any) -> bytes:
 
 
 def encode_value(value_type: int, value: Any) -> bytes:
-    """Encode a Python value into its v1 wire format."""
+    """Encode a Python value into its wire format."""
     if value_type == TYPE_BOOL:
         if not isinstance(value, bool):
             raise MslPackError(f"expected bool, got {type(value).__name__}")
@@ -145,7 +154,7 @@ def encode_value(value_type: int, value: Any) -> bytes:
 
 
 def decode_value(value_type: int, raw: bytes) -> Any:
-    """Decode a v1 wire-format value back into a Python object."""
+    """Decode a wire-format value back into a Python object."""
     if value_type == TYPE_BOOL:
         if len(raw) != 1:
             raise MslPackError("bool value must be 1 byte")
@@ -184,7 +193,7 @@ def decode_value(value_type: int, raw: bytes) -> Any:
 
 
 def infer_type(value: Any) -> int:
-    """Map a Python value to its v1 KV type (used by the convenience API)."""
+    """Map a Python value to its KV type (used by the convenience API)."""
     if isinstance(value, bool):
         return TYPE_BOOL
     if isinstance(value, int):
@@ -198,15 +207,13 @@ def infer_type(value: Any) -> int:
     raise MslPackError(f"cannot infer KV type for {type(value).__name__}")
 
 
-# ─── resource name validation (v1: full relative path incl. subdirs) ───────
+# ─── resource name validation (full relative path incl. subdirs) ───────────
 
 def validate_resource_name(name: str) -> None:
     """Entry names are full relative paths (e.g. ``npu_offline/x.omc``).
 
-    The old C++ mspacker stored only basenames while the runtime looked up
-    full paths — a format inconsistency fixed in v1: both sides use the
-    full relative path.  Reject path traversal (``..``), backslashes and
-    control characters.
+    The packer and the runtime both address resources by their full relative
+    path.  Reject path traversal (``..``), backslashes and control characters.
     """
     encoded = name.encode("utf-8")
     if not name or len(encoded) >= NAME_MAX:
@@ -231,7 +238,7 @@ def _validate_entries(entries: List[Tuple[str, str, int]]) -> None:
 
 
 def _encode_kv_region(kv: Dict[str, Any]) -> Tuple[int, bytearray]:
-    """Encode the KV metadata dict into its v1 wire region.
+    """Encode the KV metadata dict into its wire region.
 
     Returns the entry count (for the header) and the serialized region.
     """
@@ -267,38 +274,18 @@ def _layout_resources(entries: List[Tuple[str, str, int]], data_offset: int,
     return table, payloads
 
 
-def _requires_lora_version(kv: Dict[str, Any]) -> bool:
-    """Identify LoRA packages using the manifest's explicit-presence precedence."""
-    if "lora.present" in kv and not isinstance(kv["lora.present"], bool):
-        raise MslPackError("lora.present must be a boolean")
-    if kv.get("package.kind") == "lora":
-        return True
-    if "lora.present" in kv:
-        return kv["lora.present"]
-    return bool(kv.get("lora.total_bytes") or kv.get("lora.input_name"))
-
-
 def pack(output_path: str, kv: Dict[str, Any], resources: Iterable[Tuple[str, str, int]],
-         alignment: int = DEFAULT_ALIGNMENT, version: int = VERSION) -> str:
+         alignment: int = DEFAULT_ALIGNMENT) -> str:
     """Write a ``.msl`` file.
-
-    Non-LoRA packages keep container version 1. LoRA base packages use
-    container version 2. The payload layout is otherwise unchanged.
 
     Args:
         output_path: destination file path.
         kv: metadata key -> Python value (type inferred per entry).
         resources: iterable of ``(name, file_path, access)`` triples.
         alignment: payload offset alignment (must be > 0).
-        version: container version written into the file header.
     """
     if alignment <= 0:
         raise MslPackError(f"alignment must be > 0, got {alignment}")
-    if version not in (VERSION, LORA_CONTAINER_VERSION):
-        raise MslPackError(f"unsupported .msl version {version}")
-    if _requires_lora_version(kv):
-        if version != LORA_CONTAINER_VERSION or kv.get("model.format_version") != LORA_FORMAT_VERSION:
-            raise MslPackError("LoRA packages require container version 2 and model format version 1.1")
     entries = list(resources)
     _validate_entries(entries)
 
@@ -309,7 +296,7 @@ def pack(output_path: str, kv: Dict[str, Any], resources: Iterable[Tuple[str, st
     table_offset = HEADER_SIZE + len(kv_region)
     data_offset = table_offset + ENTRY_SIZE * len(entries)
 
-    header = struct.pack("<4sIIIII", MAGIC, version, kv_count, len(entries), alignment, 0)
+    header = struct.pack("<4sIIIII", MAGIC, VERSION, kv_count, len(entries), alignment, 0)
     table, payloads = _layout_resources(entries, data_offset, alignment)
 
     with open(output_path, "wb") as f:
@@ -325,14 +312,50 @@ def _encode_entry(name: str, offset: int, size: int, access: int) -> bytes:
     return name_bytes + b"\x00" * (NAME_MAX - len(name_bytes)) + struct.pack("<QQII", offset, size, access, 0)
 
 
+def pack_lora_adapter_msl(output_path: str, meta_bytes: bytes, weights: bytes, lora_id: str,
+                          alignment: int = DEFAULT_ALIGNMENT,
+                          model_format_version: str = FORMAT_VERSION) -> str:
+    """Pack a LoRA-only ``.msl``: shared layout plus packed weights, no graph.
+
+    The adapter package is an ordinary v1 container (``VERSION``) whose
+    key-value region carries the runtime's LoRA contract:
+    ``model.format_version`` (the v1 baseline ``"1.0"``), ``package.kind``
+    ``"lora"``, ``lora_id`` and ``lora.total_bytes``.  It ships
+    ``lora_meta.json`` and ``lora_weights.bin`` as read resources and has no
+    ``manifest.json``: the runtime loads the adapter layout from the embedded
+    meta, not from a graph manifest.
+    """
+    directory = os.path.dirname(os.path.abspath(output_path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".lora_msl_", dir=directory) as tmp:
+        meta_path = os.path.join(tmp, "lora_meta.json")
+        bin_path = os.path.join(tmp, "lora_weights.bin")
+        with open(meta_path, "wb") as handle:
+            handle.write(meta_bytes)
+        with open(bin_path, "wb") as handle:
+            handle.write(weights)
+        kv = {
+            "model.format_version": model_format_version,
+            "package.kind": "lora",
+            "lora_id": lora_id,
+            "lora.total_bytes": len(weights),
+        }
+        resources = [
+            ("lora_meta.json", meta_path, ACCESS_READ),
+            ("lora_weights.bin", bin_path, ACCESS_READ),
+        ]
+        return pack(output_path, kv, resources, alignment=alignment)
+
+
 # ─── unpack ────────────────────────────────────────────────────────────────
 
 def unpack(msl_path: str, out_dir: str, emit_kv: Optional[str] = None) -> Dict[str, Any]:
-    """Parse a v1 ``.msl`` file, write every resource under ``out_dir``.
+    """Parse a ``.msl`` file, write every resource under ``out_dir``.
 
-    Returns the KV metadata dict.  Unknown KV keys are skipped (forward
-    compatibility); unknown types and versions are rejected.  ``emit_kv``,
-    if given, additionally writes the metadata as JSON to that path.
+    Returns the graph manifest parsed from the ``manifest.json`` resource.
+    Unknown header versions and key-value value types are rejected.
+    ``emit_kv``, if given, additionally writes the manifest as JSON to that
+    path.
     """
     with open(msl_path, "rb") as f:
         data = f.read()
@@ -395,242 +418,371 @@ def _extract_resources(data: bytes, out_dir: str, table_offset: int, resource_co
 
 
 def unpack_bytes(data: bytes, out_dir: str, emit_kv: Optional[str] = None) -> Dict[str, Any]:
-    """Parse an in-memory v1 ``.msl`` buffer, extracting its resources."""
+    """Parse an in-memory ``.msl`` buffer and return its model contract.
+
+    The key-value region is still parsed (unknown value types are rejected),
+    then every resource is extracted.  The returned dict is the parsed
+    ``manifest.json`` resource merged with the KV region — base packages
+    carry their LoRA contract (``lora.*`` keys) in KV, so it stays visible.
+    LoRA adapter packages carry no graph manifest — their contract is the
+    KV region (``package.kind`` ``"lora"``) and it is returned instead.
+    """
     if len(data) < HEADER_SIZE or data[:4] != MAGIC:
         raise MslPackError("not a .msl file (bad magic)")
     version, kv_count, resource_count, alignment, _ = struct.unpack_from("<IIIII", data, 4)
-    if version not in (VERSION, LORA_CONTAINER_VERSION):
-        raise MslPackError(
-            f"unsupported .msl version {version} (this packer understands "
-            f"{VERSION} and {LORA_CONTAINER_VERSION})")
+    if version != VERSION:
+        raise MslPackError(f"unsupported .msl version {version} (this packer understands {VERSION})")
     if alignment <= 0:
         raise MslPackError(f"invalid alignment {alignment}")
 
     kv, table_offset = _parse_kv_region(data, kv_count)
     _extract_resources(data, out_dir, table_offset, resource_count)
 
+    manifest_path = os.path.join(out_dir, "manifest.json")
+    if not os.path.isfile(manifest_path):
+        if kv.get("package.kind") == "lora":
+            return kv
+        raise MslPackError("package has no manifest.json resource")
+    with open(manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    manifest.update(kv)
     if emit_kv is not None:
         with open(emit_kv, "w", encoding="utf-8") as f:
-            json.dump(kv, f, indent=2, sort_keys=True)
-    return kv
+            json.dump(manifest, f, indent=2, sort_keys=True)
+    return manifest
 
 
-# ─── manifest (export metadata dict) -> KV ────────────────────────────────
-# v1 KV key list; the C++ runtime mirrors this in msl_format.h.  Adding a
-# key here does NOT bump the version (readers skip unknown keys).  Only
-# keys with runtime consumers are listed (verified against nnrt_backend/
-# llm.cpp): architecture params, NPU config, resource assets and the eos
-# token id (NNRTBackend reads stop_token_ids.front() as eos_id).
+# ─── graph manifest builders ────────────────────────────────────────────────
+# The runtime loads the ``manifest.json`` resource through ParseGraphManifest.
+# Only fields that parser accepts are emitted; missing required values raise
+# MslPackError instead of being invented.
 
-ARCH_U32_KEYS = {
-    "num_layers": "arch.num_layers",
-    "hidden_size": "arch.hidden_size",
-    "intermediate_size": "arch.intermediate_size",
-    "num_heads": "arch.num_heads",
-    "num_kv_heads": "arch.num_kv_heads",
-    "head_dim": "arch.head_dim",
-    "vocab_size": "arch.vocab_size",
-    "max_position_embeddings": "arch.max_position_embeddings",
-    "tie_word_embeddings": "arch.tie_word_embeddings",
-    "num_deepstack": "arch.num_deepstack",
-}
-ARCH_F32_KEYS = {
-    "rope_theta": "arch.rope_theta",
-    "norm_eps": "arch.norm_eps",
-}
-ARCH_STRING_KEYS = {
-    # Default system instruction for embedding inputs.
-    "embedding_instruction": "arch.embedding_instruction",
-}
-# Nested ``architecture["vision"]`` block (multimodal embedding packages):
-# grid geometry for the runtime position table + the special token ids the
-# MSLLMEmbed prompt expansion detects.
-ARCH_VISION_U32_KEYS = {
-    "image_size": "arch.vision.image_size",
-    "image_width": "arch.vision.image_width",
-    "patch_size": "arch.vision.patch_size",
-    "temporal_patch_size": "arch.vision.temporal_patch_size",
-    "spatial_merge_size": "arch.vision.spatial_merge_size",
-    "in_channels": "arch.vision.in_channels",
-    "image_token_id": "arch.vision.image_token_id",
-    "vision_start_token_id": "arch.vision.vision_start_token_id",
-    "vision_end_token_id": "arch.vision.vision_end_token_id",
-}
-ASSET_KEYS = {
-    "tokenizer": "asset.tokenizer",
-    "embedding": "asset.embedding",
-    "embedding_fp16": "asset.embedding_fp16",
-    "rope_sin": "asset.rope_sin",
-    "rope_cos": "asset.rope_cos",
-    "attention_mask": "asset.attention_mask",
-}
-NPU_U32_KEYS = {
-    "max_length": "npu.max_length",
-    "chunk_size": "npu.chunk_size",
-    "scale_gp_size": "npu.scale_gp_size",
-}
-NPU_BOOL_KEYS = {
-    "embedding_quant": "npu.embedding_quant",
-    "skip_lmhead": "npu.skip_lmhead",
-    "backend_sampling": "npu.backend_sampling",
-}
-NPU_STRING_KEYS = {
-    "q4_0_weight_layout": "npu.q4_0_weight_layout",
-    "embedding_format": "npu.embedding_format",
-    "om_weight_dir": "npu.om_weight_dir",
-}
-LORA_BOOL_KEYS = {
-    "present": "lora.present",
-}
-LORA_U32_KEYS = {
-    "rank": "lora.rank",
-}
-LORA_U64_KEYS = {
-    "total_bytes": "lora.total_bytes",
-}
-LORA_STRING_KEYS = {
-    "input_name": "lora.input_name",
-}
+_REQUIRED_DIMS = ("num_layers", "hidden_size", "num_kv_heads", "head_dim")
+_EMBEDDING_FORMATS = {"fp16", "w4a16", "s16s4"}
+_IMAGE_FIELDS = (
+    ("image_size", "height"),
+    ("image_width", "width"),
+    ("patch_size", "patch_size"),
+    ("temporal_patch_size", "temporal_patch_size"),
+    ("spatial_merge_size", "spatial_merge_size"),
+    ("in_channels", "in_channels"),
+)
 
 
-def _add_litert_kv(litert: Dict[str, Any], kv: Dict[str, Any]) -> None:
-    """Append graph paths, sequence lengths, and decode variants in wire order."""
-    if isinstance(litert.get("prefill"), str):
-        kv["litert.prefill.path"] = litert["prefill"]
-    if isinstance(litert.get("vision"), str):
-        kv["litert.vision.path"] = litert["vision"]
-    if isinstance(litert.get("vision_weight"), str):
-        kv["litert.vision.weight.path"] = litert["vision_weight"]
-    if "prefill_seq_len" in litert:
-        kv["litert.prefill.seq_len"] = int(litert["prefill_seq_len"])
-    decode = litert.get("decode")
-    if isinstance(decode, str):
-        kv["litert.decode.path"] = decode
-    elif isinstance(decode, dict):
-        for src, dst in (("path", "litert.decode.path"),
-                         ("dynamic_past_len", "litert.decode.dynamic_past_len"),
-                         ("past_len", "litert.decode.past_len"),
-                         ("max_past_len", "litert.decode.max_past_len")):
-            if src in decode:
-                kv[dst] = decode[src]
-    variants = litert.get("decode_variants")
-    if variants is not None:
-        kv["litert.decode_variants"] = json.dumps(variants, separators=(",", ":"))
+def _require_positive_int(source: Dict[str, Any], key: str, what: str) -> int:
+    """Read a positive integer field, raising MslPackError when it is absent."""
+    if key not in source:
+        raise MslPackError(f"{what} is missing required field {key!r}")
+    value = int(source[key])
+    if value <= 0:
+        raise MslPackError(f"{what}.{key} must be a positive integer, got {value}")
+    return value
 
 
-def _add_npu_kv(npu: Dict[str, Any], kv: Dict[str, Any]) -> None:
-    """Append recognized NPU fields with their existing schema conversions."""
-    for src, dst in NPU_U32_KEYS.items():
-        if src in npu:
-            kv[dst] = int(npu[src])
-    for src, dst in NPU_BOOL_KEYS.items():
-        if src in npu:
-            kv[dst] = bool(npu[src])
-    for src, dst in NPU_STRING_KEYS.items():
-        if src in npu:
-            kv[dst] = str(npu[src])
+def _embedding_options(npu_config: Dict[str, Any]) -> Dict[str, Any]:
+    """Graph ``options`` for the embedding format; omitted entirely for fp16."""
+    raw = npu_config.get("embedding_format")
+    if raw is None:
+        quant = npu_config.get("embedding_quant")
+        if isinstance(quant, dict):
+            quant = quant.get("quant_method") == "q4_0"
+        raw = "w4a16" if quant else "fp16"
+    # Accept either a plain string or an EmbeddingFormat enum member.
+    fmt = str(getattr(raw, "value", raw)).lower()
+    if fmt not in _EMBEDDING_FORMATS:
+        raise MslPackError(f"unsupported embedding_format {raw!r}")
+    if fmt == "fp16":
+        return {}
+    options: Dict[str, Any] = {"embedding_format": fmt}
+    if fmt == "s16s4":
+        if "embedding_activation_scale" not in npu_config and "activation_scale" not in npu_config:
+            raise MslPackError("s16s4 embedding requires embedding_activation_scale")
+        scale = npu_config.get("embedding_activation_scale", npu_config.get("activation_scale"))
+        options["embedding_activation_scale"] = float(scale)
+    return options
 
 
-def _add_lora_kv(lora: Dict[str, Any], kv: Dict[str, Any]) -> None:
-    """Append the optional LoRA layout contract when a packed input is present."""
-    if not lora:
-        return
-    for src, dst in LORA_BOOL_KEYS.items():
-        if src in lora:
-            kv[dst] = lora[src]
-    for src, dst in LORA_U32_KEYS.items():
-        if src in lora:
-            kv[dst] = int(lora[src])
-    for src, dst in LORA_U64_KEYS.items():
-        if src in lora:
-            kv[dst] = int(lora[src])
-    for src, dst in LORA_STRING_KEYS.items():
-        if src in lora:
-            kv[dst] = str(lora[src])
+def _common_inputs() -> List[Dict[str, Any]]:
+    """Inputs shared by the generation and embedding text graphs."""
+    return [
+        {"name": "valid_seq_len", "role": "seq_len", "dtype": "int32", "shape": [1]},
+        {"name": "lmhead_idx", "role": "lmhead_index", "dtype": "int32", "shape": [1]},
+        {"name": "rope_cos", "role": "rope_cos", "dtype": "fp16",
+         "table": "assets/rope_cos.bin", "shape": [1, "seq", "head_dim"]},
+        {"name": "rope_sin", "role": "rope_sin", "dtype": "fp16",
+         "table": "assets/rope_sin.bin", "shape": [1, "seq", "head_dim"]},
+    ]
 
 
-def _add_architecture_kv(arch, kv):
-    """Add decoder and vision architecture metadata to the runtime manifest."""
-    if "name" in arch:
-        kv["arch.name"] = arch["name"]
-    for src, dst in ARCH_U32_KEYS.items():
-        if src in arch:
-            kv[dst] = int(arch[src])
-    for src, dst in ARCH_F32_KEYS.items():
-        if src in arch:
-            kv[dst] = float(arch[src])
-    for src, dst in ARCH_STRING_KEYS.items():
-        if arch.get(src):
-            kv[dst] = str(arch[src])
-    vision = arch.get("vision") or {}
-    for src, dst in ARCH_VISION_U32_KEYS.items():
+def _token_embeds(table: Optional[str]) -> Dict[str, Any]:
+    tensor: Dict[str, Any] = {"name": "inputs_embeds", "role": "token_embeds", "dtype": "fp16",
+                              "shape": [1, "seq", "hidden_size"]}
+    if table is not None:
+        tensor["table"] = table
+    return tensor
+
+
+def _attention_mask() -> Dict[str, Any]:
+    return {"name": "attention_mask", "role": "attention_mask", "dtype": "fp16",
+            "table": "assets/attention_mask.bin", "shape": [1, 1, "seq", "max_length"]}
+
+
+def _kv_cache_repeat() -> Dict[str, Any]:
+    shape = [1, "num_kv_heads", "max_length", "head_dim"]
+    return {
+        "repeat": {"var": "layer", "count": "num_layers"},
+        "tensors": [
+            {"name": "past_key_{layer}", "role": "kv_cache",
+             "inplace": True, "dtype": "fp16", "shape": list(shape)},
+            {"name": "past_val_{layer}", "role": "kv_cache",
+             "inplace": True, "dtype": "fp16", "shape": list(shape)},
+        ],
+    }
+
+
+def _text_dims(architecture: Dict[str, Any], npu_config: Dict[str, Any], *, vocab: bool) -> Dict[str, int]:
+    """Decoder dims the text graph declares.  ``vocab`` adds ``vocab_size``."""
+    dims = {key: _require_positive_int(architecture, key, "architecture") for key in _REQUIRED_DIMS}
+    if vocab:
+        dims["vocab_size"] = _require_positive_int(architecture, "vocab_size", "architecture")
+    dims["max_length"] = _require_positive_int(npu_config, "max_length", "npu_config")
+    return dims
+
+
+def _text_graph(file_name: str, weights: Optional[str], dims: Dict[str, int],
+                gears: Dict[str, Any], inputs: List[Dict[str, Any]],
+                output: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
+    """Assemble the ``text`` NNRT graph manifest."""
+    graph: Dict[str, Any] = {
+        "id": "text",
+        "kind": "llm",
+        "backend": "nnrt",
+        "backend_options": {"extreme_performance": True},
+        "file": file_name,
+        "dims": dims,
+        "gears": gears,
+        "inputs": inputs,
+        "outputs": [output],
+    }
+    if options:
+        graph["options"] = options
+    if weights is not None:
+        graph["weights"] = weights
+    return graph
+
+
+def _mrope_section(architecture: Dict[str, Any]) -> Optional[List[int]]:
+    """The 3-element mrope section, or None when the architecture has none."""
+    section = architecture.get("mrope_section")
+    if not isinstance(section, (list, tuple)) or len(section) != 3:
+        return None
+    values = [int(v) for v in section]
+    if any(v <= 0 for v in values):
+        raise MslPackError(f"mrope_section must be three positive integers, got {values}")
+    return values
+
+
+def _embedding_weight_inputs(embedding_format: str, vocab: int, hidden: int) -> List[Dict[str, Any]]:
+    """Build the tied embedding inputs in graph order."""
+    weight = {"name": "embedding_weight", "role": "embedding_weight", "dtype": "fp16",
+              "table": "assets/embedding_quant.bin", "shape": ["vocab_size * hidden_size"]}
+    if embedding_format == "w4a16":
+        # Each group stores 32 four-bit weights and one FP16 scale in a single byte tensor.
+        if hidden % 32:
+            raise MslPackError("w4a16 embedding requires hidden_size divisible by 32")
+        weight["dtype"] = "uint8"
+        weight["shape"] = [vocab * (hidden // 32) * 18]
+    elif embedding_format == "s16s4":
+        if vocab % 128 or hidden % 128:
+            raise MslPackError("s16s4 embedding requires vocab_size and hidden_size divisible by 128")
+        weight["dtype"] = "int8"
+        weight["shape"] = [vocab, hidden // 2]
+        # The same table stores a separate two-byte scale per group of 128 weights.
+        scale = {"name": "embedding_scale", "role": "embedding_scale", "dtype": "int8",
+                 "table": weight["table"], "shape": [vocab // 128, hidden // 128, 128, 2]}
+        return [weight, scale]
+    return [weight]
+
+
+def _generation_graph(architecture, npu_config, omc_name, weights, lora_kv):
+    """The single text graph of a generation package."""
+    dims = _text_dims(architecture, npu_config, vocab=True)
+    chunk = _require_positive_int(npu_config, "chunk_size", "npu_config")
+    options = _embedding_options(npu_config)
+    inputs = _common_inputs()
+    inputs.append(_token_embeds(None))
+    inputs.append(_attention_mask())
+    inputs.extend(_embedding_weight_inputs(options.get("embedding_format", "fp16"),
+                                           dims["vocab_size"], dims["hidden_size"]))
+    # Quantized graphs (s16s4 / w4a16) swap the tied lm_head to their shell
+    # operator; its INT32 switch skips the head on non-tail prefill chunks.
+    if options.get("embedding_format") in ("s16s4", "w4a16"):
+        inputs.append({"name": "skip_lmhead", "role": "skip_lmhead", "dtype": "int32", "shape": [1]})
+    if lora_kv and lora_kv.get("lora.present"):
+        size = _require_positive_int(lora_kv, "lora.total_bytes", "lora_kv")
+        inputs.append({"name": lora_kv["lora.input_name"], "role": "lora", "dtype": "int8", "shape": [size]})
+    inputs.append(_kv_cache_repeat())
+    output = {"name": "logits", "role": "logits"}
+    if npu_config.get("backend_sampling"):
+        # The fused MsSample op picks the token on-device: the graph takes the
+        # sampler knobs as inputs (order mirrors SAMPLE_KNOB_INPUTS in
+        # onnx_postprocess.py) and exports the picked id instead of logits.
+        for name, role in (("do_sample", "int32"), ("temperature", "fp16"), ("top_k", "int32"),
+                           ("top_p", "fp16"), ("repetition_penalty", "fp16"), ("presence_penalty", "fp16"),
+                           ("frequency_penalty", "fp16")):
+            inputs.append({"name": f"sample_{name}", "role": f"sample_{name}", "dtype": role, "shape": [1]})
+        inputs.append({"name": "sample_generated_tokens", "role": "sample_generated_tokens", "dtype": "int32",
+                       "shape": ["max_length"]})
+        inputs.append({"name": "sample_valid_len", "role": "sample_valid_len", "dtype": "int32", "shape": [1]})
+        inputs.append({"name": "sample_bias_tokens", "role": "sample_bias_tokens", "dtype": "int32",
+                       "shape": [SAMPLE_BIAS_MAX]})
+        inputs.append({"name": "sample_bias_values", "role": "sample_bias_values", "dtype": "fp16",
+                       "shape": [SAMPLE_BIAS_MAX]})
+        inputs.append({"name": "sample_bias_len", "role": "sample_bias_len", "dtype": "int32", "shape": [1]})
+        inputs.append({"name": "sample_random", "role": "sample_random", "dtype": "fp16", "shape": [1]})
+        output = {"name": "token_id", "role": "token"}
+    return _text_graph(f"npu_offline/{omc_name}", weights, dims,
+                       {"prefill": {"seq": chunk}, "decode": {"seq": 1}},
+                       inputs, output, options)
+
+
+def _generation_pipeline() -> Dict[str, Any]:
+    return {
+        "id": "generation",
+        "request": {},
+        "stages": [
+            {"id": "prefill", "graph": "text", "gear": "prefill", "iterate": "per_chunk"},
+            {"id": "decode", "graph": "text", "gear": "decode", "iterate": "per_step"},
+        ],
+    }
+
+
+def _image_spec(vision: Dict[str, Any]) -> Dict[str, int]:
+    """The ``image`` object of the vision graph's request input."""
+    if "image_size" not in vision:
+        raise MslPackError("vision config is missing required field 'image_size'")
+    image: Dict[str, int] = {}
+    for src, dst in _IMAGE_FIELDS:
         if src in vision:
-            kv[dst] = int(vision[src])
-    mrope_section = arch.get("mrope_section")
-    if isinstance(mrope_section, (list, tuple)) and len(mrope_section) == 3:
-        kv["arch.mrope_section"] = ",".join(str(int(v)) for v in mrope_section)
+            image[dst] = _require_positive_int(vision, src, "vision")
+    return image
 
 
-def manifest_to_kv(manifest: Dict[str, Any]) -> Dict[str, Any]:
-    """Map an export manifest dict (the ``build_manifest`` shape) to v1 KV.
+def _image_tokens(vision: Dict[str, Any]) -> Dict[str, int]:
+    tokens = {}
+    for key in ("image_token_id", "vision_start_token_id", "vision_end_token_id"):
+        if key not in vision:
+            raise MslPackError(f"vision config is missing required token id {key!r}")
+        tokens[key.removesuffix("_token_id")] = int(vision[key])
+    return tokens
 
-    Redundant sections with no runtime consumer are intentionally dropped:
-    ``generation_policy`` (the tokenizer reads stop/suppress token strings
-    from the embedded vocab.bin policy segment) and ``graph_io`` (the
-    runtime contract check derives I/O from num_layers + NNRT descs).
-    The one generation value the runtime does consume — the eos token id
-    (NNRTBackend eos_id) — is kept as ``gen.eos_token_id``.
-    """
-    kv: Dict[str, Any] = {}
-    if "model_name" in manifest:
-        kv["model.name"] = manifest["model_name"]
-    if "task" in manifest:
-        kv["model.task"] = manifest["task"]
-    if "version" in manifest:
-        kv["model.version"] = manifest["version"]
-    if "format_version" in manifest:
-        kv["model.format_version"] = manifest["format_version"]
-    pipeline = manifest.get("pipeline_config") or {}
-    if "precision" in pipeline:
-        kv["model.dtype"] = pipeline["precision"]
 
-    _add_architecture_kv(manifest.get("architecture") or {}, kv)
+def _embedding_graphs(architecture, npu_config, omc_name, weights, vision_omc, vision_weights):
+    """Text plus vision graphs of an embedding package."""
+    vision = architecture.get("vision")
+    if not isinstance(vision, dict):
+        raise MslPackError("embedding package requires architecture['vision']")
+    num_deepstack = int(architecture.get("num_deepstack", 0))
+    dims = _text_dims(architecture, npu_config, vocab=False)
+    if num_deepstack > 0:
+        dims["num_deepstack"] = num_deepstack
+    chunk = _require_positive_int(npu_config, "chunk_size", "npu_config")
 
-    litert = manifest.get("litert") or {}
-    _add_litert_kv(litert, kv)
+    options = {"rope_type": "mrope"}
+    options.update(_embedding_options(npu_config))
+    section = _mrope_section(architecture)
+    if section is not None:
+        options["mrope_section"] = section
 
-    for src, dst in ASSET_KEYS.items():
-        if src in (manifest.get("assets") or {}):
-            kv[dst] = manifest["assets"][src]
-    npu = manifest.get("npu") or {}
-    _add_npu_kv(npu, kv)
-    if manifest.get("package_kind"):
-        kv["package.kind"] = str(manifest["package_kind"])
-    if manifest.get("lora_id"):
-        kv["lora_id"] = str(manifest["lora_id"])
-    _add_lora_kv(manifest.get("lora") or {}, kv)
-    generation = manifest.get("generation") or {}
-    stop_ids = generation.get("stop_token_ids") or []
-    if stop_ids:
-        kv["gen.eos_token_id"] = int(stop_ids[0])
-    return kv
+    inputs = _common_inputs()
+    inputs.append(_token_embeds("assets/embedding_quant.bin"))
+    inputs.append(_attention_mask())
+    if num_deepstack > 0:
+        inputs.append({
+            "repeat": {"var": "k", "count": "num_deepstack"},
+            "tensors": [{"name": "deepstack_embeds_{k}", "role": "zero_fill",
+                         "dtype": "fp16", "shape": [1, "seq", "hidden_size"]}],
+        })
+    inputs.append(_kv_cache_repeat())
+    text = _text_graph(f"npu_offline/{omc_name}", weights, dims, {"prefill": {"seq": chunk}},
+                       inputs, {"name": "embedding", "role": "embedding"}, options)
+
+    vision_graph: Dict[str, Any] = {
+        "id": "vision",
+        "kind": "vision",
+        "backend": "nnrt",
+        "backend_options": {"extract_sibling_weights": True},
+        "file": vision_omc,
+        "inputs": [{"name": "pixel_values", "role": "pixels", "dtype": "fp16",
+                    "image": _image_spec(vision)}],
+        "outputs": [{"name": "image_embeds", "role": "feature"}],
+    }
+    if vision_weights is not None:
+        vision_graph["weights"] = vision_weights
+    if num_deepstack > 0:
+        vision_graph["dims"] = {"num_deepstack": num_deepstack}
+        vision_graph["outputs"].append({
+            "repeat": {"var": "k", "count": "num_deepstack"},
+            "tensors": [{"name": "deepstack_embeds_{k}", "role": "feature"}],
+        })
+    return [text, vision_graph]
+
+
+def _embedding_pipeline(architecture: Dict[str, Any]) -> Dict[str, Any]:
+    """Assemble the embedding pipeline (vision→prefill stages with bindings)."""
+    vision = architecture["vision"]
+    instruction = architecture.get("embedding_instruction")
+    if not instruction:
+        raise MslPackError("embedding package requires architecture['embedding_instruction']")
+    num_deepstack = int(architecture.get("num_deepstack", 0))
+    bindings: List[Dict[str, Any]] = [{
+        "id": "vision_to_inputs_embeds",
+        "from": {"stage": "vision", "output": "image_embeds"},
+        "to": {"stage": "prefill", "input": "inputs_embeds"},
+        "mode": "scatter_rows",
+    }]
+    if num_deepstack > 0:
+        bindings.append({
+            "id": "vision_to_deepstack",
+            "from": {"stage": "vision", "output": "deepstack_embeds_{k}"},
+            "to": {"stage": "prefill", "input": "deepstack_embeds_{k}"},
+            "mode": "scatter_rows",
+            "expand": {"var": "k", "count": "num_deepstack"},
+        })
+    return {
+        "id": "embedding",
+        "request": {"instruction": str(instruction), "image_tokens": _image_tokens(vision)},
+        "stages": [
+            {"id": "vision", "graph": "vision", "iterate": "per_image", "when": "has_images"},
+            {"id": "prefill", "graph": "text", "gear": "prefill", "iterate": "per_chunk"},
+        ],
+        "bindings": bindings,
+    }
+
+
+def _generation_policy_section(generation_policy: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The top-level ``generation`` object, or None when both id lists are empty."""
+    policy = generation_policy or {}
+    stop_ids = [int(v) for v in policy.get("stop_token_ids") or []]
+    suppress_ids = [int(v) for v in policy.get("suppress_token_ids") or []]
+    if not stop_ids and not suppress_ids:
+        return None
+    return {"stop_token_ids": stop_ids, "suppress_token_ids": suppress_ids}
 
 
 logger = logging.getLogger(__name__)
 
 
-# ─── CLI (pack_info.cfg DSL compatible with mspacker_tool) ─────────────────
+# ─── CLI (pack_info.cfg) ────────────────────────────────────────────────────
 
-def parse_config(config_text: str, base_dir: str) -> Tuple[str, Dict[str, Any], List[Tuple[str, str, int]]]:
+def parse_config(config_text: str, base_dir: str) -> Tuple[str, List[Tuple[str, str, int]]]:
     """Parse the pack_info.cfg DSL.
 
-    Lines: ``OUTPUT_PATH:<path>``, ``ENTRY:<relpath> <access>``,
-    ``KV:<key> <type> <value>`` (type in
-    bool/uint32/uint64/float32/string/string[], string[] as JSON array),
-    ``KVJSON:<manifest.json>`` (auto-mapped via :func:`manifest_to_kv`).
+    Lines: ``OUTPUT_PATH:<path>`` and ``ENTRY:<relpath> <access>``.  The
+    resources must include ``manifest.json`` (access 1): unpack reads the
+    model contract from that resource.
     """
     output_path: Optional[str] = None
-    kv: Dict[str, Any] = {}
     resources: List[Tuple[str, str, int]] = []
     for raw_line in config_text.splitlines():
         line = raw_line.strip()
@@ -644,21 +796,11 @@ def parse_config(config_text: str, base_dir: str) -> Tuple[str, Dict[str, Any], 
                 raise MslPackError(f"ENTRY expects '<name> <access>': {line!r}")
             name, access = rest[0], int(rest[1])
             resources.append((name, _join(base_dir, name), access))
-        elif line.startswith("KVJSON:"):
-            manifest_path = _join(base_dir, line[len("KVJSON:"):])
-            with open(manifest_path, encoding="utf-8") as f:
-                kv.update(manifest_to_kv(json.load(f)))
-        elif line.startswith("KV:"):
-            rest = line[len("KV:"):].split(maxsplit=2)
-            if len(rest) != 3:
-                raise MslPackError(f"KV expects '<key> <type> <value>': {line!r}")
-            key, type_name, raw_value = rest
-            kv[key] = _parse_kv_scalar(type_name, raw_value)
         else:
             raise MslPackError(f"unrecognized config line: {line!r}")
     if output_path is None:
         raise MslPackError("OUTPUT_PATH is required")
-    return output_path, kv, resources
+    return output_path, resources
 
 
 def _join(base_dir: str, name: str) -> str:
@@ -667,29 +809,12 @@ def _join(base_dir: str, name: str) -> str:
     return os.path.join(base_dir, name)
 
 
-def _parse_kv_scalar(type_name: str, raw: str) -> Any:
-    """Parse a scalar config value for a given v1 KV type name."""
-    if type_name == "bool":
-        return raw.lower() in ("1", "true", "yes")
-    if type_name == "uint32":
-        return int(raw)
-    if type_name == "uint64":
-        return int(raw)
-    if type_name == "float32":
-        return float(raw)
-    if type_name == "string":
-        return raw
-    if type_name == "string[]":
-        return json.loads(raw)
-    raise MslPackError(f"unknown KV type {type_name!r}")
-
-
 def main(argv: Optional[List[str]] = None) -> int:
     """CLI entry point: pack (-d) or unpack (-g) a single-file .msl container."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(
         prog="msl_pack",
-        description="Pack/unpack single-file .msl (v1) model containers.")
+        description="Pack/unpack single-file .msl model containers.")
     parser.add_argument("-d", metavar="CONFIG", help="pack according to pack_info.cfg")
     parser.add_argument("-g", metavar="PACK_FILE", help="unpack into the current directory")
     parser.add_argument("--out-dir", default=".", help="unpack destination (default: current dir)")
@@ -700,14 +825,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.d:
         base_dir = _dirname(args.d)
         with open(args.d, encoding="utf-8") as f:
-            output_path, kv, resources = parse_config(f.read(), base_dir)
-        version = LORA_CONTAINER_VERSION if _requires_lora_version(kv) else VERSION
-        packed_path = pack(output_path, kv, resources, version=version)
-        logger.info("packed %s (%d resources, %d KV entries)", packed_path, len(resources), len(kv))
+            output_path, resources = parse_config(f.read(), base_dir)
+        packed_path = pack(output_path, {}, resources)
+        logger.info("packed %s (%d resources)", packed_path, len(resources))
         return 0
     if args.g:
-        kv = unpack(args.g, args.out_dir)
-        logger.info("unpacked %s into %s (%d KV entries)", args.g, args.out_dir, len(kv))
+        manifest = unpack(args.g, args.out_dir)
+        logger.info("unpacked %s into %s (model %s)", args.g, args.out_dir,
+                    manifest.get("model", {}).get("name", "?"))
         return 0
     parser.error("need -d or -g")
     return 1  # unreachable (parser.error exits)
@@ -717,48 +842,85 @@ def _dirname(path: str) -> str:
     return os.path.dirname(path)
 
 
-# ─── export artifact -> v1 KV schema ───────────────────────────────────────
+# ─── export artifacts -> graph manifest ─────────────────────────────────────
 
-def build_manifest(package_name, architecture, npu_config, generation_policy, omc_name):
-    """Build the export manifest dict consumed by ``manifest_to_kv``."""
-    manifest = {
-        "format_version": FORMAT_VERSION,
-        "model_name": package_name,
+def build_manifest(package_name, architecture, npu_config, generation_policy, omc_name, *,
+                   task=None, weights_name=None, vision_omc_name=None, vision_weights_name=None, lora_kv=None):
+    """Build the graph manifest the runtime loads from the ``manifest.json`` resource.
+
+    ``task`` ``"embedding"`` together with ``vision_omc_name`` produces the
+    dual-graph embedding package; anything else produces the single text
+    graph generation package.  Required architecture and vision fields that
+    are absent raise :class:`MslPackError` rather than being filled in.
+    """
+    architecture = dict(architecture or {})
+    task = task or "generation"
+    if task not in ("generation", "embedding"):
+        raise MslPackError(f"unsupported model task {task!r}")
+    if task == "embedding" and vision_omc_name is None:
+        raise MslPackError("embedding package requires a vision graph (vision_omc_name)")
+    if task == "generation" and vision_omc_name is not None:
+        raise MslPackError("a vision graph requires task 'embedding'")
+    model: Dict[str, Any] = {
+        "name": architecture.get("name") or package_name,
         "version": "1.0.0",
-        "pipeline_config": {"model_type": "llm", "precision": "fp16"},
-        "architecture": dict(architecture),
-        "litert": {
-            "precision": "fp16",
-            "prefill": f"npu_offline/{omc_name}",
-        },
-        "assets": {
-            "tokenizer": "vocab/vocab.bin",
-            "embedding": "assets/embedding_quant.bin",
-            "rope_cos": "assets/rope_cos.bin",
-            "rope_sin": "assets/rope_sin.bin",
-            "attention_mask": "assets/attention_mask.bin",
-        },
-        "npu": {
-            "max_length": int(npu_config["max_length"]),
-            "chunk_size": int(npu_config["chunk_size"]),
-            "embedding_quant": bool(npu_config["embedding_quant"]),
-            "embedding_format": npu_config.get(
-                "embedding_format", "W4A16" if npu_config["embedding_quant"] else "FP16"),
-            "scale_gp_size": int(npu_config.get("scale_gp_size", 32)),
-        },
+        "task": task,
+        "tokenizer": "vocab/vocab.bin",
     }
-    if generation_policy:
-        manifest["generation"] = dict(generation_policy)
-    if npu_config.get("q4_0_weight_layout"):
-        manifest["npu"]["q4_0_weight_layout"] = npu_config["q4_0_weight_layout"]
-    if npu_config.get("skip_lmhead"):
-        manifest["npu"]["skip_lmhead"] = True
-    if npu_config.get("om_weight_dir"):
-        manifest["npu"]["om_weight_dir"] = npu_config["om_weight_dir"]
-    if npu_config.get("backend_sampling"):
-        # Off exports omit the key entirely; readers default to off.
-        manifest["npu"]["backend_sampling"] = True
+    manifest: Dict[str, Any] = {"format_version": FORMAT_VERSION, "model": model}
+    if task == "embedding":
+        manifest["graphs"] = _embedding_graphs(
+            architecture, npu_config, omc_name, weights_name, vision_omc_name, vision_weights_name)
+        manifest["pipelines"] = [_embedding_pipeline(architecture)]
+    else:
+        manifest["graphs"] = [_generation_graph(architecture, npu_config, omc_name, weights_name, lora_kv)]
+        manifest["pipelines"] = [_generation_pipeline()]
+    generation = _generation_policy_section(generation_policy)
+    if generation is not None:
+        manifest["generation"] = generation
     return manifest
+
+
+def _write_manifest_resource(manifest: Dict[str, Any], resources: List[Tuple[str, str, int]]) -> str:
+    """Write ``manifest`` to a temp file and append it as the ``manifest.json`` resource.
+
+    Returns the temp path; the caller removes it once packing is done.
+    """
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2, sort_keys=True)
+    resources.append(("manifest.json", handle.name, ACCESS_READ))
+    return handle.name
+
+
+def _validate_lora_meta(req) -> None:
+    """Fail fast unless the LoRA contract and its embedded layout agree.
+
+    ``lora.present`` in the KV region is the only switch that makes a base
+    package LoRA-aware (the runtime's ``ReadLoraKv``).  A LoRA-enabled base
+    must embed the exact layout bytes of the first adapter export, because the
+    runtime compares them byte-for-byte with every adapter; a plain base must
+    not carry them.
+    """
+    present = bool((req.lora_kv or {}).get("lora.present"))
+    if not present:
+        if req.lora_meta_path is not None:
+            raise MslPackError("lora_meta_path requires lora.present=true in lora_kv")
+        return
+    if not req.lora_meta_path:
+        raise MslPackError("lora.present=true requires lora_meta_path (the shared layout snapshot)")
+    if not os.path.isfile(req.lora_meta_path):
+        raise MslPackError(f"lora_meta.json not found: {req.lora_meta_path}")
+    with open(req.lora_meta_path, "rb") as handle:
+        payload = handle.read()
+    if not payload:
+        raise MslPackError(f"lora_meta.json is empty: {req.lora_meta_path}")
+    digest = hashlib.sha256(payload).hexdigest()
+    expected = req.lora_kv.get("lora_id")
+    if expected and digest != expected:
+        raise MslPackError(
+            f"lora_meta.json hash {digest} does not match lora_id {expected}; "
+            "the layout snapshot changed after the contract was derived"
+        )
 
 
 @dataclass
@@ -784,44 +946,50 @@ class SingleFileMslRequest:
     vision_external_weight_path: Optional[str] = None
     vision_external_weight_dir: str = "vision_weights"
     task: Optional[str] = None
-    lora: Optional[Dict[str, Any]] = None
-    package_kind: Optional[str] = None
-    lora_id: Optional[str] = None
+    #: LoRA contract of a base model, written into the container KV region
+    #: (``lora.present`` / ``lora.input_name`` / ``lora.rank`` /
+    #: ``lora.total_bytes`` / ``lora_id``).  ``None`` keeps the KV empty.
+    lora_kv: Optional[Dict[str, Any]] = None
+    #: Byte-exact snapshot of the layout produced by the first adapter export
+    #: (``--output-lora-meta``).  Required when ``lora_kv`` says
+    #: ``lora.present=true``: the runtime reads it back from the package and
+    #: compares it with every adapter's meta.  Must stay ``None`` for a plain
+    #: (non-LoRA) base export.
     lora_meta_path: Optional[str] = None
 
 
 def build_single_file_msl(req):
-    """Pack the export artifacts described by ``req`` into a single-file ``.msl`` (v1).
+    """Pack the export artifacts described by ``req`` into a single-file ``.msl``.
 
-    The .omc graph is mmap'd at runtime (access 0); tokenizer/rope/mask
-    assets are read (access 1); the quantized embedding is mmap'd too.
-    ``req.vision_omc_path`` (dual-graph multimodal packages) adds a second
-    mmap'd omc under ``npu_offline/`` referenced by the ``litert.vision.path``
-    KV; ``req.vision_external_weight_path`` adds the vision graph's weight
-    blob under ``req.vision_external_weight_dir`` (referenced by
-    ``litert.vision.weight.path``, consumed by the runtime embed pipeline);
-    ``req.task`` is stored as ``model.task`` when specified.
+    The .omc graph and the quantized embedding are mmap'd (access 0);
+    tokenizer, rope, mask and the ``manifest.json`` resource are read
+    (access 1).  Split weight blobs are stored under their weight directory
+    and referenced by the graph's ``weights`` field.  The model contract is
+    the graph manifest packed as the ``manifest.json`` resource; the
+    container's key-value region carries ``req.lora_kv`` when the export is
+    LoRA-enabled (the runtime reads the LoRA contract from the KV region,
+    not from the manifest), and ``req.lora_meta_path`` is embedded as the
+    ``lora_meta.json`` resource so the runtime can match adapters against the
+    byte-exact shared layout.
     """
+    _validate_lora_meta(req)
     omc_name = os.path.basename(req.omc_path)
-    effective_npu_config = dict(req.npu_config)
-    effective_npu_config.pop("om_weight_dir", None)
+    weights_name = None
     if req.external_weight_path:
         validate_resource_name(req.external_weight_dir)
-        effective_npu_config["om_weight_dir"] = req.external_weight_dir
-    manifest = build_manifest(req.package_name, req.architecture, effective_npu_config, req.generation_policy, omc_name)
-    if req.task is not None:
-        manifest["task"] = req.task
-    container_version = VERSION
-    if req.lora:
-        manifest["lora"] = dict(req.lora)
-        manifest["format_version"] = LORA_FORMAT_VERSION
-        container_version = LORA_CONTAINER_VERSION
-    if req.package_kind:
-        manifest["package_kind"] = req.package_kind
-    if req.lora_id:
-        manifest["lora_id"] = req.lora_id
-        container_version = LORA_CONTAINER_VERSION
-        manifest["format_version"] = LORA_FORMAT_VERSION
+        weights_name = f"{req.external_weight_dir}/SubGraph_0.weight"
+    vision_omc_name = None
+    if req.vision_omc_path is not None:
+        vision_omc_name = f"npu_offline/{os.path.basename(req.vision_omc_path)}"
+    vision_weights_name = None
+    if req.vision_external_weight_path:
+        validate_resource_name(req.vision_external_weight_dir)
+        vision_weights_name = f"{req.vision_external_weight_dir}/SubGraph_0.weight"
+
+    manifest = build_manifest(
+        req.package_name, req.architecture, req.npu_config, req.generation_policy, omc_name,
+        task=req.task, weights_name=weights_name, vision_omc_name=vision_omc_name,
+        vision_weights_name=vision_weights_name, lora_kv=req.lora_kv)
 
     resources = [
         (f"npu_offline/{omc_name}", req.omc_path, ACCESS_MMAP),
@@ -832,51 +1000,21 @@ def build_single_file_msl(req):
         ("assets/attention_mask.bin", req.attention_mask, ACCESS_READ),
     ]
     if req.external_weight_path:
-        resources.append(("SubGraph_0.weight", req.external_weight_path, ACCESS_MMAP))
+        resources.append((weights_name, req.external_weight_path, ACCESS_MMAP))
     if req.vision_omc_path is not None:
-        vision_name = f"npu_offline/{os.path.basename(req.vision_omc_path)}"
-        resources.append((vision_name, req.vision_omc_path, ACCESS_MMAP))
-        manifest["litert"]["vision"] = vision_name
+        resources.append((vision_omc_name, req.vision_omc_path, ACCESS_MMAP))
     if req.vision_external_weight_path:
-        validate_resource_name(req.vision_external_weight_dir)
-        vision_weight_name = f"{req.vision_external_weight_dir}/SubGraph_0.weight"
-        resources.append((vision_weight_name, req.vision_external_weight_path, ACCESS_MMAP))
-        manifest["litert"]["vision_weight"] = vision_weight_name
-    if req.lora_meta_path:
+        resources.append((vision_weights_name, req.vision_external_weight_path, ACCESS_MMAP))
+    if req.lora_meta_path is not None:
+        # The runtime reads this resource back at Build (engine.cc) and matches
+        # it byte-for-byte with every adapter's meta; keep it read-only.
         resources.append(("lora_meta.json", req.lora_meta_path, ACCESS_READ))
-    kv = manifest_to_kv(manifest)
-
-    logger.info("packing %d resources, %d KV entries -> %s", len(resources), len(kv), req.output_path)
-    return pack(req.output_path, kv, resources, version=container_version)
-
-
-def pack_lora_adapter_msl(output_path, meta_bytes, weights, lora_id, alignment=DEFAULT_ALIGNMENT):
-    """Pack a LoRA-only .msl: shared layout plus packed weights, no executable graph."""
-    directory = os.path.dirname(os.path.abspath(output_path)) or "."
-    os.makedirs(directory, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".lora_msl_", dir=directory) as tmp:
-        meta_path = os.path.join(tmp, "lora_meta.json")
-        bin_path = os.path.join(tmp, "lora_weights.bin")
-        with open(meta_path, "wb") as handle:
-            handle.write(meta_bytes)
-        with open(bin_path, "wb") as handle:
-            handle.write(weights)
-        manifest = {
-            "format_version": LORA_FORMAT_VERSION,
-            "package_kind": "lora",
-            "lora_id": lora_id,
-            "lora": {
-                "present": False,
-                "total_bytes": len(weights),
-            },
-        }
-        kv = manifest_to_kv(manifest)
-        resources = [
-            ("lora_meta.json", meta_path, ACCESS_READ),
-            ("lora_weights.bin", bin_path, ACCESS_READ),
-        ]
-        return pack(output_path, kv, resources, alignment=alignment, version=LORA_CONTAINER_VERSION)
-
+    manifest_tmp = _write_manifest_resource(manifest, resources)
+    try:
+        logger.info("packing %d resources -> %s", len(resources), req.output_path)
+        return pack(req.output_path, req.lora_kv or {}, resources)
+    finally:
+        os.unlink(manifest_tmp)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,8 @@ shapes, and each is a named constant below.
 
 Ported from ``mindspore-lite-llm/llm_converter/qwen2.5/qwen_2_5_exporter.py``
 and adapted to the graph I/O contract consumed by the mslite-llm NNRT executor
-(``lite_llm/src/backend/nnrt/models/single_graph_decoder.cc``):
+(``lite_llm/src/backend/nnrt/nnrt_graph_executor.cc``; declared in the
+manifest, see ``docs/PROTOCOL.md``):
 
     inputs:  [valid_seq_len, lmhead_idx, rope_cos, rope_sin, inputs_embeds,
               attention_mask, embedding_weight] + past_key_i/past_val_i (per layer)
@@ -319,9 +320,13 @@ class Qwen2Onnx:
                 attention = self.model.model.layers[0].self_attn
                 expected_q = self.config.num_attention_heads * self.config.head_dim
                 expected_kv = self.config.num_key_value_heads * self.config.head_dim
-                if (attention.head_dim != self.config.head_dim or attention.q_proj.out_features != expected_q
-                        or attention.k_proj.out_features != expected_kv or attention.v_proj.out_features != expected_kv
-                        or attention.o_proj.in_features != expected_q):
+                attention_ok = (
+                    attention.head_dim == self.config.head_dim
+                    and attention.q_proj.out_features == expected_q
+                    and attention.k_proj.out_features == expected_kv
+                    and attention.v_proj.out_features == expected_kv
+                    and attention.o_proj.in_features == expected_q)
+                if not attention_ok:
                     raise ValueError("Installed Transformers cannot construct the GGUF attention head dimension")
             _preserve_gguf_bias_slots(self.model)
             if layers is not None and layers != gguf_geometry["num_hidden_layers"]:
@@ -548,6 +553,15 @@ def _prepare_decoder_graph(exporter, onnx_path, max_length, chunk_size,
     return DecoderGraph(onnx_path, embedding_asset)
 
 
+def _resolve_quant_configs(embedding_quant, decoder_quant):
+    """Normalize quant names and reject decoder-only q3_0 for the embedding."""
+    embedding_config = QuantizationConfig(embedding_quant)
+    decoder_config = QuantizationConfig(decoder_quant)
+    if embedding_config.quant_method == QuantType.Q3_0:
+        raise ValueError("q3_0 is decoder-only; use q4_0 for embedding/lm_head")
+    return embedding_config, decoder_config
+
+
 def export_qwen2_5(
     model_dir: str,
     output_dir: str,
@@ -571,12 +585,8 @@ def export_qwen2_5(
 
     Returns the path to ``qwen2_5_config.json``.
     """
-    embedding_quant_config = QuantizationConfig(embedding_quant)
-    decoder_quant_config = QuantizationConfig(decoder_quant)
-    embedding_quant = embedding_quant_config.quant_method
-    decoder_quant = decoder_quant_config.quant_method
-    if embedding_quant == QuantType.Q3_0:
-        raise ValueError("q3_0 is decoder-only; use q4_0 for embedding/lm_head")
+    # pylint: disable=too-many-locals
+    embedding_quant_config, decoder_quant_config = _resolve_quant_configs(embedding_quant, decoder_quant)
     if max_length <= 0 or chunk_size <= 0 or max_length % chunk_size != 0:
         raise ValueError(f"max_length {max_length} must be a positive multiple of chunk_size {chunk_size}")
 
@@ -586,7 +596,7 @@ def export_qwen2_5(
     exporter.load(model_dir, layers)
     exporter.model_name = model_name if model_name is not None else exporter.model_name
     # Capability check on the metadata-derived geometry (no size table).
-    validate_quant_capability(validate_qwen2_5_geometry(exporter.config), decoder_quant)
+    validate_quant_capability(validate_qwen2_5_geometry(exporter.config), decoder_quant_config.quant_method)
 
     graph = _prepare_decoder_graph(
         exporter, os.path.join(output_dir, onnx_name), max_length, chunk_size,
@@ -594,7 +604,8 @@ def export_qwen2_5(
     )
     config = exporter.build_config(max_length, chunk_size, embedding_quant_config, decoder_quant_config)
     _attach_lora_config(config, lora_meta)
-    write_decoder_assets(exporter, output_dir, max_length, config, graph.embedding, embedding_quant)
+    write_decoder_assets(exporter, output_dir, max_length, config, graph.embedding,
+                         embedding_quant_config.quant_method)
     config_path = write_decoder_config(output_dir, "qwen2_5_config.json", config, graph.onnx_path)
     logger.info("Qwen2.5 export complete. Config: %s", config_path)
     return config_path

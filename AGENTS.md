@@ -27,6 +27,49 @@ MindSpore Lite推理框架主要包含两种推理形式，分别为：
 >
 > Hook 安装：`git config core.hooksPath scripts/pre_commit/githooks`（同时启用 pre-commit、pre-push 和 commit-msg）。pre-push hook 本地未装时第 2 步仍**必须**手动跑，不得以此为由跳过。
 
+## 代码文件规范（强制）
+
+### License 头
+
+所有 C++/Python/Shell/CMake 源文件必须使用以下标准 Apache License 2.0 头：
+
+```cpp
+/**
+ * Copyright 2026 Huawei Technologies Co., Ltd
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+```
+
+- 版权年份以文件**创建**年份为起点；若之后有其他年份的改动，写成起止区间，保留创建年份到最近修改年份。如 2022 年创建、2026 年修改，则写 `Copyright 2022-2026 Huawei Technologies Co., Ltd`
+- 禁止使用其他变体（如 `Copyright (c) Huawei ... All rights reserved. + MIT` 简版头）
+- Shell 脚本用 `#` 代替 `/** */` 注释符，其余文本一致
+
+### 头文件保护宏
+
+头文件编译宏防重入使用**文件路径拼接**，路径从 `mindspore-lite` 目录下的第一级目录名开始：
+
+```cpp
+// 文件：mindspore-lite/lite_llm/src/backend/common/graph_executor.h
+#ifndef LITE_LLM_SRC_BACKEND_COMMON_GRAPH_EXECUTOR_H
+#define LITE_LLM_SRC_BACKEND_COMMON_GRAPH_EXECUTOR_H
+...
+#endif  // LITE_LLM_SRC_BACKEND_COMMON_GRAPH_EXECUTOR_H
+```
+
+- `#ifndef` / `#define` / 结尾 `#endif //` 注释三处必须一致
+- 示例：`mindspore-lite/lite_llm/src/manifest/graph_manifest.h` → `LITE_LLM_SRC_MANIFEST_GRAPH_MANIFEST_H`
+
 ## 提交规范
 
 写 commit 时遵守以下约定（commit-msg hook 强制执行）：
@@ -64,5 +107,7 @@ MindSpore Lite推理框架主要包含两种推理形式，分别为：
 | ③ 算子/内核开发 | 算子与 NNACL 内核、delegate（NPU/CoreML/Ascend）、自定义算子注册 | [lite-kernel-dev](.claude/skills/device/lite-kernel-dev/SKILL.md) |
 | ④ 端侧推理 | LiteRT 推理、Android/iOS 集成、Micro(MCU) 代码生成、设备端训练、C/C++/Java/Python API | [lite-device-side-infer](.claude/skills/device/lite-device-side-infer/SKILL.md) |
 | ⑤ 调试与测试 | gtest、benchmark、profiling 时延/精度、delegate 回退、内存泄漏定位 | [lite-debug-test](.claude/skills/device/lite-debug-test/SKILL.md) |
+| ⑥ LLM 模型导出 | HuggingFace/GGUF 大模型导出为带 Ms* 自定义算子的 NNRT ONNX（麒麟 NPU）并生成 manifest.json 打包 .msl | [nnrt-torch-custom-export](.claude/skills/device/nnrt-torch-custom-export/SKILL.md) |
+| ⑦ LLM 模型对接 | lite_llm msl 对接：manifest 编写（graphs/pipelines/bindings）、新模型接入、新 GraphExecutor 硬件后端、新 GraphNode kind、Load/Compile 报错定位 | [lite-llm-msl-integration](.claude/skills/device/lite-llm-msl-integration/SKILL.md) |
 
 > 完整端侧规范见 [.claude/device.md](.claude/device.md)，需要时再 `Read`。通用跨侧 skill（clean-code-check，**强制**）见上方云侧章节。

@@ -448,6 +448,22 @@ MSLlmStatus MslPackageReader::ReadEntry(const std::string &name, std::vector<uin
   return MSLLM_ERROR_MODEL_LOAD;
 }
 
+MSLlmStatus MslPackageReader::ReadEntryRange(const std::string &name, size_t offset, size_t size, void *buf,
+                                             std::string *error_message) const {
+  const auto *entry = Lookup(name);
+  if (buf == nullptr || fd_ < 0 || entry == nullptr || offset > entry->size || size > entry->size - offset) {
+    if (error_message != nullptr) {
+      *error_message = "invalid range for .msl resource: " + name;
+    }
+    return MSLLM_ERROR_MODEL_LOAD;
+  }
+  const auto status = ReadBytes(static_cast<size_t>(entry->offset) + offset, buf, size);
+  if (status != MSLLM_SUCCESS && error_message != nullptr) {
+    *error_message = "failed to read .msl resource: " + name;
+  }
+  return status;
+}
+
 bool MslPackageReader::Read(const std::string &name, std::vector<uint8_t> *out) const {
   if (out == nullptr || mapped_ == nullptr) {
     return false;
@@ -527,6 +543,20 @@ bool MslPackageReader::GetKvString(const std::string &key, std::string *out) con
   return true;
 }
 
+bool MslPackageReader::GetKvFloat32(const std::string &key, float *out) const {
+  if (out == nullptr) {
+    return false;
+  }
+  const MslKvValue *kv_item = FindKv(this, key);
+  if (kv_item == nullptr || kv_item->type != msl_format::kTypeFloat32 || kv_item->value.size() != sizeof(float)) {
+    return false;
+  }
+  if (memcpy_s(out, sizeof(float), kv_item->value.data(), sizeof(float)) != EOK) {
+    return false;
+  }
+  return true;
+}
+
 bool MslPackageReader::GetKvUint32(const std::string &key, uint32_t *out) const {
   if (out == nullptr) {
     return false;
@@ -535,7 +565,9 @@ bool MslPackageReader::GetKvUint32(const std::string &key, uint32_t *out) const 
   if (kv_item == nullptr || kv_item->type != msl_format::kTypeUint32 || kv_item->value.size() != sizeof(uint32_t)) {
     return false;
   }
-  *out = ReadU32(kv_item->value.data());
+  if (memcpy_s(out, sizeof(uint32_t), kv_item->value.data(), sizeof(uint32_t)) != EOK) {
+    return false;
+  }
   return true;
 }
 
@@ -547,19 +579,7 @@ bool MslPackageReader::GetKvUint64(const std::string &key, uint64_t *out) const 
   if (kv_item == nullptr || kv_item->type != msl_format::kTypeUint64 || kv_item->value.size() != sizeof(uint64_t)) {
     return false;
   }
-  *out = ReadU64(kv_item->value.data());
-  return true;
-}
-
-bool MslPackageReader::GetKvFloat32(const std::string &key, float *out) const {
-  if (out == nullptr) {
-    return false;
-  }
-  const MslKvValue *kv_item = FindKv(this, key);
-  if (kv_item == nullptr || kv_item->type != msl_format::kTypeFloat32 || kv_item->value.size() != sizeof(float)) {
-    return false;
-  }
-  if (memcpy_s(out, sizeof(float), kv_item->value.data(), sizeof(float)) != EOK) {
+  if (memcpy_s(out, sizeof(uint64_t), kv_item->value.data(), sizeof(uint64_t)) != EOK) {
     return false;
   }
   return true;

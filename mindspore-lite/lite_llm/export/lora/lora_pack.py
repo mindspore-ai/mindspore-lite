@@ -39,6 +39,7 @@ from lora.lora_layout import (
     LORA_LAYOUT_FORMAT_VERSION,
     LORA_META_RESOURCE,
     LORA_WEIGHTS_RESOURCE,
+    MODEL_FORMAT_VERSION_LORA,
     Q8_0_BLOCK_BYTES,
     Q8_0_GROUP,
     canonical_meta,
@@ -149,6 +150,7 @@ def fold_lora_scale(tensors: "OrderedDict[str, np.ndarray]", scale: float) -> "O
 
 def collect_lora_tensors_from_gguf(gguf_path: str, fold_scale: bool = True) -> "OrderedDict[str, np.ndarray]":
     """Read LoRA A/B tensors from a GGUF adapter and return an ordered map."""
+    # pylint: disable=too-many-locals
     from utils.gguf_mapping import open_gguf_reader
     from gguf.constants import GGMLQuantizationType
 
@@ -294,12 +296,18 @@ def pack_tensor_map(tensors: Dict[str, np.ndarray]) -> Tuple[bytes, Dict, bytes]
     return blob, meta, jcs_dumps(meta)
 
 
+def _same_file(path: str, other: str) -> bool:
+    """Whether two paths resolve to the same file."""
+    if os.path.realpath(path).casefold() == os.path.realpath(other).casefold():
+        return True
+    return os.path.exists(path) and os.path.exists(other) and os.path.samefile(path, other)
+
+
 def _validate_distinct_paths(paths: Sequence[str]) -> None:
     """Reject paths referring to the same output or input file."""
     for index, path in enumerate(paths):
         for other in paths[:index]:
-            if (os.path.realpath(path).casefold() == os.path.realpath(other).casefold()
-                    or (os.path.exists(path) and os.path.exists(other) and os.path.samefile(path, other))):
+            if _same_file(path, other):
                 raise ValueError(f"paths refer to the same file: {other} and {path}")
 
 
@@ -428,6 +436,7 @@ def export_lora_package(gguf_path: str, output_msl: str, output_meta: Optional[s
     not a transaction: concurrent readers can observe a mixed pair, and crashes
     or concurrent writers can prevent restoration. Callers must serialize writers.
     """
+    # pylint: disable=too-many-locals
     from utils.msl_pack import pack_lora_adapter_msl
 
     if not os.path.isfile(gguf_path):
@@ -453,12 +462,14 @@ def export_lora_package(gguf_path: str, output_msl: str, output_meta: Optional[s
             meta_bytes=meta_bytes,
             weights=blob,
             lora_id=lora_id_from_meta_bytes(meta_bytes),
+            model_format_version=MODEL_FORMAT_VERSION_LORA,
         )
         if output_meta:
             meta_dir = os.path.dirname(os.path.abspath(output_meta))
             os.makedirs(meta_dir, exist_ok=True)
             meta_fd, tmp_meta = tempfile.mkstemp(prefix=".lora_meta_", dir=meta_dir)
-            with os.fdopen(meta_fd, "wb") as handle:
+            os.close(meta_fd)
+            with open(tmp_meta, "wb") as handle:
                 handle.write(meta_bytes)
         if tmp_meta:
             _publish_lora_pair(tmp_msl, output_msl, tmp_meta, output_meta)

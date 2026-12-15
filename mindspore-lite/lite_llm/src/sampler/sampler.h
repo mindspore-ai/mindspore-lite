@@ -13,8 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#ifndef MSLLM_SAMPLER_H
-#define MSLLM_SAMPLER_H
+#ifndef LITE_LLM_SRC_SAMPLER_SAMPLER_H
+#define LITE_LLM_SRC_SAMPLER_SAMPLER_H
 
 #include <cstddef>
 #include <vector>
@@ -24,7 +24,9 @@
 
 namespace mslite_llm {
 
-struct BackendOutput;
+// Shared by ordinary sampling and speculative proposal selection. Ties choose
+// the first token; NaNs follow scalar comparison semantics. Invalid input is -1.
+int32_t GreedyArgMax(const float *logits, size_t size);
 
 class Sampler {
  public:
@@ -33,7 +35,6 @@ class Sampler {
 
   int32_t Sample(const std::vector<float> &logits);
   int32_t Sample(const float *logits, size_t size);
-  int32_t Sample(const BackendOutput &output);
   void Reset();
 
   /// Draw one canonical double in [0,1) from the shared mt19937 stream,
@@ -95,4 +96,4 @@ class Sampler {
 
 }  // namespace mslite_llm
 
-#endif
+#endif  // LITE_LLM_SRC_SAMPLER_SAMPLER_H

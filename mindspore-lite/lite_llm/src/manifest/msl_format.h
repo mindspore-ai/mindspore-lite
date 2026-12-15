@@ -13,14 +13,14 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#ifndef MSLLM_MSL_FORMAT_H
-#define MSLLM_MSL_FORMAT_H
+#ifndef LITE_LLM_SRC_MANIFEST_MSL_FORMAT_H
+#define LITE_LLM_SRC_MANIFEST_MSL_FORMAT_H
 
-/// .msl v1 format contract — the runtime-side single source of truth.
+/// .msl format contract — the runtime-side single source of truth.
 ///
-/// Mirrored by the Python packer ``export/msl_pack.py`` and pinned
-/// byte-for-byte by ``tests/data/golden_v1.msl`` (C++ side:
-/// ``tests/ut/test_msl_golden.cpp``; Python side:
+/// Mirrored by the Python packer ``export/utils/msl_pack.py`` and pinned
+/// byte-for-byte by ``tests/data/golden.msl`` (C++ side:
+/// ``tests/ut/test_msl_golden.cc``; Python side:
 /// ``tests/py/test_msl_golden.py``).  Layout changes must land on all
 /// four sides together or CI goes red.
 ///
@@ -32,7 +32,7 @@
 ///   u32 Data region:     payloads, each starting at an offset aligned to
 ///                    ``alignment``.
 ///
-/// KV value types form a closed v1 set: unknown types are rejected
+/// KV value types form a closed set: unknown types are rejected
 /// (layout contract), unknown keys are skipped (forward-compatible
 /// metadata extension).  Adding a value type or changing the layout
 /// requires a new ``version``.
@@ -46,14 +46,10 @@ namespace msl_format {
 
 constexpr char kMagic[4] = {'.', 'M', 'S', 'L'};
 constexpr uint32_t kVersion = 1;
-constexpr uint32_t kLoraContainerVersion = 2;
 inline constexpr const char kFormatVersionV10[] = "1.0";
-inline constexpr const char kFormatVersionV11[] = "1.1";
-inline bool IsSupportedContainerVersion(uint32_t version) {
-  return version == kVersion || version == kLoraContainerVersion;
-}
+inline bool IsSupportedContainerVersion(uint32_t version) { return version == kVersion; }
 inline bool IsSupportedFormatVersion(const std::string &version) {
-  return version.empty() || version == kFormatVersionV10 || version == kFormatVersionV11;
+  return version.empty() || version == kFormatVersionV10;
 }
 constexpr size_t kHeaderSize = 24;
 constexpr size_t kEntrySize = 88;
@@ -67,7 +63,7 @@ constexpr size_t kU64Size = 8;
 // KV record trailer after the key: type u32 + value_len u32.
 constexpr size_t kKvTypeAndValueLenSize = kU32Size * 2;
 
-// KV value types (v1 closed set).
+// KV value types (closed set).
 enum KvType : uint32_t {
   kTypeBool = 0,
   kTypeUint32 = 1,
@@ -116,17 +112,19 @@ constexpr size_t kEntryOffsetPos = kNameSize;
 constexpr size_t kEntrySizePos = kNameSize + kU64Size;
 constexpr size_t kEntryAccessPos = kNameSize + 2 * kU64Size;
 
-/// v1 KV keys consumed by the runtime.  Adding a key does NOT bump the
+/// KV keys consumed by the runtime.  Adding a key does NOT bump the
 /// version (readers skip unknown keys); only keys with runtime consumers
-/// live here (audited against nnrt_backend / llm.cpp).
+/// live here (audited against graph_manifest / pipeline).
 namespace key {
 inline constexpr const char kModelName[] = "model.name";
 inline constexpr const char kModelVersion[] = "model.version";
-inline constexpr const char kModelFormatVersion[] = "model.format_version";
 inline constexpr const char kModelDtype[] = "model.dtype";
 // Task contract: "generation" (default, lm_head + sampling loop) or
 // "embedding" (pooled hidden-state output, no in-graph lm_head).
 inline constexpr const char kModelTask[] = "model.task";
+// Format generation a package was exported for (base model and LoRA adapter
+// packages alike; the runtime only accepts kFormatVersionV10).
+inline constexpr const char kModelFormatVersion[] = "model.format_version";
 
 inline constexpr const char kArchName[] = "arch.name";
 inline constexpr const char kArchNumLayers[] = "arch.num_layers";
@@ -177,8 +175,6 @@ inline constexpr const char kNpuChunkSize[] = "npu.chunk_size";
 inline constexpr const char kNpuEmbeddingQuant[] = "npu.embedding_quant";
 inline constexpr const char kNpuBackendSampling[] = "npu.backend_sampling";
 inline constexpr const char kNpuScaleGpSize[] = "npu.scale_gp_size";
-// Only the tail prefill chunk computes lm_head (requires S16S4/W4A16 embedding).
-inline constexpr const char kNpuSkipLmhead[] = "npu.skip_lmhead";
 inline constexpr const char kNpuQ4_0WeightLayout[] = "npu.q4_0_weight_layout";
 inline constexpr const char kNpuOmWeightDir[] = "npu.om_weight_dir";
 
@@ -193,14 +189,22 @@ inline constexpr const char kGenEosTokenId[] = "gen.eos_token_id";
 
 inline constexpr const char kLoraPresent[] = "lora.present";
 inline constexpr const char kLoraInputName[] = "lora.input_name";
-inline constexpr const char kLoraTotalBytes[] = "lora.total_bytes";
 inline constexpr const char kLoraRank[] = "lora.rank";
 inline constexpr const char kLoraGroupSize[] = "lora.group_size";
+// Declared byte length of lora_weights.bin in a LoRA adapter package.
+inline constexpr const char kLoraTotalBytes[] = "lora.total_bytes";
 inline constexpr const char kPackageKind[] = "package.kind";
 inline constexpr const char kLoraId[] = "lora_id";
 }  // namespace key
 
+/// Values of the ``package.kind`` key. A base model package is built with
+/// MSLLMBuildModel; a LoRA adapter package carries no graph and is bound to
+/// an already built model with MSLLMSetLora.
+namespace package_kind {
+inline constexpr const char kBase[] = "base_model";
+inline constexpr const char kLora[] = "lora";
+}  // namespace package_kind
 }  // namespace msl_format
 }  // namespace mslite_llm
 
-#endif  // MSLLM_MSL_FORMAT_H
+#endif  // LITE_LLM_SRC_MANIFEST_MSL_FORMAT_H

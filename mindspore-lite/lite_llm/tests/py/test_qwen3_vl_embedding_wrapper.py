@@ -797,7 +797,7 @@ def _validated_gguf_skeleton(text_gguf, mmproj):
 
 
 def test_msl_pack_with_vision_graph(tmp_path):
-    """The dual-graph .msl carries litert.vision.path, model.task and both omcs."""
+    """The dual-graph package carries text and vision graphs plus both omcs."""
     from utils.msl_pack import build_single_file_msl, unpack
 
     def fake_asset(name, size=8):
@@ -841,24 +841,39 @@ def test_msl_pack_with_vision_graph(tmp_path):
     ))
 
     out_dir = tmp_path / "unpacked"
-    kv = unpack(msl, str(out_dir))
-    assert kv["model.task"] == "embedding"
-    assert kv["arch.num_deepstack"] == DEEPSTACK_K
-    assert kv["arch.mrope_section"] == "24,20,20"
-    assert kv["arch.name"] == "qwen3_vl"
-    assert kv["arch.embedding_instruction"] == "Represent the user's input."
-    assert kv["arch.vision.image_size"] == IMG_SIZE
-    assert kv["arch.vision.image_width"] == IMG_SIZE
-    assert kv["arch.vision.patch_size"] == PATCH
-    assert kv["arch.vision.spatial_merge_size"] == MERGE
-    assert kv["arch.vision.image_token_id"] == 151655
-    assert kv["arch.vision.vision_start_token_id"] == 151652
-    assert kv["arch.vision.vision_end_token_id"] == 151653
-    assert kv["litert.vision.path"] == "npu_offline/vision.omc"
-    assert kv["litert.prefill.path"] == "npu_offline/text.omc"
-    assert kv["npu.om_weight_dir"] == "weights"
-    assert kv["litert.vision.weight.path"] == "vision_weights/SubGraph_0.weight"
-    assert (out_dir / "npu_offline" / "text.omc").exists()
-    assert (out_dir / "npu_offline" / "vision.omc").exists()
-    assert (out_dir / "SubGraph_0.weight").exists()
+    manifest = unpack(msl, str(out_dir))
+    assert manifest["model"]["task"] == "embedding"
+
+    graphs = {graph["id"]: graph for graph in manifest["graphs"]}
+    text, vision = graphs["text"], graphs["vision"]
+    # Deepstack repeat count surfaces as a graph dim on both graphs.
+    assert text["dims"]["num_deepstack"] == DEEPSTACK_K
+    assert vision["dims"]["num_deepstack"] == DEEPSTACK_K
+    assert text["options"]["rope_type"] == "mrope"
+    assert text["options"]["mrope_section"] == [24, 20, 20]
+    assert manifest["model"]["name"] == "qwen3_vl"
+
+    # Vision geometry travels on the vision graph's image input.
+    image = next(inp for inp in vision["inputs"] if inp.get("image"))["image"]
+    assert image["height"] == IMG_SIZE
+    assert image["width"] == IMG_SIZE
+    assert image["patch_size"] == PATCH
+    assert image["spatial_merge_size"] == MERGE
+
+    # Image delimiter tokens and the default instruction live in the pipeline.
+    pipeline = manifest["pipelines"][0]
+    assert pipeline["request"]["instruction"] == "Represent the user's input."
+    tokens = pipeline["request"]["image_tokens"]
+    assert tokens["image"] == 151655
+    assert tokens["vision_start"] == 151652
+    assert tokens["vision_end"] == 151653
+
+    # Both omcs and their weight blobs are addressable by the names the graphs use.
+    assert text["file"] == "npu_offline/text.omc"
+    assert vision["file"] == "npu_offline/vision.omc"
+    assert text["weights"] == "weights/SubGraph_0.weight"
+    assert vision["weights"] == "vision_weights/SubGraph_0.weight"
+    assert (out_dir / text["file"]).exists()
+    assert (out_dir / vision["file"]).exists()
+    assert (out_dir / "weights" / "SubGraph_0.weight").exists()
     assert (out_dir / "vision_weights" / "SubGraph_0.weight").exists()

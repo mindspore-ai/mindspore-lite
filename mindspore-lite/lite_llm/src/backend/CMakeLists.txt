@@ -12,9 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-# backend subsystem: common/ holds the engine<->backend contract (Backend
-# abstraction + factory); per-backend implementations live in their own
-# subdirectory with a CMakeLists.txt that only adds backend-specific
+# backend subsystem: common/ holds the pipeline<->backend contract
+# (GraphExecutor abstraction + factory); per-backend implementations live in
+# their own subdirectory with a CMakeLists.txt that only adds backend-specific
 # definitions (sources, includes) to mslite_llm_backend.
 #
 # mslite_llm_backend is an OBJECT library: both the shared and the static
@@ -24,6 +24,12 @@
 file(GLOB MSLITE_LLM_BACKEND_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/common/*.cc
 )
+
+# NNRT provides RegisterBuiltinExecutors, so exclude the stub before creating the target.
+if(MSLITE_LLM_ENABLE_NNRT)
+    list(REMOVE_ITEM MSLITE_LLM_BACKEND_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/common/builtin_executors_stub.cc")
+endif()
 
 add_library(mslite_llm_backend OBJECT ${MSLITE_LLM_BACKEND_SOURCES})
 target_compile_features(mslite_llm_backend PUBLIC cxx_std_17)
@@ -38,8 +44,6 @@ target_include_directories(mslite_llm_backend PRIVATE
     ${MSLITE_LLM_ROOT}/include
 )
 
-# Backend-per-switch: each backend directory is added only when enabled
-# (the nnrt backend is compiled in only when MSLITE_LLM_ENABLE_NNRT is on).
 if(MSLITE_LLM_ENABLE_NNRT)
     add_subdirectory(nnrt)
 endif()

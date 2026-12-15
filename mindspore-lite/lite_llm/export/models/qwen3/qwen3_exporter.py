@@ -16,7 +16,8 @@
 
 Mirror of the Qwen2.5 exporter (``models/qwen2_5/qwen2_5_exporter.py``)
 adapted to the Qwen3 architecture and writable-cache operator contract consumed
-by the NNRT executor (``lite_llm/src/backend/nnrt/models/single_graph_decoder.cc``):
+by the NNRT executor (``lite_llm/src/backend/nnrt/nnrt_graph_executor.cc``; the
+I/O contract is declared in the manifest, see ``docs/PROTOCOL.md``):
 
     inputs:  [valid_seq_len, lmhead_idx, rope_cos, rope_sin, inputs_embeds,
               attention_mask, embedding_weight] + past_key_i/past_val_i (per layer)
@@ -336,6 +337,11 @@ class Qwen3Onnx:
                 "embedding_format": embedding_quant_config.embedding_format,
                 **({"q4_0_weight_layout": "q4_0_nzf_compact_phase4"}
                    if embedding_quant_config.is_quant and embedding_quant_config.quant_method == QuantType.Q4_0
+                   else {}),
+                # S16S4 carries the static activation scale the runtime applies to
+                # the shared embedding / LM head; set by _set_static_activation_scales.
+                **({"embedding_activation_scale": float(embedding_quant_config.activation_scale)}
+                   if embedding_quant_config.is_quant and embedding_quant_config.quant_method == QuantType.S16S4
                    else {}),
             },
             "sampling": LiteTurboConfig(

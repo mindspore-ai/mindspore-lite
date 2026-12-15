@@ -1,0 +1,172 @@
+{
+  "format_version": "1.0",
+  "model": {
+    "name": "qwen3",
+    "version": "1.0.0",
+    "task": "generation",
+    "tokenizer": "vocab/vocab.bin"
+  },
+  "generation": {
+    "stop_token_ids": [
+      151645
+    ],
+    "suppress_token_ids": []
+  },
+  "graphs": [
+    {
+      "id": "text",
+      "kind": "llm",
+      "backend": "nnrt",
+      "backend_options": {
+        "extreme_performance": true
+      },
+      "file": "npu_offline/model.omc",
+      "weights": "weights/SubGraph_0.weight",
+      "dims": {
+        "num_layers": 2,
+        "hidden_size": 64,
+        "num_kv_heads": 2,
+        "head_dim": 16,
+        "vocab_size": 151936,
+        "max_length": 64
+      },
+      "gears": {
+        "prefill": {
+          "seq": 32
+        },
+        "decode": {
+          "seq": 1
+        }
+      },
+      "inputs": [
+        {
+          "name": "valid_seq_len",
+          "role": "seq_len",
+          "dtype": "int32",
+          "shape": [
+            1
+          ]
+        },
+        {
+          "name": "lmhead_idx",
+          "role": "lmhead_index",
+          "dtype": "int32",
+          "shape": [
+            1
+          ]
+        },
+        {
+          "name": "rope_cos",
+          "role": "rope_cos",
+          "dtype": "fp16",
+          "table": "assets/rope_cos.bin",
+          "shape": [
+            1,
+            "seq",
+            "head_dim"
+          ]
+        },
+        {
+          "name": "rope_sin",
+          "role": "rope_sin",
+          "dtype": "fp16",
+          "table": "assets/rope_sin.bin",
+          "shape": [
+            1,
+            "seq",
+            "head_dim"
+          ]
+        },
+        {
+          "name": "inputs_embeds",
+          "role": "token_embeds",
+          "dtype": "fp16",
+          "shape": [
+            1,
+            "seq",
+            "hidden_size"
+          ]
+        },
+        {
+          "name": "attention_mask",
+          "role": "attention_mask",
+          "dtype": "fp16",
+          "table": "assets/attention_mask.bin",
+          "shape": [
+            1,
+            1,
+            "seq",
+            "max_length"
+          ]
+        },
+        {
+          "name": "embedding_weight",
+          "role": "embedding_weight",
+          "dtype": "fp16",
+          "table": "assets/embedding_quant.bin",
+          "shape": [
+            "vocab_size * hidden_size"
+          ]
+        },
+        {
+          "repeat": {
+            "var": "layer",
+            "count": "num_layers"
+          },
+          "tensors": [
+            {
+              "name": "past_key_{layer}",
+              "role": "kv_cache",
+              "inplace": true,
+              "dtype": "fp16",
+              "shape": [
+                1,
+                "num_kv_heads",
+                "max_length",
+                "head_dim"
+              ]
+            },
+            {
+              "name": "past_val_{layer}",
+              "role": "kv_cache",
+              "inplace": true,
+              "dtype": "fp16",
+              "shape": [
+                1,
+                "num_kv_heads",
+                "max_length",
+                "head_dim"
+              ]
+            }
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "logits",
+          "role": "logits"
+        }
+      ]
+    }
+  ],
+  "pipelines": [
+    {
+      "id": "generation",
+      "request": {},
+      "stages": [
+        {
+          "id": "prefill",
+          "graph": "text",
+          "gear": "prefill",
+          "iterate": "per_chunk"
+        },
+        {
+          "id": "decode",
+          "graph": "text",
+          "gear": "decode",
+          "iterate": "per_step"
+        }
+      ]
+    }
+  ]
+}

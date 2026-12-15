@@ -27,7 +27,7 @@ Orchestrates the internal pipeline modules (all internal API, no CLI):
     utils/omc_compiler.py                  DDK omg -> .omc (unconditional)
     utils/export_tokenizer.py              tokenizer -> vocab.bin + policy (含 chat template IR)
     utils/export_quant.py                  quant configs + weight packing + graph quantization
-    utils/msl_pack.py                      artifacts -> single-file .msl (v1) + pack/unpack
+    utils/msl_pack.py                      artifacts -> single-file .msl + pack/unpack
 
 Interface (see ``README.md`` in this directory):
 
@@ -134,7 +134,6 @@ EXPORT_QUANT_TYPES = _quantization.EXPORT_QUANT_TYPES
 EmbeddingFormat = _quantization.EmbeddingFormat
 QuantType = _quantization.QuantType
 get_quant_preset = _quantization.get_quant_preset
-quant_support_skip_lmhead = _quantization.quant_support_skip_lmhead
 export_tokenizer = import_module("utils.export_tokenizer").export_tokenizer
 detect_gguf_quantization = _gguf_mapping.detect_gguf_quantization
 open_gguf_reader = _gguf_mapping.open_gguf_reader
@@ -359,15 +358,23 @@ def _apply_resolved_names(model_type, mt, resolve_names, model_path):
     return dict(mt, **names)
 
 
-def _base_lora_manifest(args, export_config):
-    """Return base-package LoRA KV, omitting group_size from MSL metadata."""
+def _base_lora_kv(args, export_config):
+    """Return the base-package LoRA contract for the container KV region.
+
+    The runtime reads the LoRA contract from the .msl KV (``ReadLoraKv``),
+    not from manifest.json; key names and types must match ``msl_format.h``.
+    Returns ``None`` (empty KV) when the export has no LoRA layout.
+    """
     if not getattr(args, "input_lora_meta", None):
         return None
-    lora_cfg = dict(export_config.get("lora") or {})
-    lora_cfg.pop("group_size", None)
-    lora_cfg["present"] = True
-    lora_cfg["input_name"] = "lora_weights"
-    return lora_cfg
+    cfg = export_config.get("lora") or {}
+    return {
+        "lora.present": True,
+        "lora.input_name": cfg.get("input_name") or "lora_weights",
+        "lora.rank": int(cfg["rank"]),
+        "lora.total_bytes": int(cfg["total_bytes"]),
+        "lora_id": _base_lora_id(args),
+    }
 
 
 def _base_lora_id(args):
@@ -393,13 +400,13 @@ def _validate_lora_export_options(args):
     """Validate base-model LoRA options before opening the model source."""
     if not getattr(args, "input_lora_meta", None):
         return
-    if args.target != "kirin9030":
-        raise ValueError("--input-lora-meta requires kirin9030: MsLoraA/MsLoraB are not available on this target")
-    if args.chunk_size not in (1, 64, 128):
-        raise ValueError("LoRA --chunk-size must be 1, 64, or 128")
     from lora.lora_pack import _validate_distinct_paths
 
     _validate_distinct_paths((args.input_lora_meta, args.output))
+    if args.chunk_size not in (1, 64, 128):
+        raise ValueError("LoRA --chunk-size must be 1, 64, or 128")
+    if args.target != "kirin9030":
+        raise ValueError("--input-lora-meta requires kirin9030: MsLoraA/MsLoraB are not available on this target")
 
 
 def _snapshot_lora_meta(args, model_type, work_dir):
@@ -556,11 +563,15 @@ def _generation_npu_config(args, graph, embedding_quant):
         "embedding_format": (graph.config["npu"].get("embedding_format", embedding_preset.embedding_format)
                              if embedding_quant is not None else EmbeddingFormat.FP16),
     }
-    if quant_support_skip_lmhead(embedding_quant):
-        # S16S4/Q4_0 graphs swap the tied lm_head to their LM head shell op.
-        npu_config["skip_lmhead"] = True
     if embedding_quant == QuantType.Q4_0:
         npu_config["q4_0_weight_layout"] = embedding_preset.packing_layout.value
+    if embedding_quant == QuantType.S16S4:
+        # The static S16S4 activation scale is computed during skeleton export;
+        # the package manifest records it so the runtime can dequantize the head.
+        scale = graph.config["npu"].get("embedding_activation_scale")
+        if scale is None:
+            raise RuntimeError("S16S4 export config is missing embedding_activation_scale")
+        npu_config["embedding_activation_scale"] = float(scale)
     if backend_sampling:
         # Off exports omit the key entirely (manifest readers default off).
         npu_config["backend_sampling"] = True
@@ -594,10 +605,11 @@ def _package_generation(args, work_dir, mt, graph, omc_path, architecture, embed
             package_name=package_name,
             output_path=args.output,
             external_weight_path=external_weight_path,
-            lora=_base_lora_manifest(args, graph.config),
-            package_kind="base_model" if getattr(args, "input_lora_meta", None) else None,
-            lora_id=_base_lora_id(args),
-            lora_meta_path=args.input_lora_meta if getattr(args, "input_lora_meta", None) else None,
+            lora_kv=_base_lora_kv(args, graph.config),
+            # The base package embeds the byte-exact layout snapshot so the
+            # runtime can match adapters; ``args.input_lora_meta`` is already
+            # the private snapshot taken by ``_snapshot_lora_meta``.
+            lora_meta_path=getattr(args, "input_lora_meta", None),
         )
     )
     logger.info("exported %s", result)
@@ -648,7 +660,8 @@ def build_parser():
     )
     parser.add_argument("--target", default="kirin9020",
                         help=f"Deployment chip (default: kirin9020), one of {list(SUPPORTED_TARGETS)}")
-    parser.add_argument("--model", default=None, help="Base-model GGUF file (.gguf) or HF model directory")
+    parser.add_argument("--model", default=None,
+                        help="GGUF file (.gguf) or HF model directory (required unless --lora)")
     parser.add_argument("--output", required=True, help="Output .msl path")
     parser.add_argument("--quant-type", "--quant_type", dest="quant_type",
                         type=_parse_quant_type, choices=EXPORT_QUANT_TYPES,
@@ -664,18 +677,15 @@ def build_parser():
                         help="mmproj (vision-tower) GGUF for "
                              "GGUF export; auto-detected as a sibling mmproj*.gguf when omitted")
     parser.add_argument("--keep-artifacts", action="store_true", help="Retain ONNX and OMC for verification")
-    parser.add_argument("--backend-sampling", "--backend_sampling", dest="backend_sampling",
-                        action="store_true",
-                        help="Append the fused in-graph MsSample node so decode returns token_id "
-                             "directly (default: off, host sampling)")
+    parser.add_argument("--backend-sampling", dest="backend_sampling", action="store_true",
+                        help="Keep sampling inputs on the graph and sample in Python instead of C++")
     parser.add_argument("--verbose", action="store_true", help="Verbose logging")
     parser.add_argument("--lora", default=None,
-                        help="LoRA adapter GGUF to pack into a LoRA .msl (mutually exclusive with --model)")
-    parser.add_argument("--output-lora-meta", default=None,
-                        help="Write the shared lora_meta.json layout produced by --lora")
-    parser.add_argument("--input-lora-meta", default=None,
-                        help="Canonical lora_meta.json layout. Required to compile a LoRA branch into a "
-                             "base model; optional when exporting a LoRA package to verify a layout")
+                        help="LoRA adapter GGUF -> adapter .msl package (with --output)")
+    parser.add_argument("--input-lora-meta", dest="input_lora_meta", default=None,
+                        help="LoRA layout meta JSON shared with the base export")
+    parser.add_argument("--output-lora-meta", dest="output_lora_meta", default=None,
+                        help="Write the produced adapter layout JSON here (with --lora)")
     return parser
 
 
@@ -757,6 +767,17 @@ def _log_ddk_env(target):
         )
 
 
+def _run_lora_adapter_export(args):
+    """Export a LoRA adapter GGUF into a versioned .msl package."""
+    from lora.lora_pack import export_lora_package
+
+    export_lora_package(args.lora, args.output,
+                        output_meta=args.output_lora_meta,
+                        ref_meta_path=args.input_lora_meta)
+    logger.info("exported %s", args.output)
+    return 0
+
+
 def main(argv=None):
     """CLI entry point: validate args, run the export pipeline, report the .msl path."""
     args = build_parser().parse_args(argv)
@@ -766,34 +787,18 @@ def main(argv=None):
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
-    if args.target not in SUPPORTED_TARGETS:
-        raise ValueError(f"--target {args.target} not supported; choose from {list(SUPPORTED_TARGETS)}")
-    if bool(args.lora) == bool(args.model):
-        raise ValueError("specify exactly one of --lora or --model")
-    if args.lora:
-        if not os.path.isfile(args.lora):
-            raise ValueError(f"--lora file not found: {args.lora}")
-        if args.input_lora_meta and not os.path.isfile(args.input_lora_meta):
-            raise ValueError(f"--input-lora-meta file not found: {args.input_lora_meta}")
-        from lora.lora_pack import export_lora_package
-        export_lora_package(
-            args.lora,
-            args.output,
-            output_meta=args.output_lora_meta,
-            ref_meta_path=args.input_lora_meta,
-        )
-        logger.info("exported LoRA package %s", args.output)
-        return 0
-    if args.output_lora_meta:
+    if args.output_lora_meta and not args.lora:
         raise ValueError("--output-lora-meta requires --lora")
-    get_quant_preset(args.quant_type).validate_target(args.target)
     if args.input_lora_meta and not os.path.isfile(args.input_lora_meta):
         raise ValueError(f"--input-lora-meta file not found: {args.input_lora_meta}")
-    if args.input_lora_meta:
-        from lora.lora_pack import _validate_distinct_paths
-        _validate_distinct_paths((args.input_lora_meta, args.output))
-        if args.chunk_size not in (1, 64, 128):
-            raise ValueError("LoRA --chunk-size must be 1, 64, or 128")
+    if args.lora:
+        return _run_lora_adapter_export(args)
+    if not args.model:
+        raise ValueError("--model is required unless --lora is given")
+
+    if args.target not in SUPPORTED_TARGETS:
+        raise ValueError(f"--target {args.target} not supported; choose from {list(SUPPORTED_TARGETS)}")
+    get_quant_preset(args.quant_type).validate_target(args.target)
     if args.max_length <= 0:
         raise ValueError("--max-length must be positive")
     if args.max_length % args.chunk_size != 0:
