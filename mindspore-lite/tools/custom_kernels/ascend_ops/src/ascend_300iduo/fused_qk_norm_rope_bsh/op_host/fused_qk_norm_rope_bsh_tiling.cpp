@@ -39,13 +39,14 @@ constexpr uint32_t kMinD = 32;
 constexpr uint32_t kMaxD = 128;
 // UB budget for all per-core buffers (same conservative cap as every other
 // op in this repo; the only empirically proven envelope on this chip).
-constexpr uint32_t kUbBudgetBytes = 200 * 1024;
+// Kept in uint64 so the cost model below can never wrap before it compares.
+constexpr uint64_t kUbBudgetBytes = 200 * 1024;
 // Flat vector ops (Cast/Mul/Add plain count form) run over the whole concat
 // tile [rows*G*span] in one instruction each. Counter-mode masks are int32,
 // but the largest count verified on this chip is 8192 (fused_qk_norm_rope
 // deploy); keep 16384 as the absolute ceiling -- shapes that would exceed it
-// fall back to a smaller row block.
-constexpr uint32_t kMaxFlatCount = 16384;
+// fall back to a smaller row block. uint64 for the same overflow reason.
+constexpr uint64_t kMaxFlatCount = 16384;
 // Row-block candidates: larger R amortizes the per-block rotary tables,
 // interleave calls and chain phases over more rows.
 constexpr uint32_t kRowBlockCandidates[] = {8, 4, 2, 1};
@@ -54,35 +55,45 @@ constexpr uint32_t kMinBlockDim = 1;
 constexpr float kDefaultEpsilon = 1e-6;
 // UB byte-cost terms for the fit check, mirroring the kernel's InitBuffer
 // sizes (coefficients are bytes per unit of the dimension in the name).
-constexpr uint32_t kTilesBytesPerGroupPerDim = 224;       // 3 fp16 + 2 fp32 concat tiles per (group, d)
-constexpr uint32_t kRotTablesBytesPerDim = 64;            // per-row fp32 expanded cos/sin tables
-constexpr uint32_t kCosSinBytesPerDim = 2;                // per-row fp16 cos/sin value bytes
-constexpr uint32_t kRopeTmpBytesPerDim = 96;              // three fp32 rope temps per row
-constexpr uint32_t kGammaStageBytesPerDim = 4;            // fp16 q/k gamma staging bytes
-constexpr uint32_t kGammaExpandedBytesPerDim = 64;        // fp16 expanded q/k gamma tables
-constexpr uint32_t kGammaConcatBytesPerGroupPerDim = 64;  // concat fp32 gamma table per (group, d)
-constexpr uint32_t kUbSlackBytes = 512;                   // TBuf 32B-alignment slack
+constexpr uint64_t kTilesBytesPerGroupPerDim = 224;       // 3 fp16 + 2 fp32 concat tiles per (group, d)
+constexpr uint64_t kRotTablesBytesPerDim = 64;            // per-row fp32 expanded cos/sin tables
+constexpr uint64_t kCosSinBytesPerDim = 2;                // per-row fp16 cos/sin value bytes
+constexpr uint64_t kRopeTmpBytesPerDim = 96;              // three fp32 rope temps per row
+constexpr uint64_t kGammaStageBytesPerDim = 4;            // fp16 q/k gamma staging bytes
+constexpr uint64_t kGammaExpandedBytesPerDim = 64;        // fp16 expanded q/k gamma tables
+constexpr uint64_t kGammaConcatBytesPerGroupPerDim = 64;  // concat fp32 gamma table per (group, d)
+constexpr uint64_t kUbSlackBytes = 512;                   // TBuf 32B-alignment slack
 constexpr uint32_t kRopeHalves = 2;                       // NeoX rotate-half split (cos/sin hold half a head)
 
-uint32_t CeilDiv(uint32_t val, uint32_t div) { return (val + div - 1) / div; }
+// Overflow-safe ceil division: `val + div - 1` would wrap for val near
+// UINT32_MAX (reachable through m), silently yielding a zero block count.
+uint32_t CeilDiv(uint32_t val, uint32_t div) { return div == 0 ? 0 : val / div + (val % div != 0 ? 1 : 0); }
 
 bool IsPow2(uint32_t v) { return v != 0 && (v & (v - 1)) == 0; }
 
 // Fully qualified: with both `using namespace ge` and `using namespace gert`
 // open, an unqualified `Shape` is ambiguous (ge::Shape vs gert::Shape).
-int64_t Numel(const gert::Shape *shape) {
+// Products of model-controlled dims are accumulated in uint64 with an explicit
+// overflow check: a wrapped element count could otherwise match a bogus
+// cross-input contract in ParseKvShape.
+bool TryNumel(const gert::Shape *shape, uint64_t &total) {
   if (shape == nullptr) {
-    return -1;
+    return false;
   }
-  int64_t total = 1;
+  uint64_t product = 1;
   for (size_t i = 0; i < shape->GetDimNum(); ++i) {
-    int64_t dim = shape->GetDim(i);
+    const int64_t dim = shape->GetDim(i);
     if (dim < 0) {
-      return -1;
+      return false;
     }
-    total *= dim;
+    const uint64_t dimU = static_cast<uint64_t>(dim);
+    if (dimU != 0 && product > UINT64_MAX / dimU) {
+      return false;
+    }
+    product *= dimU;
   }
-  return total;
+  total = product;
+  return true;
 }
 
 bool GetPlatformInfo(const TilingContext *context, uint32_t &aivNum) {
@@ -118,10 +129,10 @@ void ParseEpsilon(const TilingContext *context, float &epsilon) {
 // Fixed per core: three rope fp32 temps (96*d), fp16 gamma staging for q/k
 // (4*d), fp16 expanded gamma tables for q and k (64*d) + concat fp32 gamma
 // table [G*span] (64*G*d), and TBuf 32B alignment slack.
-uint32_t PerRowBytes(uint32_t d, uint32_t g) {
+uint64_t PerRowBytes(uint64_t d, uint64_t g) {
   return kTilesBytesPerGroupPerDim * g * d + kRotTablesBytesPerDim * d + kCosSinBytesPerDim * d;
 }
-uint32_t FixedBytes(uint32_t d, uint32_t g) {
+uint64_t FixedBytes(uint64_t d, uint64_t g) {
   return kRopeTmpBytesPerDim * d + kGammaStageBytesPerDim * d + kGammaExpandedBytesPerDim * d +
          kGammaConcatBytesPerGroupPerDim * g * d + kUbSlackBytes;
 }
@@ -161,12 +172,18 @@ bool ParseHeadDim(const OpInputs &in, ShapeInfo &si) {
   if (gammaQStorage.GetDimNum() != 1) {
     return false;
   }
-  si.d = static_cast<uint32_t>(gammaQStorage.GetDim(0));
-  if (si.d < kMinD || si.d > kMaxD || !IsPow2(si.d)) {
+  // Bound the raw int64 dim BEFORE narrowing: casting first would let a dim
+  // such as 2^32 + 64 truncate to 64 and pass every downstream check.
+  const int64_t gammaQDim = gammaQStorage.GetDim(0);
+  if (gammaQDim < static_cast<int64_t>(kMinD) || gammaQDim > static_cast<int64_t>(kMaxD)) {
+    return false;
+  }
+  si.d = static_cast<uint32_t>(gammaQDim);
+  if (!IsPow2(si.d)) {
     return false;
   }
   const auto &gammaKStorage = in.gammaK->GetStorageShape();
-  if (gammaKStorage.GetDimNum() != 1 || static_cast<uint32_t>(gammaKStorage.GetDim(0)) != si.d) {
+  if (gammaKStorage.GetDimNum() != 1 || gammaKStorage.GetDim(0) != gammaQDim) {
     return false;
   }
   return true;
@@ -193,7 +210,11 @@ bool ParseQShape(const OpInputs &in, ShapeInfo &si) {
     if (dim <= 0) {
       return false;
     }
-    m *= static_cast<uint64_t>(dim);
+    const uint64_t dimU = static_cast<uint64_t>(dim);
+    if (m > UINT64_MAX / dimU) {
+      return false;
+    }
+    m *= dimU;
     if (m > UINT32_MAX) {
       return false;
     }
@@ -214,63 +235,45 @@ bool ParseKvShape(const OpInputs &in, ShapeInfo &si) {
     return false;
   }
   si.hkv = static_cast<uint32_t>(kLast) / si.d;
-  const int64_t m = static_cast<int64_t>(si.m);
-  const int64_t ropeNumel = m * (si.d / kRopeHalves);
   if (si.hkv == 0) {
     return false;
   }
-  return Numel(&kStorage) == m * si.hkv * si.d && Numel(&(in.cos->GetStorageShape())) == ropeNumel &&
-         Numel(&(in.sin->GetStorageShape())) == ropeNumel;
+  const uint64_t m = si.m;
+  const uint64_t ropeNumel = m * (si.d / kRopeHalves);
+  const uint64_t expectedKNumel = m * (static_cast<uint64_t>(si.hkv) * si.d);
+  uint64_t kNumel = 0;
+  uint64_t cosNumel = 0;
+  uint64_t sinNumel = 0;
+  if (!TryNumel(&kStorage, kNumel) || !TryNumel(&(in.cos->GetStorageShape()), cosNumel) ||
+      !TryNumel(&(in.sin->GetStorageShape()), sinNumel)) {
+    return false;
+  }
+  return kNumel == expectedKNumel && cosNumel == ropeNumel && sinNumel == ropeNumel;
 }
 
 // Largest row block that fits the UB budget and keeps the flat concat-tile
-// vector ops inside the verified counter-mode envelope.
+// vector ops inside the verified counter-mode envelope. Every product is
+// evaluated in uint64: the model controls groups, and a uint32 `groups*span`
+// or `cand*perRow` would wrap to a small value and defeat both guards.
 uint32_t PickRowBlock(uint32_t d, uint32_t groups) {
-  const uint32_t span = kGroupHeads * d;
-  const uint32_t perRow = PerRowBytes(d, groups);
-  const uint32_t fixed = FixedBytes(d, groups);
+  const uint64_t span = static_cast<uint64_t>(kGroupHeads) * d;
+  const uint64_t perRow = PerRowBytes(d, groups);
+  const uint64_t fixed = FixedBytes(d, groups);
   for (size_t i = 0; i < sizeof(kRowBlockCandidates) / sizeof(kRowBlockCandidates[0]); ++i) {
-    const uint32_t cand = kRowBlockCandidates[i];
+    const uint64_t cand = kRowBlockCandidates[i];
     if (cand * perRow + fixed <= kUbBudgetBytes && cand * groups * span <= kMaxFlatCount) {
-      return cand;
+      return static_cast<uint32_t>(cand);
     }
   }
   return 0;
 }
 
-uint32_t FusedQKNormRopeBSHTilingFunc(TilingContext *context) {
-  OpInputs in;
-  if (!CollectInputs(context, in)) {
-    return GRAPH_FAILED;
-  }
-  uint32_t aivNum = 0;
-  if (!GetPlatformInfo(context, aivNum)) {
-    return GRAPH_FAILED;
-  }
-  ShapeInfo si;
-  if (!ParseHeadDim(in, si) || !ParseQShape(in, si) || !ParseKvShape(in, si)) {
-    return GRAPH_FAILED;
-  }
-
-  float epsilon = kDefaultEpsilon;
-  ParseEpsilon(context, epsilon);
-
+// Publish the validated plan: the tiling block the kernel reads, the launch
+// geometry and the (empty) workspace.
+bool WriteTiling(TilingContext *context, const ShapeInfo &si, uint32_t rowBlock, uint32_t blockDim, float epsilon) {
   auto td = context->GetTilingData<fused_tiling_detail::FusedQKNormRopeBSHTilingData>();
   if (td == nullptr) {
-    return GRAPH_FAILED;
-  }
-
-  const uint32_t groups = CeilDiv(si.hq, kGroupHeads) + CeilDiv(si.hkv, kGroupHeads);
-  const uint32_t rowBlock = PickRowBlock(si.d, groups);
-  if (rowBlock == 0) {
-    return GRAPH_FAILED;
-  }
-
-  // Row blocks striped over cores: block range [blockIdx*B/coreNum, ...).
-  const uint32_t blocks = CeilDiv(si.m, rowBlock);
-  uint32_t blockDim = (blocks < aivNum) ? blocks : aivNum;
-  if (blockDim == 0) {
-    blockDim = kMinBlockDim;
+    return false;
   }
   td->coreNum = blockDim;
   td->m = si.m;
@@ -291,7 +294,53 @@ uint32_t FusedQKNormRopeBSHTilingFunc(TilingContext *context) {
     // No device workspace: all staging lives in UB.
     ws[0] = 0;
   }
-  return GRAPH_SUCCESS;
+  return true;
+}
+
+uint32_t FusedQKNormRopeBSHTilingFunc(TilingContext *context) {
+  OpInputs in;
+  if (!CollectInputs(context, in)) {
+    return GRAPH_FAILED;
+  }
+  uint32_t aivNum = 0;
+  if (!GetPlatformInfo(context, aivNum)) {
+    return GRAPH_FAILED;
+  }
+  ShapeInfo si;
+  if (!ParseHeadDim(in, si) || !ParseQShape(in, si) || !ParseKvShape(in, si)) {
+    return GRAPH_FAILED;
+  }
+
+  float epsilon = kDefaultEpsilon;
+  ParseEpsilon(context, epsilon);
+
+  const uint32_t qGroups = CeilDiv(si.hq, kGroupHeads);
+  const uint32_t kGroups = CeilDiv(si.hkv, kGroupHeads);
+  const uint64_t groups64 = static_cast<uint64_t>(qGroups) + kGroups;
+  if (qGroups == 0 || kGroups == 0 || groups64 > UINT32_MAX) {
+    return GRAPH_FAILED;
+  }
+  const uint32_t groups = static_cast<uint32_t>(groups64);
+  // The kernel addresses slots with uint32 products of groups/span/rowBlock.
+  // Reject shapes whose span-group count cannot be represented even though
+  // each individual input dim is valid: the 64-bit cost model below is the
+  // primary guard, this is the explicit representability contract.
+  const uint64_t groupsSpan = groups64 * (static_cast<uint64_t>(kGroupHeads) * si.d);
+  if (groupsSpan > UINT32_MAX) {
+    return GRAPH_FAILED;
+  }
+  const uint32_t rowBlock = PickRowBlock(si.d, groups);
+  if (rowBlock == 0) {
+    return GRAPH_FAILED;
+  }
+
+  // Row blocks striped over cores: block range [blockIdx*B/coreNum, ...).
+  const uint32_t blocks = CeilDiv(si.m, rowBlock);
+  uint32_t blockDim = (blocks < aivNum) ? blocks : aivNum;
+  if (blockDim == 0) {
+    blockDim = kMinBlockDim;
+  }
+  return WriteTiling(context, si, rowBlock, blockDim, epsilon) ? GRAPH_SUCCESS : GRAPH_FAILED;
 }
 }  // namespace
 

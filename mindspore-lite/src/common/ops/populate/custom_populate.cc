@@ -233,6 +233,13 @@ OpParameter *CreateCustomConv3DParameter(const schema::Custom *value) {
     param->strides[i] = 1;
   }
   auto read_attr = [&value](const std::string &key, void *dst, size_t len) {
+    // Custom.attr is an optional flatbuffers vector: a well-formed model may
+    // omit it, and the accessor then returns nullptr. Dereferencing it here
+    // was a deterministic SIGSEGV on crafted .ms files; fall back to the
+    // defaults below exactly like a present-but-mismatched attr.
+    if (value == nullptr || value->attr() == nullptr) {
+      return false;
+    }
     for (auto *attr : *value->attr()) {
       if (attr != nullptr && attr->name() != nullptr && attr->name()->str() == key && attr->data() != nullptr &&
           attr->data()->size() == len) {
