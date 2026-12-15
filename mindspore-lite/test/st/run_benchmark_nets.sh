@@ -69,6 +69,20 @@ if [[ $backend == "all" || $backend == "mslite_large_model_inference_arm_ascend9
   fi
 fi
 
+# ascend custom single-operator unit cases for the 910B cloud backend. The
+# entry script takes the vendor from the release package run_cloud_arm_a2.sh
+# has just extracted under /home/$USER/benchmark_test/<device_id>, so this runs
+# AFTER the model block above (it is not part of "all": the A2 card is what
+# makes the cases meaningful). All case logic lives in ascend_custom_ops/.
+if [[ $backend == "mslite_large_model_inference_arm_ascend910B" ]]; then
+  bash $cur_path/ascend_custom_ops/run_ascend_custom_ops.sh -d $device_id -e $backend
+  custom_ops_status=$?
+  if [[ ${custom_ops_status} -ne 0 ]]; then
+    echo "Run ascend custom ops failed"
+    exit 1
+  fi
+fi
+
 if [[ $backend == "all" || $backend == "arm64_cpu" || $backend == "arm64_tflite" || $backend == "arm64_mindir" || \
       $backend == "arm64_tf" || $backend == "arm64_caffe" || $backend == "arm64_onnx" || $backend == "arm64_quant" ]]; then
     sh $cur_path/scripts/run_benchmark_arm64.sh -r $release_path -m $models_path -d $device_id -e $backend -l $level -p $fail_not_return

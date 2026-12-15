@@ -89,3 +89,34 @@
 
 "mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/nnacl/int8/gather_d_int8_coder.cc"    "runtime/string"
 "mindspore-lite/mindspore-lite/tools/converter/micro/coder/opcoders/serializers/nnacl_serializer/nnacl_int8_serializer.cc"    "runtime/arrays"
+
+# Qwen4 descend first-round operators: AscendC op bodies include their own
+# headers relative to the op directory and open the AscendC namespace; that is
+# the kernel idiom (the same pattern as the earlier ascend_a2 operators above),
+# so record it here instead of repeating NOLINT comments in every source file.
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_update/op_host/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_update/op_kernel/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_update/op_kernel/"    "build/namespaces"
+
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_hyperconn_mix_inject/op_host/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_hyperconn_mix_inject/op_kernel/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_hyperconn_mix_inject/op_kernel/"    "build/namespaces"
+
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_kv_row_write/op_host/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_kv_row_write/op_kernel/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_kv_row_write/op_kernel/"    "build/namespaces"
+
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qsa_sparse_attention/op_kernel/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qsa_sparse_attention/op_kernel/"    "build/namespaces"
+
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_hyperconn_group_norm/op_host/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_hyperconn_group_norm/op_kernel/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_hyperconn_group_norm/op_kernel/"    "build/namespaces"
+
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_moe_decode_down/op_host/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_moe_decode_down/op_kernel/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_moe_decode_down/op_kernel/"    "build/namespaces"
+
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_moe_decode_up/op_host/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_moe_decode_up/op_kernel/"    "build/include_subdir"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_moe_decode_up/op_kernel/"    "build/namespaces"
