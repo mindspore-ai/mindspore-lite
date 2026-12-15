@@ -66,9 +66,14 @@ typedef struct {
 
 /** Create an embedding instance with normalize=true and truncate_dim=0. */
 MSLLM_API MSLLMEmbedderHandle MSLLMCreateEmbedder(void);
-/** Release resources and clear the handle. The caller must serialize destruction
- * with all uses of the same instance, including calls through handle copies.
- * Wait for all calls to return before destroying the instance. */
+/** Release resources and clear the handle on success.
+ *
+ * Returns kMSLLM_ERROR_BUSY without changing the handle while embedding is
+ * in flight or another operation holds the engine lock. Wait for the operation
+ * to return before retrying destruction.
+ * Stop new calls before starting destruction. The caller must synchronize all
+ * other uses of the instance, including calls through handle copies.
+ */
 MSLLM_API MSLLMStatus MSLLMDestroyEmbedder(MSLLMEmbedderHandle *embedder);
 /** Build exactly once, accepting only embedding packages. Generation packages
  * and invalid model files return MODEL_LOAD; missing paths return INVALID_ARGS. */
