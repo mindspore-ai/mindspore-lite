@@ -44,7 +44,7 @@ constexpr int kDefaultThreadsNum = 8;
 constexpr int kInvalidNumaId = -1;
 // kNumDefaultInterOpParallel set to 1 because fp16 ops in parallel mode is abnormal,
 // and parallel mode is no significant performance benefits.
-// This parameter changes the value of inter_op_parallel_num_ in control_actor_creator.cc
+// This parameter changes the value of inter_op_parallel_num_ in lite_mindrt.cc
 constexpr int kNumDefaultInterOpParallel = 1;
 constexpr int kNumCoreNumTimes = 5;
 constexpr int kDefaultThreadNumTimes = 2;

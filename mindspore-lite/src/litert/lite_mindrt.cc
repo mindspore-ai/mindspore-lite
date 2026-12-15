@@ -23,11 +23,23 @@
 #include "src/common/common.h"
 #include "src/litert/inner_allocator.h"
 #include "src/litert/kernel/cpu/base/partial_fusion.h"
-#include "src/control_flow/control_actor_creator.h"
+#include "src/litert/parallel_lite_actor.h"
 
 namespace mindspore::lite {
 namespace {
 constexpr auto kDuplicateTensorSuffix = "_duplicate_";
+
+std::shared_ptr<LiteOpActor> CreateActor(kernel::KernelExec *kernel, lite::InnerContext *ctx) {
+  if (kernel->subgraph_type() != kernel::kNotSubGraph) {
+    auto subgraph_kernel = reinterpret_cast<kernel::SubGraphKernel *>(kernel);
+    if (subgraph_kernel->nodes().size() > 1 && ctx->inter_op_parallel_num_ > 1 &&
+        (kernel->subgraph_type() == kernel::kCpuFP32SubGraph || kernel->subgraph_type() == kernel::kCpuFP16SubGraph ||
+         kernel->subgraph_type() == kernel::kDspSubGraph)) {
+      return std::make_shared<ParallelLiteActor>(kernel, ctx);
+    }
+  }
+  return std::make_shared<LiteOpActor>(kernel, ctx);
+}
 }  // namespace
 void LiteOpActor::RunOpData(OpData<lite::Tensor> *inputs, OpContext<lite::Tensor> *context) {
   if (inputs == nullptr || context == nullptr) {

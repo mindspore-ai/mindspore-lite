@@ -58,7 +58,7 @@ void InnerContext::InitExecEnv() {
   exec_env_.ParallelLaunch = nnacl::DefaultThreadPoolParallelLunch;
 }
 
-int InnerContext::CreateThreadPool(bool is_control_flow) {
+int InnerContext::CreateThreadPool() {
   if (this->thread_pool_ == nullptr) {
     bind_mode_ = Power_NoBind;
     if (this->IsDeviceTypeEnabled(DT_CPU)) {
@@ -75,7 +75,7 @@ int InnerContext::CreateThreadPool(bool is_control_flow) {
       if (inter_op_parallel_num_ > 1) {
         thread_pool_ = ParallelThreadPool::CreateThreadPool(this->inter_op_parallel_num_, this->thread_num_,
                                                             this->affinity_core_list_, bind_mode_, runner_id_);
-      } else if (thread_num_ == 1 && !IsCpuFloat16Enabled() && !is_control_flow) {
+      } else if (thread_num_ == 1 && !IsCpuFloat16Enabled()) {
         thread_pool_ = ThreadPool::CreateThreadPool(thread_num_ - 1);
         MS_CHECK_TRUE_MSG(thread_pool_ != nullptr, RET_NULL_PTR, "Create Allocator failed");
         thread_pool_->SetCpuAffinity(static_cast<mindspore::BindMode>(bind_mode_));
@@ -142,7 +142,7 @@ int InnerContext::Init() {
 #endif
   }
 
-  if (CreateThreadPool(false)) {
+  if (CreateThreadPool()) {
     MS_LOG(ERROR) << "CreateThreadPool failed.";
     return RET_ERROR;
   }

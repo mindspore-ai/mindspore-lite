@@ -123,7 +123,6 @@ constexpr auto kToNCHWFormatPass = "ToNCHWFormat";
 constexpr auto kInferShapePass = "InferShapePass";
 constexpr auto kConstFoldPass = "ConstFoldPass";
 constexpr auto kAdjustCol2imPass = "AdjustCol2imPass";
-constexpr auto kAdjustControlFlowPass = "AdjustControlflowPass";
 constexpr auto kRemoveRedundantOpPass = "RemoveRedundantOpPass";
 constexpr auto kAdjustMatmulPass = "AdjustMatmulPass";
 constexpr auto kAdjustAscendQunatPass = "AdjustAscendQunatPass";
@@ -970,10 +969,6 @@ STATUS AclPassImpl::ConvertGraphToOm(const FuncGraphPtr &func_graph, Buffer *om_
   }
   if (!grouped_matmul_adjust->Run(func_graph)) {
     MS_LOG(ERROR) << "Adjust GroupedMatmul failed";
-    return lite::RET_ERROR;
-  }
-  if (!lite::RunOptimizerPass(func_graph, {kAdjustControlFlowPass})) {
-    MS_LOG(ERROR) << "kAdjustControlFlowPass failed!";
     return lite::RET_ERROR;
   }
   // call interface of cloud

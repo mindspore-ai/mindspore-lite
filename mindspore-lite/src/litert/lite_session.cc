@@ -576,8 +576,7 @@ int LiteSession::CompileGraph(Model *model) {
 
   // scheduler kernels
   Scheduler scheduler(context_.get(), ms_context_, model, &tensors_, &inputs_, &outputs_, is_train_session_,
-                      &is_infershape_, &is_control_flow_, &infer_along_running_, execution_plan_, delegate_,
-                      delegate_device_type_);
+                      &is_infershape_, &infer_along_running_, execution_plan_, delegate_, delegate_device_type_);
   scheduler.SetupSchedulerCb(std::move(sched_cb_));
   scheduler.SetConfig(config_info_);
   ret = scheduler.Schedule(&kernels_);
@@ -586,15 +585,8 @@ int LiteSession::CompileGraph(Model *model) {
     is_running_.store(false);
     return ret;
   }
-  if (ms_context_->GetThreadNum() == 1 && !context_->IsCpuFloat16Enabled() && is_control_flow_) {
-    context_->DeleteThreadPool();
-    (void)context_->CreateThreadPool(is_control_flow_);
-  }
-
-  infer_along_running_ = infer_along_running_ && !is_control_flow_ && !is_train_session_ && (is_infershape_ != RET_OK);
+  infer_along_running_ = infer_along_running_ && !is_train_session_ && (is_infershape_ != RET_OK);
   InitGraphInOutTensorsMap(model);
-
-  non_tail_call_kernels_ = scheduler.NonTailCallNodes();
 
   ret = PrepareKernels(model);
   if (ret != RET_OK) {
@@ -803,31 +795,6 @@ int LiteSession::SetTensorInitRefCount() {
     }
   }
 
-  if (!non_tail_call_kernels_.empty()) {
-    return SetNonTaiCallSubgraphOutputInitRefCount();
-  }
-  return RET_OK;
-}
-
-int LiteSession::SetNonTaiCallSubgraphOutputInitRefCount() {
-  for (auto call_kernel : non_tail_call_kernels_) {
-    auto call_output = call_kernel->out_tensors();
-    auto all_out_subgraphs = kernel::KernelExecUtil::GetCallInputPartialsCorrespondingOutputSubgraph(call_kernel);
-    for (auto subgraph : all_out_subgraphs) {
-      MS_CHECK_TRUE_MSG(subgraph->out_tensors().size() == call_output.size(), RET_ERROR,
-                        "non tail call output size is not same as subgraph output.");
-      std::set<Tensor *> subgraph_outputs_set{};
-      for (size_t i = 0; i < subgraph->out_tensors().size(); ++i) {
-        auto output = subgraph->out_tensors()[i];
-        if (subgraph_outputs_set.find(output) == subgraph_outputs_set.end()) {
-          output->set_init_ref_count(1);
-          (void)subgraph_outputs_set.insert(output);
-        } else {
-          output->set_init_ref_count(output->init_ref_count() + 1);
-        }
-      }
-    }
-  }
   return RET_OK;
 }
 
@@ -1472,7 +1439,7 @@ int LiteSession::PreCheck(Model *model) {
 int LiteSession::InitExecutor() {
   int ret;
 #ifdef ENABLE_MINDRT
-  if (ms_context_->GetThreadNum() == 1 && !context_->IsCpuFloat16Enabled() && !is_control_flow_) {
+  if (ms_context_->GetThreadNum() == 1 && !context_->IsCpuFloat16Enabled()) {
     executor_ = new (std::nothrow) Executor();
   } else {
     ret = IsolateOutputTensor();

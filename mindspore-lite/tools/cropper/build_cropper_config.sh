@@ -256,7 +256,6 @@ getCommonFile() {
   while IFS='' read -r line; do common_files_h+=("$line"); done < <(ls ${MINDSPORE_LITE_HOME}/src/common/*.h)
   runtime_files_h=()
   while IFS='' read -r line; do runtime_files_h+=("$line"); done < <(ls ${MINDSPORE_LITE_HOME}/src/litert/*.h)
-  while IFS='' read -r line; do runtime_files_h+=("$line"); done < <(ls ${MINDSPORE_LITE_HOME}/src/control_flow/*.h)
   while IFS='' read -r line; do runtime_files_h+=("$line"); done < <(ls ${MINDSPORE_LITE_HOME}/src/extendrt/mindir_loader/*.h)
   nnacl_files_h=(
     "${MINDSPORE_LITE_HOME}"/src/litert/kernel/cpu/nnacl/cxx_utils.h
@@ -319,7 +318,6 @@ getCommonFile() {
   while IFS='' read -r line; do common_files+=("$line"); done < <(ls ${MINDSPORE_LITE_HOME}/src/common/*.cc)
   runtime_files_cc=()
   while IFS='' read -r line; do runtime_files_cc+=("$line"); done < <(ls ${MINDSPORE_LITE_HOME}/src/litert/*.cc)
-  while IFS='' read -r line; do runtime_files_cc+=("$line"); done < <(ls ${MINDSPORE_LITE_HOME}/src/control_flow/*.cc)
   while IFS='' read -r line; do runtime_files_cc+=("$line"); done < <(ls ${MINDSPORE_LITE_HOME}/src/extendrt/mindir_loader/*.cc)
   nnacl_files_cc=(
     "${MINDSPORE_LITE_HOME}"/src/litert/kernel/cpu/nnacl/cxx_utils.cc

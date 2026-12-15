@@ -438,14 +438,10 @@ mindspore-lite/mindspore-lite/tools/converter/micro/coder/train/training_graph_s
 mindspore-lite/mindspore-lite/tools/converter/micro/coder/train/training_memory_analyzer.cc:mindspore::lite::micro::TrainingMemoryAnalyzer::Analyze
 mindspore-lite/mindspore-lite/tools/converter/micro/coder/train/training_memory_dumper.cc:mindspore::lite::micro::TrainingMemoryDumper::DumpJson
 mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_gru_parser.cc:mindspore::lite::OnnxGruParser::Parse
-mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_model_parser.cc:mindspore::lite::BuildCondGraph
 mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_model_parser.cc:mindspore::lite::BuildOpOutputs
 mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_model_parser.cc:mindspore::lite::ConvertGraphOutputs
 mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_model_parser.cc:mindspore::lite::Onnx2AnfAdjust
-mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_model_parser.cc:mindspore::lite::OnnxModelParser::AddTensorArrayEdge
-mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_model_parser.cc:mindspore::lite::OnnxModelParser::BuildBodyGraph
 mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_model_parser.cc:mindspore::lite::OnnxModelParser::BuildCNode
-mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_model_parser.cc:mindspore::lite::OnnxModelParser::ConvertIfOnnxNode
 mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_model_parser.cc:mindspore::lite::OnnxModelParser::ConvertNodes
 mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_model_parser.cc:mindspore::lite::OnnxModelParser::ConvertOpQuantParams
 mindspore-lite/mindspore-lite/tools/converter/parser/onnx/onnx_model_parser.cc:mindspore::lite::OnnxModelParser::Parse

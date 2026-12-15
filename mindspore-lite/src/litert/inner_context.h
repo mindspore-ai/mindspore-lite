@@ -125,7 +125,7 @@ struct MS_API InnerContext {
   inline const InferChecker get_infer_checker() const { return infer_checker_; }
   inline void set_schema_version(const int schema_version) { this->schema_version_ = schema_version; }
   inline const int &get_schema_version() const { return schema_version_; }
-  int CreateThreadPool(bool is_control_flow);
+  int CreateThreadPool();
   void DeleteThreadPool();
 
   std::string vendor_name_;

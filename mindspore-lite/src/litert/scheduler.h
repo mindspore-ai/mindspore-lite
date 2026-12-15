@@ -30,7 +30,6 @@
 #include "include/model.h"
 #include "src/litert/scheduler_cb.h"
 #include "include/api/delegate.h"
-#include "src/control_flow/control_flow_scheduler.h"
 #include "src/litert/runtime_shape_fusion_pass.h"
 
 namespace mindspore::lite {
@@ -39,9 +38,8 @@ class Scheduler {
  public:
   Scheduler(InnerContext *ctx, const mindspore::Context *ms_ctx, Model *src_model, std::vector<Tensor *> *src_tensors,
             std::vector<Tensor *> *input_tensors, std::vector<Tensor *> *output_tensors, bool is_train_session,
-            int *is_infershape, bool *is_control_flow, bool *infer_along_running,
-            std::map<std::string, TypeId> *executions, std::shared_ptr<Delegate> delegate = nullptr,
-            int delegate_device_type = -1)
+            int *is_infershape, bool *infer_along_running, std::map<std::string, TypeId> *executions,
+            std::shared_ptr<Delegate> delegate = nullptr, int delegate_device_type = -1)
       : context_(ctx),
         ms_context_(ms_ctx),
         src_model_(src_model),
@@ -49,7 +47,6 @@ class Scheduler {
         inputs_(input_tensors),
         outputs_(output_tensors),
         is_train_session_(is_train_session),
-        is_control_flow_(is_control_flow),
         infer_along_running_(infer_along_running),
         is_infershape_(is_infershape),
         delegate_(delegate),
@@ -61,7 +58,6 @@ class Scheduler {
   void SetConfig(const std::map<std::string, std::map<std::string, std::string>> *config_info) {
     config_info_ = config_info;
   }
-  std::vector<kernel::KernelExec *> NonTailCallNodes();
 
  private:
   int SchedulePreProcess();
@@ -132,23 +128,18 @@ class Scheduler {
   // create subgraph_kernel from a vector of kernel
   std::vector<kernel::KernelExec *> ScheduleMainSubGraphToKernels();
   kernel::KernelExec *SchedulePartialToSubGraphKernel(const int &subgraph_index);
-  kernel::SubGraphType PartialSubGraphType(const std::vector<kernel::KernelExec *> &kernels);
 
   // other methods
   static TypeId GetFirstFp32Fp16OrInt8Type(const std::vector<Tensor *> &in_tensors);
   int CopyPartialShapeToSubGraph(const lite::LiteGraph::Node *partial_node);
   int RestoreSubGraphInput(const lite::LiteGraph::Node *partial_node);
 
-  bool IsControlFlowPattern(const lite::LiteGraph::Node &partial_node);
   STATUS DelQuantDTypeCastKernel(std::vector<kernel::KernelExec *> *kernels);
 #ifdef ENABLE_FP16
   int SubGraphPreferDataType(const int &subgraph_index, TypeId *prefer_data_type);
 #endif
-  int InferSwitchShape(const LiteGraph::Node *node);
-  LiteGraph::Node *NodeInputIsSwitchType(const LiteGraph::Node *node);
   bool SubGraphHasScheduled(const int &index);
   void SubGraphMarkScheduled(const int &index);
-  int ConstructControlFlowMainGraph(std::vector<kernel::KernelExec *> *kernels);
 
 #ifndef DELEGATE_CLIP
   /* delegate related */
@@ -176,7 +167,6 @@ class Scheduler {
   std::vector<size_t> graph_output_node_indexes_;
   std::map<int, OpParameter *> op_parameters_;
   bool is_train_session_ = false;
-  bool *is_control_flow_ = nullptr;
   bool *infer_along_running_ = nullptr;
   int *is_infershape_ = nullptr;
   std::unique_ptr<SchedulerCb> sched_cb_;
@@ -186,9 +176,6 @@ class Scheduler {
   std::deque<int> subgraphs_to_schedule_{};
   std::unordered_map<size_t, kernel::KernelExec *> subgraph_index_subgraph_kernel_map_{};
   std::set<int> scheduled_subgraph_index_{};
-  std::unordered_map<kernel::KernelExec *, size_t> partial_kernel_subgraph_index_map_{};
-  std::set<lite::LiteGraph::Node *> partial_cnode_inferred_{};
-  ControlFlowSchedulerPtr control_flow_scheduler_ = nullptr;
   std::map<std::string, TypeId> *execution_plan_ = nullptr;
   const std::map<std::string, std::map<std::string, std::string>> *config_info_ = nullptr;
   std::shared_ptr<ShapeFusionPass> shape_fusion_pass_ = nullptr;

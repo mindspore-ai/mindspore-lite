@@ -28,7 +28,6 @@
 #if ENABLE_DSP
 #include "src/litert/kernel/dsp/dsp_subgraph.h"
 #endif
-#include "src/control_flow/control_subgraph_creator.h"
 #include "src/litert/kernel/cpu/base/partial_fusion.h"
 
 namespace mindspore::kernel {
@@ -413,10 +412,6 @@ SubGraphKernel *KernelExecUtil::CreateSubGraphKernel(const std::vector<KernelExe
     } break;
     case kCustomSubGraph: {
       sub_graph = CreateCustomSubGraph(std::move(input_kernels), std::move(output_kernels), kernels, lite_kernel);
-    } break;
-    case kEntranceSubGraph:
-    case kExitSubGraph: {
-      sub_graph = lite::CreateControlSubgraph(type, lite_kernel);
     } break;
     case kAclSubGraph: {
       sub_graph = new (std::nothrow) AclSubGraph(input_kernels, output_kernels, kernels, lite_kernel);
