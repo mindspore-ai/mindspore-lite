@@ -785,6 +785,18 @@ def test_output_lora_meta_requires_lora(export_module, tmp_path):
         ])
 
 
+def test_model_and_lora_are_mutually_exclusive(export_module, tmp_path):
+    """--model and --lora select different export modes; giving both is rejected."""
+    model = tmp_path / "base.gguf"
+    model.write_bytes(b"x")
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        export_module.main([
+            "--model", str(model),
+            "--lora", str(model),
+            "--output", str(tmp_path / "out.msl"),
+        ])
+
+
 def test_input_lora_meta_missing_file_is_rejected(export_module, tmp_path):
     """Both export modes require the input layout file to exist when provided."""
     model = tmp_path / "base.gguf"

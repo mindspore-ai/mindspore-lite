@@ -313,11 +313,16 @@ def _validate_distinct_paths(paths: Sequence[str]) -> None:
 
 def pack_tensors(tensors: Dict[str, np.ndarray], output_dir: str) -> Dict:
     """Write ``lora_weights.bin`` and ``lora_meta.json`` from a tensor map."""
+    blob, meta, meta_bytes = pack_tensor_map(tensors)
+    return _write_packed(output_dir, blob, meta, meta_bytes)
+
+
+def _write_packed(output_dir: str, blob: bytes, meta: Dict, meta_bytes: bytes) -> Dict:
+    """Write one packed tensor map to ``lora_weights.bin`` and ``lora_meta.json``."""
     bin_path = os.path.join(output_dir, LORA_WEIGHTS_RESOURCE)
     meta_path = os.path.join(output_dir, LORA_META_RESOURCE)
     _validate_distinct_paths((bin_path, meta_path))
     os.makedirs(output_dir, exist_ok=True)
-    blob, meta, meta_bytes = pack_tensor_map(tensors)
     _write_bytes_atomic(bin_path, blob)
     _write_bytes_atomic(meta_path, meta_bytes)
     logger.info("packed %d LoRA tensors (%d bytes) into %s", len(meta["tensors"]), meta["total_bytes"], output_dir)
@@ -362,9 +367,9 @@ def pack_tensors_with_meta(tensors: Dict[str, np.ndarray], meta_path: str, outpu
     """Derive a new layout and accept it only when it matches ``meta_path`` exactly."""
     _validate_distinct_paths((meta_path, os.path.join(output_dir, LORA_WEIGHTS_RESOURCE)))
     _validate_distinct_paths((meta_path, os.path.join(output_dir, LORA_META_RESOURCE)))
-    meta_bytes = pack_tensor_map(tensors)[2]
+    blob, meta, meta_bytes = pack_tensor_map(tensors)
     compare_layout_to_ref(meta_bytes, meta_path)
-    return pack_tensors(tensors, output_dir)
+    return _write_packed(output_dir, blob, meta, meta_bytes)
 
 
 def pack_gguf(gguf_path: str, output_dir: str, ref_meta_path: Optional[str] = None) -> Dict:

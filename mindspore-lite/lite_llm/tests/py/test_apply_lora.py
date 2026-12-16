@@ -24,7 +24,7 @@ onnx = pytest.importorskip("onnx")
 from onnx import TensorProto, helper, numpy_helper  # pylint: disable=wrong-import-position
 from lora.apply_lora import apply_lora, apply_lora_file  # pylint: disable=wrong-import-position
 from lora.lora_layout import (  # pylint: disable=wrong-import-position
-    GROUP_SIZE, PACKED_LORA_INPUT, meta_tensor_name, write_lora_meta,
+    GROUP_SIZE, LORA_WEIGHTS_INPUT, meta_tensor_name, write_lora_meta,
 )
 from lora.lora_pack import pack_tensors  # pylint: disable=wrong-import-position
 from utils.onnx_postprocess import NNRT_NON_KV_INPUTS, validate_contract  # pylint: disable=wrong-import-position
@@ -131,7 +131,7 @@ def test_apply_lora_inserts_official_ops_and_input_order(tmp_path):
     model = onnx.load(str(tmp_path / "lora.onnx"))
     names = [value.name for value in model.graph.input]
     assert names[:7] == NNRT_NON_KV_INPUTS
-    assert names[7] == PACKED_LORA_INPUT
+    assert names[7] == LORA_WEIGHTS_INPUT
     assert names[8] == "past_key_0"
     assert names[9] == "past_val_0"
     lora_a = [node for node in model.graph.node if node.op_type == "MsLoraA"]
@@ -299,6 +299,7 @@ def test_apply_lora_rejects_symbolic_feature_mismatch(tmp_path, quant_op, dimens
 
 @pytest.mark.parametrize("op,domain", [("MsQuant8N0Group32", "custom"), ("MatMul", ""), ("MsQuant4N0Group32", "")])
 def test_apply_lora_rejects_unsupported_target_operator(tmp_path, op, domain):
+    """LoRA rewrite rejects operators outside the MsQuant3/4 custom matmul set."""
     model = onnx.load(_one_layer_graph(str(tmp_path / "base.onnx")))
     pack_tensors(_full_module_tensors(), str(tmp_path / "pkg"))
     model.graph.node[0].op_type = op

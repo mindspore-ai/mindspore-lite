@@ -8,7 +8,8 @@
 
 ### 设计目标
 
-- **单文件自包含**：一个 `.msl` 即完整交付物；元数据是一份结构化 JSON，不再压平成 KV。
+- **单文件自包含**：一个 `.msl` 即完整交付物；元数据是一份结构化 JSON，不再压平成 KV
+  （LoRA 契约为例外：导出器把少量 LoRA 契约键写入 KV 区，见「容器字节参考 › KV 键注册表」）。
 - **编排显式化**：多个 omc 之间的级联关系（含视觉输出按 span 散射到文本图）在 manifest 里声明，
   运行时加载后据此生成执行编排器，不在 C++ 里按模型硬编码。
 - **稳定**：布局与语义分离。改容器布局必须升 `version`；manifest 只加字段不升版本。
@@ -23,7 +24,7 @@
 |                  | resource_count u32 | alignment u32 | reserved u32   |
 +------------------+----------------------------------------------------+
 | KV 区            | kv_count 条元数据（编码见「容器字节参考」）；       |
-|                  | 当前导出恒为 0，元数据全部走 manifest.json          |
+|                  | 普通模型包为 0；LoRA 基模/适配器包写 LoRA 契约键     |
 +------------------+----------------------------------------------------+
 | 资源表           | resource_count 条 × 88B                             |
 |                  | name[64] | offset u64 | size u64 | access u32 | rsv |
@@ -38,7 +39,7 @@
 |------|----|---------------------------------------------|
 | magic | `2E 4D 53 4C`（".MSL"） | 按字节比较                        |
 | version | `1` | 容器布局版本；未知 version 运行时拒绝        |
-| kv_count | N | KV 元数据条数（当前导出为 0）                |
+| kv_count | N | KV 元数据条数（普通包为 0，LoRA 包见「KV 键注册表」） |
 | resource_count | M | 资源条数                                    |
 | alignment | `4096` | payload 对齐粒度                            |
 | reserved | `0` | 保留                                        |
@@ -449,6 +450,7 @@ exporter 生成 manifest 并打包 msl 时必须遵守以下五条准则；违�
 | 17 | `lora` 输入禁止 `inplace`，不进 sharing；每图至多一个；带 LoRA 的图在 Compile 期要求所有目标字节大小一致 | [ParseTensor](../src/manifest/graph_manifest.cc) / [ValidateSharedInputPair](../src/manifest/graph_manifest.cc) / [ParseGraph](../src/manifest/graph_manifest.cc) / [Pipeline::Compile](../src/pipeline/pipeline.cc) | Load + Compile |
 | 18 | 13 个 `sample_*` 输入必须全部声明或全部不声明，且与 `token` 输出成对出现；`token` 运行时必须为 int32 标量 | [LlmGraphNode::OnInit](../src/graph/llm_graph_node.cc) / [LlmGraphNode::OnBuild](../src/graph/llm_graph_node.cc) | Init + Build（Compile 期） |
 | 19 | `skip_lmhead` 必须为 int32 `[1]`，且要求 `options.embedding_format` 为 `s16s4` / `w4a16` | [LlmGraphNode::OnInit](../src/graph/llm_graph_node.cc) | Init（Compile 期） |
+| 20 | 容器 KV `lora.present = true` ⇒ 资源表含 `lora_meta.json` 且其 SHA-256 等于 `lora_id`（文件存在/非空由导出器强制）；`total_bytes`、`lora.input_name` 与 JCS 规范化由同一份 meta 单一来源生成，导出期不做独立比对 | 导出器 [`_validate_lora_meta`](../export/utils/msl_pack.py) | 导出 |
 
 #### 导出门禁
 
@@ -480,8 +482,9 @@ exporter 生成 manifest 并打包 msl 时必须遵守以下五条准则；违�
 资源表的路径 / access 规则，以及各资源的内容格式。
 
 KV 区每条记录：`key_len u32 | key(UTF-8) | type u32 | value_len u32 | value(按 type 编码)`。
-当前导出器把全部元数据写进 `manifest.json`，KV 区恒为空（`kv_count = 0`）；容器仍保留 KV
-编码能力，运行时按下表解码。
+普通模型包把全部元数据写进 `manifest.json`，KV 区为空（`kv_count = 0`）。LoRA 基模包与
+LoRA 适配器包例外：导出器把下文「KV 键注册表」中的 LoRA 契约键写入 KV 区，运行时经
+`ReadLoraKv` 读取；适配器包不含 `manifest.json`。KV 编码如下表。
 
 ### KV Value Types（封闭集合）
 
@@ -499,6 +502,26 @@ KV 区每条记录：`key_len u32 | key(UTF-8) | type u32 | value_len u32 | valu
 - **未知 type** → 运行时**拒绝**（布局契约被破坏，必须升 version 才能加类型）。
 - **未知 key** → 运行时**跳过**（容忍，不报错）——加键不升 version，
   新键只被理解它的新版本运行时消费，旧运行时照常加载。
+
+### KV 键注册表（LoRA 契约）
+
+只有 LoRA 导出路径写 KV（`export/mslite_llm_export.py` 的 `_base_lora_kv` 与
+[`pack_lora_adapter_msl`](../export/utils/msl_pack.py)）。键名、类型与适用包如下，其它键一律不写：
+
+| 键 | 类型 | 适用包 | 含义 |
+|----|------|--------|------|
+| `lora.present` | bool | LoRA 基模 | 文本图带 `role = lora` 输入；为 `true` 时蕴涵规则 20 |
+| `lora.input_name` | string | LoRA 基模 | 文本图 `role = lora` 输入的图内名（当前 `lora_weights`） |
+| `lora.rank` | uint | LoRA 基模 | 适配器 rank（取自 `lora_meta.json`，当前 16） |
+| `lora.total_bytes` | uint | 基模 / 适配器 | 全部 LoRA 张量字节数；基模用它生成 `lora` 输入的 shape `[total_bytes]` |
+| `lora_id` | string | 基模 / 适配器 | 布局指纹：`lora_meta.json` 规范化字节的 SHA-256 摘要；运行时用它匹配基模与适配器 |
+| `package.kind` | string | 适配器 | 固定 `"lora"`，运行时据此走适配器装载分支 |
+| `model.format_version` | string | 适配器 | 固定 `"1.0"` |
+
+资源约束：基模包在 `lora.present = true` 时必须内嵌 `lora_meta.json`（导出门禁强制，见规则 20）；
+适配器包只含 `lora_meta.json` 与 `lora_weights.bin` 两个资源，没有 `manifest.json`。
+`lora_meta.json` 的字段、JCS 规范化与 32 字节对齐规则见 [DESIGN.md §5](DESIGN.md) 与
+`export/lora/lora_layout.py`。
 
 ### Resource Table
 
