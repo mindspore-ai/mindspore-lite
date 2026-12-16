@@ -139,6 +139,23 @@ MSLLM_API MSLLMStatus MSLLMSetGenerationConfig(MSLLMModelHandle llm_model, const
 MSLLM_API MSLLMStatus MSLLMGetGenerationConfig(MSLLMModelHandle llm_model, MSLLMGenerationConfig *config);
 
 /**
+ * @brief Read the most recent MSLLMGenerate or MSLLMStreamGenerate statistics.
+ *
+ * Query after generation returns and before the next generation starts.
+ * Aborted requests retain partial statistics. A failed inference invalidates
+ * the previous result. Timing includes pipeline execution and sampling but
+ * excludes tokenization, text decoding and user callbacks.
+ *
+ * @param llm_model Generation model handle.
+ * @param stats Caller-owned output. Set struct_size to sizeof(*stats) on entry.
+ *        Only fields within the returned struct_size are available.
+ * @return kMSLLM_SUCCESS, kMSLLM_ERROR_BUSY during generation,
+ *         kMSLLM_ERROR_BUFFER_TOO_SMALL for less than the original layout,
+ *         or kMSLLM_ERROR_INVALID_ARGS for invalid arguments or no result.
+ */
+MSLLM_API MSLLMStatus MSLLMGetGenerationStats(MSLLMModelHandle llm_model, MSLLMGenerationStats *stats);
+
+/**
  * @brief Render a full prompt from role/content messages using the model's
  *        chat template (loaded from the model package).
  *

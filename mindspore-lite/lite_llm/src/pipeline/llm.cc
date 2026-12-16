@@ -29,7 +29,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <climits>
+#include <cstddef>
 #include <cstring>
 #include <functional>
 #include <mutex>
@@ -153,6 +155,7 @@ MSLLMStatus PrepareGeneration(InternalEngine *e, const char *prompt, std::vector
       return kMSLLM_ERROR_INVALID_ARGS;
     }
     e->abort_flag.store(false);
+    e->generation_stats = {};
     e->active_generation_id.store(++e->last_generation_id);
     e->state.store(EngineState::Value::kGenerating);
   }
@@ -204,6 +207,9 @@ struct GenerationOutcome {
 GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &input_ids, int32_t max_new,
                                 const std::atomic<bool> *cancel,
                                 const std::function<size_t(const int32_t *, size_t)> &consume_batch) {
+  auto &stats = e->generation_stats;
+  stats.struct_size = sizeof(stats);
+  stats.input_tokens = static_cast<int32_t>(input_ids.size());
   if (cancel != nullptr && cancel->load()) {
     return {kMSLLM_SUCCESS, kMSLLM_STOPPED_BY_USER, false};
   }
@@ -217,7 +223,16 @@ GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &i
   size_t remaining_tokens = max_new > 0 ? std::min(capacity, static_cast<size_t>(max_new)) : capacity;
   int32_t token_id = -1;
   mslite_llm::PipelineOutput backend_output;
-  if (!StepForward(e, request, true, &token_id, &backend_output)) {
+  std::chrono::duration<double, std::milli> step_time{};
+  double decode_ms = 0;
+  auto run_step = [e, &request, &token_id, &backend_output, &step_time](bool prompt) {
+    const auto start = std::chrono::steady_clock::now();
+    const bool ok = StepForward(e, request, prompt, &token_id, &backend_output);
+    step_time = std::chrono::steady_clock::now() - start;
+    return ok;
+  };
+  if (!run_step(true)) {
+    stats = {};
     return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR};
   }
   int32_t position = static_cast<int32_t>(input_ids.size()) - 1;
@@ -235,6 +250,13 @@ GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &i
       position += static_cast<int32_t>(count);
       generated_count += static_cast<int32_t>(count);
       remaining_tokens -= count;
+      if (!emitted_token) {
+        stats.ttft_ms = step_time.count();
+      } else {
+        decode_ms += step_time.count();
+        stats.tpot_ms = decode_ms / (generated_count - 1);
+      }
+      stats.output_tokens = generated_count;
       emitted_token = true;
     }
     if (cancel != nullptr && cancel->load()) {
@@ -250,7 +272,8 @@ GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &i
     request.input_ids = &token_id;
     request.input_len = 1;
     request.position = position;
-    if (!StepForward(e, request, false, &token_id, &backend_output)) {
+    if (!run_step(false)) {
+      stats = {};
       return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR, emitted_token};
     }
   }
@@ -264,7 +287,9 @@ MSLLMStatus GenerateText(InternalEngine *e, const std::vector<int32_t> &input_id
     RunGeneration(e, input_ids, max_new, cancel, [e, &generated_ids](const int32_t *ids, size_t count) {
       size_t consumed = 0;
       for (; consumed < count; ++consumed) {
-        if (e->tokenizer->IsStopTokenId(ids[consumed])) break;
+        if (e->tokenizer->IsStopTokenId(ids[consumed])) {
+          break;
+        }
         generated_ids.push_back(ids[consumed]);
       }
       return consumed;
@@ -282,10 +307,14 @@ MSLLMStatus GenerateStream(InternalEngine *e, const std::vector<int32_t> &input_
       std::string delta;
       size_t consumed = 0;
       for (; consumed < count; ++consumed) {
-        if (e->tokenizer->IsStopTokenId(ids[consumed])) break;
+        if (e->tokenizer->IsStopTokenId(ids[consumed])) {
+          break;
+        }
         delta += e->tokenizer->DecodeIncremental(ids[consumed]);
       }
-      if (consumed != 0) callback(delta.c_str(), kMSLLM_RUNNING, user_data);
+      if (consumed != 0) {
+        callback(delta.c_str(), kMSLLM_RUNNING, user_data);
+      }
       return consumed;
     });
   if (result.status != kMSLLM_SUCCESS && !result.emitted_token) {
@@ -607,6 +636,30 @@ MSLLMStatus MSLLMStreamGenerate(MSLLMModelHandle llm_model, const char *prompt, 
   status = GenerateStream(e, input_ids, cfg.max_new_tokens, callback, user_data);
   FinishGeneration(e);
   return status;
+}
+
+MSLLMStatus MSLLMGetGenerationStats(MSLLMModelHandle llm_model, MSLLMGenerationStats *stats) {
+  auto *e = reinterpret_cast<InternalEngine *>(llm_model);
+  if (e == nullptr || stats == nullptr || e->task != mslite_llm::pipeline::EngineTask::kGeneration) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  constexpr size_t kV1Size = offsetof(MSLLMGenerationStats, tpot_ms) + sizeof(double);
+  if (stats->struct_size < kV1Size) {
+    return kMSLLM_ERROR_BUFFER_TOO_SMALL;
+  }
+  std::lock_guard<std::mutex> lock(e->engine_mutex);
+  if (e->state.load() == EngineState::Value::kGenerating) {
+    return kMSLLM_ERROR_BUSY;
+  }
+  if (e->state.load() != EngineState::Value::kReady || e->generation_stats.struct_size == 0) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  const size_t bytes = std::min(stats->struct_size, sizeof(*stats));
+  if (memcpy_s(stats, bytes, &e->generation_stats, bytes) != EOK) {
+    return kMSLLM_ERROR_INTERNAL;
+  }
+  stats->struct_size = bytes;
+  return kMSLLM_SUCCESS;
 }
 
 MSLLMStatus MSLLMAbort(MSLLMModelHandle llm_model) {

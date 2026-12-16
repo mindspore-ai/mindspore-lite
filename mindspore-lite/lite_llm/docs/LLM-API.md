@@ -436,6 +436,53 @@ MSLLMStatus MSLLMAbort(MSLLMModelHandle llm_model);
 
 ```
 
+###### **查询生成统计（MSLLMGetGenerationStats）**
+
+每个模型仅保留最近一次生成的统计。请在 `MSLLMGenerate` 或 `MSLLMStreamGenerate` 返回后、下一次生成开始前查询。
+不要在流式回调中查询。调用 `MSLLMAbort` 后仍需等待生成接口返回，届时可以查询中止前已完成部分的统计。
+新一轮生成开始时清空上一轮统计。推理失败时无法查询本轮统计，即使流式回调已经收到部分文本。
+
+```C
+typedef struct {
+  size_t struct_size;
+  int32_t input_tokens;
+  int32_t output_tokens;
+  double ttft_ms;
+  double tpot_ms;
+} MSLLMGenerationStats;
+
+MSLLMStatus MSLLMGetGenerationStats(MSLLMModelHandle llm_model, MSLLMGenerationStats *stats);
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `input_tokens` | 完整 prompt 编码后的 Token 数，包括实际编码的模板和特殊 Token |
+| `output_tokens` | 实际接受的输出 Token 数，包含首 Token，排除 EOS 等停止 Token 和未接受的候选 Token |
+| `ttft_ms` | 首次产生有效输出的推理步骤耗时（毫秒），无输出时为 0 |
+| `tpot_ms` | 首批之后产生有效输出的推理步骤总耗时（毫秒）除以 `output_tokens - 1`，输出不足两个 Token 时为 0 |
+
+计时包含推理步骤内的模型执行与采样，排除输入编码、文本解码、用户回调和仅产生停止 Token 的步骤。
+一次推理步骤可以产生多个 Token，因此流式回调次数不一定等于 `output_tokens`。
+
+每次查询前将 `struct_size` 设为调用方结构体的字节数。运行库按双方结构体大小的较小值写入，并在成功时将实际写入字节数返回到 `struct_size`。
+后续版本只在结构体尾部追加字段。读取新增字段前，应确认返回的字节数覆盖该字段的全部内容。
+
+```C
+MSLLMGenerationStats stats = {0};
+stats.struct_size = sizeof(stats);
+if (MSLLMGetGenerationStats(llm_model, &stats) == kMSLLM_SUCCESS) {
+  printf("TTFT = %.2f ms, TPOT = %.2f ms\n", stats.ttft_ms, stats.tpot_ms);
+}
+```
+
+| 返回值 | 含义 |
+| --- | --- |
+| `kMSLLM_SUCCESS` | 查询成功 |
+| `kMSLLM_ERROR_BUSY` | 模型正在生成，请等待生成接口返回 |
+| `kMSLLM_ERROR_BUFFER_TOO_SMALL` | `struct_size` 小于首版结构体所需大小，未写入数据 |
+| `kMSLLM_ERROR_INVALID_ARGS` | 句柄或输出指针为 NULL、模型类型不支持生成，或当前没有可用的统计 |
+| `kMSLLM_ERROR_INTERNAL` | 复制统计数据失败 |
+
 ###### **LoRA 接口（MSLLMSetLora / MSLLMResetLora）**
 
 ```C

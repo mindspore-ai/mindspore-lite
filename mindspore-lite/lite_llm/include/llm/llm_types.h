@@ -127,6 +127,19 @@ typedef struct {
 } MSLLMGenerationConfig;
 
 /**
+ * Statistics for one generation. Future revisions may only append fields.
+ * Set struct_size to sizeof(MSLLMGenerationStats) before each query.
+ * On success it reports the number of bytes written by the runtime.
+ */
+typedef struct {
+  size_t struct_size;
+  int32_t input_tokens;  /**< Full encoded prompt length. */
+  int32_t output_tokens; /**< Accepted tokens, excluding stop tokens. */
+  double ttft_ms;        /**< Inference time to the first output token, or zero if none. */
+  double tpot_ms;        /**< Mean inference time per subsequent token, or zero for fewer than two tokens. */
+} MSLLMGenerationStats;
+
+/**
  * @brief Streaming callback, invoked once per confirmed token batch.
  *
  * Runs on the caller's thread, inside the MSLLMStreamGenerate call.
