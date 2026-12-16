@@ -181,7 +181,7 @@ int DspSubGraph::Execute(const KernelCallBack &before, const KernelCallBack &aft
   MS_ASSERT(allocator_ != nullptr);
   for (auto &tensor : in_tensors()) {
     MS_ASSERT(tensor);
-    if (tensor->data() == nullptr) {
+    if (tensor->data() == nullptr && tensor->data_type() != kObjectTypeTensorType) {
       MS_LOG(ERROR) << "Dsp subgraph input tensor data is null";
       return RET_ERROR;
     }
