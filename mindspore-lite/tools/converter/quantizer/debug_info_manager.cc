@@ -16,7 +16,9 @@
 
 #include <fstream>
 #include <map>
+#include <memory>
 #include "tools/converter/quantizer/debug_info_manager.h"
+#include "src/litert/inner_allocator.h"
 #include "src/litert/tensor_category.h"
 #include "src/common/log_adapter.h"
 #include "include/errorcode.h"
@@ -266,6 +268,14 @@ int DebugInfoManager::SetQuantStaticInfo(const std::vector<mindspore::lite::Tens
                                          const quant::DebugMode &debug_mode) {
   CHECK_NULL_RETURN(op_parameter);
   CHECK_NULL_RETURN(quant_debug_info);
+  const auto element_count = tensor.ElementsNum();
+  constexpr int64_t kMaxFloatCount = MAX_MALLOC_SIZE / static_cast<int64_t>(sizeof(float));
+  if (element_count <= 0 || element_count > kMaxFloatCount) {
+    MS_LOG(ERROR) << "Invalid quantized tensor element count.";
+    return RET_ERROR;
+  }
+  const auto data_count = static_cast<size_t>(element_count);
+  const auto buf_size = data_count * sizeof(float);
   auto preferred_dim =
     mindspore::lite::WeightDecoder::GetPreferredDim(inputs, op_parameter, tensor_index, tensor.shape(), Version());
   float *quant_data;
@@ -282,11 +292,11 @@ int DebugInfoManager::SetQuantStaticInfo(const std::vector<mindspore::lite::Tens
     return RET_ERROR;
   }
   CHECK_NULL_RETURN(quant_data);
+  std::unique_ptr<float, decltype(&free)> owned_data(quant_data == tensor.data() ? nullptr : quant_data, free);
   if (debug_mode == quant::DETAIL) {
-    GetStatByTensor<float>(static_cast<float *>(quant_data), tensor.ElementsNum(), quant_debug_info);
+    GetStatByTensor(quant_data, data_count, quant_debug_info);
   }
 
-  size_t buf_size = tensor.ElementsNum() * sizeof(float);
   quant_debug_info->tensor_data.data = malloc(buf_size);
   CHECK_MALLOC_RES(quant_debug_info->tensor_data.data, RET_NULL_PTR);
   auto ret = memcpy_s(quant_debug_info->tensor_data.data, buf_size, quant_data, buf_size);
@@ -294,17 +304,11 @@ int DebugInfoManager::SetQuantStaticInfo(const std::vector<mindspore::lite::Tens
     MS_LOG(ERROR) << "memcpy memory failed.";
     free(quant_debug_info->tensor_data.data);
     quant_debug_info->tensor_data.data = nullptr;
-    if (quant_data != static_cast<float *>(tensor.data())) {
-      free(quant_data);
-    }
-    return false;
-  }
-  if (quant_data != static_cast<float *>(tensor.data())) {
-    free(quant_data);
+    return RET_ERROR;
   }
   quant_debug_info->tensor_data.data_type = kNumberTypeFloat32;
   quant_debug_info->tensor_data.size = buf_size;
-  quant_debug_info->tensor_data.elements_num = static_cast<size_t>(tensor.ElementsNum());
+  quant_debug_info->tensor_data.elements_num = data_count;
   return RET_OK;
 }
 

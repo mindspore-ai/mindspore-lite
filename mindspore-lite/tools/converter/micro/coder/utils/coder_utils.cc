@@ -34,7 +34,7 @@ template <typename T>
 void TensorDataToFile(const lite::Tensor *tensor, std::ofstream &ofs) {
   CHECK_NULL_RETURN_VOID(tensor);
   const int NUM = 45;
-  T *data = reinterpret_cast<T *>(tensor->data());
+  T *data = static_cast<T *>(tensor->data());
   CHECK_NULL_RETURN_VOID(data);
   ofs << "{\n";
   if (typeid(T) == typeid(float)) {

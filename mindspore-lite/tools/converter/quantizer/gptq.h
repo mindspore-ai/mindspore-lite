@@ -68,6 +68,9 @@ class Gptq {
 
  private:
   int Init();
+  bool HasValidDimensions(int64_t weight_count) const;
+  int QuantizeBlock(int start, int end, const std::vector<float> &hinv, std::vector<float> *loss);
+  void ApplyBlockError(int start, int end, const std::vector<float> &error, const std::vector<float> &hinv);
 
   int FindQuantParams(const float *weight_data, std::vector<int> dims, int element_count, int prefer_dim,
                       std::vector<schema::QuantParamT> *quant_params);

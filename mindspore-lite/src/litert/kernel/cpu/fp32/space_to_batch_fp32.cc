@@ -26,19 +26,27 @@ using mindspore::schema::PrimitiveType_SpaceToBatch;
 using mindspore::schema::PrimitiveType_SpaceToBatchND;
 
 namespace mindspore::kernel {
-void SpaceToBatchCPUKernel::ProcessInput() {
-  auto block_shape_data = in_tensors_.at(SECOND_INPUT)->data();
-  auto block_shape = static_cast<int *>(block_shape_data);
-  MS_ASSERT(block_shape != nullptr);
-  for (int i = 0; i < in_tensors_.at(SECOND_INPUT)->ElementsNum(); i++) {
-    param_->block_sizes_[i] = block_shape[i];
+int SpaceToBatchCPUKernel::ProcessInput() {
+  const auto *block_tensor = in_tensors_.at(SECOND_INPUT);
+  const auto *padding_tensor = in_tensors_.at(THIRD_INPUT);
+  if (block_tensor == nullptr || padding_tensor == nullptr) {
+    return RET_ERROR;
   }
-  auto padding_data = in_tensors_.at(THIRD_INPUT)->data();
-  auto padding = static_cast<int *>(padding_data);
-  MS_ASSERT(padding != nullptr);
-  for (int i = 0; i < in_tensors_.at(THIRD_INPUT)->ElementsNum(); i++) {
-    param_->paddings_[i] = padding[i];
+  const auto *block_shape = static_cast<const int *>(block_tensor->data());
+  const auto *paddings = static_cast<const int *>(padding_tensor->data());
+  const auto block_count = block_tensor->ElementsNum();
+  constexpr auto kPaddingCount = sizeof(param_->paddings_) / sizeof(param_->paddings_[0]);
+  if (block_shape == nullptr || paddings == nullptr || (block_count != 1 && block_count != DIMENSION_2D) ||
+      padding_tensor->ElementsNum() != static_cast<int64_t>(kPaddingCount)) {
+    MS_LOG(ERROR) << "Invalid SpaceToBatch block shape or paddings.";
+    return RET_ERROR;
   }
+  param_->block_sizes_[0] = block_shape[0];
+  param_->block_sizes_[1] = block_count == DIMENSION_2D ? block_shape[1] : 1;
+  for (size_t i = 0; i < kPaddingCount; ++i) {
+    param_->paddings_[i] = block_count == DIMENSION_2D || i < DIMENSION_2D ? paddings[i] : 0;
+  }
+  return RET_OK;
 }
 
 int SpaceToBatchCPUKernel::Prepare() {
@@ -64,13 +72,10 @@ int SpaceToBatchCPUKernel::ReSize() {
   if (in_tensors_.size() == DIMENSION_3D) {
     if (in_tensors_.at(SECOND_INPUT) != nullptr && in_tensors_.at(SECOND_INPUT)->IsConst() &&
         in_tensors_.at(THIRD_INPUT) != nullptr && in_tensors_.at(THIRD_INPUT)->IsConst()) {
-      if (in_tensors_.at(SECOND_INPUT)->ElementsNum() > static_cast<int>(COMM_SHAPE_SIZE) ||
-          in_tensors_.at(THIRD_INPUT)->ElementsNum() > static_cast<int>(COMM_SHAPE_SIZE)) {
-        MS_LOG(ERROR) << "SpaceToBatch invalid input size, block_shape: " << in_tensors_.at(SECOND_INPUT)->ElementsNum()
-                      << ", paddings: " << in_tensors_.at(THIRD_INPUT)->ElementsNum();
-        return RET_ERROR;
+      auto ret = ProcessInput();
+      if (ret != RET_OK) {
+        return ret;
       }
-      ProcessInput();
     }
   }
   auto input_tensor = in_tensors_.at(FIRST_INPUT);
@@ -106,14 +111,14 @@ int SpaceToBatchCPUKernel::Run() {
   output_ptr_ = out_tensors_[FIRST_INPUT]->data();
   CHECK_NULL_RETURN(output_ptr_);
   if (in_tensors_.size() == DIMENSION_3D) {
+    if (in_tensors_.at(SECOND_INPUT) == nullptr || in_tensors_.at(THIRD_INPUT) == nullptr) {
+      return RET_ERROR;
+    }
     if (!in_tensors_.at(SECOND_INPUT)->IsConst() || !in_tensors_.at(THIRD_INPUT)->IsConst()) {
-      if (in_tensors_.at(SECOND_INPUT)->ElementsNum() > static_cast<int>(COMM_SHAPE_SIZE) ||
-          in_tensors_.at(THIRD_INPUT)->ElementsNum() > static_cast<int>(COMM_SHAPE_SIZE)) {
-        MS_LOG(ERROR) << "SpaceToBatch invalid input size, block_shape: " << in_tensors_.at(SECOND_INPUT)->ElementsNum()
-                      << ", paddings: " << in_tensors_.at(THIRD_INPUT)->ElementsNum();
-        return RET_ERROR;
+      auto ret = ProcessInput();
+      if (ret != RET_OK) {
+        return ret;
       }
-      ProcessInput();
     }
   }
   auto ret = ParallelLaunch(this->ms_context_, SpaceToBatchFp32Run, this, op_parameter_->thread_num_);

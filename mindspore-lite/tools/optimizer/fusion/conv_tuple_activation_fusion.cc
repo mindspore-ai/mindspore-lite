@@ -58,7 +58,7 @@ const AnfNodePtr ConvTupleActivationFusion::Process(const FuncGraphPtr &func_gra
     return nullptr;
   }
   auto act_prim = ops::GetOperator<mindspore::ops::Activation>(act_node->input(0));
-  MS_ASSERT(act_prim != nullptr);
+  MS_CHECK_TRUE_RET(act_prim != nullptr, nullptr);
   auto act_prim_c = act_prim->GetPrim();
   MS_ASSERT(act_prim_c != nullptr);
   if (act_prim_c->GetAttr(ops::kActivationType) == nullptr ||
@@ -84,7 +84,7 @@ const AnfNodePtr ConvTupleActivationFusion::Process(const FuncGraphPtr &func_gra
     }
     if (CheckPrimitiveType(conv_node, prim::kPrimConv2DFusion)) {
       auto conv_prim = ops::GetOperator<mindspore::ops::Conv2DFusion>(conv_cnode->input(0));
-      MS_ASSERT(conv_prim != nullptr);
+      MS_CHECK_TRUE_RET(conv_prim != nullptr, nullptr);
       auto conv_prim_c = conv_prim->GetPrim();
       MS_ASSERT(conv_prim_c != nullptr);
       if (conv_prim_c->GetAttr(ops::kActivationType) == nullptr ||

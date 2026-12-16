@@ -19,6 +19,7 @@
 #include <vector>
 #include <string>
 #include <unordered_map>
+#include "include/securec.h"
 #include "mindspore/ops/op_def/sequence_ops.h"
 #include "mindspore/ops/op_def/image_ops.h"
 #include "mindspore/ops/op_def/framework_ops.h"
@@ -210,11 +211,13 @@ STATUS GetCastDstDataType(const CNodePtr &cnode, int *perm) {
     MS_LOG(ERROR) << "cast data type is invalid.";
     return lite::RET_ERROR;
   }
-  if (data_info.data_.size() != sizeof(int32_t)) {
+  int32_t value = 0;
+  if (data_info.data_.size() != sizeof(value) ||
+      memcpy_s(&value, sizeof(value), data_info.data_.data(), sizeof(value)) != EOK) {
     MS_LOG(ERROR) << "Data and datatype of data-info not match.";
-    return false;
+    return lite::RET_ERROR;
   }
-  *perm = reinterpret_cast<int *>(data_info.data_.data())[0];
+  *perm = value;
   return lite::RET_OK;
 }
 

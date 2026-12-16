@@ -79,12 +79,20 @@ int ReduceScatterCPUKernel::Run() {
   data_type_ = in_tensors().front()->data_type();
 
   void *reduce_data = ms_context_->allocator->Malloc(in_data_size);
+  if (reduce_data == nullptr) {
+    MS_LOG(ERROR) << "Allocating the ReduceScatter buffer failed.";
+    return lite::RET_ERROR;
+  }
   InitReduceData(reduce_data, in_ele_size);
 
   for (int i = 0; i < rank; i++) {
     /* update in_tensor by rank id */
     auto in_tensor = in_tensors().front();
-    DoReduceScatter(in_tensor->data(), reduce_data, in_ele_size);
+    const auto ret = DoReduceScatter(in_tensor->data(), reduce_data, in_ele_size);
+    if (ret != lite::RET_OK) {
+      ms_context_->allocator->Free(reduce_data);
+      return ret;
+    }
   }
 
   for (int i = 0; i < rank; i++) {

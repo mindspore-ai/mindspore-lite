@@ -181,10 +181,11 @@ bool MultiConvSplit::SplitSingleConv(const AnfNodePtr &ori_node, const std::vect
   auto ori_conv_cnode = ori_node->cast<CNodePtr>();
   MS_CHECK_TRUE_MSG(ori_conv_cnode != nullptr, false, "ori_conv_cnode is nullptr!");
   auto ori_attr = ops::GetOperator<ops::Conv2DFusion>(ori_conv_cnode->input(lite::kAnfPrimitiveIndex));
-  MS_ASSERT(ori_attr != nullptr);
+  MS_CHECK_TRUE_RET(ori_attr != nullptr, false);
   for (int output_conv_index = 0; output_conv_index < static_cast<int>(split_info_.out_num); output_conv_index++) {
     // Create Conv node attr
     auto conv_prim = CopyConvPrim(ori_attr);
+    MS_CHECK_TRUE_RET(conv_prim != nullptr, false);
     auto ori_node_name = ori_node->fullname_with_scope();
     auto graph_node_input_shapes = Spliter::GetInstance()->graph_node_input_shapes();
     auto input_shape_iter = graph_node_input_shapes.find(ori_node_name);

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <vector>
 #include "common/common_test.h"
 #include "nnacl_c/infer/space_to_batch_nd_infer.h"
 
@@ -169,6 +170,44 @@ TEST_F(SpaceToBatchNdInferTest, SpaceToBatchNdInferTest3) {
   }
   for (size_t i = 0; i < outputs.size(); i++) {
     delete outputs[i];
+  }
+}
+
+TEST_F(SpaceToBatchNdInferTest, ChecksBlockAndPaddingCounts) {
+  TensorC input{};
+  input.shape_size_ = 4;
+  SetShape(input.shape_, {1, 4, 4, 1}, input.shape_size_);
+  input.format_ = Format_NHWC;
+
+  int block_values[] = {2, 2, 2, 2, 2};
+  int padding_values[] = {0, 0, 0, 0};
+  TensorC blocks{};
+  blocks.shape_size_ = 1;
+  blocks.data_ = block_values;
+  TensorC paddings{};
+  paddings.shape_size_ = 1;
+  paddings.shape_[0] = 4;
+  paddings.data_ = padding_values;
+  TensorC output{};
+  const TensorC *inputs[] = {&input, &blocks, &paddings};
+  TensorC *outputs[] = {&output};
+  SpaceToBatchParameter parameter{};
+
+  for (int block_count : {0, 3, 5}) {
+    blocks.shape_[0] = block_count;
+    EXPECT_EQ(SpaceToBatchNdInferShape(inputs, 3, outputs, 1, &parameter.op_parameter_), NNACL_ERR)
+      << "block count = " << block_count;
+  }
+  blocks.shape_[0] = 2;
+  paddings.shape_[0] = 3;
+  EXPECT_EQ(SpaceToBatchNdInferShape(inputs, 3, outputs, 1, &parameter.op_parameter_), NNACL_ERR);
+  paddings.shape_[0] = 4;
+  for (int block_count : {1, 2}) {
+    blocks.shape_[0] = block_count;
+    ASSERT_EQ(SpaceToBatchNdInferShape(inputs, 3, outputs, 1, &parameter.op_parameter_), NNACL_OK);
+    EXPECT_EQ(output.shape_[0], block_count == 1 ? 2 : 4);
+    EXPECT_EQ(output.shape_[1], 2);
+    EXPECT_EQ(output.shape_[2], block_count == 1 ? 4 : 2);
   }
 }
 

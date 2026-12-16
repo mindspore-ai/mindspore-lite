@@ -82,9 +82,8 @@ OperatorInfoPtr ParallelPass::CreateParallelOperator(const CNodePtr &cnode, cons
     if (!CheckPrimitiveType(cnode, schmea_id.first)) {
       continue;
     }
-    auto split_key_pair = kParallelSchemaId.find(schmea_id.first);
-    auto split_schema_id = split_key_pair->second.first;
-    auto split_type_id = split_key_pair->second.second;
+    auto split_schema_id = schmea_id.second.first;
+    auto split_type_id = schmea_id.second.second;
     SplitOpKey op_key = SplitOpKey(split_schema_id, split_type_id, is_depth_wise_);
     auto op_create_func = OperatorInfoFactory::GeInstance()->FindOperatorInfo(op_key);
     if (op_create_func == nullptr) {

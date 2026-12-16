@@ -173,7 +173,9 @@ int LstmInt8Coder::DoCode(CoderContext *context) {
   std::string hidden_state_addr = allocator_->GetRuntimeAddr(output_hidden_state_t, true);
 
   int8_t *packed_h_init = (int8_t *)(allocator_->Malloc(kNumberTypeInt8, hidden, kOfflinePackWeight));
+  MS_CHECK_TRUE_MSG(packed_h_init != nullptr, RET_ERROR, "Malloc packed_h_init failed.");
   int8_t *h_init_addr = (int8_t *)(hidden_init_tensor->MutableData());
+  MS_CHECK_TRUE_MSG(h_init_addr != nullptr, RET_ERROR, "hidden_init_tensor data is nullptr.");
   for (int i = 0; i < hidden; i++) {
     float tmp = ((float)h_init_addr[i] - h_init_zp) * h_init_scale;
     int32_t tmp_fp32 = (tmp / hidden_out_scale) + hidden_out_zp;

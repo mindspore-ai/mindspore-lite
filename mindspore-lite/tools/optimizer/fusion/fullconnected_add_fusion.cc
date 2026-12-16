@@ -94,7 +94,7 @@ int CalNewCnodeBias(const AnfNodePtr &add_weight_node, const CNodePtr &fc_cnode)
     return RET_ERROR;
   }
   std::vector<int64_t> fc_bias_shape = fc_bias_tensor->shape();
-  auto fc_bias_data = reinterpret_cast<float *>(fc_bias_tensor->data_c());
+  auto fc_bias_data = static_cast<float *>(fc_bias_tensor->data_c());
   MS_CHECK_TRUE_RET(fc_bias_data != nullptr, RET_ERROR);
 
   std::shared_ptr<tensor::Tensor> add_weight_tensor = GetTensorInfo(add_weight_node);
@@ -105,7 +105,7 @@ int CalNewCnodeBias(const AnfNodePtr &add_weight_node, const CNodePtr &fc_cnode)
   }
   std::vector<int64_t> add_weight_shape = add_weight_tensor->shape();
   MS_CHECK_TRUE_RET(fc_bias_shape == add_weight_shape, RET_ERROR);
-  auto add_weight_data = reinterpret_cast<float *>(add_weight_tensor->data_c());
+  auto add_weight_data = static_cast<float *>(add_weight_tensor->data_c());
   MS_CHECK_TRUE_RET(add_weight_data != nullptr, RET_ERROR);
 
   for (int64_t i = 0; i < fc_bias_shape[0]; ++i) {

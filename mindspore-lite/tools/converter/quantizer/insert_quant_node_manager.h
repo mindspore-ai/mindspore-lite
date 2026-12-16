@@ -16,10 +16,12 @@
 
 #ifndef MINDSPORE_LITE_TOOLS_CONVERTER_QUANTIZER_INSERT_QUANT_NODE_MANAGER_H_
 #define MINDSPORE_LITE_TOOLS_CONVERTER_QUANTIZER_INSERT_QUANT_NODE_MANAGER_H_
+#include <array>
 #include <vector>
 #include <set>
 #include <string>
 #include <memory>
+#include <limits>
 #include "include/errorcode.h"
 #include "ir/anf.h"
 #include "ir/dtype/type_id.h"
@@ -29,6 +31,8 @@
 
 namespace mindspore::lite::quant {
 class InsertQuantNodeManager {
+  static constexpr size_t kTransposeRank = 2;
+
  public:
   InsertQuantNodeManager() = default;
 
@@ -142,7 +146,8 @@ class InsertQuantNodeManager {
                                                                   bool per_channel);
 
   template <typename T>
-  void Transpose2Dim(const T *in_data, T *out_data, const int *strides, const int *perm, const int *output_shape) {
+  void Transpose2Dim(const T *in_data, T *out_data, const std::array<int, kTransposeRank> &strides,
+                     const std::array<int, kTransposeRank> &perm, const std::array<int, kTransposeRank> &output_shape) {
     const int stride0 = strides[perm[0]];
     const int stride1 = strides[perm[1]];
     const int output0 = output_shape[0];
@@ -158,30 +163,38 @@ class InsertQuantNodeManager {
 
   template <typename T>
   int TransposeData(const ParameterPtr &param_node, const tensor::TensorPtr &tensor_info) {
-    if (tensor_info->shape_c().size() != 2) {
-      MS_LOG(ERROR) << "shape size is " << tensor_info->shape_c().size();
+    CHECK_NULL_RETURN(param_node);
+    CHECK_NULL_RETURN(tensor_info);
+    const auto &shape = tensor_info->shape_c();
+    if (shape.size() != kTransposeRank || shape[0] <= 0 || shape[1] <= 0 ||
+        shape[0] > std::numeric_limits<int>::max() / shape[1]) {
+      MS_LOG(ERROR) << "Invalid shape for a two-dimensional transpose.";
       return RET_ERROR;
     }
-    T *out_data = new (std::nothrow) T[tensor_info->DataSize()];
-    CHECK_NULL_RETURN(out_data);
-
-    int strides[2] = {static_cast<int>(tensor_info->shape_c().at(1)), 1};
-    int perm[2] = {1, 0};
-
-    ShapeVector transfer_shape = {tensor_info->shape_c().at(1), tensor_info->shape_c().at(0)};
-    tensor_info->set_shape(transfer_shape);
-    MS_CHECK_TRUE_MSG(param_node != nullptr, RET_NULL_PTR, "param_node is nullptr.");
+    const auto element_count = static_cast<size_t>(shape[0] * shape[1]);
+    const auto capacity = tensor_info->Size();
+    if (element_count > capacity / sizeof(T) || tensor_info->DataSize() != element_count) {
+      MS_LOG(ERROR) << "Transpose shape does not match tensor data.";
+      return RET_ERROR;
+    }
     auto abstract = param_node->abstract();
-    MS_CHECK_TRUE_MSG(abstract != nullptr, RET_NULL_PTR, "abstract is nullptr.");
-    abstract->set_shape(std::make_shared<abstract::Shape>(transfer_shape));
-    T *origin_data = static_cast<T *>(tensor_info->data_c());
-    Transpose2Dim(origin_data, out_data, strides, perm, lite::quant::ConvertShapeVectorToInt32(transfer_shape).data());
-    auto mem_ret = memcpy_s(tensor_info->data_c(), tensor_info->Size(), out_data, tensor_info->DataSize() * sizeof(T));
-    delete[] out_data;
-    if (mem_ret != EOK) {
-      MS_LOG(ERROR) << "memcpy failed.";
+    CHECK_NULL_RETURN(abstract);
+    auto *origin_data = static_cast<T *>(tensor_info->data_c());
+    CHECK_NULL_RETURN(origin_data);
+
+    auto out_data = std::make_unique<T[]>(element_count);
+    const std::array<int, kTransposeRank> strides = {static_cast<int>(shape[1]), 1};
+    const std::array<int, kTransposeRank> perm = {1, 0};
+    const std::array<int, kTransposeRank> output_shape = {static_cast<int>(shape[1]), static_cast<int>(shape[0])};
+    ShapeVector transfer_shape = {shape[1], shape[0]};
+    auto new_abstract_shape = std::make_shared<abstract::Shape>(transfer_shape);
+    Transpose2Dim(origin_data, out_data.get(), strides, perm, output_shape);
+    if (memcpy_s(origin_data, capacity, out_data.get(), element_count * sizeof(T)) != EOK) {
+      MS_LOG(ERROR) << "Copying transposed data failed.";
       return RET_ERROR;
     }
+    tensor_info->set_shape(transfer_shape);
+    abstract->set_shape(new_abstract_shape);
     return RET_OK;
   }
 

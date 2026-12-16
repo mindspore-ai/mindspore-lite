@@ -34,7 +34,9 @@ int TileBaseCoder::TileDoubleInputScenes(TileStruct *tile) {
     return RET_OK;
   }
   int *input1_addr = (int *)(repeats->data());
-  for (int i = 0; i < repeats->ElementsNum(); ++i) {
+  const auto repeats_num = repeats->ElementsNum();
+  MS_CHECK_TRUE_MSG(repeats_num > 0 && repeats_num <= MAX_SHAPE_SIZE, RET_ERROR, "repeats num is invalid.");
+  for (int i = 0; i < repeats_num; ++i) {
     tile->dims_[i] = i;
     tile->multiples_[i] = input1_addr[i];
   }

@@ -621,12 +621,12 @@ MSStatus MSExportModelBuffer(MSModelHandle model, MSModelType model_type, char *
   auto ret = mindspore::Serialization::ExportModel(*(impl->model_.get()), static_cast<mindspore::ModelType>(model_type),
                                                    &buffer, static_cast<mindspore::QuantizationType>(quantization_type),
                                                    export_inference_only, tensor_name);
-  auto data = reinterpret_cast<char *>(buffer.MutableData());
+  auto data = static_cast<char *>(buffer.MutableData());
   if (data == nullptr) {
     MS_LOG(ERROR) << "data is nullptr.";
     return kMSStatusLiteNullptr;
   }
-  *model_data = reinterpret_cast<char *>(malloc(buffer.DataSize()));
+  *model_data = static_cast<char *>(malloc(buffer.DataSize()));
   if (*model_data == nullptr) {
     MS_LOG(ERROR) << "malloc model_data failed.";
     return kMSStatusLiteNullptr;

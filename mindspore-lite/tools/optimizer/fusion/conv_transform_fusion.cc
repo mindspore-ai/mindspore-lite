@@ -42,7 +42,7 @@ int64_t GetOutChannels(const CNodePtr &conv_node) {
   MS_ASSERT(value_node != nullptr);
   if (CheckPrimitiveType(conv_node, prim::kPrimConv2DFusion)) {
     auto conv_prim = ops::GetOperator<ops::Conv2DFusion>(value_node);
-    MS_ASSERT(conv_prim != nullptr);
+    MS_CHECK_TRUE_RET(conv_prim != nullptr, 0);
     auto conv_prim_c = conv_prim->GetPrim();
     MS_ASSERT(conv_prim_c != nullptr);
     if (conv_prim_c->GetAttr(ops::kOutChannel) == nullptr) {
@@ -51,7 +51,7 @@ int64_t GetOutChannels(const CNodePtr &conv_node) {
     return conv_prim->get_out_channel();
   } else if (CheckPrimitiveType(conv_node, prim::kPrimConv2dTransposeFusion)) {
     auto conv_prim = ops::GetOperator<ops::Conv2dTransposeFusion>(value_node);
-    MS_ASSERT(conv_prim != nullptr);
+    MS_CHECK_TRUE_RET(conv_prim != nullptr, 0);
     auto conv_prim_c = conv_prim->GetPrim();
     MS_ASSERT(conv_prim_c != nullptr);
     if (conv_prim_c->GetAttr(ops::kOutChannel) == nullptr) {
@@ -83,7 +83,7 @@ void GenerateNewWeightConv2DTranspose(float *dst_weight, const float *scale_weig
     return;
   }
   MS_ASSERT(weight_tensor->data_c() != nullptr);
-  auto weight_data = reinterpret_cast<float *>(weight_tensor->data_c());
+  auto weight_data = static_cast<float *>(weight_tensor->data_c());
   auto cin_group = weight_tensor->shape()[0] / group;
   int64_t area_size = weight_tensor->shape()[kNHWC_H] * weight_tensor->shape()[kNHWC_W];
   for (int64_t k = 0; k < cin_group; ++k) {
@@ -105,7 +105,7 @@ void GenerateNewWeightConv2DTranspose_NCHW(float *dst_weight, const float *scale
   }
   auto cin_group = weight_tensor->shape()[0] / group;
   MS_ASSERT(weight_tensor->data_c() != nullptr);
-  auto weight_data = reinterpret_cast<float *>(weight_tensor->data_c());
+  auto weight_data = static_cast<float *>(weight_tensor->data_c());
   int64_t area_size = weight_tensor->shape()[kNHWC_H] * weight_tensor->shape()[kNHWC_W];
   for (int64_t k = 0; k < cin_group; ++k) {
     for (int64_t i = 0; i < kernel_num; ++i) {   // output channel num -> C
@@ -277,7 +277,7 @@ int ConvTransformFusion::GenNewConvTensor(const FuncGraphPtr &func_graph, const 
   if (conv_bias_node != nullptr) {
     auto conv_bias_param = conv_bias_node->cast<ParameterPtr>()->default_param();
     auto bias_tensor = std::dynamic_pointer_cast<tensor::Tensor>(conv_bias_param);
-    bias_data = reinterpret_cast<float *>(bias_tensor->data_c());
+    bias_data = static_cast<float *>(bias_tensor->data_c());
     bias_flag = true;
   } else {
     bias_data = new (std::nothrow) float[kernel_num];
@@ -343,7 +343,7 @@ int ConvTransformFusion::CalNewWeightTensor(const CNodePtr &conv_node, const ten
     lite::ReturnCode::GetSingleReturnCode()->UpdateReturnCode(lite::RET_MEMORY_FAILED);
     return lite::RET_ERROR;
   }
-  auto weight_data = reinterpret_cast<float *>(weight_tensor->data_c());
+  auto weight_data = static_cast<float *>(weight_tensor->data_c());
   auto conv_prim = GetValueNode<PrimitivePtr>(conv_node->input(0));
   MS_ASSERT(conv_prim != nullptr);
   bool is_depth_wise =

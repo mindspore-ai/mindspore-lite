@@ -97,7 +97,7 @@ int Conv2DInfo::CheckStrategy(const SplitStrategy &strategy) {
 
 int Conv2DInfo::CheckIfSplit() {
   auto conv_prim = ops::GetOperator<ops::Conv2DFusion>(cnode_->input(lite::kAnfPrimitiveIndex));
-  MS_ASSERT(conv_prim != nullptr);
+  MS_CHECK_TRUE_RET(conv_prim != nullptr, RET_ERROR);
   auto strides = conv_prim->get_stride();
   std::vector<int64_t> weight_shape;
   std::vector<int64_t> input_shape;
@@ -160,7 +160,7 @@ AnfNodePtr Conv2DInfo::CreateOutputsOfSplit(const CNodePtr &orig_node, size_t in
   auto input_shape = input_shapes.front();
 
   auto conv_prim = ops::GetOperator<ops::Conv2DFusion>(cnode_->input(lite::kAnfPrimitiveIndex));
-  MS_ASSERT(conv_prim != nullptr);
+  MS_CHECK_TRUE_RET(conv_prim != nullptr, nullptr);
   // prim of split
   auto split_prim = std::make_shared<ops::SplitWithOverlap>();
   MS_CHECK_TRUE_RET(split_prim != nullptr, nullptr);

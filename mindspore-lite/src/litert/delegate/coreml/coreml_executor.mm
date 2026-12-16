@@ -175,7 +175,7 @@ std::string GetOrginalFeatureName(const std::string &input_name) {
     MLFeatureValue* outputValue =
         [outputFeature featureValueForName:[outputFeatureNames member:outputName]];
     auto* data = [outputValue multiArrayValue];
-    float* outputData = (float*)data.dataPointer;
+    float* outputData = static_cast<float *>(data.dataPointer);
     if (outputData == nil) {
       NSLog(@"Output data is null!");
       return NO;

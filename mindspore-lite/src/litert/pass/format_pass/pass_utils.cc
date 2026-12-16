@@ -175,7 +175,7 @@ int GetTransposeInfo(const kernel::KernelExec *kernel, TransInfoPair *trans_info
     if (perm_tensor->ElementsNum() != DIMENSION_4D || perm_tensor->data_type() != kNumberTypeInt32) {
       return RET_INVALID_OP_ATTR;
     }
-    auto perm_data = reinterpret_cast<int *>(perm_tensor->data());
+    auto perm_data = static_cast<int *>(perm_tensor->data());
     CHECK_NULL_RETURN(perm_data);
     std::vector<int> perm;
     for (int i = 0; i < perm_tensor->ElementsNum(); i++) {

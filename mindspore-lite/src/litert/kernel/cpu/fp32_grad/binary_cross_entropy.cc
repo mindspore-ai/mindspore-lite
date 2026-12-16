@@ -17,6 +17,7 @@
 #include "src/litert/kernel/cpu/fp32_grad/binary_cross_entropy.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
+#include "src/litert/inner_allocator.h"
 #include "nnacl_c/fp32_grad/binary_cross_entropy.h"
 
 using mindspore::lite::KernelRegistrar;
@@ -50,8 +51,10 @@ int BinaryCrossEntropyCPUKernel::ReSize() {
     free(tmp_loss_);
     tmp_loss_ = nullptr;
   }
-  size_t input_size = in_tensors_.at(0)->ElementsNum();
-  tmp_loss_ = reinterpret_cast<float *>(malloc(input_size * sizeof(float)));
+  const auto input_size = in_tensors_.at(0)->ElementsNum();
+  constexpr int64_t kMaxLossElements = MAX_MALLOC_SIZE / static_cast<int64_t>(sizeof(float));
+  MS_CHECK_TRUE_MSG(input_size > 0 && input_size <= kMaxLossElements, RET_ERROR, "input size is out of range.");
+  tmp_loss_ = static_cast<float *>(malloc(static_cast<size_t>(input_size) * sizeof(float)));
   if (tmp_loss_ == nullptr) {
     MS_LOG(ERROR) << "malloc tmp_loss_ for BinaryCrossEntropy op failed";
     return RET_ERROR;

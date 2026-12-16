@@ -21,6 +21,7 @@
 #include "src/litert/kernel_registry.h"
 #include "schema/model_generated.h"
 #include "include/errorcode.h"
+#include "include/securec.h"
 
 using mindspore::kernel::KERNEL_ARCH;
 using mindspore::lite::KernelRegistrar;
@@ -142,7 +143,10 @@ int ReduceBaseCPUKernel::OptimizeAxes() {
     }
     num_axes_ = unique_num_axes;
     MS_CHECK_TRUE_MSG(num_axes_ < MAX_SHAPE_SIZE, RET_ERROR, "input axes invalid.");
-    (void)memcpy(axes_, unique_axes.data(), unique_axes.size() * sizeof(int));
+    if (memcpy_s(axes_, MAX_SHAPE_SIZE * sizeof(int), unique_axes.data(), unique_axes.size() * sizeof(int)) != EOK) {
+      MS_LOG(ERROR) << "memcpy axes failed.";
+      return RET_ERROR;
+    }
   }
   return RET_OK;
 }

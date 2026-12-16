@@ -174,6 +174,7 @@ int StridedSliceGradCPUKernel::CalStridedSliceGrad(float *input, float *output) 
 
   if (input_num == 0) {
     res_arr_ = reinterpret_cast<float *>(ms_context_->allocator->Malloc(sizeof(float) * output_num));
+    MS_CHECK_TRUE_RET(res_arr_ != nullptr, RET_ERROR);
     for (int res_len = 0; res_len < output_num; res_len++) {
       res_arr_[res_len] = static_cast<float>(0);
     }
@@ -190,9 +191,14 @@ int StridedSliceGradCPUKernel::CalStridedSliceGrad(float *input, float *output) 
     max_num = MSMAX(max_num, temp_num);
   }
   temp_input_ = reinterpret_cast<float *>(ms_context_->allocator->Malloc(sizeof(float) * max_num));
+  MS_CHECK_TRUE_RET(temp_input_ != nullptr, RET_ERROR);
   memset(temp_input_, 0, max_num * sizeof(float));
   memcpy(temp_input_, input, input_num * sizeof(float));
   temp_ = reinterpret_cast<float *>(ms_context_->allocator->Malloc(max_num * sizeof(float)));
+  if (temp_ == nullptr) {
+    FreeRunBuffer();
+    return RET_ERROR;
+  }
   temp_num = input_num;
   for (int i = DIMENSION_8D - 1; i >= 0; --i) {
     temp_num = static_cast<int>(temp_num * output_shape_[i] / param_->in_shape_[i]);

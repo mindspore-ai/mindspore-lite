@@ -19,6 +19,7 @@
 #include "schema/model_generated.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
+#include "include/securec.h"
 #include "nnacl_c/fp32/gru_fp32.h"
 #include "nnacl_c/fp32/lstm_fp32.h"
 #include "src/litert/allocator_dispatch.h"
@@ -283,9 +284,16 @@ int GruCPUKernel::Run() {
     effective_initial_h = !std::all_of(h, h + hidden_state->ElementsNum(), [](float v) { return v == 0.0f; });
   }
   if (effective_initial_h) {
-    (void)memcpy(output_hidden_state->data(), hidden_state->data(), hidden_state->ElementsNum() * sizeof(float));
+    if (memcpy_s(output_hidden_state->data(), output_hidden_state->Size(), hidden_state->data(),
+                 hidden_state->ElementsNum() * sizeof(float)) != EOK) {
+      MS_LOG(ERROR) << "memcpy output hidden state failed.";
+      return RET_ERROR;
+    }
   } else {
-    (void)memset(output_hidden_state->data(), 0, output_hidden_state->Size());
+    if (memset_s(output_hidden_state->data(), output_hidden_state->Size(), 0, output_hidden_state->Size()) != EOK) {
+      MS_LOG(ERROR) << "memset output hidden state failed.";
+      return RET_ERROR;
+    }
   }
 
   int check_seq_len = gru_param_->seq_len_;

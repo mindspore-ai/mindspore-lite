@@ -158,7 +158,7 @@ int ArithmeticNPUOp::SetActivation() {
 
 template <typename T>
 void SetInputs(const std::vector<ge::Operator *> &npu_inputs, ge::Operator *op) {
-  auto cur_op = reinterpret_cast<T *>(op);
+  auto cur_op = static_cast<T *>(op);
   cur_op->set_input_x1(*npu_inputs[0]);
   cur_op->set_input_x2(*npu_inputs[1]);
   return;

@@ -82,13 +82,13 @@ float CalculateSparseClassification(lite::Tensor *input, lite::Tensor *output) {
 
   int batch = input->shape().at(0);
   int num_classes = output->shape().at(1);
-  auto labels = reinterpret_cast<int *>(input->data());
+  auto labels = static_cast<int *>(input->data());
   float acc = 0.0f;
   if (output->data_type() == kNumberTypeFloat32) {
-    acc = CalcSparseClassificationAccuracy(reinterpret_cast<float *>(output->data()), labels, batch, num_classes);
+    acc = CalcSparseClassificationAccuracy(static_cast<float *>(output->data()), labels, batch, num_classes);
 #ifdef ENABLE_FP16
   } else if (output->data_type() == kNumberTypeFloat16) {
-    acc = CalcSparseClassificationAccuracy(reinterpret_cast<float16_t *>(output->data()), labels, batch, num_classes);
+    acc = CalcSparseClassificationAccuracy(static_cast<float16_t *>(output->data()), labels, batch, num_classes);
 #endif
   }
   return acc;
@@ -128,13 +128,13 @@ float CalculateOneHotClassification(lite::Tensor *input, lite::Tensor *output) {
 
   int batch = input->shape().at(0);
   int num_classes = input->shape().at(1);
-  auto labels = reinterpret_cast<float *>(input->data());
+  auto labels = static_cast<float *>(input->data());
   float acc = 0.0f;
   if (output->data_type() == kNumberTypeFloat32) {
-    acc = CalcOneHotClassificationAccuracy(reinterpret_cast<float *>(output->data()), labels, batch, num_classes);
+    acc = CalcOneHotClassificationAccuracy(static_cast<float *>(output->data()), labels, batch, num_classes);
 #ifdef ENABLE_FP16
   } else if (output->data_type() == kNumberTypeFloat16) {
-    acc = CalcOneHotClassificationAccuracy(reinterpret_cast<float16_t *>(output->data()), labels, batch, num_classes);
+    acc = CalcOneHotClassificationAccuracy(static_cast<float16_t *>(output->data()), labels, batch, num_classes);
 #endif
   }
   return acc;

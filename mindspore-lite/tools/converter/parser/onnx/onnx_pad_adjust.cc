@@ -107,7 +107,7 @@ bool AdjstConstPadding(const CNodePtr &cnode, const AnfNodePtr &input_node) {
     return false;
   }
   // the data type has been unified into int32.
-  int *data = reinterpret_cast<int *>(tensor_info->data_c());
+  int *data = static_cast<int *>(tensor_info->data_c());
   MS_CHECK_TRUE_RET(tensor_info->data_type() == kNumberTypeInt32 && data != nullptr, false);
   auto data_size = tensor_info->DataSize();
   std::vector<int> padding(data_size);

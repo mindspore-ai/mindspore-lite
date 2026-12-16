@@ -208,7 +208,9 @@ bool QuantStrategy::CanOpFullQuantizedWithReason(const FuncGraphManagerPtr &mana
 
   // Check Activation
   if (!support_activation.empty() && opt::CheckPrimitiveType(cnode, prim::kPrimActivation)) {
-    auto value_ptr = GetValueNode<PrimitivePtr>(cnode->input(0))->GetAttr(ops::kActivationType);
+    auto activation_prim = GetValueNode<PrimitivePtr>(cnode->input(0));
+    MS_CHECK_TRUE_MSG(activation_prim != nullptr, false, "Get activation primitive failed.");
+    auto value_ptr = activation_prim->GetAttr(ops::kActivationType);
     if (value_ptr == nullptr) {
       return set_reason(QuantReportReason::kActivationNotSupported);
     }

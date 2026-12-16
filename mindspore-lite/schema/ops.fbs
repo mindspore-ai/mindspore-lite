@@ -772,7 +772,7 @@ table MinimumGrad {
 }
 
 table Mod {
-    fmod: long;
+    fmod: long = 0;
 }
 
 table MulFusion {

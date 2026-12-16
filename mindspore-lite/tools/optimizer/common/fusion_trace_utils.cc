@@ -47,11 +47,15 @@ std::vector<std::string> SplitSemicolon(const std::string &str) {
     size_t pos = str.find(';', start);
     if (pos == std::string::npos) {
       auto item = str.substr(start);
-      if (!item.empty()) items.push_back(item);
+      if (!item.empty()) {
+        items.push_back(item);
+      }
       break;
     }
     auto item = str.substr(start, pos - start);
-    if (!item.empty()) items.push_back(item);
+    if (!item.empty()) {
+      items.push_back(item);
+    }
     start = pos + 1;
   }
   return items;

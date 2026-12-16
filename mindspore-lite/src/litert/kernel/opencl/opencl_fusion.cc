@@ -140,8 +140,7 @@ void Merge(KernelExec *a, KernelExec *b, bool remove_a) {
     for (auto *pred : a->in_kernels()) {
       MS_ASSERT(pred);
       auto pred_out_kernels = pred->out_kernels();
-      std::replace_if(
-        pred_out_kernels.begin(), pred_out_kernels.end(), [&](KernelExec *x) { return x == a; }, b);
+      std::replace_if(pred_out_kernels.begin(), pred_out_kernels.end(), [&](KernelExec *x) { return x == a; }, b);
       pred->set_out_kernels(RemoveDuplicationsButKeepOrder(pred_out_kernels));
     }
 
@@ -183,8 +182,7 @@ void Merge(KernelExec *a, KernelExec *b, bool remove_a) {
     for (auto *succ : b->out_kernels()) {
       MS_ASSERT(succ);
       auto succ_in_kernels = succ->in_kernels();
-      std::replace_if(
-        succ_in_kernels.begin(), succ_in_kernels.end(), [&](KernelExec *x) { return x == b; }, a);
+      std::replace_if(succ_in_kernels.begin(), succ_in_kernels.end(), [&](KernelExec *x) { return x == b; }, a);
       succ->set_in_kernels(RemoveDuplicationsButKeepOrder(succ_in_kernels));
     }
   }
@@ -422,7 +420,7 @@ void TryMergeConvPReLU(KernelExec *prelu, std::set<KernelExec *> *removed_set, s
   // group must be 1 & have not act function
   if (param->group_ == 1 && param->act_type_ == ActType_No) {
     param->act_type_ = static_cast<ActType>(ActivationType_LEAKY_RELU);
-    reinterpret_cast<Conv2DOpenCLKernel *>(conv->kernel())->alpha_ = *reinterpret_cast<float *>(prelu_weight->data());
+    reinterpret_cast<Conv2DOpenCLKernel *>(conv->kernel())->alpha_ = *static_cast<float *>(prelu_weight->data());
     MergeRemoveB(conv, prelu, removed_set);
     MS_LOG(DEBUG) << "Merge Conv2D(NO_ACTIVATION) and PReLU(weight is scalar) success";
   }
@@ -465,16 +463,16 @@ int TryFusionConvScaleWeight(KernelExec *conv_kernel, KernelExec *scale_kernel) 
   int KH = filter->shape()[1];
   int KW = filter->shape()[2];
   int CO = filter->shape()[3];
-  auto *filter_data = reinterpret_cast<float *>(filter->data());
-  auto *scale_data = reinterpret_cast<float *>(scale->data());
+  auto *filter_data = static_cast<float *>(filter->data());
+  auto *scale_data = static_cast<float *>(scale->data());
   for (int i = 0; i < CI * KH * KW * CO; ++i) {
     filter_data[i] *= scale_data[i % CO];
   }
 
   // update bias: bias=bias*scale+offset
   if (bias != nullptr) {
-    auto *bias_data = reinterpret_cast<float *>(bias->data());
-    auto *offset_data = reinterpret_cast<float *>(offset->data());
+    auto *bias_data = static_cast<float *>(bias->data());
+    auto *offset_data = static_cast<float *>(offset->data());
     for (int co = 0; co < CO; ++co) {
       bias_data[co] *= scale_data[co];
       bias_data[co] += offset_data[co];
@@ -564,16 +562,14 @@ void CreateEltwiseKernelReplaceOld(FusionEltwiseParameter *param, KernelExec *ol
   for (auto *pred : old->in_kernels()) {
     MS_ASSERT(pred);
     auto tmp = pred->out_kernels();
-    std::replace_if(
-      tmp.begin(), tmp.end(), [&](KernelExec *x) { return x == old; }, eltwise);
+    std::replace_if(tmp.begin(), tmp.end(), [&](KernelExec *x) { return x == old; }, eltwise);
     pred->set_out_kernels(tmp);
   }
 
   for (auto *succ : old->out_kernels()) {
     MS_ASSERT(succ);
     auto tmp = succ->in_kernels();
-    std::replace_if(
-      tmp.begin(), tmp.end(), [&](KernelExec *x) { return x == old; }, eltwise);
+    std::replace_if(tmp.begin(), tmp.end(), [&](KernelExec *x) { return x == old; }, eltwise);
     succ->set_in_kernels(tmp);
   }
   std::replace(nodes->begin(), nodes->end(), old, eltwise);

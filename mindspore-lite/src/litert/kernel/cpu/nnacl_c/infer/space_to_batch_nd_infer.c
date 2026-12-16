@@ -71,7 +71,8 @@ int SpaceSetOutputShapeFromInput(const TensorC *const *inputs, size_t inputs_siz
   if (input->shape_size_ != 4) {
     return NNACL_ERR;
   }
-  if (NNACLGetElementNum(inputs[1]) > COMM_SHAPE_SIZE) {
+  const int block_count = NNACLGetElementNum(inputs[1]);
+  if (block_count != 1 && block_count != 2) {
     return NNACL_ERR;
   }
   if (NNACLGetElementNum(inputs[2]) != 4) {
@@ -82,7 +83,7 @@ int SpaceSetOutputShapeFromInput(const TensorC *const *inputs, size_t inputs_siz
   int padding_left = 0;
   int padding_right = 0;
   int block_w = 1;
-  if (NNACLGetElementNum(inputs[1]) == 2) {
+  if (block_count == 2) {
     padding_left = padding[2];
     padding_right = padding[3];
     block_w = block_shape[1];

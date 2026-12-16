@@ -57,7 +57,11 @@ const AnfNodePtr AffineActivationFusion::Process(const FuncGraphPtr &func_graph,
     return nullptr;
   }
   auto activation_prim = ops::GetOperator<ops::Activation>(activation_node->input(kAnfPrimitiveIndex));
-  MS_ASSERT(activation_prim != nullptr);
+  if (activation_prim == nullptr) {
+    MS_LOG(ERROR) << "Failed to get the Activation primitive.";
+    lite::ReturnCode::GetSingleReturnCode()->UpdateReturnCode(lite::RET_NULL_PTR);
+    return nullptr;
+  }
   AnfNodePtr pre_node = activation_node->input(1);
   if (!CheckPrimitiveType(pre_node, prim::kPrimAffine)) {
     MS_LOG(ERROR) << "previous node is not splice.";
@@ -74,7 +78,11 @@ const AnfNodePtr AffineActivationFusion::Process(const FuncGraphPtr &func_graph,
     return nullptr;
   }
   auto affine_prim = ops::GetOperator<ops::Affine>(affine_node->input(kAnfPrimitiveIndex));
-  MS_ASSERT(affine_prim != nullptr);
+  if (affine_prim == nullptr) {
+    MS_LOG(ERROR) << "Failed to get the Affine primitive.";
+    lite::ReturnCode::GetSingleReturnCode()->UpdateReturnCode(lite::RET_NULL_PTR);
+    return nullptr;
+  }
 
   if (!activation_prim->HasAttr(ops::kActivationType)) {
     MS_LOG(ERROR) << "the kActivationType is null.";

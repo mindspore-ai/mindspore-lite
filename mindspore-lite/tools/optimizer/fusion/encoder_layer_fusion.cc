@@ -968,6 +968,7 @@ STATUS EncoderLayerFusion::CheckPattern(const FuncGraphPtr &func_graph, const Eq
   auto attn_input = GetAttribute(func_graph, equiv, is_attention_);
   MS_ASSERT(attn_input != nullptr);
   auto attn_prim = ops::GetOperator<ops::Attention>(attn_input);
+  MS_CHECK_TRUE_MSG(attn_prim != nullptr, RET_ERROR, "attn_prim is nullptr");
   if (attn_prim->GetAttr(ops::kNumHeads) != nullptr) *head_num = attn_prim->get_head_num();
   if (attn_prim->GetAttr(ops::kSizePerHead) != nullptr) *head_size = attn_prim->get_head_size();
   if (attn_prim->GetAttr(ops::kPositionBias1) != nullptr) is_position_bias_ = attn_prim->get_position_bias();
@@ -975,13 +976,16 @@ STATUS EncoderLayerFusion::CheckPattern(const FuncGraphPtr &func_graph, const Eq
   if (is_layernorm_fusion_) {
     auto layrn1_input = GetAttribute(func_graph, equiv, is_layernorm1_);
     auto layrn1_prim = ops::GetOperator<ops::LayerNormFusion>(layrn1_input);
+    MS_CHECK_TRUE_MSG(layrn1_prim != nullptr, RET_ERROR, "layrn1_prim is nullptr");
     *eps1 = layrn1_prim->get_epsilon();
     auto layrn2_input = GetAttribute(func_graph, equiv, is_layernorm2_);
     auto layrn2_prim = ops::GetOperator<ops::LayerNormFusion>(layrn2_input);
+    MS_CHECK_TRUE_MSG(layrn2_prim != nullptr, RET_ERROR, "layrn2_prim is nullptr");
     *eps2 = layrn2_prim->get_epsilon();
     if (is_layernorm_) {
       auto layrn3_input = GetAttribute(func_graph, equiv, is_layernorm3_);
       auto layrn3_prim = ops::GetOperator<ops::LayerNormFusion>(layrn3_input);
+      MS_CHECK_TRUE_MSG(layrn3_prim != nullptr, RET_ERROR, "layrn3_prim is nullptr");
       *eps3 = layrn3_prim->get_epsilon();
     }
   } else {

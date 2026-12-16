@@ -153,7 +153,9 @@ AnfNodePtr GenerateNewShapeParam(const CNodePtr &cnode, const CNodePtr &reshape_
   std::vector<int> new_shape;
   if (axis_value.empty()) {
     (void)std::for_each(shape.begin(), shape.end(), [&new_shape](int ele) {
-      if (ele != 1) new_shape.push_back(ele);
+      if (ele != 1) {
+        new_shape.push_back(ele);
+      }
     });
   } else {
     std::vector<size_t> axis;
