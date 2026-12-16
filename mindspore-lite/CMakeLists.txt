@@ -699,7 +699,7 @@ if(MSLITE_TARGET_RISCV)
             SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools/converter/micro/coder/wrapper"
             PREFIX ${RISCV_PREFIX}
             BINARY_DIR  "${RISCV_BINARY_DIR}/wrapper"
-            BUILD_BYPRODUCTS "${RISCV_BINARY_DIR}/nnacl/libwrapper.a"
+            BUILD_BYPRODUCTS "${RISCV_BINARY_DIR}/wrapper/libwrapper.a"
             CMAKE_ARGS
             -DRISCV32=ON
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
@@ -721,6 +721,29 @@ if(MSLITE_TARGET_RISCV)
     )
 
     add_dependencies(ensure_riscv_libs nnacl_riscv wrapper_riscv)
+endif()
+
+# Build the optional ARM archives alongside the host Micro libraries.
+if(MSLITE_ENABLE_MICRO AND NOT "$ENV{HISPARK_ARM_TOOLCHAIN_PATH}" STREQUAL "")
+    include(ExternalProject)
+    set(MICRO_ARM_DIR "${CMAKE_BINARY_DIR}/micro_arm")
+    set(MICRO_ARM_TOOLCHAIN "${CMAKE_CURRENT_SOURCE_DIR}/cmake/arm.toolchain.cmake")
+    set(nnacl_arm_source "${CMAKE_CURRENT_SOURCE_DIR}/src/litert/kernel/cpu/nnacl_c")
+    set(wrapper_arm_source "${CMAKE_CURRENT_SOURCE_DIR}/tools/converter/micro/coder/wrapper")
+    foreach(lib IN ITEMS nnacl wrapper)
+        ExternalProject_Add(${lib}_arm
+            SOURCE_DIR "${${lib}_arm_source}"
+            BINARY_DIR "${MICRO_ARM_DIR}/${lib}"
+            BUILD_BYPRODUCTS "${MICRO_ARM_DIR}/${lib}/lib${lib}.a"
+            CMAKE_ARGS
+                -DCMAKE_BUILD_TYPE=Release
+                -DCMAKE_TOOLCHAIN_FILE=${MICRO_ARM_TOOLCHAIN}
+                -DNNACL_STANDALONE_BUILD=ON
+                -DTOP_DIR=${TOP_DIR}
+            INSTALL_COMMAND ""
+        )
+    endforeach()
+    add_custom_target(ensure_arm_libs DEPENDS nnacl_arm wrapper_arm)
 endif()
 
 if(ENABLE_ASAN)

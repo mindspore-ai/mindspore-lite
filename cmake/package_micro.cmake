@@ -28,6 +28,10 @@ function(__install_micro_wrapper)
             COMPONENT ${RUNTIME_COMPONENT_NAME} FILES_MATCHING PATTERN "*.h")
     install(TARGETS wrapper ARCHIVE DESTINATION ${CODEGEN_ROOT_DIR}/lib/cpu COMPONENT ${RUNTIME_COMPONENT_NAME})
     install(TARGETS nnacl_static ARCHIVE DESTINATION ${CODEGEN_ROOT_DIR}/lib/cpu COMPONENT ${RUNTIME_COMPONENT_NAME})
+    if(TARGET ensure_arm_libs)
+        install(FILES "${MICRO_ARM_DIR}/nnacl/libnnacl.a" "${MICRO_ARM_DIR}/wrapper/libwrapper.a"
+                DESTINATION ${CODEGEN_ROOT_DIR}/lib/arm COMPONENT ${RUNTIME_COMPONENT_NAME})
+    endif()
     if(MSLITE_TARGET_RISCV)
         install(FILES ${RISCV_BINARY_DIR}/nnacl/libnnacl.a
                 DESTINATION ${CODEGEN_ROOT_DIR}/lib/riscv
