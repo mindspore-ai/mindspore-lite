@@ -526,6 +526,7 @@ int Generator::CodeCommonModelFile() {
   }
   CodeMSModelCalcWorkspaceSize(cofs, ctx_, *config_);
   CodeMSModelSetWorkspace(cofs, ctx_, *config_);
+  CodeMSModelResizeCommon(cofs);
   CodeMSModelCreateDefault(cofs, isStaticAlloc);
   CodeMSModelBuildCommon(cofs, *config_);
   cofs << model_runtime_other_source;

@@ -22,6 +22,7 @@
 const size_t kStridedSliceOutputNum = 1;
 const size_t kStridedSliceInputNum = 1;
 const size_t kStridedSliceMultiInputNumMin = 3;
+static const size_t kStridedSliceInputsWithoutAxes = 4;
 const size_t kStridedSliceMultiInputNumMax = 5;
 
 typedef struct StridedSliceTransferBuffer {
@@ -418,7 +419,7 @@ int StridedSliceInferShape(const TensorC *const *inputs, size_t inputs_size, Ten
     return NNACL_INFER_INVALID;
   }
 
-  if (inputs_size == 4) {
+  if (inputs_size == kStridedSliceInputsWithoutAxes) {
     int ret = HandleAxesInputNotExist(inputs, &transfer_buffer);
     if (ret != NNACL_OK) {
       return ret;
@@ -453,6 +454,14 @@ int StridedSliceInferShape(const TensorC *const *inputs, size_t inputs_size, Ten
   ret = ApplyEllipsisMask(&transfer_buffer, in_shape, MAX_SHAPE_SIZE);
   if (ret != NNACL_OK) {
     return ret;
+  }
+
+  // A new axis shifts the dimensions used to bound explicit slice ends.
+  if (inputs_size == kStridedSliceInputsWithoutAxes) {
+    for (size_t i = 0; i < (size_t)transfer_buffer.ndim_ && i < in_shape_size; ++i) {
+      int dim = in_shape[i];
+      transfer_buffer.ends_[i] = imax(imin(transfer_buffer.ends_[i], dim), -dim - 1);
+    }
   }
 
   int output_shape[MAX_SHAPE_SIZE];

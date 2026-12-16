@@ -850,6 +850,22 @@ MSStatus MSModelPredict(MSModelHandle model, const MSTensorHandleArray inputs, M
 )RAW";
 }
 
+void CodeMSModelResizeCommon(std::ofstream &ofs) {
+  ofs << R"RAW(
+MSStatus MSModelResize(MSModelHandle model, const MSTensorHandleArray inputs, MSShapeInfo *shape_infos,
+                       size_t shape_info_num) {
+  MicroModel *micro_model = (MicroModel *)model;
+  if (micro_model == NULL) {
+    return kMSStatusLiteNullptr;
+  }
+  if (micro_model->resize == NULL) {
+    return kMSStatusLiteNullptr;
+  }
+  return micro_model->resize(model, inputs, shape_infos, shape_info_num);
+}
+)RAW";
+}
+
 void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx, const Configurator &config) {
   auto predict_inputs = PredictGraphInputs(ctx->graph_inputs(), config);
   auto inputs_num = predict_inputs.size();
