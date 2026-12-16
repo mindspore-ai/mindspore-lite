@@ -159,6 +159,20 @@ uint64_t CeilDiv(uint64_t dividend, uint64_t divisor) {
   }
   return (dividend + divisor - 1) / divisor;
 }
+// Checked uint64 multiply: false when the product would wrap.
+bool MulU64(uint64_t a, uint64_t b, uint64_t &out) {
+  if (a != 0 && b > UINT64_MAX / a) {
+    return false;
+  }
+  out = a * b;
+  return true;
+}
+// Saturating multiply for the cost model: a wrapped product would otherwise
+// let a huge shape look cheap and win the tile search.
+uint64_t MulSat(uint64_t a, uint64_t b) {
+  uint64_t out = 0;
+  return MulU64(a, b, out) ? out : UINT64_MAX;
+}
 uint64_t RoundUp(uint64_t num, uint64_t rnd) {
   if (rnd == 0 || num + rnd - 1 < num) {
     return num;
@@ -199,7 +213,7 @@ struct BaseOpArgs {
 // isNpuArch2002=true, so the !arch2002 m-spread branch never runs; the
 // quant-v3 n-spread branch is kept verbatim with its guards fixed by this
 // op's contract (isQuantBatchMatmulV3=true, tilingK=0, transB=true).
-void SetBaseOp(TilingCalc &t, const BaseOpArgs &args) {
+bool SetBaseOp(TilingCalc &t, const BaseOpArgs &args) {
   const uint64_t coreNum = args.coreNum;
   const uint64_t l0cSize = args.l0cSize;
   const uint64_t mBase = args.mBase;
@@ -209,7 +223,10 @@ void SetBaseOp(TilingCalc &t, const BaseOpArgs &args) {
   t.n0 = nBase;
   t.mLoop = CeilDiv(t.m, t.m0);
   t.nLoop = CeilDiv(t.n, t.n0);
-  t.coreLoop = t.batchSize * t.mLoop * t.nLoop;
+  uint64_t batchMLoop = 0;
+  if (!MulU64(t.batchSize, t.mLoop, batchMLoop) || !MulU64(batchMLoop, t.nLoop, t.coreLoop)) {
+    return false;
+  }
   // quant-v3 branch: single m-row-block GEMMs spread n-tiles across cores
   // when most cores would otherwise idle (coreLoop % coreNum < 3/4 * coreNum).
   // The forced-tiling path passes allowNSpread=false: a forced tile
@@ -221,10 +238,13 @@ void SetBaseOp(TilingCalc &t, const BaseOpArgs &args) {
     if (mBase * nBase * kFp32Size < l0cSize) {
       t.n0 = nBase;
       t.nLoop = CeilDiv(t.n, t.n0);
-      t.coreLoop = t.batchSize * t.nLoop;
+      if (!MulU64(t.batchSize, t.nLoop, t.coreLoop)) {
+        return false;
+      }
     }
   }
   t.blockDim = std::min(t.coreLoop, coreNum);
+  return true;
 }
 
 // Built-in CostFunc (pp_matmul_common_tiling.h:139-161) with this op's
@@ -239,14 +259,14 @@ float CostFunc(uint64_t coreNum, uint64_t l2Size, const TilingCalc &s, uint64_t 
   if (mLoop == 0 || nLoop == 0) {
     return 1.0f;
   }
-  uint64_t coreNeed = s.batchSize * mLoop * nLoop;
+  uint64_t coreNeed = MulSat(MulSat(s.batchSize, mLoop), nLoop);
   uint64_t blockDim = std::min(coreNeed, coreNum);
   uint64_t mOnce = blockDim < nLoop ? m0 : blockDim / nLoop * m0;
   uint64_t nOnce = blockDim < nLoop ? coreNum * n0 : s.n;
-  if (mOnce * s.k * kInt8Size > l2Size) {
+  if (MulSat(MulSat(mOnce, s.k), kInt8Size) > l2Size) {
     aCoef = bwCoef;
   }
-  if (nOnce * s.k * kInt8Size > l2Size) {
+  if (MulSat(MulSat(nOnce, s.k), kInt8Size) > l2Size) {
     bCoef = bwCoef;
   }
   return 1.0f / (aCoef * static_cast<float>(n0)) + 1.0f / (bCoef * static_cast<float>(m0));
@@ -304,7 +324,7 @@ void EndK0(TilingCalc &t) {
 // larger side. The candidate grid is the x2 ladder from 16 with L0C and
 // pertoken-UB caps; the first candidate (16,16) always clears costMin=1, so
 // the search always adopts a tile.
-void SearchTile(TilingCalc &t, uint64_t coreNum, uint64_t l2Size, uint64_t l0cSize) {
+bool SearchTile(TilingCalc &t, uint64_t coreNum, uint64_t l2Size, uint64_t l0cSize) {
   const bool priFlag = t.m >= t.n;
   uint64_t roundBase = static_cast<uint64_t>(
     pow(2, ceil(log(static_cast<double>(CeilDiv(priFlag ? t.n : t.m, kBlockSize16))))) * kBlockSize16);
@@ -333,9 +353,12 @@ void SearchTile(TilingCalc &t, uint64_t coreNum, uint64_t l2Size, uint64_t l0cSi
         continue;
       }
       costMin = cost;
-      SetBaseOp(t, {coreNum, l0cSize, m0, n0, true});
+      if (!SetBaseOp(t, {coreNum, l0cSize, m0, n0, true})) {
+        return false;
+      }
     }
   }
+  return true;
 }
 
 // Env-forced tiling -- the on-device override (per-shape tiling exploration
@@ -412,7 +435,10 @@ bool ApplyForcedTile(TilingCalc &t, const ForcedTileArgs &args) {
     return false;
   }
   // A forced tile must not be second-guessed by the N-spread heuristic.
-  SetBaseOp(t, {coreNum, l0cSize, m0, n0, false});
+  if (!SetBaseOp(t, {coreNum, l0cSize, m0, n0, false})) {
+    OP_LOGE(opName, "forced tiling '%s': loop product overflows uint64", desc);
+    return false;
+  }
   if (hasSwizzle) {
     if (swD > 1 || swC < 1 || swC > t.blockDim) {
       OP_LOGE(opName, "forced tiling '%s': swizzle %lu/%lu out of range (direct<=1, 1<=count<=blockDim=%lu)", desc, swD,
@@ -664,7 +690,39 @@ struct BiasPlan {
 // (quant_batch_matmul_v3_tiling_arch20.cpp:90-110): bias is honored only when
 // offset is absent (the per-token formula set drops both terms); int32 and
 // fp32 bias share one static bin, dispatched by plan.dtype.
-static bool ResolveBiasContract(TilingContext *context, const char *opName, uint64_t batch, uint64_t n,
+static bool CheckBiasShape(const gert::Shape &biasOrigin, const char *opName, const MatmulShapes &shapes,
+                           bool &biasWithBatch) {
+  if (biasOrigin.GetDimNum() == 1) {
+    biasWithBatch = false;
+  } else if (biasOrigin.GetDimNum() == kBiasBatchRank) {
+    biasWithBatch = true;
+  } else {
+    OP_LOGW(opName, "bias only supports [n] or [b, 1, n]");
+  }
+  uint64_t biasNumel = 0;
+  if (!ShapeNumel(biasOrigin, biasNumel)) {
+    OP_LOGE(opName, "bias shape has dynamic/negative dims or an overflowing element count");
+    return false;
+  }
+  uint64_t biasNeed = shapes.n;
+  if (biasWithBatch) {
+    if (!MulU64(shapes.batch, shapes.n, biasNeed)) {
+      OP_LOGE(opName, "bias size b*n overflows");
+      return false;
+    }
+  }
+  if (biasNumel != biasNeed) {
+    OP_LOGE(opName, "bias numel (%lu) must equal %lu", biasNumel, biasNeed);
+    return false;
+  }
+  return true;
+}
+
+// Bias/offset resolution, mirroring the built-in GetShapeAttrsInfo
+// (quant_batch_matmul_v3_tiling_arch20.cpp:90-110): bias is honored only when
+// offset is absent (the per-token formula set drops both terms); int32 and
+// fp32 bias share one static bin, dispatched by plan.dtype.
+static bool ResolveBiasContract(TilingContext *context, const char *opName, const MatmulShapes &shapes,
                                 BiasPlan &plan) {
   const bool hasOffset = context->GetOptionalInputDesc(kOffset) != nullptr;
   if (hasOffset) {
@@ -689,36 +747,10 @@ static bool ResolveBiasContract(TilingContext *context, const char *opName, uint
   }
   plan.withBias = true;
   plan.dtype = static_cast<uint32_t>(biasDt);
-  const auto &biasOrigin = biasShape->GetOriginShape();
-  if (biasOrigin.GetDimNum() == 1) {
-    plan.biasWithBatch = false;
-  } else if (biasOrigin.GetDimNum() == kBiasBatchRank) {
-    plan.biasWithBatch = true;
-  } else {
-    OP_LOGW(opName, "bias only supports [n] or [b, 1, n]");
-  }
-  uint64_t biasNumel = 0;
-  if (!ShapeNumel(biasOrigin, biasNumel)) {
-    OP_LOGE(opName, "bias shape has dynamic/negative dims or an overflowing element count");
-    return false;
-  }
-  uint64_t biasNeed = n;
-  if (plan.biasWithBatch) {
-    if (batch > UINT64_MAX / n) {
-      OP_LOGE(opName, "bias size b*n overflows");
-      return false;
-    }
-    biasNeed = batch * n;
-  }
-  if (biasNumel != biasNeed) {
-    OP_LOGE(opName, "bias numel (%lu) must equal %lu", biasNumel, biasNeed);
-    return false;
-  }
-  return true;
+  return CheckBiasShape(biasShape->GetOriginShape(), opName, shapes, plan.biasWithBatch);
 }
 
-static bool ResolveScaleBiasContract(TilingContext *context, const char *opName, uint64_t batch, uint64_t m, uint64_t n,
-                                     bool &withBias, bool &biasWithBatch, uint32_t &biasDtype) {
+static bool CheckPertokenScale(TilingContext *context, const char *opName, uint64_t m) {
   auto pertokenDesc = context->GetOptionalInputDesc(kPertokenScale);
   auto pertokenShape = context->GetOptionalInputShape(kPertokenScale);
   if (pertokenDesc == nullptr || pertokenShape == nullptr) {
@@ -734,6 +766,10 @@ static bool ResolveScaleBiasContract(TilingContext *context, const char *opName,
     OP_LOGE(opName, "pertoken_scale numel (%lu) must equal m (%lu)", pertokenNumel, m);
     return false;
   }
+  return true;
+}
+
+static bool CheckScale(TilingContext *context, const char *opName, uint64_t n) {
   auto scaleShape = context->GetInputShape(kScale);
   if (scaleShape == nullptr) {
     OP_LOGE(opName, "scale shape is nullptr");
@@ -744,16 +780,13 @@ static bool ResolveScaleBiasContract(TilingContext *context, const char *opName,
     OP_LOGE(opName, "scale numel (%lu) must equal n (%lu)", scaleNumel, n);
     return false;
   }
-
-  // Bias/offset resolution (see ResolveBiasContract).
-  BiasPlan plan;
-  if (!ResolveBiasContract(context, opName, batch, n, plan)) {
-    return false;
-  }
-  withBias = plan.withBias;
-  biasWithBatch = plan.biasWithBatch;
-  biasDtype = plan.dtype;
   return true;
+}
+
+static bool ResolveScaleBiasContract(TilingContext *context, const char *opName, const MatmulShapes &shapes,
+                                     BiasPlan &plan) {
+  return CheckPertokenScale(context, opName, shapes.m) && CheckScale(context, opName, shapes.n) &&
+         ResolveBiasContract(context, opName, shapes, plan);
 }
 
 // Empirical shape-keyed tiling overrides: per-tier winners that the built-in
@@ -891,12 +924,28 @@ struct WriteTilingArgs {
   const char *opName;
 };
 
+static bool TilingFitsUint32(const TilingCalc &t, const char *opName) {
+  const uint64_t fields[] = {
+    t.batchSize,     t.m,           t.k, t.n, t.m0, t.k0, t.n0, t.mLoop, t.kLoop, t.nLoop, t.coreLoop, t.blockDim,
+    t.swizzleDirect, t.swizzleCount};
+  const uint64_t *overflow = std::find_if(fields, fields + sizeof(fields) / sizeof(fields[0]),
+                                          [](uint64_t value) { return value > UINT32_MAX; });
+  if (overflow != fields + sizeof(fields) / sizeof(fields[0])) {
+    OP_LOGE(opName, "derived tiling field (%lu) exceeds the uint32 range; refusing to truncate", *overflow);
+    return false;
+  }
+  return true;
+}
+
 static uint32_t WriteTilingData(TilingContext *context, const TilingCalc &t, const WriteTilingArgs &args) {
   const uint32_t biasDtype = args.biasDtype;
   const bool withBias = args.withBias;
   const bool biasWithBatch = args.biasWithBatch;
   const size_t sysWs = args.sysWs;
   const char *opName = args.opName;
+  if (!TilingFitsUint32(t, opName)) {
+    return GRAPH_FAILED;
+  }
   auto td = context->GetTilingData<iqbmm_tiling_detail::QuantMatmulPertokenTilingDataArch20>();
   if (td == nullptr) {
     return GRAPH_FAILED;
@@ -960,10 +1009,8 @@ uint32_t InnerQuantBatchMatmulV3TilingFunc(TilingContext *context) {
   if (!CheckTensorContract(context, opName)) {
     return GRAPH_FAILED;
   }
-  bool withBias = false;
-  bool biasWithBatch = false;
-  uint32_t biasDtype = static_cast<uint32_t>(ge::DT_INT32);
-  if (!ResolveScaleBiasContract(context, opName, batch, m, n, withBias, biasWithBatch, biasDtype)) {
+  BiasPlan biasPlan;
+  if (!ResolveScaleBiasContract(context, opName, shapes, biasPlan)) {
     return GRAPH_FAILED;
   }
   // Tiling chain: env-forced (override knob) -> [search -> swizzle -> End] -> struct fill.
@@ -977,7 +1024,10 @@ uint32_t InnerQuantBatchMatmulV3TilingFunc(TilingContext *context) {
     return GRAPH_FAILED;
   }
   if (forced == ForcedTiling::kNone) {
-    SearchTile(t, coreNum, l2Size, l0cSize);
+    if (!SearchTile(t, coreNum, l2Size, l0cSize)) {
+      OP_LOGE(opName, "tiling search loop product overflows uint64");
+      return GRAPH_FAILED;
+    }
     Swizzle(t);
     EndK0(t);
     if (!ApplyShapeKeyedOverride(t, coreNum, l0cSize, opName)) {
@@ -990,7 +1040,7 @@ uint32_t InnerQuantBatchMatmulV3TilingFunc(TilingContext *context) {
     return GRAPH_FAILED;
   }
 
-  return WriteTilingData(context, t, {biasDtype, withBias, biasWithBatch, sysWs, opName});
+  return WriteTilingData(context, t, {biasPlan.dtype, biasPlan.withBias, biasPlan.biasWithBatch, sysWs, opName});
 }
 }  // namespace
 

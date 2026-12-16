@@ -32,7 +32,8 @@ Coverage follows the operator's supported range: D in {32, 64, 128}
 multiples), arbitrary leading dims, ragged row tails, epsilon variants,
 both synthetic and realistic rotary tables, the full data-pattern set and
 the documented rejections (D non-power-of-two / out of range, gamma length
-mismatch).
+mismatch, shape products and layout spans that overflow uint32 tiling fields,
+and layouts that exceed the UB budget).
 """
 import numpy as np
 
@@ -165,6 +166,9 @@ def cases(runtime):
     add("h16_d64", 64, 16, 16, 64)
     add("h20_kv5_d64", 64, 20, 5, 64)
     add("h17_kv3_d32", 64, 17, 3, 32)
+    # Four groups at D=128 leave only the R=1 row block inside the UB budget;
+    # five groups (the rejection case below) exceed it.
+    add("groups4_ub_edge_d128", 1, 48, 1, 128)
     # D. Row tails and size edges (row-block boundaries)
     for rows in (1, 15, 16, 17, 63, 64, 129, 130):
         add(f"rows{rows}", rows, 2, 2, 64)
@@ -194,7 +198,52 @@ def cases(runtime):
                          q_tail=96, seed=7904))
     out.append(_rejected(runtime, "reject_cos_numel", head_dim=64,
                          cos_half=16, seed=7905))
+    # J. Overflow and resource-limit rejections at tiling boundaries.
+    out.append(_rejected_meta(runtime, "reject_gamma_dim_narrowing", {
+        "gamma_q": (4294967360,), "gamma_k": (4294967360,)}, seed=7906))
+    out.append(_rejected_meta(runtime, "reject_q_last_dim_gt_u32", {
+        "q": (1, 4294967424)}, seed=7907))
+    out.append(_rejected_meta(runtime, "reject_m_product_gt_u32", {
+        "q": (65536, 65536, 128)}, seed=7908))
+    out.append(_rejected_meta(runtime, "reject_q_span_gt_u32", {
+        "q": (1, 4294967168)}, seed=7909))
+    out.append(_rejected_meta(runtime, "reject_kv_span_gt_u32", {
+        "k": (1, 4294967168)}, seed=7910))
+    out.append(_rejected_meta(runtime, "reject_groups_ub_budget", {
+        "q": (1, 49 * 128), "rows": 1}, seed=7911))
+    out.append(_rejected_meta(runtime, "reject_negative_m", {
+        "q": (-1, 128)}, seed=7912))
     return out
+
+
+def _rejected_meta(runtime, name, shapes, seed=0):
+    """A metadata-only contract violation: GetWorkspaceSize must refuse it.
+
+    Shapes are declared to aclnn but backed by tiny buffers; the case stops at
+    workspace query so a missing overflow guard fails instead of launching a
+    kernel on an oversized tensor. ``shapes`` may override q, k, gamma_q,
+    gamma_k, cos, sin, head_dim and rows; the defaults form a minimal shape.
+    """
+    head_dim = int(shapes.get("head_dim", 128))
+    rows = int(shapes.get("rows", 1))
+    q_shape = tuple(shapes.get("q", (rows, head_dim)))
+    k_shape = tuple(shapes.get("k", (rows, head_dim)))
+    gamma_q_shape = tuple(shapes.get("gamma_q", (head_dim,)))
+    gamma_k_shape = tuple(shapes.get("gamma_k", (head_dim,)))
+    cos_shape = tuple(shapes.get("cos", (rows, head_dim // 2)))
+    sin_shape = tuple(shapes.get("sin", cos_shape))
+    t_q = runtime.tensor_meta(q_shape, np.float16, name="q")
+    t_k = runtime.tensor_meta(k_shape, np.float16, name="k")
+    t_gq = runtime.tensor_meta(gamma_q_shape, np.float16, name="gammaQ")
+    t_gk = runtime.tensor_meta(gamma_k_shape, np.float16, name="gammaK")
+    t_cos = runtime.tensor_meta(cos_shape, np.float16, name="cos")
+    t_sin = runtime.tensor_meta(sin_shape, np.float16, name="sin")
+    t_qo = runtime.tensor_meta(q_shape, np.float16, name="qOut")
+    t_ko = runtime.tensor_meta(k_shape, np.float16, name="kOut")
+    return BaseCase(name, OP,
+                    [t_q, t_k, t_gq, t_gk, t_cos, t_sin, float(DEFAULT_EPS),
+                     t_qo, t_ko], [], "reject", lambda unused_outs: {},
+                    expect_error=True, query_only=True, seed=seed)
 
 
 def _rejected(runtime, name, head_dim, gamma_k_len=None, q_tail=None,

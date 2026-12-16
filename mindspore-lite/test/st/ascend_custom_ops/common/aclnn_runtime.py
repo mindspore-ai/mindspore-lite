@@ -184,7 +184,7 @@ class BaseCase:
 
     def __init__(self, name, op, args, outs, shape, check, decode=None,
                  repeat_check=True, expect_error=False, stress=0,
-                 stress_fn=None, seed=None, refs=None):
+                 stress_fn=None, seed=None, refs=None, query_only=False):
         self.name = name
         self.op = op
         self.args = args
@@ -198,6 +198,11 @@ class BaseCase:
         # Rejection cases: tiling must refuse the shape, so an error from
         # GetWorkspaceSize/execute is the PASS condition.
         self.expect_error = expect_error
+        # Metadata-only rejection cases stop after workspace query so a broken
+        # guard can never launch a kernel on oversized declared shapes.
+        if query_only and not expect_error:
+            raise ValueError("query_only requires expect_error=True")
+        self.query_only = query_only
         # Optional soak: extra launches after the accuracy run, each compared
         # bit-exactly with the first (catches intermittent/racy kernels).
         self.stress = int(stress)
@@ -323,6 +328,28 @@ class AclnnRuntime:
         self._tensors.append(tensor)
         return tensor
 
+    def tensor_meta(self, shape, dtype, fmt=ACL_FORMAT_ND, name="in",
+                    fractal_cols=None):
+        """Descriptor-only tensor for query-only rejection cases.
+
+        Declares ``shape`` to aclnn while backing it with a single element of
+        host/device storage, so overflow-boundary shapes can reach tiling
+        without gigabyte allocations. FRACTAL_NZ descriptors derive their
+        storage shape from ``fractal_cols``. Callers must set
+        ``query_only=True`` on the case because the backing buffer is never
+        sized for a kernel launch.
+        """
+        logical = tuple(shape)
+        if fmt == ACL_FORMAT_FRACTAL_NZ:
+            if fractal_cols is None:
+                raise ValueError("fractal_cols is required for NZ tensors")
+            storage = self.nz_storage_shape(logical, fractal_cols)
+        else:
+            storage = logical
+        arr = np.zeros(1, dtype=dtype)
+        return self.tensor(arr, fmt, name, view_shape=logical,
+                           storage_shape=storage)
+
     # ------------------------------------------------------------- NZ helpers
     @staticmethod
     def nz_storage_shape(logical_shape, fractal_cols):
@@ -424,6 +451,12 @@ class AclnnRuntime:
             self._release(wsp, ex)
         return ws_size
 
+    def _query_workspace(self, op, args):
+        """Build and release the executor without launching the kernel."""
+        ws_size, wsp, ex = self._build_executor(op, args)
+        self._release(wsp, ex)
+        return ws_size
+
     def bench(self, op, args):
         """Stream-event timing; executor build/free stays outside the window."""
         for _ in range(self.warmup):
@@ -470,8 +503,12 @@ class AclnnRuntime:
     def run_case(self, case):
         """Run one case: functional, determinism, perf, accuracy; return pass."""
         tag = f"op={case.op} case={case.name} shape={case.shape}"
+        ws_size = 0
         try:
-            ws_size = self.execute(case.op, case.args)
+            if case.query_only:
+                ws_size = self._query_workspace(case.op, case.args)
+            else:
+                ws_size = self.execute(case.op, case.args)
         except Exception as exc:
             # Only a rejection raised by GetWorkspaceSize (tiling/op-def
             # validation) honours expect_error; a fault at any later stage
