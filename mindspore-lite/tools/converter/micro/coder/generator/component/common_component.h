@@ -63,6 +63,7 @@ void CodeFreeResourceImplement(std::ofstream &ofs, const std::unique_ptr<CoderCo
 void CodeExecuteState(std::ofstream &ofs, const int model_index, const Configurator &config,
                       const std::string &execute_param_name = "train_mode");
 
+void CodeMSModelResizeCommon(std::ofstream &ofs);
 void CodeMSModelResizeInit(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx, const Configurator &config);
 void CodeMSModelResize(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx, const Configurator &config);
 void CodeRealDimImplement(std::ofstream &ofs, const Configurator &config,

@@ -13,14 +13,24 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <cstdint>
+
 #include "common/common_test.h"
 #include "nnacl_c/infer/strided_slice_infer.h"
 
 namespace mindspore {
 
 class StridedSliceInferTest : public mindspore::CommonTest {
- public:
-  StridedSliceInferTest() {}
+ protected:
+  template <size_t N>
+  static TensorC IndexTensor(int (&data)[N]) {
+    TensorC tensor = {};
+    tensor.data_type_ = kNumberTypeInt32;
+    tensor.shape_size_ = 1;
+    tensor.shape_[0] = N;
+    tensor.data_ = data;
+    return tensor;
+  }
 };
 
 TEST_F(StridedSliceInferTest, StridedSliceInferTest0) {
@@ -310,6 +320,66 @@ TEST_F(StridedSliceInferTest, StridedSliceInferTest6) {
   ASSERT_EQ(outputs[0]->shape_[1], 1);
   ASSERT_EQ(outputs[0]->shape_[2], 3);
   delete parameter;
+}
+
+TEST_F(StridedSliceInferTest, StridedSliceInferTestINT32MaxEnd) {
+  constexpr int kRank = 4;
+  constexpr int kAxis0Mask = 1;
+  TensorC input = {};
+  input.shape_size_ = kRank;
+  SetShape(input.shape_, {1, 640, 640, 3}, input.shape_size_);
+  input.data_type_ = kNumberTypeFloat32;
+  input.format_ = Format_NHWC;
+
+  int begins[] = {0, 0, 0, 0};
+  int ends[] = {1, INT32_MAX, 640, 3};
+  int strides[] = {1, 2, 1, 1};
+  auto begin = IndexTensor(begins);
+  auto end = IndexTensor(ends);
+  auto stride = IndexTensor(strides);
+  const TensorC *inputs[] = {&input, &begin, &end, &stride};
+  TensorC output = {};
+  TensorC *outputs[] = {&output};
+  StridedSliceParameter parameter = {};
+  // Mask only axis 0 so axis 1 must use the explicit INT32_MAX end.
+  parameter.begins_mask_ = kAxis0Mask;
+  parameter.ends_mask_ = kAxis0Mask;
+
+  const int ret = StridedSliceInferShape(inputs, 4, outputs, 1, &parameter.op_parameter_);
+  ASSERT_EQ(ret, NNACL_OK);
+  ASSERT_EQ(output.shape_size_, kRank);
+  EXPECT_EQ(output.shape_[0], 1);
+  EXPECT_EQ(output.shape_[1], 320);
+  EXPECT_EQ(output.shape_[2], 640);
+  EXPECT_EQ(output.shape_[3], 3);
+}
+
+TEST_F(StridedSliceInferTest, ClampEndAfterNewAxis) {
+  TensorC input = {};
+  input.shape_size_ = 2;
+  SetShape(input.shape_, {5, 2}, input.shape_size_);
+  input.data_type_ = kNumberTypeFloat32;
+  input.format_ = Format_NHWC;
+
+  // x[None, 0:5, 0:2]: the second slice index refers to the original first dimension.
+  int begins[] = {0, 0, 0};
+  int ends[] = {0, 5, 2};
+  int strides[] = {1, 1, 1};
+  auto begin = IndexTensor(begins);
+  auto end = IndexTensor(ends);
+  auto stride = IndexTensor(strides);
+  const TensorC *inputs[] = {&input, &begin, &end, &stride};
+  TensorC output = {};
+  TensorC *outputs[] = {&output};
+  StridedSliceParameter parameter = {};
+  parameter.newAxisMask_ = 1;
+
+  ASSERT_EQ(StridedSliceInferShape(inputs, 4, outputs, 1, &parameter.op_parameter_), NNACL_OK);
+  ASSERT_EQ(output.shape_size_, 3);
+  EXPECT_EQ(output.shape_[0], 1);
+  EXPECT_EQ(output.shape_[1], 5);
+  EXPECT_EQ(output.shape_[2], 2);
+  EXPECT_EQ(parameter.ends_[1], 5);
 }
 
 }  // namespace mindspore
