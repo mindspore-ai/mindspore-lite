@@ -19,8 +19,8 @@ Shared by all model exporters:
 * ``fuse_add_rmsnorm`` — fuse ``Add -> MsRmsNorm`` into ``MsAddRmsNorm``
 * ``duplicate_shared_initializers`` — deep-copy initializers shared by
   multiple nodes so each node owns an independent copy
-* ``validate_contract`` — verify the ONNX matches ``single_graph_decoder.cc``
-  ``ValidateModelContract`` (7 non-KV inputs in fixed order + interleaved
+* ``validate_contract`` — verify the ONNX matches the NNRT graph I/O
+  contract (7 non-KV inputs in fixed order + interleaved
   past_key_i/past_val_i per layer; outputs logits + out_key_i/out_val_i).
 * ``append_sample_node`` — append the fused ``custom::MsSample`` node to the
   graph tail (backend sampling): logits feeds MsSample together with the
@@ -321,8 +321,12 @@ def append_sample_node(model_path, output_path=None, max_new_tokens=1024):
 
     dtype_map = {"INT32": TensorProto.INT32, "FLOAT16": TensorProto.FLOAT16}
     for name, dtype, shape in resolved_sample_knob_shapes(max_new_tokens):
+        try:
+            tensor_dtype = dtype_map[dtype]
+        except KeyError as exc:
+            raise ValueError(f"unsupported sample knob dtype: {dtype}") from exc
         model.graph.input.append(
-            helper.make_tensor_value_info(name, dtype_map[dtype], shape)
+            helper.make_tensor_value_info(name, tensor_dtype, shape)
         )
     model.graph.node.append(
         helper.make_node(

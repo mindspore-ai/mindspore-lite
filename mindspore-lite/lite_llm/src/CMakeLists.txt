@@ -23,24 +23,43 @@
 # export/version.txt (single source of truth, also used by the wheel and the
 # release archive).
 
-# Backends are a subsystem of their own: common/ contract + per-backend
-# implementations, exposed to both engine libraries as OBJECT libraries.
+# Backends are a subsystem of their own: common/ holds the GraphExecutor
+# contract shared by the graph pipeline, plus per-backend implementations,
+# exposed to both engine libraries as OBJECT libraries.
 # MSLITE_LLM_BACKENDS collects every backend OBJECT library; each backend
 # directory appends its own object (see backend/nnrt/CMakeLists.txt) and the
 # engine links the whole list.
 set(MSLITE_LLM_BACKENDS "")
 add_subdirectory(backend)
 
-file(GLOB LLM_SOURCES CONFIGURE_DEPENDS
+# Graph-pipeline engine (docs/GRAPH_PIPELINE.md): the API layer
+# (pipeline + graph) is the only engine implementation.
+file(GLOB LLM_PIPELINE_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/pipeline/*.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/graph/*.cc
+)
+
+file(GLOB_RECURSE LLM_SPECULATIVE_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/speculative/*.cc
+)
+
+file(GLOB LLM_SOURCES CONFIGURE_DEPENDS
+    ${LLM_PIPELINE_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/manifest/*.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/tokenizer/*.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/sampler/*.cc
+    ${LLM_SPECULATIVE_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/vision/*.cc
 )
 
-if(NOT MSLITE_LLM_IMAGE_DECODE)
-    list(REMOVE_ITEM LLM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/vision/image_decode.cc")
+if(MSLITE_LLM_IMAGE_DECODE)
+    # The real embed pixel path (embed_pixels_decode.cc) replaces the stub and
+    # pulls in the system image decoder (vision/image_decode.cc).
+    list(REMOVE_ITEM LLM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/pipeline/embed_pixels_stub.cc")
+else()
+    list(REMOVE_ITEM LLM_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/pipeline/embed_pixels_decode.cc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/vision/image_decode.cc")
 endif()
 
 add_library(mslite_llm SHARED ${LLM_SOURCES})
@@ -48,9 +67,6 @@ set_target_properties(mslite_llm PROPERTIES
     OUTPUT_NAME mindspore-lite-llm
 )
 target_compile_features(mslite_llm PUBLIC cxx_std_17)
-if(MSLITE_LLM_IMAGE_DECODE)
-    target_compile_definitions(mslite_llm PRIVATE MSLITE_LLM_IMAGE_DECODE)
-endif()
 
 # Merge the backend OBJECT libraries (each compiled once, linked into both
 # engines): the list is filled by backend/ and its subdirectories.
@@ -101,9 +117,6 @@ set_target_properties(mslite_llm_static PROPERTIES
     OUTPUT_NAME mindspore-lite-llm
 )
 target_compile_features(mslite_llm_static PUBLIC cxx_std_17)
-if(MSLITE_LLM_IMAGE_DECODE)
-    target_compile_definitions(mslite_llm_static PRIVATE MSLITE_LLM_IMAGE_DECODE)
-endif()
 
 target_link_libraries(mslite_llm_static PRIVATE
     ${MSLITE_LLM_BACKENDS} securec::securec mindspore::json ${MSLITE_LLM_IMAGE_LIBS})

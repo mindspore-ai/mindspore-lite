@@ -1,0 +1,62 @@
+{
+  "magic": [
+    46,
+    77,
+    83,
+    76
+  ],
+  "version": 1,
+  "alignment": 4096,
+  "kv_count": 0,
+  "resources": [
+    {
+      "name": "npu_offline/model.omc",
+      "offset": 4096,
+      "size": 70000,
+      "access": 0
+    },
+    {
+      "name": "weights/SubGraph_0.weight",
+      "offset": 77824,
+      "size": 40000,
+      "access": 0
+    },
+    {
+      "name": "vocab/vocab.bin",
+      "offset": 118784,
+      "size": 3000,
+      "access": 1
+    },
+    {
+      "name": "assets/embedding_quant.bin",
+      "offset": 122880,
+      "size": 12345,
+      "access": 0
+    },
+    {
+      "name": "assets/rope_cos.bin",
+      "offset": 139264,
+      "size": 2048,
+      "access": 1
+    },
+    {
+      "name": "assets/rope_sin.bin",
+      "offset": 143360,
+      "size": 2048,
+      "access": 1
+    },
+    {
+      "name": "assets/attention_mask.bin",
+      "offset": 147456,
+      "size": 4096,
+      "access": 1
+    },
+    {
+      "name": "manifest.json",
+      "offset": 151552,
+      "size": 3850,
+      "access": 1
+    }
+  ],
+  "file_size": 155402
+}

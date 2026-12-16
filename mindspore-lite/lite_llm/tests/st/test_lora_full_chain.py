@@ -110,14 +110,14 @@ def _assert_packages(packages, msl_pack):
             assert (root / "lora_meta.json").read_bytes() == meta, f"{name} layout mismatch"
             assert manifest["lora_id"] == lora_id, f"{name} LoRA identity mismatch"
             if name == "base":
-                expected = {"arch.num_layers": 24, "arch.hidden_size": 896,
-                            "arch.vocab_size": 151936, "npu.max_length": 1024}
+                graph, = (graph for graph in manifest["graphs"] if graph["id"] == "text")
+                expected = {"num_layers": 24, "hidden_size": 896, "vocab_size": 151936, "max_length": 1024}
                 for key, value in expected.items():
-                    assert manifest[key] == value, f"full Qwen2.5 base has wrong {key}"
+                    assert graph["dims"][key] == value, f"full Qwen2.5 base has wrong {key}"
                 assert manifest["lora.present"] is True
                 assert manifest["lora.input_name"] == "lora_weights"
                 resources = (
-                    manifest["litert.prefill.path"], "vocab/vocab.bin",
+                    graph["file"], "vocab/vocab.bin",
                     "assets/embedding_quant.bin", "assets/rope_cos.bin",
                     "assets/rope_sin.bin", "assets/attention_mask.bin",
                 )

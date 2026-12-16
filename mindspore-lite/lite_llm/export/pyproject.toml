@@ -37,6 +37,7 @@ packages = [
     "models._base",
     "models.qwen2_5",
     "models.qwen3",
+    "models.qwen3_4b_dflash",
     "models.qwen3_vl_embedding",
     "models.minicpm",
     "mslite_llm_quant",

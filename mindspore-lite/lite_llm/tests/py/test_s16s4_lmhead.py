@@ -103,7 +103,6 @@ def test_omg_contract_shared_weight():
         "in.onnx", "out", config, 1024, (1, 64), "W4A16", omg="/omg"
     )
     shapes = next((arg.split("=", 1)[1] for arg in cmd if arg.startswith("--input_shape="))).split(";")
-    # Q4_0 heads swap to the unified MsLMHead op, so its skip scalar is declared too.
     assert len(shapes) == 72 + 8
     assert shapes[6].startswith("embedding_weight:")
     assert shapes[7] == "skip_lmhead:1"
@@ -137,7 +136,8 @@ def test_graph_contract_shared_embedding_and_kv_order(tmp_path, embedding_format
     path = tmp_path / "contract.onnx"
     onnx.save(model, path)
     args = {
-        "embedding_quant_method": {"FP16": None, "W4A16": QuantType.Q4_0, "S16S4": QuantType.S16S4}[embedding_format],
+        "embedding_quant_method": {"FP16": None, "W4A16": QuantType.Q4_0,
+                                   "S16S4": QuantType.S16S4}[embedding_format],
         "embedding_format": embedding_format,
     }
     assert validate_contract(str(path), 1, **args)
@@ -169,23 +169,43 @@ def _assert_shared_s16s4_graph(model):
     assert head.input[2] not in remaining and head.input[4] not in remaining
 
 
-def _assert_shared_s16s4_metadata(tmp_path, hidden, vocab, activation_scale):
-    """Confirm the metadata survives conversion and packaging."""
-    from utils.msl_pack import build_manifest, manifest_to_kv
+def _build_shared_package(tmp_path, architecture, npu_config):
+    """Write placeholder assets, pack them into scale.msl, and return its path."""
+    from utils.msl_pack import SingleFileMslRequest, build_single_file_msl
 
-    manifest = build_manifest("test", {"vocab_size": vocab, "hidden_size": hidden}, {"max_length": 64, "chunk_size": 1,
-        "embedding_quant": True, "scale_gp_size": 128, "skip_lmhead": True,
-        "embedding_format": QuantizationConfig("s16s4", activation_scale).embedding_format}, {}, "model.omc")
-    assert manifest_to_kv(manifest)["npu.embedding_format"] == "S16S4"
-    assert manifest_to_kv(manifest)["npu.skip_lmhead"] is True
-    assert "npu.activation_scale" not in manifest_to_kv(manifest)
-    from utils.msl_pack import pack, unpack
+    for asset_name in ("vocab.bin", "emb.bin", "cos.bin", "sin.bin", "mask.bin"):
+        (tmp_path / asset_name).write_bytes(asset_name.encode())
+    (tmp_path / "model.omc").write_bytes(b"omc")
     package = tmp_path / "scale.msl"
-    pack(str(package), manifest_to_kv(manifest), [])
+    build_single_file_msl(SingleFileMslRequest(
+        omc_path=str(tmp_path / "model.omc"), vocab_path=str(tmp_path / "vocab.bin"),
+        embedding_path=str(tmp_path / "emb.bin"), rope_cos=str(tmp_path / "cos.bin"),
+        rope_sin=str(tmp_path / "sin.bin"), attention_mask=str(tmp_path / "mask.bin"),
+        architecture=architecture, npu_config=npu_config, generation_policy={},
+        package_name="test", output_path=str(package),
+    ))
+    return package
+
+
+def _assert_shared_s16s4_metadata(tmp_path, hidden, vocab, activation_scale):
+    """Confirm the metadata survives manifest build and single-file packaging."""
+    from utils.msl_pack import build_manifest, unpack
+
+    architecture = {"vocab_size": vocab, "hidden_size": hidden, "num_layers": 2,
+                    "num_kv_heads": 1, "head_dim": 16}
+    npu_config = {"max_length": 64, "chunk_size": 1, "embedding_quant": True,
+                  "scale_gp_size": 128,
+                  "embedding_format": QuantizationConfig("s16s4", activation_scale).embedding_format,
+                  "embedding_activation_scale": activation_scale}
+    manifest = build_manifest("test", architecture, npu_config, {}, "model.omc")
+    options = manifest["graphs"][0]["options"]
+    assert options["embedding_format"] == "s16s4"
+    assert options["embedding_activation_scale"] == float(activation_scale)
+    package = _build_shared_package(tmp_path, architecture, npu_config)
     metadata = unpack(str(package), str(tmp_path / "unpacked"))
-    assert metadata["npu.embedding_format"] == "S16S4"
-    assert metadata["npu.skip_lmhead"] is True
-    assert "npu.activation_scale" not in metadata
+    reloaded = metadata["graphs"][0]["options"]
+    assert reloaded["embedding_format"] == "s16s4"
+    assert reloaded["embedding_activation_scale"] == float(activation_scale)
 
 
 @pytest.mark.parametrize("hidden,vocab", [(128, 256), (256, 384)])
@@ -220,7 +240,7 @@ def test_shared_s16s4_asset_matches_head(tmp_path, hidden, vocab, activation_sca
 
 
 def test_shared_s16s4_compiler_shapes():
-    """The shared head adds two ranked inputs and the skip scalar before the KV caches."""
+    """The shared head adds two ranked inputs and the skip switch before the KV caches."""
     config = {"vocab_size": 151936, "num_layers": 36, "hidden_size": 2560,
               "num_kv_heads": 8, "num_heads": 32, "head_dim": 128}
     cmd = build_omg_command("in", "out", config, 1024, (1, 64), "S16S4",

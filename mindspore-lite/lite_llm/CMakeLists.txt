@@ -47,6 +47,11 @@ project(mslite_llm LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Emit compile_commands.json in the build directory so clangd, cppcheck and the
+# pre-commit hook can consume the lite_llm compilation database (mirrors the
+# main repo build; supported by the Makefile/Ninja generators).
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 # Module-wide compile options (engine, backends, tests, examples): the
 # per-target copies live here once instead of repeated in every subdirectory.
 add_compile_options(

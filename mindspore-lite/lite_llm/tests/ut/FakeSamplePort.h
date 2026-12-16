@@ -22,7 +22,7 @@
 #include <vector>
 
 #include "include/securec.h"
-#include "sampler/sampler_npu.h"
+#include "sampler/sampler_ingraph.h"
 
 namespace mslite_llm {
 namespace test {
@@ -72,25 +72,28 @@ class FakeSamplePort : public SampleTensorPort {
     converted.push_back(value);
     return FloatToFp16Bits(value);
   }
-  bool WriteSlot(size_t slot, const void *data, size_t bytes) override {
-    if (slot >= kSampleSlotCount) {
+  bool WriteSlot(SampleSlot slot, const void *data, size_t bytes) override {
+    const size_t index = static_cast<size_t>(slot);
+    if (index >= kSampleSlotCount) {
       return false;
     }
     const auto *first = static_cast<const uint8_t *>(data);
-    slots[slot].assign(first, first + bytes);
-    ++counts[slot];
+    slots[index].assign(first, first + bytes);
+    ++counts[index];
     return true;
   }
-  int32_t SlotI32(size_t slot) const {
+  int32_t SlotI32(SampleSlot slot) const {
     int32_t value = 0;
-    EXPECT_EQ(memcpy_s(&value, sizeof(value), slots[slot].data(), slots[slot].size()), EOK);
-    EXPECT_EQ(slots[slot].size(), sizeof(value));
+    const auto &slot_bytes = slots[static_cast<size_t>(slot)];
+    EXPECT_EQ(memcpy_s(&value, sizeof(value), slot_bytes.data(), slot_bytes.size()), EOK);
+    EXPECT_EQ(slot_bytes.size(), sizeof(value));
     return value;
   }
-  uint16_t SlotF16(size_t slot) const {
+  uint16_t SlotF16(SampleSlot slot) const {
     uint16_t bits = 0;
-    EXPECT_EQ(memcpy_s(&bits, sizeof(bits), slots[slot].data(), slots[slot].size()), EOK);
-    EXPECT_EQ(slots[slot].size(), sizeof(bits));
+    const auto &slot_bytes = slots[static_cast<size_t>(slot)];
+    EXPECT_EQ(memcpy_s(&bits, sizeof(bits), slot_bytes.data(), slot_bytes.size()), EOK);
+    EXPECT_EQ(slot_bytes.size(), sizeof(bits));
     return bits;
   }
 

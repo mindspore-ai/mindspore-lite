@@ -84,14 +84,14 @@ KVCache缓存池，用于复用历史Prompt的KVCache，减少Prefill计算。
 
 ##### 术语
 
-- **流式**：每次只生成1个Token，通过异步回调逐 token 上报；终止原因（EOS/超限/用户中止/出错）由LLM运行时判定并经回调的 `reason` 上报。适用于用户交互场景。
+- **流式**：按批回调已确认的 token 对应的文本，每批可包含多个 token；终止原因（EOS/超限/用户中止/出错）由LLM运行时判定并经回调的 `reason` 上报。适用于用户交互场景。
 - **非流式**：达到 EOS、生成长度限制或响应用户中止后，一次性返回已生成的文本，适用于后台非交互的生成场景。
 
 ##### 接口使用场景分析
 
 | 组合分析 | 非流式                        | 流式                                                      |
 | ---- | -------------------------- | ------------------------------------------------------- |
-| 同步   | 同步 + 非流式：常用，易用性好，返回完整文本    | 同步 + 流式：交互场景的默认形态，阻塞调用 + 逐 token 回调，生成结束原因经 `reason` 上报 |
+| 同步   | 同步 + 非流式：常用，易用性好，返回完整文本    | 同步 + 流式：交互场景的默认形态，阻塞调用 + 按 token batch 回调，生成结束原因经 `reason` 上报 |
 
 ##### 公共类型定义
 
@@ -125,7 +125,7 @@ typedef struct {
 | ---- | -------------------------- | ------------------------------------------ |
 | 调用频率 | 会话初始化时一次性，不在热路径            | 每轮对话 / 批量渲染，热路径                            |
 | 扩展频率 | 配置项频繁增删                    | 消息协议极稳定（聊天消息结构多年不变）                        |
-| 形态收益 | 可选 key 语义天然支持字段增删，不破坏 ABI  | 热路径零解析开销；角色序列不校验（#8/#9），仅 content == NULL → INVALID_ARGS（#10） |
+| 形态收益 | 可选 key 语义天然支持字段增删，不破坏 ABI  | 热路径零解析开销；角色序列不校验（#8/#9），非法 role 值或 content == NULL → INVALID_ARGS（#10） |
 
 扩展路径（首轮只开放 role/content，未来按业界惯例演进，均 ABI 兼容）：
 
@@ -152,9 +152,9 @@ MSLLMModelHandle MSLLMCreateModel(void);
 /**
  * @brief Destroy LLM model object.
  *
- * 生成进行中或其他操作持有模型锁时返回 kMSLLM_ERROR_BUSY。
- * 销毁开始前须阻止新的句柄调用，并由调用方同步所有其他句柄操作。
- * 返回 BUSY 后等待当前操作返回再重试。成功销毁后 *llm_model 置为 NULL；
+ * 仅当生成进行中（kGenerating 态）返回 kMSLLM_ERROR_BUSY；本接口不尝试获取
+ * 引擎锁，也不等待进行中的其他操作。销毁开始前须阻止新的句柄调用，并由调用方
+ * 同步所有其他句柄操作。返回 BUSY 后等待生成返回再重试。成功销毁后 *llm_model 置为 NULL；
  * llm_model 或 *llm_model 为 NULL 时返回 kMSLLM_ERROR_INVALID_ARGS。
  *
  * @param llm_model Pointer to the LLM model object handle.
@@ -190,26 +190,26 @@ MSLLMStatus MSLLMBuildModel(MSLLMModelHandle llm_model, const char *model_path);
 
 ##### LLM文本生成配置
 
-可选。未显式设置的字段使用运行时默认值：`MSLLMCreateModel` 初始化为 `max_new_tokens=256`（0 = 不设输出上限）、`do_sample=false`（greedy）、`temperature=1.0`、`top_k=1`、`top_p=1.0`、`repetition_penalty=1.0`、`add_generation_prompt=false`、`seed=0`。
+可选。未显式设置的字段使用运行时默认值：`MSLLMCreateModel` 初始化为 `max_new_tokens=256`（0 或 -1 = 不设输出上限）、`do_sample=false`（greedy）、`temperature=1.0`、`top_k=1`、`top_p=1.0`、`repetition_penalty=1.0`、`add_generation_prompt=false`、`seed=0`。
 
 ```C
 
 typedef struct {
-    // output length option：0 = 不设输出上限（生成到 EOS 或撞上下文窗口）；负值非法
+    // output length option：0 或 -1 = 不设输出上限（生成到 EOS 或撞上下文窗口）；< -1 非法
     int max_new_tokens;
 
-    // sampling parameters：do_sample=false 时忽略 temperature/top_k/top_p（greedy）
+    // sampling parameters：do_sample=false 时忽略 temperature/top_k/top_p（greedy），且不校验
     bool do_sample;
-    float temperature;       // 合法区间 [0, 2]，越界 → INVALID_ARGS
-    int top_k;               // 合法区间 >= 0（0 = 禁用），越界 → INVALID_ARGS
-    float top_p;             // 合法区间 [0, 1]（0 或 1 = 禁用），越界 → INVALID_ARGS
-    float repetition_penalty;  // greedy/sampling 均生效；0 回退为默认值 1.0；负值 → INVALID_ARGS
+    float temperature;       // 仅 do_sample=true 时校验：合法区间 [0, 2]，越界 → INVALID_ARGS
+    int top_k;               // 仅 do_sample=true 时校验：>= 0（0 = 禁用），越界 → INVALID_ARGS
+    float top_p;             // 仅 do_sample=true 时校验：[0, 1]（0 或 1 = 禁用），越界 → INVALID_ARGS
+    float repetition_penalty;  // greedy/sampling 均生效；无区间校验，负值按原样使用；0 回退为默认值 1.0
 
     bool add_generation_prompt;  // 控制 MSLLMApplyChatTemplate 是否追加尾部 assistant 起始符；默认 false
 
     // 随机采样种子：0 = 非确定性（构造时随机播种，生成间不重置）；> 0 = 确定性
     // （每次生成开始以该种子重置随机流，同模型 + 同 prompt + 同配置逐次复现）。
-    // do_sample=false 时无效果。
+    // do_sample=false 时无效果。不做边界校验。
     int seed;
     uint8_t reserved[32];        // 预留扩展字节（结构体总大小固定 64B），需零初始化
 } MSLLMGenerationConfig;
@@ -223,9 +223,11 @@ typedef struct {
 /**
  * @brief Set the generation configuration for LLM model.
  *
- * 结构体（非 JSON）。边界校验（#3/#4/#6）：max_new_tokens < 0、temperature
- * 不在 [0,2]、top_k < 0、top_p 不在 [0,1]、seed < 0、repetition_penalty < 0
- * → kMSLLM_ERROR_INVALID_ARGS 且保留旧配置不变。生成进行中 → kMSLLM_ERROR_BUSY。
+ * 结构体（非 JSON）。边界校验（#3/#4/#6）：max_new_tokens < -1，或
+ * do_sample=true 时 temperature 不在 [0,2]、top_k < 0、top_p 不在 [0,1]
+ * → kMSLLM_ERROR_INVALID_ARGS 且保留旧配置不变。do_sample=false 时
+ * temperature/top_k/top_p 不校验。repetition_penalty 不校验区间（0 归一为 1.0，
+ * 负值按原样使用），seed 不校验。生成进行中 → kMSLLM_ERROR_BUSY。
  * seed 生效时机：seed > 0 时每次生成开始以该固定种子重置随机流（同 prompt
  * 同配置逐次复现）；seed = 0 不重置（构造时随机播种，非确定性）。
  *
@@ -276,12 +278,14 @@ MSLLMStatus MSLLMGetGenerationConfig(MSLLMModelHandle llm_model,
  * @param generated_prompt Caller-provided output buffer for the rendered text.
  * @param prompt_size Size of generated_prompt in bytes.
  * @return MSLLMStatus. kMSLLM_ERROR_BUFFER_TOO_SMALL if prompt_size is insufficient
- *         (nothing written; retry with a larger buffer). 消息的 content == NULL
- *         返回 kMSLLM_ERROR_INVALID_ARGS（#10），空串 "" 合法。角色序列不校验：
- *         system 可选（#8）、末条为 assistant 是合法 prefill/continue 用法（#9）。
+ *         (nothing written; retry with a larger buffer). 消息的 content == NULL 或
+ *         非法 role 值返回 kMSLLM_ERROR_INVALID_ARGS（#10），空串 "" 合法。角色序列
+ *         不校验：system 可选（#8）、末条为 assistant 是合法 prefill/continue 用法（#9）。
  *         kMSLLM_ERROR_BUSY while a generation is in flight on this model (D9).
  *         kMSLLM_ERROR_NOT_SUPPORTED if the tokenizer is not initialized
  *         (e.g. before MSLLMBuildModel), with the output buffer left unchanged.
+ *         kMSLLM_ERROR_MODEL_LOAD if the package carries no chat template
+ *         (the runtime ships no builtin renderer).
  */
 MSLLMStatus MSLLMApplyChatTemplate(MSLLMModelHandle llm_model,
     const MSLLMChatMessage *messages, int num_messages,
@@ -338,12 +342,12 @@ MSLLMStatus MSLLMGenerate(MSLLMModelHandle llm_model,
 
 ###### 流式生成接口
 
-解码循环运行在**发起调用的线程**上，函数阻塞，每生成一个 token 调用一次回调，全部生成完毕后返回。
+解码循环运行在**发起调用的线程**上，函数阻塞，每批实际输出的 token 合并为一次文本回调，全部生成完毕后返回。
 
 ```C
 
 /**
- * @brief Streaming callback, invoked once per generated token.
+ * @brief Streaming callback, invoked once per confirmed token batch.
  *
  * Runs on the caller's thread, inside the MSLLMStreamGenerate call.
  * Contract:
@@ -362,7 +366,7 @@ typedef void (*MSLLMStreamCallback)(const char *token,
     MSLLMFinishReason reason, void *callback_data);
 
 /**
- * @brief Generate text streamly: one callback invocation per token.
+ * @brief Generate text streamly: one callback invocation per confirmed token batch.
  *
  * BLOCKS until generation completes. The decode loop runs on the calling
  * thread; the callback is invoked on that same thread. The function returns
@@ -431,6 +435,60 @@ void MSLLMStreamGenerate(llm_model) {
 MSLLMStatus MSLLMAbort(MSLLMModelHandle llm_model);
 
 ```
+
+###### **LoRA 接口（MSLLMSetLora / MSLLMResetLora）**
+
+```C
+
+/**
+ * @brief Bind a LoRA adapter package (.msl) to every LoRA graph of the model.
+ *
+ * 适用于 manifest 声明了 lora 输入的模型（可多图，全部图的 LoRA 输入字节数必须一致）。
+ * 路径指向导出侧生成的 `.msl` 适配器包：容器版本 1、`model.format_version` 1.0、
+ * `package.kind` 为 `lora`，资源包含 `lora_meta.json` 与 `lora_weights.bin`。
+ * 包校验通过（容器 / KV 契约 / 布局 / 与基模 `lora_id` 绑定 / 权重长度）后，
+ * 权重整段写入全部 LoRA 图，对下一次 Generate / StreamGenerate 生效。
+ * 可在两次生成之间反复调用切换适配器（A → B → A），无需重建模型。
+ *
+ * @param llm_model LLM model handle.
+ * @param lora_msl_path LoRA 适配器包路径（普通文件系统路径）。
+ * @return kMSLLM_SUCCESS on success; kMSLLM_ERROR_NOT_SUPPORTED when the
+ *         model declares no LoRA contract; kMSLLM_ERROR_BUSY while a
+ *         generation is in-flight; kMSLLM_ERROR_INVALID_ARGS if llm_model or
+ *         lora_msl_path is NULL/empty, the model is not built, or the path
+ *         does not exist; kMSLLM_ERROR_MISMATCHED_LORA when the adapter is
+ *         bound to a different base model; kMSLLM_ERROR_MODEL_LOAD for a
+ *         damaged or incompatible package; writing the weights marks the
+ *         engine FAILED (recoverable via MSLLMResetLora).
+ */
+MSLLM_API MSLLMStatus MSLLMSetLora(MSLLMModelHandle llm_model, const char *lora_msl_path);
+
+/**
+ * @brief Reset the LoRA weights of every LoRA graph of the model to all-zero.
+ *
+ * 全零只是占位状态：其数值含义由导出的图决定，不保证等价于基础模型。
+ * 不影响已完成的生成，作用于下一次生成。`MSLLMSetLora` 写入失败后引擎进入
+ * FAILED 态，本接口是唯一的恢复路径：清零全部 LoRA 目标并回到 READY。
+ * 模型未声明 LoRA 输入返回 kMSLLM_ERROR_NOT_SUPPORTED，生成进行中返回
+ * kMSLLM_ERROR_BUSY。
+ *
+ * @param llm_model LLM model handle.
+ * @return kMSLLM_SUCCESS or error code.
+ */
+MSLLM_API MSLLMStatus MSLLMResetLora(MSLLMModelHandle llm_model);
+
+```
+
+契约要点：
+
+- **适用范围**：仅 generation 任务句柄（`MSLLMModelHandle`）；embedding 句柄、NULL/空路径、未 Build（非 READY）→ `kMSLLM_ERROR_INVALID_ARGS`。没有 LoRA 契约时两者边界不同：`MSLLMSetLora` 在「无 `lora` 图输入**或**基模未记录 `lora_id`」时返回 `kMSLLM_ERROR_NOT_SUPPORTED`；`MSLLMResetLora` 仅以「无 `lora` 图输入」判 `kMSLLM_ERROR_NOT_SUPPORTED`，若存在 `lora` 图输入但基模无 `lora_id`，未绑定时直接返回 `kMSLLM_SUCCESS`。
+- **适配器包**：`MSLLMSetLora` 只接受 `.msl` 适配器包——与模型包相同的容器格式（版本 1、`model.format_version` "1.0"），但不内嵌 `manifest.json`、不含可执行图；契约在 KV 区（`package.kind=lora`、`lora_id`、`lora.total_bytes`），资源为 `lora_meta.json` 与 `lora_weights.bin`。基模 manifest 记录的 `lora_id` 必须与适配器包一致，否则返回 `kMSLLM_ERROR_MISMATCHED_LORA`。
+- **生效时机**：调用成功即全量覆盖全部 LoRA 图的 LoRA 缓冲，对**下一次** `MSLLMGenerate` / `MSLLMStreamGenerate` 生效，不影响已返回的结果。每轮生成开始时的 Reset 只复位 `inplace` 输入（如 KV cache），不清 LoRA。
+- **多轮切换**：生成结束回到 READY 后可再次调用，同一句柄支持 `SetLora(A) → 生成 → SetLora(B) → 生成 → ResetLora → 生成`，无需重新 Build。
+- **多图分发**：一个 pipeline 的多个图可同时带 LoRA（如 prefill / decode 分图），同一权重块原样写入每个图，不做切片拼接；各图声明的 LoRA 输入字节数不一致时 Build 失败（Compile 内部判定为 `INVALID_ARGS`，对外统一映射为 `kMSLLM_ERROR_MODEL_LOAD`）。
+- **错误语义**：句柄 / 路径为 NULL 或空、路径不存在、未 Build、非 generation 任务、FAILED 态再次 `MSLLMSetLora` → `kMSLLM_ERROR_INVALID_ARGS`（FAILED 态须先 `MSLLMResetLora` 清零才能重新绑定）；生成进行中或引擎互斥持有中 → `kMSLLM_ERROR_BUSY`（不写入）；无 LoRA 契约 → `kMSLLM_ERROR_NOT_SUPPORTED`；包损坏 / 容器或格式版本不符 / 布局不匹配 / 权重长度不符 → `kMSLLM_ERROR_MODEL_LOAD`；绑定到其它基模 → `kMSLLM_ERROR_MISMATCHED_LORA`；内存不足 → `kMSLLM_ERROR_OOM`。包校验失败时原权重保持不变；权重写入失败把引擎置入 FAILED 态（写入中途的部分目标不可信），只有 `MSLLMResetLora` 清零后才能继续生成。
+- **全零语义**：Build 完成时 LoRA 输入全零，`MSLLMResetLora` 也回到全零；全零只是占位，**不承诺等价于基础模型**，零值下的输出由导出的图决定。需要基础模型行为时请加载对应的适配器包，而非依赖 `MSLLMResetLora`。
+- LoRA 输入不参与 `bindings` 与 `sharing`。设计与决策记录见 [DESIGN.md](DESIGN.md) 第 5 节。
 
 ###### **Embedding 接口（MSLLMEmbed / MSLLMCosineSimilarity）**
 
@@ -527,6 +585,8 @@ enum MSLLMStatus {
     kMSLLM_ERROR_BUFFER_TOO_SMALL = 10,
     /** A synchronous generation stopped at the user's request. */
     kMSLLM_ERROR_ABORTED = 11,
+    /** two valid packages have different LoRA layout identities (lora_id). */
+    kMSLLM_ERROR_MISMATCHED_LORA = 12,
 };
 
 ```
@@ -560,7 +620,7 @@ enum MSLLMStatus {
                    └─────────┘
                         │ MSLLMBuildModel
                         ▼
-                   ┌─────────┐  MSLLMSetGenerationConfig
+                   ┌─────────┐  MSLLMSetGenerationConfig / MSLLMSetLora / MSLLMResetLora
                    │  READY  │◀─────────────┐
                    └─────────┘              │
                         │                   │ 生成函数返回
@@ -572,7 +632,8 @@ enum MSLLMStatus {
                  └────────────┘
                     │      ▲
                     │      └─ 仅其他线程可见；此时再次发起生成、或调用配置接口
-                    │         （MSLLMSetGenerationConfig / MSLLMApplyChatTemplate）
+                    │         （MSLLMSetGenerationConfig / MSLLMApplyChatTemplate /
+                    │           MSLLMSetLora / MSLLMResetLora）
                     │         → kMSLLM_ERROR_BUSY
                     │ 三种出口：
                     │   ① 正常终止（EOS / 长度上限）
@@ -714,7 +775,7 @@ int main() {
 
     // 调用者负责创建后台线程，执行流式推理
     infer_task = new thread([&]() {
-        // 阻塞式流式：函数阻塞直到生成结束，回调在调用线程上逐 token 触发。
+        // 阻塞式流式：函数阻塞直到生成结束，回调在调用线程上按 token batch 触发。
         // 生成结束原因（EOS/超限/用户中止）经回调的 reason 上报；函数返回值
         // 只表示调用本身是否成功。
         MSLLMStatus status = MSLLMStreamGenerate(llm_model, prompt, OnToken, &ctx);
@@ -782,7 +843,7 @@ MSLLMAbort(llm_model);  // 请求中止，非阻塞
 - **不暴露内部契约。** tokenizer 词表、特殊 token、chat template 的编码细节属于模型包内部实现，开放后即成为需长期兼容的 ABI。
 - **代价：调用方无法预估 token 数。** 无法在发起请求前判断 prompt 是否超出 `max_context_len`，也无法自行做 prompt 截断。因此**上下文超限必须由库给出明确错误码与终止原因**，不能静默截断（见错误码设计与 `kMSLLM_FINISHED_BY_MAX_CONTEXT_LENGTH`）。
 - **代价：调用方无法自建解码循环**，因此方案 C 形态（调用方自建循环）的流式接口在本 API 下不可实现（见流式取舍章节）。
-- **代价：token 计量依赖库上报。** 若调用方需要按 token 计费或统计，必须由库经独立查询接口 `MSLLMGetUsage` 上报（见「token 计量上报」，D5 已定稿），不能自行计算。
+- **代价：token 计量依赖库上报。** 若调用方需要按 token 计费或统计，必须由库上报，不能自行计算。当前版本**尚未提供**该查询接口（`MSLLMGetUsage` 属 D5 规划项，未实现）；接口开放前调用方无法获得 token 计量。
 
 Chat template 的应用位置是此边界的直接推论：由于 tokenizer 不开放，模板套用也应在库内完成，经 `MSLLMApplyChatTemplate` 独立暴露。「会话与多轮对话」决策（调用方维护对话历史、把完整上下文作为单次 prompt 传入）与之衔接：调用方把完整消息数组传给 `MSLLMApplyChatTemplate` 渲染，再调用生成接口。当前示例中直接使用预拼好的 `system:` / `user:` 前缀字符串只是为了展示生成接口本身，不代表推荐用法。
 
@@ -796,7 +857,7 @@ Chat template 的应用位置是此边界的直接推论：由于 tokenizer 不�
 由此分出三种形态：
 
 - **方案 A（库拥有循环与线程）**：`MSLLMStreamGenerate` 立即返回，库自建工作线程跑解码循环，每吐一个 token 回调一次（fire-and-forget 异步）。
-- **方案 B（库拥有循环，调用方拥有线程）**：`MSLLMStreamGenerate` **阻塞**，解码循环直接跑在发起调用的线程上，每吐一个 token 回调一次，全部生成完毕后才返回。返回即完成，无需任何等待原语。
+- **方案 B（库拥有循环，调用方拥有线程）**：`MSLLMStreamGenerate` **阻塞**，解码循环直接跑在发起调用的线程上，按批回调输出文本，全部生成完毕后才返回。返回即完成，无需任何等待原语。
 - **方案 C（调用方拥有循环与线程）**：库只提供单步推进接口（形如 `MSLLMGenerateNext`），调用方自建循环与线程。
 
 决策：采用方案 B —— 阻塞式回调。
@@ -864,7 +925,7 @@ Chat template 的应用位置是此边界的直接推论：由于 tokenizer 不�
 
 - 单个会话同一时刻仅一个生成在执行；并发发起返回 `BUSY`（R5）。
 - 不同会话之间线程安全。
-- 生成进行中（`GENERATING` 态），配置类接口同样返回 `kMSLLM_ERROR_BUSY`：`MSLLMSetGenerationConfig`（生成期间变更配置会竞态）与 `MSLLMApplyChatTemplate`（统一规则，避免调用方逐接口记忆并发语义，D9）；`MSLLMGetUsage` 同理（见 D5）。
+- 生成进行中（`GENERATING` 态），配置类接口同样返回 `kMSLLM_ERROR_BUSY`：`MSLLMSetGenerationConfig`（生成期间变更配置会竞态）与 `MSLLMApplyChatTemplate`（统一规则，避免调用方逐接口记忆并发语义，D9）；LoRA 接口 `MSLLMSetLora` / `MSLLMResetLora` 同理，返回 `kMSLLM_ERROR_BUSY` 且不写入（见上文「LoRA 接口」）。
 - 从其他线程调用 `MSLLMAbort` 可以中止同步或流式生成。请求发出后，该实例在生成结束前仍处于忙碌状态。
 - 销毁会话必须在生成返回之后进行 —— 阻塞式形态下调用方天然满足（发起调用的线程阻塞在函数内），无需额外规约。
 
@@ -962,7 +1023,7 @@ history.emplace_back(MSLLM_ROLE_ASSISTANT, result);
 理由：
 
 - **配置项变动不频繁**，仅涉及新增，不影响兼容性。
-- **边界显式校验（#3/#4/#6）**：`max_new_tokens < 0`、`temperature ∉ [0,2]`、`top_k < 0`、`top_p ∉ [0,1]` → `INVALID_ARGS` 且保留旧配置；校验在 Set 时做，生成接口不再重复查。`do_sample=false` 时采样参数静默忽略（#5）。
+- **边界显式校验（#3/#4/#6）**：`max_new_tokens < -1`、或 `do_sample=true` 时 `temperature ∉ [0,2]`、`top_k < 0`、`top_p ∉ [0,1]` → `INVALID_ARGS` 且保留旧配置；校验在 Set 时做，生成接口不再重复查。`do_sample=false` 时采样参数静默忽略（#5）且不校验；`repetition_penalty` 不校验区间（0 归一为 1.0），`seed` 不校验。
 
 #### **设计取舍：buffer 契约**
 

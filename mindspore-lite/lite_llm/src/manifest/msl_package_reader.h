@@ -25,7 +25,7 @@
 
 namespace mslite_llm {
 
-/// One entry in a single-file .msl (v1) container.
+/// One entry in a single-file .msl container.
 struct MslEntry {
   std::string name;     // relative path, e.g. "npu_offline/x.omc"
   uint64_t offset = 0;  // byte offset into the data region
@@ -33,14 +33,14 @@ struct MslEntry {
   uint32_t access = 1;  // 0 = mmap, 1 = read
 };
 
-/// One metadata key in the v1 KV region (raw value bytes + type tag).
+/// One metadata key in the KV region (raw value bytes + type tag).
 struct MslKvValue {
   std::string key;
   uint32_t type = 0;
   std::vector<uint8_t> value;
 };
 
-/// Read a single-file .msl (v1) container:
+/// Read a single-file .msl container:
 /// ``.MSL header(24B) + KV region + MslResourceEntry[N](88B) + data``.
 ///
 /// Open maps the file; Mmap returns a pointer valid until destruction.
@@ -58,6 +58,12 @@ class MslPackageReader {
   /// Read an entire resource from the opened file, distinguishing short reads
   /// (MODEL_LOAD) from I/O failures (IO).
   MSLlmStatus ReadEntry(const std::string &name, std::vector<uint8_t> *out, std::string *error_message = nullptr) const;
+  /// Read a byte range of a resource into ``buf`` (access=1 semantics), for
+  /// streaming a resource too large to stage whole. ``offset``/``size`` must
+  /// lie within the entry: an out-of-range read reports MODEL_LOAD, while an
+  /// I/O failure reports IO.
+  MSLlmStatus ReadEntryRange(const std::string &name, size_t offset, size_t size, void *buf,
+                             std::string *error_message = nullptr) const;
   MSLlmStatus OpenStatus() const { return open_status_; }
   bool IsOpen() const { return fd_ >= 0 && open_status_ == MSLLM_SUCCESS; }
 
@@ -92,9 +98,9 @@ class MslPackageReader {
   /// Typed KV getters; return false when the key is absent or the stored
   /// type does not match.  Unknown keys are simply absent (skipped).
   bool GetKvString(const std::string &key, std::string *out) const;
+  bool GetKvFloat32(const std::string &key, float *out) const;
   bool GetKvUint32(const std::string &key, uint32_t *out) const;
   bool GetKvUint64(const std::string &key, uint64_t *out) const;
-  bool GetKvFloat32(const std::string &key, float *out) const;
   bool GetKvBool(const std::string &key, bool *out) const;
   bool GetKvStringArray(const std::string &key, std::vector<std::string> *out) const;
 

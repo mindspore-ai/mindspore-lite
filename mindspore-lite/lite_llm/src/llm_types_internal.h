@@ -44,6 +44,7 @@ typedef enum {
   MSLLM_ERROR_NOT_SUPPORTED = 5,
   MSLLM_ERROR_IO = 6,
   MSLLM_ERROR_INTERNAL = 7,
+  // Two valid packages carry different LoRA layout identities (lora_id).
   MSLLM_ERROR_MISMATCHED_LORA = 8,
 } MSLlmStatus;
 

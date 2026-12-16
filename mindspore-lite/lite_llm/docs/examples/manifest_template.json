@@ -1,0 +1,181 @@
+{
+  "format_version": "1.0",
+  "model": {
+    "name": "your_model",
+    "version": "1.0.0",
+    "task": "embedding",
+    "tokenizer": "vocab/vocab.bin"
+  },
+  "generation": {
+    "stop_token_ids": [1],
+    "suppress_token_ids": []
+  },
+  "graphs": [
+    {
+      "id": "text",
+      "kind": "llm",
+      "options": {
+        "rope_type": "mrope",
+        "mrope_section": [24, 20, 20],
+        "embedding_format": "fp16"
+      },
+      "backend": "nnrt",
+      "backend_options": {
+        "extreme_performance": false
+      },
+      "file": "npu_offline/text.omc",
+      "weights": "weights/SubGraph_0.weight",
+      "dims": {
+        "num_layers": 32,
+        "hidden_size": 4096,
+        "num_kv_heads": 8,
+        "head_dim": 128,
+        "vocab_size": 151936,
+        "max_length": 32768,
+        "num_deepstack": 1
+      },
+      "gears": {
+        "prefill": { "seq": 1024 }
+      },
+      "inputs": [
+        { "name": "valid_seq_len", "role": "seq_len", "dtype": "int32", "shape": [1] },
+        { "name": "lmhead_idx", "role": "lmhead_index", "dtype": "int32", "shape": [1] },
+        {
+          "name": "rope_cos",
+          "role": "rope_cos",
+          "dtype": "fp16",
+          "table": "assets/rope_cos.bin",
+          "shape": [1, "seq", "head_dim"]
+        },
+        {
+          "name": "rope_sin",
+          "role": "rope_sin",
+          "dtype": "fp16",
+          "table": "assets/rope_sin.bin",
+          "shape": [1, "seq", "head_dim"]
+        },
+        {
+          "name": "inputs_embeds",
+          "role": "token_embeds",
+          "dtype": "fp16",
+          "table": "assets/embedding.bin",
+          "shape": [1, "seq", "hidden_size"]
+        },
+        {
+          "name": "attention_mask",
+          "role": "attention_mask",
+          "dtype": "fp16",
+          "table": "assets/attention_mask.bin",
+          "shape": [1, 1, "seq", "max_length"]
+        },
+        {
+          "name": "lora_weights",
+          "role": "lora",
+          "dtype": "fp16",
+          "shape": [131072]
+        },
+        {
+          "repeat": { "var": "k", "count": "num_deepstack" },
+          "tensors": [
+            {
+              "name": "deepstack_embeds_{k}",
+              "role": "zero_fill",
+              "dtype": "fp16",
+              "shape": [1, "seq", "hidden_size"]
+            }
+          ]
+        },
+        {
+          "repeat": { "var": "layer", "count": "num_layers" },
+          "tensors": [
+            {
+              "name": "past_key_{layer}",
+              "role": "kv_cache",
+              "inplace": true,
+              "dtype": "fp16",
+              "shape": [1, "num_kv_heads", "max_length", "head_dim"]
+            },
+            {
+              "name": "past_val_{layer}",
+              "role": "kv_cache",
+              "inplace": true,
+              "dtype": "fp16",
+              "shape": [1, "num_kv_heads", "max_length", "head_dim"]
+            }
+          ]
+        }
+      ],
+      "outputs": [
+        { "name": "embedding", "role": "embedding" }
+      ]
+    },
+    {
+      "id": "vision",
+      "kind": "vision",
+      "backend": "nnrt",
+      "backend_options": {
+        "extract_sibling_weights": false
+      },
+      "file": "npu_offline/vision.omc",
+      "weights": "vision_weights/SubGraph_0.weight",
+      "dims": {
+        "num_deepstack": 1
+      },
+      "inputs": [
+        {
+          "name": "pixel_values",
+          "role": "pixels",
+          "dtype": "fp16",
+          "image": {
+            "height": 448,
+            "patch_size": 14,
+            "temporal_patch_size": 2,
+            "spatial_merge_size": 2,
+            "in_channels": 3
+          }
+        }
+      ],
+      "outputs": [
+        { "name": "image_embeds", "role": "feature" },
+        {
+          "repeat": { "var": "k", "count": "num_deepstack" },
+          "tensors": [
+            { "name": "deepstack_embeds_{k}", "role": "feature" }
+          ]
+        }
+      ]
+    }
+  ],
+  "pipelines": [
+    {
+      "id": "embedding",
+      "request": {
+        "instruction": "Represent the user's input.",
+        "image_tokens": {
+          "image": 151655,
+          "vision_start": 151652,
+          "vision_end": 151653
+        }
+      },
+      "stages": [
+        { "id": "vision", "graph": "vision", "iterate": "per_image", "when": "has_images" },
+        { "id": "prefill", "graph": "text", "gear": "prefill", "iterate": "per_chunk" }
+      ],
+      "bindings": [
+        {
+          "id": "vision_to_inputs_embeds",
+          "from": { "stage": "vision", "output": "image_embeds" },
+          "to": { "stage": "prefill", "input": "inputs_embeds" },
+          "mode": "scatter_rows"
+        },
+        {
+          "id": "vision_to_deepstack",
+          "from": { "stage": "vision", "output": "deepstack_embeds_{k}" },
+          "to": { "stage": "prefill", "input": "deepstack_embeds_{k}" },
+          "mode": "scatter_rows",
+          "expand": { "var": "k", "count": "num_deepstack" }
+        }
+      ]
+    }
+  ]
+}

@@ -48,7 +48,8 @@ transformers is only touched at load time (``AutoModelForCausalLM.from_pretraine
 etc., stable public API); the adapters hold plain references to the loaded
 submodules and never call a transformers ``forward`` for norm/attention.
 
-NNRT graph I/O contract (matches ``lite_llm/src/backend/nnrt/models/single_graph_decoder.cc``):
+NNRT graph I/O contract (declared in the manifest, see
+``lite_llm/docs/PROTOCOL.md``; executed by ``nnrt_graph_executor.cc``):
 
     inputs:  [valid_seq_len, lmhead_idx, rope_cos, rope_sin, inputs_embeds,
               attention_mask, embedding_weight] + past_key_i/past_val_i (per layer)

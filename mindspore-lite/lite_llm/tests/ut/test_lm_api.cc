@@ -22,9 +22,21 @@
  */
 
 #include <gtest/gtest.h>
+#include <unistd.h>
+#include <chrono>
+#include <cstdlib>
+#include <future>
+#include <string>
+#include <thread>
+#include "llm/embed.h"
 #include "llm/llm.h"
 #include "llm/llm_types.h"
+#include "pipeline/engine_internal.h"
 namespace {
+
+using mslite_llm::pipeline::EngineState;
+using mslite_llm::pipeline::EngineTask;
+using mslite_llm::pipeline::InternalEngine;
 
 // ─── Create ──────────────────────────────────────────────────────────────────
 
@@ -329,6 +341,84 @@ TEST(LLMApi, StreamGenerateRejectedBeforeBuild) {
   EXPECT_EQ(MSLLMStreamGenerate(h, "hello", nullptr, nullptr), kMSLLM_ERROR_INVALID_ARGS);
 
   MSLLMDestroyModel(&h);
+}
+
+// ─── BuildModel argument validation (no backend required) ───────────────────
+
+TEST(BuildModel, NullHandleReturnsInvalidArgs) {
+  EXPECT_EQ(MSLLMBuildModel(nullptr, "/tmp/x"), kMSLLM_ERROR_INVALID_ARGS);
+}
+
+TEST(BuildModel, NullPathReturnsInvalidArgs) {
+  auto *h = MSLLMCreateModel();
+  ASSERT_NE(h, nullptr);
+  EXPECT_EQ(MSLLMBuildModel(h, nullptr), kMSLLM_ERROR_INVALID_ARGS);
+  MSLLMDestroyModel(&h);
+}
+
+TEST(BuildModel, EmptyPathReturnsInvalidArgs) {
+  auto *h = MSLLMCreateModel();
+  ASSERT_NE(h, nullptr);
+  EXPECT_EQ(MSLLMBuildModel(h, ""), kMSLLM_ERROR_INVALID_ARGS);
+  MSLLMDestroyModel(&h);
+}
+
+TEST(BuildModel, NonexistentPathReturnsInvalidArgs) {
+  const char *env = std::getenv("TMPDIR");
+  const std::string base = (env != nullptr && env[0] != '\0') ? env : "/tmp";
+  const std::string missing_path =
+    base + "/mslite_llm_missing_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  ASSERT_NE(::access(missing_path.c_str(), F_OK), 0);
+
+  auto *h = MSLLMCreateModel();
+  ASSERT_NE(h, nullptr);
+  EXPECT_EQ(MSLLMBuildModel(h, missing_path.c_str()), kMSLLM_ERROR_INVALID_ARGS);
+  MSLLMDestroyModel(&h);
+}
+
+// ─── Abort argument validation ──────────────────────────────────────────────
+
+TEST(Abort, NullHandleReturnsInvalidArgs) { EXPECT_EQ(MSLLMAbort(nullptr), kMSLLM_ERROR_INVALID_ARGS); }
+
+// ─── Destroy embedder while it is busy ──────────────────────────────────────
+
+TEST(EmbedApi, DestroyWhileGeneratingReturnsBusy) {
+  auto *h = MSLLMCreateEmbedder();
+  ASSERT_NE(h, nullptr);
+  auto *engine = reinterpret_cast<InternalEngine *>(h);
+  ASSERT_EQ(engine->task, EngineTask::kEmbedding);
+
+  engine->state.store(EngineState::Value::kGenerating);
+  EXPECT_EQ(MSLLMDestroyEmbedder(&h), kMSLLM_ERROR_BUSY);
+  EXPECT_NE(h, nullptr);
+
+  engine->state.store(EngineState::Value::kReady);
+  EXPECT_EQ(MSLLMDestroyEmbedder(&h), kMSLLM_SUCCESS);
+  EXPECT_EQ(h, nullptr);
+}
+
+TEST(EmbedApi, DestroyWhileEngineLockedReturnsBusy) {
+  auto *h = MSLLMCreateEmbedder();
+  ASSERT_NE(h, nullptr);
+  auto *engine = reinterpret_cast<InternalEngine *>(h);
+
+  std::promise<void> locked;
+  std::promise<void> release;
+  auto release_future = release.get_future();
+  std::thread holder([&engine, &locked, &release_future] {
+    std::lock_guard<std::mutex> lock(engine->engine_mutex);
+    locked.set_value();
+    release_future.wait();
+  });
+  locked.get_future().wait();
+
+  EXPECT_EQ(MSLLMDestroyEmbedder(&h), kMSLLM_ERROR_BUSY);
+  EXPECT_NE(h, nullptr);
+
+  release.set_value();
+  holder.join();
+  EXPECT_EQ(MSLLMDestroyEmbedder(&h), kMSLLM_SUCCESS);
+  EXPECT_EQ(h, nullptr);
 }
 
 }  // namespace

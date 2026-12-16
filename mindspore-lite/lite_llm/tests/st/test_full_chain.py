@@ -51,7 +51,7 @@ ABSOLUTE_PATH_PATTERN = re.compile(r"(?<![\w.])/(?:[^\s\"'(),:]+/?)+")
 DEVICE_ID_PATTERN = re.compile(r"\b[A-Z0-9]{16}\b")
 IPV4_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
-# Model-specific facts asserted against the unpacked package (KV + resources).
+# Model-specific facts asserted against the unpacked package (manifest + resources).
 QWEN2_5_0B5 = {
     "num_layers": 24,
     "hidden_size": 896,
@@ -146,19 +146,34 @@ def _collect_device_diagnostics(br_cmd, udid, model_name):
     return "\n".join(sections)
 
 
+def _find_text_graph(manifest):
+    """Resolve the decoder graph: the first stage of the entry pipeline, or id 'text'."""
+    graphs = {g["id"]: g for g in manifest.get("graphs", [])}
+    task = manifest.get("model", {}).get("task", "generation")
+    entry = {p["id"]: p for p in manifest.get("pipelines", [])}.get(task)
+    if entry and entry.get("stages"):
+        gid = entry["stages"][0].get("graph")
+        if gid in graphs:
+            return graphs[gid]
+    return graphs.get("text")
+
+
 def _assert_package_contents(msl_pack, msl_package, model_cfg, arch):
-    """Unpack the .msl and assert the architecture KV and the bundled resources."""
+    """Unpack the .msl and assert the graph manifest dims and the bundled resources."""
     with tempfile.TemporaryDirectory(prefix="st_unpack_") as tmp:
-        kv = msl_pack.unpack(msl_package, tmp)
-        assert kv.get("arch.num_layers") == arch["num_layers"], kv
-        assert kv.get("arch.hidden_size") == arch["hidden_size"], kv
-        assert kv.get("arch.vocab_size") == arch["vocab_size"], kv
-        assert kv.get("npu.max_length") == model_cfg["max_length"], kv
+        manifest = msl_pack.unpack(msl_package, tmp)
+        graph = _find_text_graph(manifest)
+        assert graph is not None, f"text graph missing from manifest: {manifest}"
+        dims = graph.get("dims", {})
+        assert dims.get("num_layers") == arch["num_layers"], dims
+        assert dims.get("hidden_size") == arch["hidden_size"], dims
+        assert dims.get("vocab_size") == arch["vocab_size"], dims
+        assert dims.get("max_length") == model_cfg["max_length"], dims
         # The .omc entry name is whatever the exporter wrote into the manifest
         # (fixed basename "model" in the pipeline), not derived from the .msl
-        # filename — read it from the manifest path to stay contract-faithful.
-        omc_entry = kv.get("litert.prefill.path")
-        assert omc_entry, f"litert.prefill.path missing: {kv}"
+        # filename — read it from the graph declaration to stay contract-faithful.
+        omc_entry = graph.get("file")
+        assert omc_entry, f"graph file missing: {graph}"
         required = [omc_entry, *REQUIRED_PACKAGE_ENTRIES]
         missing = [name for name in required if not os.path.isfile(os.path.join(tmp, name))]
         assert not missing, f"missing resources in package: {missing}"

@@ -437,19 +437,14 @@ def test_validate_meta_rejects_overlap_and_rank():
 
 
 def test_msl_pack_accepts_lora_container_version(tmp_path):
-    """LoRA base packages use container version 2 and format_version 1.1."""
+    """LoRA packages are v1 containers with model.format_version 1.0."""
     import utils.msl_pack as mp
     out = tmp_path / "lora.msl"
-    mp.pack(str(out), {"model.format_version": mp.LORA_FORMAT_VERSION}, [],
-            version=mp.LORA_CONTAINER_VERSION)
+    mp.pack(str(out), {"model.format_version": "1.0", "package.kind": "lora"}, [])
     version = int.from_bytes(out.read_bytes()[4:8], "little")
-    assert version == mp.LORA_CONTAINER_VERSION
+    assert version == mp.VERSION
     kv = mp.unpack(str(out), str(tmp_path / "unpacked"))
-    assert kv["model.format_version"] == "1.1"
-    # Non-LoRA packages keep container version 1.
-    plain = tmp_path / "plain.msl"
-    mp.pack(str(plain), {"model.format_version": mp.FORMAT_VERSION}, [])
-    assert int.from_bytes(plain.read_bytes()[4:8], "little") == mp.VERSION
+    assert kv["model.format_version"] == "1.0"
 
 
 def test_adapter_package_contains_layout_and_weights_without_digest(tmp_path):
@@ -506,6 +501,7 @@ def test_fold_lora_scale_multiplies_b_weights():
     (65504.0, 2.0), (65505.0, 1.0), (float("inf"), 1.0), (float("nan"), 1.0), (1.0, float("inf")),
 ])
 def test_fold_lora_scale_rejects_unrepresentable_b(value, scale):
+    """Scaling overflow, inf or nan in the B tensor is rejected, not clamped."""
     from lora.lora_pack import fold_lora_scale
     name = meta_tensor_name(0, "self_attn/q_proj", "lora_b/weight")
     tensors = OrderedDict(((name, np.array([[value]], dtype=np.float32)),))
@@ -514,6 +510,7 @@ def test_fold_lora_scale_rejects_unrepresentable_b(value, scale):
 
 
 def test_fold_lora_scale_accepts_float16_limit():
+    """The largest finite fp16 value (65504) survives the fold unchanged."""
     from lora.lora_pack import fold_lora_scale
     name = meta_tensor_name(0, "self_attn/q_proj", "lora_b/weight")
     folded = fold_lora_scale(OrderedDict(((name, np.array([[32752.0]], dtype=np.float32)),)), 2.0)

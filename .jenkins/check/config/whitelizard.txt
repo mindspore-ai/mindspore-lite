@@ -278,8 +278,6 @@ mindspore-lite/mindspore-lite/lite_llm/custom_ops/build.py:main
 mindspore-lite/mindspore-lite/lite_llm/src/sampler/sampler.cc:mslite_llm::Sampler::Sample
 mindspore-lite/mindspore-lite/lite_llm/src/backend/nnrt/nnrt_executor.cc:mslite::backend::nnrt::NnrtExecutor::CreateTensors
 mindspore-lite/mindspore-lite/lite_llm/src/manifest/msl_package_reader.cc:mslite_llm::MslPackageReader::Open
-mindspore-lite/mindspore-lite/lite_llm/src/manifest/model_resource_loader.cc:mslite_llm::LoadModelResourcesFromSingleFile, mslite_llm::LoadModelResources
-mindspore-lite/mindspore-lite/lite_llm/src/manifest/model_manifest.cc:mslite_llm::JsonParser::ParseNumber, mslite_llm::ParseLiteRtManifest, mslite_llm::ParseManifest, mslite_llm::BuildModelManifestFromKv
 mindspore-lite/mindspore-lite/lite_llm/src/pipeline/llm.cc:MSLLMBuildModel, MSLLMGenerate, MSLLMStreamGenerate
 # Public C ABI: these entry points only forward the existing arguments to internal helpers.
 mindspore-lite/mindspore-lite/lite_llm/src/pipeline/embed.cc:mslite_llm::pipeline::MSLLMEmbed, mslite_llm::pipeline::MSLLMCosineSimilarity, MSLLMEmbed, MSLLMCosineSimilarity
@@ -289,6 +287,10 @@ mindspore-lite/mindspore-lite/lite_llm/src/tokenizer/bpe_codec.cc:mslite_llm::BP
 mindspore-lite/mindspore-lite/lite_llm/src/backend/nnrt/nnrt_executor.cc:mslite::backend::nnrt::NnrtExecutor::ValidateModelContract
 # lite_llm: CLI main - setup checks + streaming pipeline (NLOC 101, threshold 100)
 mindspore-lite/mindspore-lite/lite_llm/examples/mslite-chat.cc:main
+# lite_llm: manifest/graph parsers are data-driven switches over many JSON
+# fields; their complexity is inherent to declarative schema validation.
+mindspore-lite/mindspore-lite/lite_llm/src/manifest/graph_manifest.cc:mslite_llm::ParseGraph, mslite_llm::ParseGraphManifest, mslite_llm::ParseTensor, mslite_llm::ParsePipeline, mslite_llm::ParseGroup, mslite_llm::ParseBinding, mslite_llm::ParseImage
+mindspore-lite/mindspore-lite/lite_llm/src/graph/graph_node.cc:mslite_llm::GraphNodeBase::BuildPlan
 # lite_boost/qwen3_30B_A3B: graph-capture/data-driven control flow ported verbatim
 # from the Qwen3.5-30B-A3B bundle (single capture routine per bucket).
 mindspore-lite/mindspore-lite/lite_boost/python/model/qwen3_30B_A3B/graph_decode.py:qwen3_30B_full_attn_forward_graph, graph_generate
@@ -477,3 +479,8 @@ mindspore-lite/mindspore-lite/tools/converter/micro/coder/train/opcoders/topk_tr
 mindspore-lite/mindspore-lite/tools/converter/micro/coder/train/opcoders/transpose_train_node_coder.cc:mindspore::lite::micro::ValidateTranspose
 mindspore-lite/mindspore-lite/tools/converter/micro/coder/train/training_graph_dumper.cc:mindspore::lite::micro::TrainingGraphDumper::DumpForwardDot
 mindspore-lite/mindspore-lite/tools/converter/micro/coder/train/training_graph_memory_plan.cc:mindspore::lite::micro::TrainingGraphMemoryPlan::Validate
+
+# lite_llm pipeline refactor (in progress): per-input validation and binding
+# planners are being migrated step by step; revisit after the sampler migration.
+mindspore-lite/mindspore-lite/lite_llm/src/graph/llm_graph_node.cc:mslite_llm::LlmGraphNode::OnInit, mslite_llm::LlmGraphNode::CacheOutputs
+mindspore-lite/mindspore-lite/lite_llm/src/pipeline/pipeline.cc:mslite_llm::pipeline::Pipeline::PlanBindings, mslite_llm::pipeline::Pipeline::Compile, mslite_llm::pipeline::Pipeline::RunStages

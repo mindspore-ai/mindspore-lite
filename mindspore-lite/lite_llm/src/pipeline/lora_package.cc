@@ -23,15 +23,27 @@
 
 #include "manifest/msl_format.h"
 #include "manifest/msl_package_reader.h"
+#include "manifest/strict_json.h"
 
 namespace mslite_llm {
-namespace {
 
-bool IsLowerHex64(const std::string &digest) {
-  return digest.size() == 64 && std::all_of(digest.begin(), digest.end(), [](char ch) {
+namespace {
+constexpr size_t kLoraIdHexLen = 64;
+}  // namespace
+
+bool IsLoraId(const std::string &value) {
+  return value.size() == kLoraIdHexLen && std::all_of(value.begin(), value.end(), [](char ch) {
            return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
          });
 }
+
+namespace {
+
+constexpr uint32_t kFloat16Bytes = 2;
+constexpr uint64_t kDecimalBase = 10;
+constexpr size_t kTensorFieldCount = 5;
+constexpr size_t kShapeRank = 2;
+constexpr size_t kMetaFieldCount = 6;
 
 void SetError(std::string *error_message, const std::string &message) {
   if (error_message != nullptr) {
@@ -45,7 +57,7 @@ uint32_t DtypeWidth(const std::string &dtype, bool *ok) {
     return 1;
   }
   if (dtype == "float16") {
-    return 2;
+    return kFloat16Bytes;
   }
   *ok = false;
   return 0;
@@ -61,7 +73,7 @@ bool MultiplySize(uint64_t *value, uint64_t factor) {
 
 bool ValidateEntries(const LoraPackage *package, std::string *error_message);
 
-const JsonValue *Field(const JsonValue &object, const char *name) {
+const json::JsonValue *Field(const json::JsonValue &object, const char *name) {
   if (!object.IsObject()) {
     return nullptr;
   }
@@ -69,7 +81,7 @@ const JsonValue *Field(const JsonValue &object, const char *name) {
   return it == object.object_value.end() ? nullptr : &it->second;
 }
 
-bool StringField(const JsonValue &object, const char *name, std::string *out) {
+bool StringField(const json::JsonValue &object, const char *name, std::string *out) {
   const auto *value = Field(object, name);
   if (value == nullptr || !value->IsString()) {
     return false;
@@ -78,40 +90,42 @@ bool StringField(const JsonValue &object, const char *name, std::string *out) {
   return true;
 }
 
-bool UintValue(const JsonValue &value, uint64_t *out) {
+// Reads the verbatim digits of a number literal; the strict parser only
+// produces tokens for unsigned integers.
+bool UintValue(const json::JsonValue &value, uint64_t *out) {
   if (!value.IsNumber() || value.number_token.empty()) {
     return false;
   }
   uint64_t result = 0;
   for (char ch : value.number_token) {
     const uint64_t digit = static_cast<uint64_t>(ch - '0');
-    if (ch < '0' || ch > '9' || result > (UINT64_MAX - digit) / 10) {
+    if (ch < '0' || ch > '9' || result > (UINT64_MAX - digit) / kDecimalBase) {
       return false;
     }
-    result = result * 10 + digit;
+    result = result * kDecimalBase + digit;
   }
   *out = result;
   return true;
 }
 
-bool UintField(const JsonValue &object, const char *name, uint64_t *out) {
+bool UintField(const json::JsonValue &object, const char *name, uint64_t *out) {
   const auto *value = Field(object, name);
   return value != nullptr && UintValue(*value, out);
 }
 
-bool ParseTensor(const JsonValue &value, LoraTensorEntry *entry) {
-  if (!value.IsObject() || value.object_value.size() != 5 || !StringField(value, "name", &entry->name) ||
-      !StringField(value, "dtype", &entry->dtype) || !UintField(value, "offset", &entry->offset) ||
-      !UintField(value, "size", &entry->size)) {
+bool ParseTensor(const json::JsonValue &value, LoraTensorEntry *entry) {
+  if (!value.IsObject() || value.object_value.size() != kTensorFieldCount ||
+      !StringField(value, "name", &entry->name) || !StringField(value, "dtype", &entry->dtype) ||
+      !UintField(value, "offset", &entry->offset) || !UintField(value, "size", &entry->size)) {
     return false;
   }
   const auto *shape = Field(value, "shape");
-  if (shape == nullptr || !shape->IsArray() || shape->array_value.size() != 2) {
+  if (shape == nullptr || !shape->IsArray() || shape->array_value.size() != kShapeRank) {
     return false;
   }
   for (const auto &dim : shape->array_value) {
     uint64_t n = 0;
-    if (!UintValue(dim, &n) || n == 0 || n > INT32_MAX) {
+    if (!UintValue(dim, &n) || n == 0 || n > static_cast<uint64_t>(INT32_MAX)) {
       return false;
     }
     entry->shape.push_back(static_cast<int32_t>(n));
@@ -120,13 +134,13 @@ bool ParseTensor(const JsonValue &value, LoraTensorEntry *entry) {
 }
 
 bool ParseMeta(const std::string &content, LoraPackage *package, std::string *error_message) {
-  JsonValue root;
+  json::JsonValue root;
   uint64_t rank = 0;
   uint64_t count = 0;
-  if (!ParseStrictJson(content, &root, error_message) || !root.IsObject() || root.object_value.size() != 6 ||
-      !StringField(root, "format_name", &package->format_name) ||
+  if (!json::ParseStrictJson(content, &root, error_message) || !root.IsObject() ||
+      root.object_value.size() != kMetaFieldCount || !StringField(root, "format_name", &package->format_name) ||
       !StringField(root, "format_version", &package->format_version) || !UintField(root, "rank", &rank) ||
-      rank != kLoraEndToEndRank || !UintField(root, "num_tensors", &count) ||
+      rank != static_cast<uint64_t>(kLoraEndToEndRank) || !UintField(root, "num_tensors", &count) ||
       !UintField(root, "total_bytes", &package->total_bytes) || package->total_bytes == 0) {
     SetError(error_message, "invalid LoRA metadata");
     return false;
@@ -200,25 +214,23 @@ bool ValidateEntries(const LoraPackage *package, std::string *error_message) {
   return true;
 }
 
-MSLlmStatus ReadLoraMetadata(const MslPackageReader &reader, const std::string &base_lora_id,
-                             const std::vector<uint8_t> &base_meta, LoraPackage &parsed, std::string *error_message) {
-  if (!reader.GetKvString("package.kind", &parsed.package_kind) || parsed.package_kind != kPackageKindLora) {
+// Reads the container-level identity every adapter must declare, plus the raw
+// lora_meta.json bytes. The layout itself is validated separately so a caller
+// that already validated identical bytes at Build can skip that work.
+MSLlmStatus ReadLoraIdentity(const MslPackageReader &reader, LoraPackage &parsed, std::string *error_message) {
+  if (!reader.GetKvString(msl_format::key::kPackageKind, &parsed.package_kind) ||
+      parsed.package_kind != msl_format::package_kind::kLora) {
     SetError(error_message, "LoRA package.kind must be lora");
     return MSLLM_ERROR_MODEL_LOAD;
   }
   std::string format_version;
-  reader.GetKvString(msl_format::key::kModelFormatVersion, &format_version);
-  if (format_version != msl_format::kFormatVersionV11) {
-    SetError(error_message, "LoRA package model.format_version must be 1.1");
+  if (!reader.GetKvString(msl_format::key::kModelFormatVersion, &format_version) ||
+      format_version != msl_format::kFormatVersionV10) {
+    SetError(error_message, "LoRA package model.format_version must be 1.0");
     return MSLLM_ERROR_MODEL_LOAD;
   }
-  if (!reader.GetKvString("lora_id", &parsed.lora_id) || !IsLowerHex64(parsed.lora_id)) {
+  if (!reader.GetKvString(msl_format::key::kLoraId, &parsed.lora_id) || !IsLoraId(parsed.lora_id)) {
     SetError(error_message, "LoRA package lora_id is missing or invalid");
-    return MSLLM_ERROR_MODEL_LOAD;
-  }
-  const auto *meta_entry = reader.Lookup(kLoraMetaResourceName);
-  if (parsed.lora_id == base_lora_id && meta_entry != nullptr && meta_entry->size != base_meta.size()) {
-    SetError(error_message, "base and LoRA metadata do not match");
     return MSLLM_ERROR_MODEL_LOAD;
   }
   const auto meta_status = reader.ReadEntry(kLoraMetaResourceName, &parsed.meta_bytes, error_message);
@@ -229,16 +241,18 @@ MSLlmStatus ReadLoraMetadata(const MslPackageReader &reader, const std::string &
     SetError(error_message, "LoRA package is missing lora_meta.json");
     return MSLLM_ERROR_MODEL_LOAD;
   }
+  return MSLLM_SUCCESS;
+}
+
+// Parses lora_meta.json and checks the layout format. Populates `total_bytes`
+// and the tensor table.
+MSLlmStatus ValidateMetaLayout(LoraPackage &parsed, std::string *error_message) {
   const std::string content(parsed.meta_bytes.begin(), parsed.meta_bytes.end());
   if (!ParseMeta(content, &parsed, error_message)) {
     return MSLLM_ERROR_MODEL_LOAD;
   }
   if (parsed.format_name != kLoraPackageFormatName || parsed.format_version != kLoraLayoutFormatVersion) {
     SetError(error_message, "LoRA meta format_name/format_version is not mslite_lora/0.1");
-    return MSLLM_ERROR_MODEL_LOAD;
-  }
-  if (parsed.rank != kLoraEndToEndRank) {
-    SetError(error_message, "LoRA meta rank must be 16");
     return MSLLM_ERROR_MODEL_LOAD;
   }
   return MSLLM_SUCCESS;
@@ -268,57 +282,10 @@ MSLlmStatus ValidateLoraWeights(const MslPackageReader &reader, const LoraPackag
   return MSLLM_SUCCESS;
 }
 
-}  // namespace
-
-bool ValidateLoraBaseMetadata(const std::vector<uint8_t> &meta, uint64_t expected_bytes, std::string *error_message) {
-  LoraPackage parsed;
-  const std::string content(meta.begin(), meta.end());
-  if (!ParseMeta(content, &parsed, error_message)) {
-    return false;
-  }
-  if (parsed.format_name != kLoraPackageFormatName || parsed.format_version != kLoraLayoutFormatVersion ||
-      parsed.rank != kLoraEndToEndRank) {
-    SetError(error_message, "invalid LoRA meta format or rank");
-    return false;
-  }
-  if (parsed.total_bytes != expected_bytes) {
-    SetError(error_message, "lora.total_bytes does not match embedded meta");
-    return false;
-  }
-  return true;
-}
-
-MSLlmStatus LoadLoraPackage(const std::string &package_path, const std::string &base_lora_id,
-                            const std::vector<uint8_t> &base_meta, uint64_t base_total_bytes, LoraPackage *package,
-                            std::string *error_message) try {
-  if (package == nullptr || package_path.empty()) {
-    SetError(error_message, "LoRA package path is empty");
-    return MSLLM_ERROR_INVALID_ARGS;
-  }
-  MslPackageReader reader;
-  std::string open_error;
-  if (!reader.OpenForRead(package_path, &open_error)) {
-    if (reader.OpenStatus() == MSLLM_ERROR_OOM) {
-      return MSLLM_ERROR_OOM;
-    }
-    SetError(error_message, open_error.empty() ? "failed to open LoRA .msl" : open_error);
-    return reader.OpenStatus();
-  }
-  if (reader.container_version() != msl_format::kLoraContainerVersion) {
-    SetError(error_message, "LoRA package container version must be 2");
-    return MSLLM_ERROR_MODEL_LOAD;
-  }
-
-  LoraPackage parsed;
-  parsed.package_path = package_path;
-  auto status = ReadLoraMetadata(reader, base_lora_id, base_meta, parsed, error_message);
-  if (status != MSLLM_SUCCESS) {
-    return status;
-  }
-  status = ValidateLoraWeights(reader, parsed, error_message);
-  if (status != MSLLM_SUCCESS) {
-    return status;
-  }
+// A LoRA package only binds to the base package it was exported for.
+MSLlmStatus ValidateBaseBinding(const LoraPackage &parsed, const std::string &base_lora_id,
+                                const std::vector<uint8_t> &base_meta, uint64_t base_total_bytes,
+                                std::string *error_message) {
   if (base_lora_id.empty()) {
     SetError(error_message, "base package is missing lora_id");
     return MSLLM_ERROR_MODEL_LOAD;
@@ -339,9 +306,87 @@ MSLlmStatus LoadLoraPackage(const std::string &package_path, const std::string &
     SetError(error_message, "base and LoRA metadata do not match");
     return MSLLM_ERROR_MODEL_LOAD;
   }
-  status = reader.ReadEntry(kLoraWeightsResourceName, &parsed.weights, error_message);
+  return MSLLM_SUCCESS;
+}
+
+}  // namespace
+
+bool ValidateLoraBaseMetadata(const std::vector<uint8_t> &meta, uint64_t expected_bytes, std::string *error_message) {
+  LoraPackage parsed;
+  const std::string content(meta.begin(), meta.end());
+  if (!ParseMeta(content, &parsed, error_message)) {
+    return false;
+  }
+  if (parsed.format_name != kLoraPackageFormatName || parsed.format_version != kLoraLayoutFormatVersion) {
+    SetError(error_message, "invalid LoRA meta format/version");
+    return false;
+  }
+  if (parsed.total_bytes != expected_bytes) {
+    SetError(error_message, "lora.total_bytes does not match embedded meta");
+    return false;
+  }
+  return true;
+}
+
+namespace {
+
+MSLlmStatus LoadLoraPackageImpl(const std::string &package_path, const LoraBaseBinding &base, bool base_meta_validated,
+                                LoraPackage *package, std::string *error_message) try {
+  static const std::vector<uint8_t> kNoBaseMeta;
+  const std::vector<uint8_t> &base_meta = base.meta != nullptr ? *base.meta : kNoBaseMeta;
+  const uint64_t base_total_bytes = base.total_bytes;
+  if (package == nullptr || package_path.empty()) {
+    SetError(error_message, "LoRA package path is empty");
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+  MslPackageReader reader;
+  std::string open_error;
+  if (!reader.OpenForRead(package_path, &open_error)) {
+    if (reader.OpenStatus() == MSLLM_ERROR_OOM) {
+      return MSLLM_ERROR_OOM;
+    }
+    SetError(error_message, open_error.empty() ? "failed to open LoRA .msl" : open_error);
+    return reader.OpenStatus();
+  }
+  if (reader.container_version() != msl_format::kVersion) {
+    SetError(error_message, "LoRA package container version must be 1");
+    return MSLLM_ERROR_MODEL_LOAD;
+  }
+
+  LoraPackage parsed;
+  parsed.package_path = package_path;
+  auto status = ReadLoraIdentity(reader, parsed, error_message);
   if (status != MSLLM_SUCCESS) {
     return status;
+  }
+  // A byte-identical meta means the adapter declares exactly the layout the
+  // base package validated at Build; trust it and skip the JSON parse and the
+  // range checks. Any other meta falls back to full validation.
+  const bool reuse_base_layout =
+    base_meta_validated && base_total_bytes != 0 && !base_meta.empty() && parsed.meta_bytes == base_meta;
+  if (reuse_base_layout) {
+    parsed.total_bytes = base_total_bytes;
+  } else {
+    status = ValidateMetaLayout(parsed, error_message);
+    if (status != MSLLM_SUCCESS) {
+      return status;
+    }
+  }
+  status = ValidateLoraWeights(reader, parsed, error_message);
+  if (status != MSLLM_SUCCESS) {
+    return status;
+  }
+  status = ValidateBaseBinding(parsed, base.lora_id, base_meta, base_total_bytes, error_message);
+  if (status != MSLLM_SUCCESS) {
+    return status;
+  }
+  // Small adapters are staged whole so the write into every graph is atomic;
+  // larger ones are streamed from the package by Pipeline::SetLora.
+  if (parsed.total_bytes <= kLoraStreamThresholdBytes) {
+    status = reader.ReadEntry(kLoraWeightsResourceName, &parsed.weights, error_message);
+    if (status != MSLLM_SUCCESS) {
+      return status;
+    }
   }
   *package = std::move(parsed);
   return MSLLM_SUCCESS;
@@ -349,6 +394,18 @@ MSLlmStatus LoadLoraPackage(const std::string &package_path, const std::string &
   return MSLLM_ERROR_OOM;
 } catch (const std::length_error &) {
   return MSLLM_ERROR_MODEL_LOAD;
+}
+
+}  // namespace
+
+MSLlmStatus LoadLoraPackage(const std::string &package_path, const LoraBaseBinding &base, LoraPackage *package,
+                            std::string *error_message) {
+  return LoadLoraPackageImpl(package_path, base, false, package, error_message);
+}
+
+MSLlmStatus LoadLoraPackageTrustedBase(const std::string &package_path, const LoraBaseBinding &base,
+                                       LoraPackage *package, std::string *error_message) {
+  return LoadLoraPackageImpl(package_path, base, true, package, error_message);
 }
 
 }  // namespace mslite_llm

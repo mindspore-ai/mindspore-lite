@@ -9,8 +9,8 @@ MindSpore Lite LLM作为端侧大语言模型推理引擎，支持HarmonyOS（Ki
 
 > 注意：LLM模块接纳AI生成代码，但需要提交者充分理解代码内容！
 >
-> 本文档是快速上手入口。架构概览见 [docs/DESIGN.md](docs/DESIGN.md)，API 规范见 [docs/LLM-API.md](docs/LLM-API.md)，
-> 交付格式见 [docs/PROTOCOL.md](docs/PROTOCOL.md)，设计决策见 [docs/DESIGN.md](docs/DESIGN.md) §3。
+> 本文档是快速上手入口。架构概览、关键设计决策与术语表见 [docs/DESIGN.md](docs/DESIGN.md)，API 规范见 [docs/LLM-API.md](docs/LLM-API.md)，
+> 交付格式见 [docs/PROTOCOL.md](docs/PROTOCOL.md)，执行架构见 [docs/GRAPH_PIPELINE.md](docs/GRAPH_PIPELINE.md)。
 
 ## 快速上手
 
@@ -55,11 +55,14 @@ bash build.sh -b nnrt -j8
 
 | 文档 | 内容 |
 |------|------|
-| [docs/DESIGN.md](docs/DESIGN.md) | 设计总览：定位、架构分层、关键决策 |
+| [docs/DESIGN.md](docs/DESIGN.md) | 设计总览：定位、架构分层、关键决策、字段归属、术语表 |
 | [docs/LLM-API.md](docs/LLM-API.md) | 公共 C API 规范（`MSLLM*`） |
-| [docs/PROTOCOL.md](docs/PROTOCOL.md) | `.msl` v1 单文件格式规范 |
+| [docs/PROTOCOL.md](docs/PROTOCOL.md) | `.msl` 单文件格式规范与 manifest 字段规范 |
+| [docs/GRAPH_PIPELINE.md](docs/GRAPH_PIPELINE.md) | GraphPipeline 执行架构与已知风险 |
+| [docs/MSL_INTEGRATION.md](docs/MSL_INTEGRATION.md) | 对接指南：新模型接入、新硬件后端接入 |
+| [docs/EXPORTER-GUIDE.md](docs/EXPORTER-GUIDE.md) | 导出工具使用指南 |
+| [docs/examples/manifest_template_annotated.md](docs/examples/manifest_template_annotated.md) | manifest 模板逐字段注释（字段字典） |
 | [export/README.md](export/README.md) | 导出工具链使用说明 |
-| [docs/GLOSSARY.md](docs/GLOSSARY.md) | 领域术语表 |
 
 ## 目录结构
 
@@ -68,7 +71,7 @@ lite_llm/
 ├── include/llm/       # 公共 C API 头（llm.h, llm_types.h）
 ├── src/               # C++ 引擎（backend / manifest / pipeline / sampler / tokenizer）
 ├── export/            # Python 转换工具链（mslite_llm_export.py + models/ + utils/）
-├── docs/               # 设计文档（DESIGN / LLM-API / PROTOCOL / GLOSSARY）
+├── docs/               # 设计文档（见上方文档索引）
 ├── tests/             # ut（C++ gtest）/ py（pytest）/ data（golden）
 └── examples/          # mslite-chat 示例
 ```

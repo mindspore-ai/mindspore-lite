@@ -223,8 +223,10 @@ def _stub_generation_outputs(work_dir, model_info, calls, quant_type):
         (work_dir / model_info["quant_name" if kwargs["decoder_quant"] else "onnx_name"]).write_bytes(b"onnx")
         (work_dir / "architecture.json").write_text(json.dumps({"vocab_size": 128, "hidden_size": 128}))
         config_path = work_dir / "export_config.json"
-        config_path.write_text(json.dumps({"npu": {"embedding_format":
-            "S16S4" if quant_type == "s16s4" else "W4A16"}}))
+        npu = {"embedding_format": "W4A16"}
+        if quant_type == "s16s4":
+            npu = {"embedding_format": "S16S4", "embedding_activation_scale": 0.125}
+        config_path.write_text(json.dumps({"npu": npu}))
         return str(config_path)
 
     def fake_compile(**kwargs):
@@ -288,7 +290,7 @@ def _install_generation_doubles(export_module, monkeypatch, work_dir, case):
 
 @pytest.mark.parametrize("case", list(_generation_quantization_cases()))
 @pytest.mark.parametrize("target", ["kirin9020", "kirin9030"])
-def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case, target):
+def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case, target):  # pylint: disable=too-many-locals
     """The selected mode controls export, weight injection and package metadata."""
     family, layers, kind, quant_type = case
     quant = export_module.QuantType(quant_type)
@@ -318,6 +320,7 @@ def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case,
     assert calls["npu_config"]["embedding_format"] == ("S16S4" if quant_type == "s16s4" else "W4A16")
     assert calls["npu_config"]["scale_gp_size"] == (128 if quant_type == "s16s4" else 32)
     assert "activation_scale" not in calls["npu_config"]
+    assert calls["npu_config"].get("embedding_activation_scale") == (0.125 if quant_type == "s16s4" else None)
     assert calls["package_name"] == "custom-output"
     assert calls["architecture"]["name"] == model_info["model_name"]
     assert calls["npu_config"].get("q4_0_weight_layout") == (
@@ -823,6 +826,7 @@ def test_base_output_cannot_replace_input_layout(export_module, tmp_path, collis
 
 
 def test_lora_chunk_size_32_rejected_before_export(export_module, tmp_path):
+    """An unsupported chunk size is rejected before the exporter touches the layout."""
     model = tmp_path / "base.gguf"
     model.write_bytes(b"model")
     layout = tmp_path / "layout.json"
@@ -875,7 +879,7 @@ def test_lora_rejects_target_without_adapter_kernels(export_module, tmp_path, qu
 
 
 @pytest.mark.parametrize("quant_type", ["q4_0", "q3_0"])
-def test_input_lora_meta_enters_base_lora_export_path(export_module, tmp_path, monkeypatch, quant_type):
+def test_input_lora_meta_enters_base_lora_export_path(export_module, tmp_path, monkeypatch, quant_type):  # pylint: disable=too-many-locals
     """Q4/Q3 decoder exports retain Q4 embeddings and the LoRA input on 9030."""
     model_info = export_module.MODEL_TYPES["qwen2_5"]
     work_dir = tmp_path / "work"
@@ -911,6 +915,7 @@ def test_input_lora_meta_enters_base_lora_export_path(export_module, tmp_path, m
                 "present": True,
                 "input_name": "lora_weights",
                 "total_bytes": meta["total_bytes"],
+                "rank": 16,
             }
         config_path = work_dir / "export_config.json"
         config_path.write_text(json.dumps(config))
@@ -937,7 +942,6 @@ def test_input_lora_meta_enters_base_lora_export_path(export_module, tmp_path, m
         calls["validate"] = kwargs
 
     def fake_pack(request):
-        assert Path(request.lora_meta_path).read_bytes() == meta_bytes
         calls["package"] = request
         return request.output_path
 
@@ -969,8 +973,18 @@ def test_input_lora_meta_enters_base_lora_export_path(export_module, tmp_path, m
     assert calls["compile"]["embedding_quant"] == export_module.QuantType.Q4_0
     assert calls["exporter"]["decoder_quant"] == export_module.QuantType(quant_type)
     assert calls["exporter"]["embedding_quant"] == export_module.QuantType.Q4_0
-    assert calls["package"].lora_id == hashlib.sha256(meta_bytes).hexdigest()
-    assert calls["package"].lora["total_bytes"] == meta["total_bytes"]
+    # The base package carries the LoRA contract in the container KV region
+    # (the runtime's ReadLoraKv source), keyed by the shared layout bytes.
+    assert calls["package"].lora_kv["lora_id"] == hashlib.sha256(meta_bytes).hexdigest()
+    assert calls["package"].lora_kv["lora.present"] is True
+    assert calls["package"].lora_kv["lora.input_name"] == "lora_weights"
+    assert calls["package"].lora_kv["lora.total_bytes"] == meta["total_bytes"]
+    assert calls["package"].lora_kv["lora.rank"] == 16
+    # The base package embeds the private snapshot (not the user's mutable
+    # file), so Build can match adapters against these exact bytes.
+    snapshot = Path(calls["package"].lora_meta_path)
+    assert snapshot != layout
+    assert snapshot.read_bytes() == meta_bytes
     assert calls["package"].npu_config["embedding_format"] == "W4A16"
 
 

@@ -136,6 +136,8 @@
 "mindspore-lite/build/.mslib/eigen3_"           "preprocessorErrorDirective"
 "mindspore-lite/build/.mslib/opencv_"           "preprocessorErrorDirective"
 "mindspore-lite/build/.mslib/nlohmann_json3120_" "preprocessorErrorDirective"
+"mindspore-lite/lite_llm/build/.mslib/nlohmann_json3120_" "preprocessorErrorDirective"
+"mindspore-lite/mindspore-lite/lite_llm/build/.mslib/nlohmann_json3120_" "preprocessorErrorDirective"
 "mindspore-lite/build/proto/"                   "preprocessorErrorDirective"
 
 # cppcheck 1.90 does not model the MS_CHECK_* guard macros: the null test sits
@@ -151,3 +153,16 @@
 
 # cppcheck 1.90 cannot expand the OP_TYPE_*/OP_SCHEMA_DEF_* registration DSL.
 "mindspore-lite/mindspore-lite/src/common/ops/ops_def.cc" "unknownMacro"
+# lite_llm: manifest/graph parsers and shape/gear tables use idiomatic raw loops
+# over JSON arrays; std::find_if/transform would not simplify these declarative scans.
+"mindspore-lite/mindspore-lite/lite_llm/src/manifest/graph_manifest.cc"              "useStlAlgorithm"
+"mindspore-lite/mindspore-lite/lite_llm/src/graph/graph_node.cc"                     "useStlAlgorithm"
+"mindspore-lite/mindspore-lite/lite_llm/src/graph/llm_graph_node.cc"                "useStlAlgorithm"
+"mindspore-lite/mindspore-lite/lite_llm/src/pipeline/pipeline.cc"                   "useStlAlgorithm"
+"mindspore-lite/mindspore-lite/lite_llm/src/backend/common/graph_executor.cc"         "useStlAlgorithm"
+# lite_llm: local `step` shadows the parser's outer state variable by design.
+"mindspore-lite/mindspore-lite/lite_llm/src/manifest/graph_manifest.cc"              "shadowVariable"
+# lite_llm: ExpectedResource::access is read in ResourceTable via EXPECT_EQ(access,
+# expected[i].access); cppcheck does not trace the member read through the gtest
+# EXPECT_EQ macro over the returned vector reference.
+"mindspore-lite/mindspore-lite/lite_llm/tests/ut/test_msl_golden.cc" "unusedStructMember"

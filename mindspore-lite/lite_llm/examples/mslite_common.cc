@@ -22,8 +22,9 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
 
-#include "manifest/model_manifest.h"
+#include "manifest/graph_manifest.h"
 #include "manifest/msl_package_reader.h"
 
 namespace mslite_llm::examples {
@@ -98,21 +99,22 @@ bool PrintModelInfo(const char *path) {
     std::cout << "[info]   " << e.name << "  " << FormatSize(e.size) << (e.access == 0 ? "  mmap" : "  read") << '\n';
   }
 
-  mslite_llm::ModelManifest m;
-  if (mslite_llm::BuildModelManifestFromKv(reader, &m, &err) != MSLLM_SUCCESS) {
+  mslite_llm::GraphManifest m;
+  std::vector<uint8_t> manifest_content;
+  if (!reader.Read("manifest.json", &manifest_content)) {
+    std::cerr << "[info] manifest is missing in package\n";
+    return false;
+  }
+  if (mslite_llm::ParseGraphManifest(std::string(manifest_content.begin(), manifest_content.end()), &m, &err) !=
+      MSLLM_SUCCESS) {
     std::cerr << "[info] parse manifest failed: " << err << '\n';
     return false;
   }
-  const auto &a = m.architecture;
-  std::cout << "[info] manifest: model=" << m.model_name << " task=" << m.task << " layers=" << a.num_layers
-            << " hidden=" << a.hidden_size << " heads=" << a.num_heads << " kv=" << a.num_kv_heads
-            << " head_dim=" << a.head_dim << " vocab=" << a.vocab_size << " max_pos=" << a.max_position_embeddings
-            << " rope=" << a.rope_theta << " eps=" << a.norm_eps << " tie=" << a.tie_word_embeddings
-            << " num_deepstack=" << a.num_deepstack << '\n';
-  if (m.npu.present) {
-    std::cout << "[info] npu: max_length=" << m.npu.max_length << " chunk_size=" << m.npu.chunk_size
-              << " embedding_quant=" << (m.npu.embedding_quant ? "on" : "off")
-              << " scale_gp_size=" << m.npu.scale_gp_size << '\n';
+  std::cout << "[info] manifest: model=" << m.model_name << " task=" << m.task << " graphs=" << m.graphs.size()
+            << " pipelines=" << m.pipelines.size() << '\n';
+  for (const auto &g : m.graphs) {
+    std::cout << "[info]   graph '" << g.id << "': kind=" << g.kind << " backend=" << g.backend << " file=" << g.file
+              << '\n';
   }
   if (m.generation.present) {
     std::cout << "[info] generation policy: stop=[";

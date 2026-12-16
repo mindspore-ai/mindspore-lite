@@ -24,9 +24,9 @@
 #include <stdexcept>
 #include <vector>
 
+#include "graph/graph_node_log.h"
+#include "pipeline/embed_pixels.h"
 #include "pipeline/engine_internal.h"
-#include "vision/image_decode.h"
-#include "vision/image_preprocess.h"
 
 namespace mslite_llm {
 namespace pipeline {
@@ -50,6 +50,39 @@ EmbedderState *GetEmbedder(MSLLMEmbedderHandle handle) {
 extern "C" MSLLMEmbedderHandle MSLLMCreateEmbedder(void) {
   InternalEngine *engine = new (std::nothrow) EmbedderState();
   return reinterpret_cast<MSLLMEmbedderHandle>(engine);
+}
+
+// Pooled embedding width of the text graph output.
+int32_t EmbedHiddenSize(const InternalEngine *e) { return static_cast<int32_t>(e->pipeline->hidden_size()); }
+
+// Instruction from the entry pipeline declaration; empty if unavailable.
+const std::string &EmbedInstruction(const InternalEngine *e) {
+  static const std::string kEmpty;
+  const mslite_llm::PipelineDecl *entry = e->pipeline != nullptr ? e->pipeline->entry() : nullptr;
+  return entry != nullptr ? entry->instruction : kEmpty;
+}
+
+// Vision parameters for preprocessing, mapped live from the pipeline's
+// vision graph image input and image tokens.
+VisionConfig EmbedVisionConfig(const InternalEngine *e) {
+  VisionConfig vision;
+  const mslite_llm::ImageDecl *image = e->pipeline->image_decl();
+  if (image != nullptr) {
+    vision.present = true;
+    vision.image_size = static_cast<int32_t>(image->height);
+    vision.image_width = static_cast<int32_t>(image->width);
+    vision.patch_size = static_cast<int32_t>(image->patch_size);
+    vision.temporal_patch_size = static_cast<int32_t>(image->temporal_patch_size);
+    vision.spatial_merge_size = static_cast<int32_t>(image->spatial_merge_size);
+    vision.in_channels = static_cast<int32_t>(image->in_channels);
+  }
+  const mslite_llm::ImageTokens *tokens = e->pipeline->image_tokens();
+  if (tokens != nullptr) {
+    vision.image_token_id = tokens->image;
+    vision.vision_start_token_id = tokens->vision_start;
+    vision.vision_end_token_id = tokens->vision_end;
+  }
+  return vision;
 }
 
 extern "C" MSLLMStatus MSLLMDestroyEmbedder(MSLLMEmbedderHandle *embedder) {
@@ -90,7 +123,7 @@ extern "C" MSLLMStatus MSLLMSetEmbedConfig(MSLLMEmbedderHandle embedder, const M
     return kMSLLM_ERROR_BUSY;
   }
   if (config.truncate_dim < 0 ||
-      (e->state.load() == EngineState::Value::kReady && config.truncate_dim > e->manifest.architecture.hidden_size)) {
+      (e->state.load() == EngineState::Value::kReady && config.truncate_dim > EmbedHiddenSize(e))) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
   e->embed_config = config;
@@ -107,6 +140,9 @@ extern "C" MSLLMStatus MSLLMGetEmbedConfig(MSLLMEmbedderHandle embedder, MSLLMEm
   return kMSLLM_SUCCESS;
 }
 
+// Longest sequence the text graph accepts (max_length of its mask input).
+int32_t EmbedContextLimit(const InternalEngine *e) { return static_cast<int32_t>(e->pipeline->context_limit()); }
+
 // Qwen3-VL embedding uses system + user messages and the package's tokenizer template.
 struct EnvelopeResult {
   std::string wrapped;
@@ -116,7 +152,7 @@ MSLLMStatus ApplyEmbeddingEnvelope(InternalEngine *e, const char *instruction, c
   if (!e->tokenizer || !e->tokenizer->HasChatTemplate()) {
     return kMSLLM_ERROR_MODEL_LOAD;
   }
-  const char *system = instruction != nullptr ? instruction : e->manifest.embedding_instruction.c_str();
+  const char *system = instruction != nullptr ? instruction : EmbedInstruction(e).c_str();
   const std::vector<MSLlmChatMessage> messages = {
     {MSLLM_ROLE_SYSTEM, system},
     {MSLLM_ROLE_USER, body.c_str()},
@@ -132,26 +168,67 @@ MSLLMStatus RunMultimodalEmbed(InternalEngine *e, const std::string &body,
                                std::vector<std::vector<uint16_t>> pixel_values, const char *instruction,
                                std::vector<float> *pooled);
 
-// min(architecture.max_position_embeddings, npu.max_length); <= 0 = uncapped.
-int32_t EmbedContextLimit(const InternalEngine *e) {
-  int32_t limit = e->manifest.architecture.max_position_embeddings;
-  if (e->manifest.npu.max_length > 0 && (limit <= 0 || e->manifest.npu.max_length < limit)) {
-    limit = e->manifest.npu.max_length;
-  }
-  return limit;
-}
-
 // Restore kReady under the lock after the embedding task finishes.
 void ReleaseEmbedState(InternalEngine *e, std::unique_lock<std::mutex> &lock) {
   lock.lock();
   e->state.store(EngineState::Value::kReady);
 }
 
+// Run the embedding pipeline once and copy the pooled vector out of the
+// borrow-backed output.
+MSLlmStatus RunEmbedding(InternalEngine *e, const std::vector<int32_t> &input_ids,
+                         const std::vector<mslite_llm::PipelineImage> *images, std::vector<float> *pooled) {
+  if (e->pipeline == nullptr || !e->pipeline->compiled() || pooled == nullptr || input_ids.empty()) {
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+  pooled->clear();
+  mslite_llm::PipelineRequest request;
+  request.input_ids = input_ids.data();
+  request.input_len = input_ids.size();
+  if (images != nullptr) {
+    request.images = images->data();
+    request.image_count = images->size();
+  }
+  mslite_llm::PipelineOutput output;
+  const MSLlmStatus status = e->pipeline->RunPrompt(request, &output);
+  if (status != MSLLM_SUCCESS) {
+    return status;
+  }
+  if (output.embedding == nullptr || output.embedding_size == 0) {
+    return MSLLM_ERROR_INFERENCE;
+  }
+  pooled->assign(output.embedding, output.embedding + output.embedding_size);
+  return MSLLM_SUCCESS;
+}
+
+// Multimodal path: re-base the caller's images onto one flat pixel buffer
+// that lives on this stack frame, outliving the pipeline run.
+MSLlmStatus RunMultimodalEmbedding(InternalEngine *e, const std::vector<int32_t> &input_ids,
+                                   const std::vector<mslite_llm::PipelineImage> &spans,
+                                   std::vector<uint16_t> pixel_values, std::vector<float> *pooled) {
+  if (input_ids.empty() || spans.empty() || pixel_values.empty()) {
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+  std::vector<mslite_llm::PipelineImage> images(spans);
+  size_t offset = 0;
+  for (mslite_llm::PipelineImage &image : images) {
+    if (image.size % sizeof(uint16_t) != 0) {
+      return MSLLM_ERROR_INVALID_ARGS;
+    }
+    image.data = pixel_values.data() + offset;
+    offset += image.size / sizeof(uint16_t);
+  }
+  if (offset != pixel_values.size()) {
+    return MSLLM_ERROR_INVALID_ARGS;
+  }
+  return RunEmbedding(e, input_ids, &images, pooled);
+}
+
 // Text-only path for one input; the caller owns engine state on every return.
 MSLLMStatus RunTextEmbed(InternalEngine *e, const std::string &body, const char *instruction,
                          std::vector<float> *pooled) {
-  auto fail = [e](const char *msg, MSLLMStatus status) {
-    SetError(e, msg);
+  auto fail = [](const char *msg, MSLLMStatus status) {
+    GraphLogError() << msg;
     return status;
   };
   EnvelopeResult envelope;
@@ -167,7 +244,7 @@ MSLLMStatus RunTextEmbed(InternalEngine *e, const std::string &body, const char 
   if (limit > 0 && input_ids.size() > static_cast<size_t>(limit)) {
     return kMSLLM_ERROR_CONTEXT_OVERFLOW;
   }
-  const auto status = e->model->Embed(input_ids, *pooled);
+  const auto status = RunEmbedding(e, input_ids, nullptr, pooled);
   if (status != MSLLM_SUCCESS) {
     return fail("backend embed failed", ToPublicStatus(status));
   }
@@ -179,7 +256,7 @@ MSLLMStatus RunTextEmbed(InternalEngine *e, const std::string &body, const char 
 
 // Qwen3-VL special-token wire format. The marker strings are a stable
 // tokenizer convention; the corresponding token ids come from the package
-// manifest (arch.vision.*).
+// manifest (pipeline.image_tokens and the vision graph's image input).
 enum class VisionMarker { kStart, kEnd, kImagePad, kCount };
 
 constexpr const char *kVisionStartToken = "<|vision_start|>";
@@ -258,7 +335,7 @@ static MSLLMStatus ValidateEmbedItem(const InternalEngine *engine, const MSLLMCo
   if (item.type != MSLLM_CONTENT_IMAGE || item.value.image.data == nullptr || item.value.image.size == 0) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
-  if (!engine->manifest.litert.has_vision || engine->manifest.vision.ImageTokenCount() <= 0) {
+  if (!engine->pipeline->has_vision() || EmbedVisionConfig(engine).ImageTokenCount() <= 0) {
     return kMSLLM_ERROR_NOT_SUPPORTED;
   }
   *nonempty = true;
@@ -299,41 +376,6 @@ void AssembleEmbedContent(const MSLLMEmbedInput &input, std::string *body, std::
       *body += image_block;
     }
   }
-}
-
-MSLLMStatus PrepareEmbedPixels(InternalEngine *e, const std::vector<MSLLMImageBytes> &images,
-                               std::vector<std::vector<uint16_t>> *pixels) {
-#ifdef MSLITE_LLM_IMAGE_DECODE
-  const auto &vision = e->manifest.vision;
-  mslite::vision::PreprocessConfig cfg;
-  cfg.target_height = vision.image_size;
-  cfg.target_width = vision.Width();
-  cfg.patch_size = vision.patch_size;
-  cfg.temporal_patch_size = vision.temporal_patch_size;
-  cfg.spatial_merge_size = vision.spatial_merge_size;
-  cfg.in_channels = vision.in_channels;
-  pixels->reserve(images.size());
-  for (const auto &image : images) {
-    mslite::vision::DecodedRgbImage decoded;
-    std::string decode_error;
-    if (!mslite::vision::DecodeImageRgb(image.data, image.size, &decoded, &decode_error)) {
-      SetError(e, decode_error);
-      return kMSLLM_ERROR_INVALID_ARGS;
-    }
-    std::vector<uint16_t> pixel_values;
-    std::string preprocess_error;
-    if (!mslite::vision::PreprocessRgbImage(decoded.pixels.data(), decoded.height, decoded.width, cfg, &pixel_values,
-                                            &preprocess_error)) {
-      SetError(e, preprocess_error);
-      return kMSLLM_ERROR_INVALID_ARGS;
-    }
-    pixels->push_back(std::move(pixel_values));
-  }
-  return kMSLLM_SUCCESS;
-#else
-  SetError(e, "image inputs are only supported on HarmonyOS");
-  return kMSLLM_ERROR_NOT_SUPPORTED;
-#endif
 }
 
 MSLLMStatus EvaluateEmbedSample(InternalEngine *e, const MSLLMEmbedInput &input, std::vector<float> *pooled) {
@@ -413,7 +455,7 @@ static MSLLMStatus ValidateEmbedBuffer(const EmbedBufferRequest &request, int32_
 
 static MSLLMStatus RunEmbedBatch(InternalEngine *engine, const MSLLMEmbedInput *inputs,
                                  const EmbedBufferRequest &request, const MSLLMEmbedConfig &config) {
-  const int32_t model_dim = engine->manifest.architecture.hidden_size;
+  const int32_t model_dim = EmbedHiddenSize(engine);
   const int32_t dimension = config.truncate_dim > 0 ? config.truncate_dim : model_dim;
   for (size_t row = 0; row < request.input_count; ++row) {
     std::vector<float> pooled;
@@ -432,7 +474,7 @@ static MSLLMStatus RunEmbedBatch(InternalEngine *engine, const MSLLMEmbedInput *
 }
 
 static bool IsEmbedderReady(const InternalEngine &engine) {
-  return engine.state.load() == EngineState::Value::kReady && engine.model && engine.tokenizer;
+  return engine.state.load() == EngineState::Value::kReady && engine.pipeline && engine.tokenizer;
 }
 
 static MSLLMStatus ExecuteEmbedBatch(InternalEngine *engine, const MSLLMEmbedInput *inputs,
@@ -464,7 +506,7 @@ static MSLLMStatus Embed(EmbedderState *engine, const MSLLMEmbedInput *inputs, c
     return kMSLLM_ERROR_INVALID_ARGS;
   }
   const auto config = engine->embed_config;
-  const int32_t model_dim = engine->manifest.architecture.hidden_size;
+  const int32_t model_dim = EmbedHiddenSize(engine);
   const int32_t truncate = config.truncate_dim;
   const int32_t dimension = truncate > 0 ? truncate : model_dim;
   const auto buffer_status = ValidateEmbedBuffer(request, model_dim, truncate, dimension);
@@ -487,7 +529,8 @@ static MSLLMStatus Embed(EmbedderState *engine, const MSLLMEmbedInput *inputs, c
 
 extern "C" MSLLMStatus MSLLMEmbed(MSLLMEmbedderHandle embedder, const MSLLMEmbedInput *inputs, size_t input_count,
                                   float *generated_embedding, size_t output_capacity, int *embedding_dim) {
-  return Embed(GetEmbedder(embedder), inputs, {input_count, generated_embedding, output_capacity, embedding_dim});
+  const EmbedBufferRequest request{input_count, generated_embedding, output_capacity, embedding_dim};
+  return Embed(GetEmbedder(embedder), inputs, request);
 }
 
 static std::vector<double> SquaredRowNorms(const float *embeddings, size_t count, int dimension) {
@@ -551,7 +594,9 @@ static MSLLMStatus CosineSimilarity(const EmbeddingMatrixView &left, const Embed
 
 extern "C" MSLLMStatus MSLLMCosineSimilarity(const float *embeddings1, size_t count1, const float *embeddings2,
                                              size_t count2, int dim, float *similarity, size_t output_capacity) {
-  return CosineSimilarity({embeddings1, count1}, {embeddings2, count2}, dim, similarity, output_capacity);
+  const EmbeddingMatrixView left{embeddings1, count1};
+  const EmbeddingMatrixView right{embeddings2, count2};
+  return CosineSimilarity(left, right, dim, similarity, output_capacity);
 }
 
 // ── MSLLMEmbed multimodal helpers ──────────────────────────────────────────
@@ -606,7 +651,7 @@ bool EncodeMultimodalPrompt(mslite_llm::TokenizerBase *tokenizer, const std::str
 
 struct ExpandedImageTokens {
   std::vector<int32_t> ids;
-  std::vector<mslite_llm::EmbedImageSpan> spans;
+  std::vector<mslite_llm::PipelineImage> spans;
 };
 
 ExpandedImageTokens ExpandImageTokens(const std::vector<int32_t> &input_ids, const std::vector<int64_t> &markers,
@@ -621,9 +666,9 @@ ExpandedImageTokens ExpandImageTokens(const std::vector<int32_t> &input_ids, con
   for (const int64_t marker : markers) {
     expanded_ids->insert(expanded_ids->end(), input_ids.begin() + static_cast<std::ptrdiff_t>(cursor),
                          input_ids.begin() + marker);
-    mslite_llm::EmbedImageSpan span;
-    span.start = static_cast<int32_t>(expanded_ids->size());
-    span.len = image_tokens;
+    mslite_llm::PipelineImage span;
+    span.token_start = static_cast<int32_t>(expanded_ids->size());
+    span.token_len = image_tokens;
     spans->push_back(span);
     expanded_ids->insert(expanded_ids->end(), static_cast<size_t>(image_tokens), vision.image_token_id);
     cursor = static_cast<size_t>(marker) + 1;  // drop the single placeholder pad
@@ -637,10 +682,10 @@ ExpandedImageTokens ExpandImageTokens(const std::vector<int32_t> &input_ids, con
 MSLLMStatus RunMultimodalEmbed(InternalEngine *e, const std::string &body_in,
                                std::vector<std::vector<uint16_t>> pixel_values, const char *instruction,
                                std::vector<float> *pooled) {
-  const auto &vision = e->manifest.vision;
+  const VisionConfig vision = EmbedVisionConfig(e);
   const size_t image_count = pixel_values.size();
-  auto fail = [e](const char *msg, MSLLMStatus status) {
-    SetError(e, msg);
+  auto fail = [](const char *msg, MSLLMStatus status) {
+    GraphLogError() << msg;
     return status;
   };
 
@@ -663,9 +708,9 @@ MSLLMStatus RunMultimodalEmbed(InternalEngine *e, const std::string &body_in,
 
   auto expanded = ExpandImageTokens(input_ids, markers, vision);
   const auto &expanded_ids = expanded.ids;
-  const auto &spans = expanded.spans;
+  auto &spans = expanded.spans;
 
-  // ── Context overflow: min(arch.max_position_embeddings, npu.max_length) ──
+  // ── Context overflow: max_length of the text graph ──
   const int32_t limit = EmbedContextLimit(e);
   if (limit > 0 && expanded_ids.size() > static_cast<size_t>(limit)) {
     return kMSLLM_ERROR_CONTEXT_OVERFLOW;
@@ -680,7 +725,12 @@ MSLLMStatus RunMultimodalEmbed(InternalEngine *e, const std::string &body_in,
   for (const auto &p : pixel_values) {
     flat_pixels.insert(flat_pixels.end(), p.begin(), p.end());
   }
-  const auto status = e->model->EmbedMultimodal(expanded_ids, spans, std::move(flat_pixels), *pooled);
+  // One image block in the pixel buffer per span (fp16 bits of the image input).
+  const size_t image_bytes = image_count == 0 ? 0 : flat_pixels.size() / image_count * sizeof(uint16_t);
+  for (auto &span : spans) {
+    span.size = image_bytes;
+  }
+  const auto status = RunMultimodalEmbedding(e, expanded_ids, spans, std::move(flat_pixels), pooled);
   if (status != MSLLM_SUCCESS) {
     return fail("backend multimodal embed failed", ToPublicStatus(status));
   }

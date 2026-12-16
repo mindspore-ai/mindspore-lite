@@ -20,6 +20,7 @@ message pinpoints which parse stage (_parse_kv_region /
 _extract_resources / _extract_resource) rejected the input.
 """
 
+import hashlib
 import json
 import re
 import struct
@@ -54,98 +55,202 @@ def _packed_bytes(tmp_path):
     return out.read_bytes()
 
 
-@pytest.mark.parametrize("version,format_version", [(1, "1.1"), (2, "1.0"), (2, None)])
-def test_pack_rejects_inconsistent_lora_versions(tmp_path, version, format_version):
-    """LoRA graphs cannot be packaged with a legacy container or identity."""
-    kv = {"lora.present": True}
-    if format_version is not None:
-        kv["model.format_version"] = format_version
-    with pytest.raises(mp.MslPackError):
-        mp.pack(str(tmp_path / "model.msl"), kv, [], version=version)
-
-
-def test_pack_accepts_consistent_lora_versions(tmp_path):
-    """A LoRA graph with both current version fields can be packaged."""
+def test_pack_writes_v1_container_regardless_of_lora_kv(tmp_path):
+    """The container version is always 1; LoRA identity travels in the KV."""
     output = tmp_path / "model.msl"
-    kv = {"lora.present": True, "model.format_version": "1.1"}
-    mp.pack(str(output), kv, [], version=2)
-    assert struct.unpack_from("<I", output.read_bytes(), 4)[0] == 2
+    kv = {"package.kind": "lora", "lora.present": True, "model.format_version": "1.0"}
+    mp.pack(str(output), kv, [])
+    assert struct.unpack_from("<I", output.read_bytes(), 4)[0] == mp.VERSION
 
 
-@pytest.mark.parametrize("lora", [
-    {"lora.total_bytes": 32},
-    {"lora.input_name": "lora_weights"},
-])
-def test_pack_rejects_legacy_versions_for_inferred_lora(tmp_path, lora):
-    """LoRA inferred from layout fields requires both current versions."""
-    with pytest.raises(mp.MslPackError):
-        mp.pack(str(tmp_path / "model.msl"), {**lora, "model.format_version": "1.0"}, [])
-    with pytest.raises(mp.MslPackError):
-        mp.pack(str(tmp_path / "model.msl"), {**lora, "model.format_version": "1.0"}, [], version=2)
+def test_pack_lora_adapter_msl_writes_v1_contract(tmp_path):
+    """Adapter packages are v1 containers with the runtime's LoRA KV contract."""
+    output = tmp_path / "adapter.msl"
+    meta = b'{"layout":"example"}'
+    weights = b"\x01\x02\x03\x04"
+    mp.pack_lora_adapter_msl(str(output), meta, weights, "a" * 64)
+    header = output.read_bytes()
+    assert struct.unpack_from("<I", header, 4)[0] == mp.VERSION
+    extracted = tmp_path / "unpacked"
+    kv = mp.unpack(str(output), str(extracted))
+    assert kv["model.format_version"] == "1.0"
+    assert kv["package.kind"] == "lora"
+    assert kv["lora_id"] == "a" * 64
+    assert kv["lora.total_bytes"] == len(weights)
+    assert (extracted / "lora_meta.json").read_bytes() == meta
+    assert (extracted / "lora_weights.bin").read_bytes() == weights
 
 
-def test_pack_explicit_false_overrides_layout_inference(tmp_path):
-    """Explicitly disabled LoRA does not require a new base container version."""
+def test_unpack_rejects_missing_manifest_for_non_lora(tmp_path):
+    """A v1 package without manifest.json is malformed unless it is a LoRA."""
     output = tmp_path / "model.msl"
-    mp.pack(str(output), {"lora.present": False, "lora.total_bytes": 32}, [])
-    assert struct.unpack_from("<I", output.read_bytes(), 4)[0] == 1
+    mp.pack(str(output), {"model.name": "tiny"}, [])
+    with pytest.raises(mp.MslPackError, match="package has no manifest.json resource"):
+        mp.unpack(str(output), str(tmp_path / "out"))
 
 
-@pytest.mark.parametrize("lora,version", [
-    ({"present": True, "total_bytes": 32}, 2),
-    ({"total_bytes": 32}, 2),
-    ({"input_name": "lora_weights"}, 2),
-    ({"present": False, "total_bytes": 32}, 1),
-    ({}, 1),
-])
-def test_cli_selects_container_version_from_manifest(tmp_path, lora, version):
-    """KVJSON CLI chooses a compatible header from the parsed manifest."""
-    output = tmp_path / "model.msl"
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps({"format_version": "1.1", "lora": lora}), encoding="utf-8")
-    config = tmp_path / "pack.cfg"
-    config.write_text(f"OUTPUT_PATH:{output}\nKVJSON:{manifest}\n", encoding="utf-8")
-    assert mp.main(["-d", str(config)]) == 0
-    assert struct.unpack_from("<I", output.read_bytes(), 4)[0] == version
+def test_unpack_merges_base_kv_into_manifest(tmp_path):
+    """Base packages expose their KV contract (e.g. lora.*) merged into the manifest."""
+    manifest = {"model": {"name": "tiny"}, "graphs": [{"file": "npu_offline/x.omc"}]}
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+    entries = [("manifest.json", str(manifest_path), mp.ACCESS_READ)]
+    output = tmp_path / "base.msl"
+    mp.pack(str(output), {"lora.present": True, "lora.rank": 16}, entries)
+
+    unpacked = mp.unpack(str(output), str(tmp_path / "out"))
+    assert unpacked["lora.present"] is True
+    assert unpacked["lora.rank"] == 16
+    assert unpacked["graphs"][0]["file"] == "npu_offline/x.omc"
 
 
-def test_cli_rejects_lora_with_legacy_format_version(tmp_path):
-    """Automatic container selection must not hide a legacy identity."""
-    output = tmp_path / "model.msl"
-    config = tmp_path / "pack.cfg"
-    config.write_text(
-        f"OUTPUT_PATH:{output}\nKV:model.format_version string 1.0\nKV:lora.present bool true\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(mp.MslPackError):
-        mp.main(["-d", str(config)])
-    assert not output.exists()
+def _base_package_files(tmp_path):
+    """Create the real input artifacts build_single_file_msl expects."""
+    names = ("model.omc", "vocab.bin", "embedding.bin", "cos.bin", "sin.bin", "mask.bin")
+    files = {}
+    for name in names:
+        path = tmp_path / name
+        path.write_bytes(name.encode())
+        files[name] = str(path)
+    return files
 
 
-@pytest.mark.parametrize("present", [0, 1, "false", None])
-def test_pack_rejects_non_boolean_lora_presence(tmp_path, present):
-    """Presence must not be confused with a numeric or string KV value."""
-    output = tmp_path / "model.msl"
-    with pytest.raises(mp.MslPackError, match="lora.present must be a boolean"):
-        mp.pack(str(output), {"lora.present": present, "lora.total_bytes": 32}, [])
-    assert not output.exists()
+def test_build_single_file_msl_writes_lora_kv(tmp_path):
+    """A LoRA-enabled base export carries its contract and embeds the layout."""
+    files = _base_package_files(tmp_path)
+    output = tmp_path / "base.msl"
+    meta = b'{"total_bytes":13910016,"tensors":[]}'
+    meta_path = tmp_path / "lora_meta.json"
+    meta_path.write_bytes(meta)
+    mp.build_single_file_msl(mp.SingleFileMslRequest(
+        omc_path=files["model.omc"], vocab_path=files["vocab.bin"],
+        embedding_path=files["embedding.bin"], rope_cos=files["cos.bin"],
+        rope_sin=files["sin.bin"], attention_mask=files["mask.bin"],
+        architecture=_generation_architecture(), npu_config=_generation_npu_config(),
+        generation_policy={}, package_name="tiny", output_path=str(output),
+        lora_kv={
+            "lora.present": True,
+            "lora.input_name": "lora_weights",
+            "lora.rank": 16,
+            "lora.total_bytes": 13910016,
+            "lora_id": hashlib.sha256(meta).hexdigest(),
+        },
+        lora_meta_path=str(meta_path),
+    ))
+    extracted = tmp_path / "out"
+    unpacked = mp.unpack(str(output), str(extracted))
+    assert unpacked["lora.present"] is True
+    assert unpacked["lora.input_name"] == "lora_weights"
+    assert unpacked["lora.rank"] == 16
+    assert unpacked["lora.total_bytes"] == 13910016
+    assert unpacked["lora_id"] == hashlib.sha256(meta).hexdigest()
+    inputs = unpacked["graphs"][0]["inputs"]
+    assert inputs[-2] == {"name": "lora_weights", "role": "lora", "dtype": "int8", "shape": [13910016]}
+    assert "repeat" in inputs[-1]
+    # The runtime compares this byte-exact resource with every adapter.
+    assert (extracted / "lora_meta.json").read_bytes() == meta
 
 
-@pytest.mark.parametrize("source", ["kv", "json"])
-def test_cli_rejects_non_boolean_lora_presence(tmp_path, source):
-    """Both KV and KVJSON inputs reject a numeric presence flag."""
-    output = tmp_path / "model.msl"
-    config = tmp_path / "pack.cfg"
-    if source == "kv":
-        entry = "KV:lora.present uint32 0\nKV:lora.total_bytes uint64 32"
-    else:
-        manifest = tmp_path / "manifest.json"
-        manifest.write_text(json.dumps({"lora": {"present": 0, "total_bytes": 32}}), encoding="utf-8")
-        entry = f"KVJSON:{manifest}"
-    config.write_text(f"OUTPUT_PATH:{output}\n{entry}\n", encoding="utf-8")
-    with pytest.raises(mp.MslPackError, match="lora.present must be a boolean"):
-        mp.main(["-d", str(config)])
-    assert not output.exists()
+def _base_request(tmp_path, **overrides):
+    """Minimal valid request; overrides drive the conditional LoRA contract."""
+    files = _base_package_files(tmp_path)
+    kwargs = {
+        "omc_path": files["model.omc"], "vocab_path": files["vocab.bin"],
+        "embedding_path": files["embedding.bin"], "rope_cos": files["cos.bin"],
+        "rope_sin": files["sin.bin"], "attention_mask": files["mask.bin"],
+        "architecture": _generation_architecture(), "npu_config": _generation_npu_config(),
+        "generation_policy": {}, "package_name": "tiny",
+        "output_path": str(tmp_path / "base.msl"),
+    }
+    kwargs.update(overrides)
+    return mp.SingleFileMslRequest(**kwargs)
+
+
+def _lora_kv(lora_id):
+    return {
+        "lora.present": True,
+        "lora.input_name": "lora_weights",
+        "lora.rank": 16,
+        "lora.total_bytes": 2,
+        "lora_id": lora_id,
+    }
+
+
+def test_build_single_file_msl_rejects_lora_without_layout(tmp_path):
+    """lora.present=true without the shared layout must fail before packing."""
+    with pytest.raises(mp.MslPackError, match="requires lora_meta_path"):
+        mp.build_single_file_msl(_base_request(tmp_path, lora_kv=_lora_kv("a" * 64)))
+
+
+def test_build_single_file_msl_rejects_layout_without_lora(tmp_path):
+    """A plain base must not smuggle a layout resource into the package."""
+    meta_path = tmp_path / "lora_meta.json"
+    meta_path.write_bytes(b"{}")
+    with pytest.raises(mp.MslPackError, match="requires lora.present=true"):
+        mp.build_single_file_msl(_base_request(tmp_path, lora_meta_path=str(meta_path)))
+
+
+def test_build_single_file_msl_rejects_missing_layout_file(tmp_path):
+    """A declared but absent layout file fails at export, not at runtime."""
+    with pytest.raises(mp.MslPackError, match="not found"):
+        mp.build_single_file_msl(_base_request(
+            tmp_path, lora_kv=_lora_kv("a" * 64), lora_meta_path=str(tmp_path / "absent.json")))
+
+
+def test_build_single_file_msl_rejects_stale_layout(tmp_path):
+    """The embedded bytes and the KV lora_id must describe the same snapshot."""
+    meta_path = tmp_path / "lora_meta.json"
+    meta_path.write_bytes(b"{}")
+    with pytest.raises(mp.MslPackError, match="does not match lora_id"):
+        mp.build_single_file_msl(_base_request(
+            tmp_path, lora_kv=_lora_kv("b" * 64), lora_meta_path=str(meta_path)))
+
+
+def test_build_single_file_msl_keeps_kv_empty_without_lora(tmp_path):
+    """A plain export writes no KV entries (kv_count = 0)."""
+    files = _base_package_files(tmp_path)
+    output = tmp_path / "plain.msl"
+    mp.build_single_file_msl(mp.SingleFileMslRequest(
+        omc_path=files["model.omc"], vocab_path=files["vocab.bin"],
+        embedding_path=files["embedding.bin"], rope_cos=files["cos.bin"],
+        rope_sin=files["sin.bin"], attention_mask=files["mask.bin"],
+        architecture=_generation_architecture(), npu_config=_generation_npu_config(),
+        generation_policy={}, package_name="tiny", output_path=str(output),
+    ))
+    assert struct.unpack_from("<I", output.read_bytes(), 8)[0] == 0
+
+
+def _generation_architecture():
+    return {
+        "name": "tiny",
+        "num_layers": 2,
+        "hidden_size": 64,
+        "num_kv_heads": 2,
+        "head_dim": 32,
+        "vocab_size": 128,
+    }
+
+
+def _generation_npu_config(**extra):
+    return {"chunk_size": 8, "max_length": 16, **extra}
+
+
+def test_backend_sampling_toggles_graph_sample_inputs():
+    """backend_sampling adds the fused sampler input contract to the text graph."""
+    base = mp.build_manifest("tiny", _generation_architecture(), _generation_npu_config(), None, "x.omc")
+    sampled = mp.build_manifest(
+        "tiny", _generation_architecture(), _generation_npu_config(backend_sampling=True), None, "x.omc")
+    base_inputs = {inp["name"] for inp in base["graphs"][0]["inputs"] if "name" in inp}
+    sample_inputs = [inp for inp in sampled["graphs"][0]["inputs"] if inp.get("role", "").startswith("sample_")]
+    expected_names = [
+        "sample_do_sample", "sample_temperature", "sample_top_k", "sample_top_p",
+        "sample_repetition_penalty", "sample_presence_penalty", "sample_frequency_penalty",
+        "sample_generated_tokens", "sample_valid_len", "sample_bias_tokens", "sample_bias_values",
+        "sample_bias_len", "sample_random",
+    ]
+    assert not base_inputs.intersection(expected_names)
+    assert [inp["name"] for inp in sample_inputs] == expected_names
+    assert all(inp["name"] == inp["role"] for inp in sample_inputs)
 
 
 def _table_offset():
@@ -207,10 +312,3 @@ def test_resource_name_escape_rejected(tmp_path):
         match=re.escape("resource name escapes output dir: '../x'"),
     ):
         mp.unpack_bytes(bytes(data), str(tmp_path / "out"))
-
-
-def test_backend_sampling_kv_mapping():
-    """backend_sampling maps to the npu.backend_sampling KV key (off = absent)."""
-    from utils.msl_pack import NPU_BOOL_KEYS
-
-    assert NPU_BOOL_KEYS["backend_sampling"] == "npu.backend_sampling"

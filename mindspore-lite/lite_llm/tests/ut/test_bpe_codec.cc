@@ -43,7 +43,7 @@ void AppendStr(std::vector<uint8_t> *out, const std::string &s) {
 }
 
 constexpr uint32_t kMagic = 0x4D534C54;  // "MSLT"
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 1;
 
 // Sorted by construction: vocab entries carry their index as the token id.
 const std::vector<std::string> kTokens = {

@@ -17,9 +17,10 @@
  * @file inference_engine.cpp
  * @brief Internal engine implementing the LLM-API.md public C API.
  *
- * State machine: CREATED → READY → GENERATING → READY.
+ * State machine: CREATED → READY ⇄ GENERATING; a failed LoRA binding moves
+ * READY to FAILED, which only MSLLMResetLora leaves back to READY.
  * Streaming (MSLLMStreamGenerate) blocks on the caller's thread and invokes
- * a callback per token.
+ * a callback per confirmed token batch.
  *
  * Buffer contract: caller pre-allocates; BUFFER_TOO_SMALL on overflow.
  */
@@ -28,6 +29,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cstring>
 #include <functional>
 #include <mutex>
@@ -36,13 +38,10 @@
 #include <vector>
 
 #include "../llm_types_internal.h"
-#include "manifest/model_manifest.h"
-#include "manifest/msl_package_reader.h"
-#include "pipeline/model_instance.h"
+#include "graph/graph_node_log.h"
+#include "pipeline/lora_package.h"
 #include "tokenizer/tokenizer.h"
 #include "sampler/sampler.h"
-#include "sampler/sampler_npu.h"
-#include "backend/common/backend.h"
 #include "include/securec.h"
 #include "pipeline/engine_internal.h"
 // Internal Engine
@@ -52,7 +51,6 @@ namespace {
 using mslite_llm::pipeline::BuildEngine;
 using mslite_llm::pipeline::EngineState;
 using mslite_llm::pipeline::InternalEngine;
-using mslite_llm::pipeline::SetError;
 using mslite_llm::pipeline::ToPublicStatus;
 
 // Defaults applied when the caller leaves generation knobs at their zero
@@ -76,64 +74,82 @@ MSLlmGenerateConfig ToInternalGenConfig(const MSLLMGenerationConfig &c) {
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 int32_t GetMaxSeqLen(const InternalEngine *e) {
-  if (e->model && e->model->IsLoaded()) {
-    return e->model->GetContextLimit();
+  if (e->pipeline && e->pipeline->compiled()) {
+    return static_cast<int32_t>(e->pipeline->context_limit());
   }
   return 0;
 }
 
-bool IsEosToken(int32_t token_id, const InternalEngine *e) { return e->tokenizer->IsStopTokenId(token_id); }
-
 // ─── Generation loop helper ─────────────────────────────────────────────────
 
-struct GenContext {
-  InternalEngine *engine;
-  bool is_first_step;
-};
+mslite_llm::PipelineRequest MakeStepRequest(const std::vector<int32_t> &token_ids, int32_t position,
+                                            const mslite_llm::SamplingParams *sampling) {
+  mslite_llm::PipelineRequest request;
+  request.input_ids = token_ids.data();
+  request.input_len = token_ids.size();
+  request.position = position;
+  request.sampling = sampling;
+  return request;
+}
 
-/// Run one forward step: prefill on the first call, decode on subsequent calls.
-/// Returns false on error.
-bool StepForward(GenContext *ctx, const std::vector<int32_t> &token_ids, int32_t position,
-                 mslite_llm::BackendOutput *output, const mslite_llm::SamplingParams *sampling) {
-  auto *model = ctx->engine->model.get();
-  if (model == nullptr || output == nullptr) {
+// Normalize the ordinary scalar result to the same borrowed batch view as
+// node postprocessing. The in-graph sampler keeps its own token history.
+bool SampleStepOutput(InternalEngine *e, int32_t *token, mslite_llm::PipelineOutput *output) {
+  if (e->in_graph_sampler != nullptr) {
+    if (!e->in_graph_sampler->PickToken(*e->sampler, *output, static_cast<int32_t>(e->pipeline->sample_vocab()),
+                                        token)) {
+      return false;
+    }
+    e->in_graph_sampler->RecordToken(*token);
+  } else {
+    if (!output->logits || output->logits_rows != 1 || output->logits_size == 0 || output->logits_size > INT32_MAX) {
+      return false;
+    }
+    *token = e->sampler->Sample(output->logits, output->logits_size);
+    if (*token < 0 || static_cast<size_t>(*token) >= output->logits_size) {
+      return false;
+    }
+  }
+  output->generated_token_ids = token;
+  output->generated_token_count = 1;
+  return true;
+}
+
+/// Run the pipeline for one token batch: prefill on the first call of a
+/// sequence, decode afterwards. Returns false on error.
+bool StepForward(InternalEngine *e, mslite_llm::PipelineRequest request, bool prompt, int32_t *sampled_token,
+                 mslite_llm::PipelineOutput *output) {
+  if (e->in_graph_sampler != nullptr) {
+    request.sampling = e->in_graph_sampler->PrepareStep(*e->sampler);
+  }
+  const MSLlmStatus status = prompt ? e->pipeline->RunPrompt(request, output) : e->pipeline->RunStep(request, output);
+  if (status != MSLLM_SUCCESS) {
     return false;
   }
-
-  // Build position_ids
-  std::vector<int32_t> position_ids(token_ids.size());
-  for (size_t i = 0; i < token_ids.size(); ++i) {
-    position_ids[i] = position + static_cast<int32_t>(i);
+  if (output->generated_token_count == 0) {
+    if (!SampleStepOutput(e, sampled_token, output)) {
+      return false;
+    }
   }
-
-  mslite_llm::BackendExecutionPhase phase;
-  if (ctx->is_first_step) {
-    phase = mslite_llm::BackendExecutionPhase::kPrefill;
-    ctx->is_first_step = false;
-  } else {
-    phase = mslite_llm::BackendExecutionPhase::kDecode;
-  }
-
-  auto status = model->Execute(token_ids, position_ids, phase, output, sampling);
-  return status == MSLLM_SUCCESS;
+  return output->generated_token_ids != nullptr;
 }
 
 void FinishGeneration(InternalEngine *e) {
   std::lock_guard<std::mutex> lock(e->engine_mutex);
-  e->active_generation_id.store(0);
   e->state.store(EngineState::Value::kReady);
 }
 
 MSLLMStatus PrepareGeneration(InternalEngine *e, const char *prompt, std::vector<int32_t> *input_ids,
                               MSLLMGenerationConfig *cfg) {
   {
-    std::unique_lock<std::mutex> lock(e->engine_mutex, std::try_to_lock);
-    if (!lock.owns_lock()) return kMSLLM_ERROR_BUSY;
+    std::lock_guard<std::mutex> lock(e->engine_mutex);
     if (e->state.load() != EngineState::Value::kReady) {
-      if (e->state.load() == EngineState::Value::kGenerating) return kMSLLM_ERROR_BUSY;
+      if (e->state.load() == EngineState::Value::kGenerating) {
+        return kMSLLM_ERROR_BUSY;
+      }
       return kMSLLM_ERROR_INVALID_ARGS;
     }
-    if (!e->model || !e->tokenizer || !e->sampler || !e->model->IsLoaded()) {
+    if (!e->pipeline || !e->pipeline->compiled() || !e->tokenizer || !e->sampler) {
       return kMSLLM_ERROR_INVALID_ARGS;
     }
     e->abort_flag.store(false);
@@ -155,18 +171,25 @@ MSLLMStatus PrepareGeneration(InternalEngine *e, const char *prompt, std::vector
     FinishGeneration(e);
     return kMSLLM_ERROR_CONTEXT_OVERFLOW;
   }
-  if (e->model->ResetGenerationState() != MSLLM_SUCCESS) {
+  if (e->pipeline->Reset() != MSLLM_SUCCESS) {
     FinishGeneration(e);
     return kMSLLM_ERROR_INFERENCE;
   }
   e->sampler->Reset();
+  if (e->in_graph_sampler) {
+    e->in_graph_sampler->Reset();
+  }
   return kMSLLM_SUCCESS;
 }
 
 MSLLMFinishReason GenerationLimit(int32_t max_new, int32_t generated_count, int32_t max_seq_len, int32_t position) {
   // Zero means no explicit output cap; an explicit cap wins over context.
-  if (max_new > 0 && generated_count >= max_new) return kMSLLM_FINISHED_BY_MAX_OUTPUT_LENGTH;
-  if (max_seq_len > 0 && position + 1 >= max_seq_len) return kMSLLM_FINISHED_BY_MAX_CONTEXT_LENGTH;
+  if (max_new > 0 && generated_count >= max_new) {
+    return kMSLLM_FINISHED_BY_MAX_OUTPUT_LENGTH;
+  }
+  if (max_seq_len > 0 && position + 1 >= max_seq_len) {
+    return kMSLLM_FINISHED_BY_MAX_CONTEXT_LENGTH;
+  }
   return kMSLLM_RUNNING;
 }
 
@@ -176,33 +199,44 @@ struct GenerationOutcome {
   bool emitted_token = false;
 };
 
-// A generation task owns the prefill/decode and sampling sequence. The token
-// observer may collect ids or deliver text without changing that sequence.
+// The consumer checks stop tokens while collecting ids or decoding text and
+// returns the number consumed. A shorter prefix means it reached EOS.
 GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &input_ids, int32_t max_new,
-                                const std::atomic<bool> *cancel, const std::function<void(int32_t)> &on_token) {
+                                const std::atomic<bool> *cancel,
+                                const std::function<size_t(const int32_t *, size_t)> &consume_batch) {
   if (cancel != nullptr && cancel->load()) {
     return {kMSLLM_SUCCESS, kMSLLM_STOPPED_BY_USER, false};
   }
-  GenContext ctx{e, true};
-  mslite_llm::SamplerNpu sampler_npu(e->backend_sampling);
-  mslite_llm::BackendOutput backend_output;
-  const int32_t vocab_size = e->model->GetWeights().vocab_size;
-  const mslite_llm::SamplingParams *step_sampling = sampler_npu.PrepareStep(*e->sampler);
-  if (!StepForward(&ctx, input_ids, 0, &backend_output, step_sampling)) {
-    return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR};
-  }
-  int32_t token_id = 0;
-  if (!sampler_npu.PickToken(*e->sampler, backend_output, vocab_size, &token_id)) {
-    return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR};
-  }
-  sampler_npu.RecordToken(token_id);
-  int32_t position = static_cast<int32_t>(input_ids.size());
-  int32_t generated_count = 1;
   const int32_t max_seq_len = GetMaxSeqLen(e);
+  const size_t capacity = static_cast<size_t>(max_seq_len > 0 ? max_seq_len : INT32_MAX) - input_ids.size();
+  mslite_llm::SamplingParams sampling;
+  sampling.sample_logits = [sampler = e->sampler.get()](const float *logits, size_t vocab) {
+    return sampler->Sample(logits, vocab);
+  };
+  mslite_llm::PipelineRequest request = MakeStepRequest(input_ids, 0, &sampling);
+  size_t remaining_tokens = max_new > 0 ? std::min(capacity, static_cast<size_t>(max_new)) : capacity;
+  int32_t token_id = -1;
+  mslite_llm::PipelineOutput backend_output;
+  if (!StepForward(e, request, true, &token_id, &backend_output)) {
+    return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR};
+  }
+  int32_t position = static_cast<int32_t>(input_ids.size()) - 1;
+  int32_t generated_count = 0;
   bool emitted_token = false;
-  while (!IsEosToken(token_id, e)) {
-    emitted_token = true;
-    on_token(token_id);
+  for (;;) {
+    if (cancel != nullptr && cancel->load()) {
+      return {kMSLLM_SUCCESS, kMSLLM_STOPPED_BY_USER, emitted_token};
+    }
+    const auto *ids = backend_output.generated_token_ids;
+    const size_t available = std::min(backend_output.generated_token_count, remaining_tokens);
+    const size_t count = consume_batch(ids, available);
+    if (count != 0) {
+      token_id = backend_output.generated_token_ids[count - 1];
+      position += static_cast<int32_t>(count);
+      generated_count += static_cast<int32_t>(count);
+      remaining_tokens -= count;
+      emitted_token = true;
+    }
     if (cancel != nullptr && cancel->load()) {
       return {kMSLLM_SUCCESS, kMSLLM_STOPPED_BY_USER, emitted_token};
     }
@@ -210,17 +244,15 @@ GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &i
     if (limit != kMSLLM_RUNNING) {
       return {kMSLLM_SUCCESS, limit, emitted_token};
     }
-    std::vector<int32_t> single_token = {token_id};
-    step_sampling = sampler_npu.PrepareStep(*e->sampler);
-    if (!StepForward(&ctx, single_token, position, &backend_output, step_sampling)) {
+    if (count < available) {
+      break;
+    }
+    request.input_ids = &token_id;
+    request.input_len = 1;
+    request.position = position;
+    if (!StepForward(e, request, false, &token_id, &backend_output)) {
       return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR, emitted_token};
     }
-    if (!sampler_npu.PickToken(*e->sampler, backend_output, vocab_size, &token_id)) {
-      return {kMSLLM_ERROR_INFERENCE, kMSLLM_FINISHED_BY_ERROR, emitted_token};
-    }
-    sampler_npu.RecordToken(token_id);
-    ++position;
-    ++generated_count;
   }
   return {kMSLLM_SUCCESS, kMSLLM_FINISHED_BY_EOS, emitted_token};
 }
@@ -228,8 +260,15 @@ GenerationOutcome RunGeneration(InternalEngine *e, const std::vector<int32_t> &i
 MSLLMStatus GenerateText(InternalEngine *e, const std::vector<int32_t> &input_ids, int32_t max_new,
                          const std::atomic<bool> *cancel, std::string *output) {
   std::vector<int32_t> generated_ids;
-  const auto result = RunGeneration(e, input_ids, max_new, cancel,
-                                    [&generated_ids](int32_t token_id) { generated_ids.push_back(token_id); });
+  const auto result =
+    RunGeneration(e, input_ids, max_new, cancel, [e, &generated_ids](const int32_t *ids, size_t count) {
+      size_t consumed = 0;
+      for (; consumed < count; ++consumed) {
+        if (e->tokenizer->IsStopTokenId(ids[consumed])) break;
+        generated_ids.push_back(ids[consumed]);
+      }
+      return consumed;
+    });
   if (result.status == kMSLLM_SUCCESS && !generated_ids.empty()) {
     *output = e->tokenizer->Decode(generated_ids);
   }
@@ -238,17 +277,26 @@ MSLLMStatus GenerateText(InternalEngine *e, const std::vector<int32_t> &input_id
 
 MSLLMStatus GenerateStream(InternalEngine *e, const std::vector<int32_t> &input_ids, int32_t max_new,
                            MSLLMStreamCallback callback, void *user_data) {
-  const auto result = RunGeneration(e, input_ids, max_new, &e->abort_flag, [e, callback, user_data](int32_t token_id) {
-    const std::string delta = e->tokenizer->DecodeIncremental(token_id);
-    callback(delta.c_str(), kMSLLM_RUNNING, user_data);
-  });
+  const auto result =
+    RunGeneration(e, input_ids, max_new, &e->abort_flag, [e, callback, user_data](const int32_t *ids, size_t count) {
+      std::string delta;
+      size_t consumed = 0;
+      for (; consumed < count; ++consumed) {
+        if (e->tokenizer->IsStopTokenId(ids[consumed])) break;
+        delta += e->tokenizer->DecodeIncremental(ids[consumed]);
+      }
+      if (consumed != 0) callback(delta.c_str(), kMSLLM_RUNNING, user_data);
+      return consumed;
+    });
   if (result.status != kMSLLM_SUCCESS && !result.emitted_token) {
     callback(nullptr, kMSLLM_FINISHED_BY_ERROR, user_data);
     return result.status;
   }
   // Flush buffered incomplete UTF-8 before the terminal callback (#17).
   std::string tail = e->tokenizer->FlushDecode();
-  if (!tail.empty()) callback(tail.c_str(), kMSLLM_RUNNING, user_data);
+  if (!tail.empty()) {
+    callback(tail.c_str(), kMSLLM_RUNNING, user_data);
+  }
   callback(nullptr, result.reason, user_data);
   // Once a token was delivered, the legacy streaming API reports a later
   // decode failure through the terminal callback rather than its status.
@@ -260,9 +308,6 @@ MSLLMStatus GenerateStream(InternalEngine *e, const std::vector<int32_t> &input_
 using mslite_llm::pipeline::BuildEngine;
 using mslite_llm::pipeline::EngineState;
 using mslite_llm::pipeline::InternalEngine;
-using mslite_llm::pipeline::ResetLoraEngine;
-using mslite_llm::pipeline::SetError;
-using mslite_llm::pipeline::SetLoraEngine;
 using mslite_llm::pipeline::ToPublicStatus;
 
 // Public C API Implementation
@@ -282,13 +327,19 @@ MSLLMModelHandle MSLLMCreateModel(void) {
 }
 
 MSLLMStatus MSLLMDestroyModel(MSLLMModelHandle *llm_model) {
-  if (llm_model == nullptr || *llm_model == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
+  if (llm_model == nullptr || *llm_model == nullptr) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
   auto *e = reinterpret_cast<InternalEngine *>(*llm_model);
-  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
 
-  std::unique_lock<std::mutex> lock(e->engine_mutex, std::try_to_lock);
-  if (!lock.owns_lock() || e->state.load() == EngineState::Value::kGenerating) return kMSLLM_ERROR_BUSY;
-  lock.unlock();
+  // Refuse to destroy while a generation is in-flight. Caller sequence:
+  // Abort -> wait for StreamGenerate to return -> Destroy.
+  if (e->state.load() == EngineState::Value::kGenerating) {
+    return kMSLLM_ERROR_BUSY;
+  }
 
   delete e;
   *llm_model = nullptr;
@@ -299,24 +350,14 @@ MSLLMStatus MSLLMBuildModel(MSLLMModelHandle model, const char *path) {
   return BuildEngine(reinterpret_cast<InternalEngine *>(model), path, mslite_llm::pipeline::EngineTask::kGeneration);
 }
 
-MSLLMStatus MSLLMSetLora(MSLLMModelHandle model, const char *lora_msl_path) {
-  if (model == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
-  auto *e = reinterpret_cast<InternalEngine *>(model);
-  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
-  return SetLoraEngine(e, lora_msl_path);
-}
-
-MSLLMStatus MSLLMResetLora(MSLLMModelHandle model) {
-  if (model == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
-  auto *e = reinterpret_cast<InternalEngine *>(model);
-  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
-  return ResetLoraEngine(e);
-}
-
 MSLLMStatus MSLLMSetGenerationConfig(MSLLMModelHandle llm_model, const MSLLMGenerationConfig config) {
-  if (llm_model == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
+  if (llm_model == nullptr) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
-  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
 
   // Boundary validation (#3/#4/#5/#6): only the parameters actually used by
   // the sampling strategy are validated (whitelist); out-of-range values are
@@ -325,18 +366,11 @@ MSLLMStatus MSLLMSetGenerationConfig(MSLLMModelHandle llm_model, const MSLLMGene
   if (config.max_new_tokens < -1) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
-  if (config.seed < 0) {
-    return kMSLLM_ERROR_INVALID_ARGS;
-  }
-  // repetition_penalty applies to both strategies (sampler applies it before
-  // sampling); negatives (and NaN — the comparison form rejects both) are
-  // invalid, 0 falls back to 1.0 in the normalization below.
-  if (!(config.repetition_penalty >= 0.0f)) {
-    return kMSLLM_ERROR_INVALID_ARGS;
-  }
   if (config.do_sample) {
     // do_sample=true consumes temperature/top_k/top_p; do_sample=false
     // (greedy) ignores them, so they are not validated then (#5).
+    // repetition_penalty applies to both strategies (sampler applies it
+    // before sampling), has no defined range and 0 falls back to 1.0.
     if (config.temperature < 0.0f || config.temperature > 2.0f || config.top_k < 0 || config.top_p < 0.0f ||
         config.top_p > 1.0f) {
       return kMSLLM_ERROR_INVALID_ARGS;
@@ -349,19 +383,113 @@ MSLLMStatus MSLLMSetGenerationConfig(MSLLMModelHandle llm_model, const MSLLMGene
   }
 
   std::lock_guard<std::mutex> lock(e->config_mutex);
-  if (e->state.load() == EngineState::Value::kGenerating) return kMSLLM_ERROR_BUSY;
+  if (e->state.load() == EngineState::Value::kGenerating) {
+    return kMSLLM_ERROR_BUSY;
+  }
 
   e->gen_config = normalized_config;
   return kMSLLM_SUCCESS;
 }
 
 MSLLMStatus MSLLMGetGenerationConfig(MSLLMModelHandle llm_model, MSLLMGenerationConfig *config) {
-  if (llm_model == nullptr || config == nullptr) return kMSLLM_ERROR_INVALID_ARGS;
+  if (llm_model == nullptr || config == nullptr) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
-  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
 
   std::lock_guard<std::mutex> lock(e->config_mutex);
   *config = e->gen_config;
+  return kMSLLM_SUCCESS;
+}
+
+MSLLMStatus MSLLMSetLora(MSLLMModelHandle llm_model, const char *lora_msl_path) {
+  if (llm_model == nullptr || lora_msl_path == nullptr || lora_msl_path[0] == '\0') {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  auto *e = reinterpret_cast<InternalEngine *>(llm_model);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+
+  // Never wait on a running generate: binding is only accepted between
+  // generations, so a busy engine reports BUSY instead of blocking.
+  std::unique_lock<std::mutex> lock(e->engine_mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return kMSLLM_ERROR_BUSY;
+  }
+  if (e->state.load() == EngineState::Value::kGenerating) {
+    return kMSLLM_ERROR_BUSY;
+  }
+  // Also covers kFailed: the LoRA inputs hold an unknown mix until
+  // MSLLMResetLora restores the all-zero state.
+  if (e->state.load() != EngineState::Value::kReady || !e->pipeline || !e->pipeline->compiled()) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  // A model without a LoRA contract (no lora.* KV and no lora graph input)
+  // cannot take an adapter.
+  if (!e->pipeline->has_lora() || e->lora_base_meta.empty()) {
+    return kMSLLM_ERROR_NOT_SUPPORTED;
+  }
+
+  // The package is validated against the base contract and released as soon
+  // as its weights are copied into the graph inputs.
+  mslite_llm::LoraPackage package;
+  std::string error;
+  const mslite_llm::LoraBaseBinding base{e->lora_id, &e->lora_base_meta, e->lora_total_bytes};
+  MSLlmStatus status = mslite_llm::LoadLoraPackageTrustedBase(lora_msl_path, base, &package, &error);
+  if (status != MSLLM_SUCCESS) {
+    GraphLogError() << "lora package '" << lora_msl_path << "': " << error;
+    return ToPublicStatus(status);
+  }
+  // A large adapter is validated but not staged: its weights stream from the
+  // package straight into the graph inputs, so peak memory stays bounded.
+  status = package.weights.empty() ? e->pipeline->SetLora(std::string(lora_msl_path), package.total_bytes)
+                                   : e->pipeline->SetLora(package.weights.data(), package.weights.size());
+  if (status != MSLLM_SUCCESS) {
+    e->state.store(EngineState::Value::kFailed);
+    return ToPublicStatus(status);
+  }
+  e->lora_bound = true;
+  return kMSLLM_SUCCESS;
+}
+
+MSLLMStatus MSLLMResetLora(MSLLMModelHandle llm_model) {
+  if (llm_model == nullptr) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  auto *e = reinterpret_cast<InternalEngine *>(llm_model);
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+
+  std::unique_lock<std::mutex> lock(e->engine_mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return kMSLLM_ERROR_BUSY;
+  }
+  if (e->state.load() == EngineState::Value::kGenerating) {
+    return kMSLLM_ERROR_BUSY;
+  }
+  // Reset is also the recovery path out of kFailed.
+  const bool failed = e->state.load() == EngineState::Value::kFailed;
+  if (!failed && (e->state.load() != EngineState::Value::kReady || !e->pipeline || !e->pipeline->compiled())) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
+  if (!e->pipeline || !e->pipeline->has_lora()) {
+    return kMSLLM_ERROR_NOT_SUPPORTED;
+  }
+  if (!failed && !e->lora_bound) {
+    return kMSLLM_SUCCESS;  // already the all-zero state
+  }
+  const MSLlmStatus status = e->pipeline->ResetLora();
+  if (status != MSLLM_SUCCESS) {
+    e->state.store(EngineState::Value::kFailed);
+    return ToPublicStatus(status);
+  }
+  e->lora_bound = false;
+  e->state.store(EngineState::Value::kReady);
   return kMSLLM_SUCCESS;
 }
 
@@ -372,12 +500,16 @@ MSLLMStatus MSLLMApplyChatTemplate(MSLLMModelHandle llm_model, const MSLLMChatMe
     return kMSLLM_ERROR_INVALID_ARGS;
   }
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
-  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
 
   std::vector<MSLlmChatMessage> msgs;
   msgs.reserve(static_cast<size_t>(num_messages));
   for (int i = 0; i < num_messages; ++i) {
-    if (messages[i].content == nullptr) return kMSLLM_ERROR_INVALID_ARGS;  // #10
+    if (messages[i].content == nullptr) {
+      return kMSLLM_ERROR_INVALID_ARGS;
+    }
     if (messages[i].role != MSLLM_ROLE_SYSTEM && messages[i].role != MSLLM_ROLE_USER &&
         messages[i].role != MSLLM_ROLE_ASSISTANT) {
       return kMSLLM_ERROR_INVALID_ARGS;
@@ -392,10 +524,14 @@ MSLLMStatus MSLLMApplyChatTemplate(MSLLMModelHandle llm_model, const MSLLMChatMe
   // of resource availability.
   {
     std::lock_guard<std::mutex> lock(e->engine_mutex);
-    if (e->state.load() == EngineState::Value::kGenerating) return kMSLLM_ERROR_BUSY;
+    if (e->state.load() == EngineState::Value::kGenerating) {
+      return kMSLLM_ERROR_BUSY;
+    }
   }
 
-  if (!e->tokenizer) return kMSLLM_ERROR_NOT_SUPPORTED;
+  if (!e->tokenizer) {
+    return kMSLLM_ERROR_NOT_SUPPORTED;
+  }
 
   // Template-less packages are rejected: the runtime has no builtin renderer
   // The template is pinned at export time.
@@ -426,7 +562,9 @@ MSLLMStatus MSLLMGenerate(MSLLMModelHandle llm_model, const char *prompt, char *
     return kMSLLM_ERROR_INVALID_ARGS;
   }
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
-  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
 
   std::vector<int32_t> input_ids;
   MSLLMGenerationConfig cfg = {};
@@ -441,7 +579,9 @@ MSLLMStatus MSLLMGenerate(MSLLMModelHandle llm_model, const char *prompt, char *
     return status;
   }
   int64_t needed = static_cast<int64_t>(output.size()) + 1;
-  if (needed < 0 || static_cast<size_t>(needed) > static_cast<size_t>(text_size)) return kMSLLM_ERROR_BUFFER_TOO_SMALL;
+  if (needed < 0 || static_cast<size_t>(needed) > static_cast<size_t>(text_size)) {
+    return kMSLLM_ERROR_BUFFER_TOO_SMALL;
+  }
   if (memcpy_s(generated_text, static_cast<size_t>(text_size), output.c_str(), static_cast<size_t>(needed)) != EOK) {
     return kMSLLM_ERROR_BUFFER_TOO_SMALL;
   }
@@ -454,7 +594,9 @@ MSLLMStatus MSLLMStreamGenerate(MSLLMModelHandle llm_model, const char *prompt, 
     return kMSLLM_ERROR_INVALID_ARGS;
   }
   auto *e = reinterpret_cast<InternalEngine *>(llm_model);
-  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) return kMSLLM_ERROR_INVALID_ARGS;
+  if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) {
+    return kMSLLM_ERROR_INVALID_ARGS;
+  }
 
   std::vector<int32_t> input_ids;
   MSLLMGenerationConfig cfg = {};
@@ -475,6 +617,7 @@ MSLLMStatus MSLLMAbort(MSLLMModelHandle llm_model) {
   if (e->task != mslite_llm::pipeline::EngineTask::kGeneration) {
     return kMSLLM_ERROR_INVALID_ARGS;
   }
+
   const auto generation_id = e->active_generation_id.load();
   if (generation_id != 0) {
     e->RequestGenerationAbort(generation_id);

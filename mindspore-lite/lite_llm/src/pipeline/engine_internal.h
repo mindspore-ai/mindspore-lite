@@ -13,8 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#ifndef MSLLM_PIPELINE_ENGINE_INTERNAL_H
-#define MSLLM_PIPELINE_ENGINE_INTERNAL_H
+#ifndef LITE_LLM_SRC_PIPELINE_ENGINE_INTERNAL_H
+#define LITE_LLM_SRC_PIPELINE_ENGINE_INTERNAL_H
 
 #include <atomic>
 #include <cstdint>
@@ -23,16 +23,17 @@
 #include <string>
 #include <vector>
 #include "llm/llm_types.h"
-#include "pipeline/lora_package.h"
-#include "pipeline/model_instance.h"
-#include "tokenizer/tokenizer.h"
+#include "pipeline/pipeline.h"
 #include "sampler/sampler.h"
+#include "sampler/sampler_ingraph.h"
+#include "tokenizer/tokenizer.h"
 
 namespace mslite_llm {
 namespace pipeline {
 
+// kFailed: a LoRA write did not reach every graph input. The model refuses
+// to generate until MSLLMResetLora has restored the all-zero LoRA state.
 struct EngineState {
-  // kFailed means backend LoRA state may be partial; Reset or Destroy is required.
   enum class Value { kCreated = 0, kReady, kGenerating, kFailed };
 };
 
@@ -53,13 +54,30 @@ struct InternalEngine {
   std::atomic<EngineState::Value> state{EngineState::Value::kCreated};
 
   // ── Model ───────────────────────────────────────────────────────────
-  std::unique_ptr<mslite_llm::ModelInstance> model;
-  mslite_llm::ModelResources resources;
-  mslite_llm::ModelManifest manifest;
+  // The pipeline keeps its own copies of the manifest and resources, so the
+  // engine only holds the compiled pipeline; embedding metadata is read
+  // from it live.
+  std::unique_ptr<mslite_llm::pipeline::Pipeline> pipeline;
+
+  // ── LoRA ────────────────────────────────────────────────────────────
+  // Identity of the built base package, fixed by Build when the package
+  // declares a LoRA graph; every adapter package is validated against it.
+  // The engine keeps no adapter weights: MSLLMSetLora writes them into the
+  // graph inputs and drops the package.
+  std::string lora_id;
+  uint64_t lora_total_bytes = 0;
+  // Bytes of the base package lora_meta.json (single-file and directory
+  // packages alike).
+  std::vector<uint8_t> lora_base_meta;
+  // Whether an adapter is bound; false means every LoRA input is all-zero.
+  bool lora_bound = false;
 
   // ── Tokenizer / Sampler ─────────────────────────────────────────────
   std::unique_ptr<mslite_llm::TokenizerBase> tokenizer;
   std::unique_ptr<mslite_llm::Sampler> sampler;
+  // The host side of the in-graph sampler; only built when the pipeline
+  // exports a token output (backend_sampling exports).
+  std::unique_ptr<mslite_llm::InGraphSampler> in_graph_sampler;
 
   // ── Generation config ───────────────────────────────────────────────
   static_assert(sizeof(MSLLMGenerationConfig) == 64,
@@ -73,30 +91,14 @@ struct InternalEngine {
   uint64_t last_generation_id{0};
   std::atomic<uint64_t> active_generation_id{0};
   std::atomic<bool> abort_flag{false};
-
-  // ── Error ───────────────────────────────────────────────────────────
-  std::string last_error;
-  std::mutex error_mutex;
-
-  // ── LoRA (zero fill at Build; optional bound adapter until Reset) ──
-  std::vector<uint8_t> lora_base_meta;
-  std::vector<uint8_t> lora_zero_weights;
-  std::unique_ptr<mslite_llm::LoraPackage> lora_package;
-
-  // ── Backend sampling ────────────────────────────────────────────────
-  bool backend_sampling = false;  // fused in-graph MsSample emits token_id
 };
 
-void SetError(InternalEngine *engine, const std::string &message);
 MSLLMStatus ToPublicStatus(MSLlmStatus status);
 
 MSLLMStatus BuildEngine(InternalEngine *engine, const char *path, EngineTask task,
                         const int32_t *truncate_dim = nullptr);
 
-MSLLMStatus SetLoraEngine(InternalEngine *engine, const char *lora_msl_path);
-MSLLMStatus ResetLoraEngine(InternalEngine *engine);
-
 }  // namespace pipeline
 }  // namespace mslite_llm
 
-#endif  // MSLLM_PIPELINE_ENGINE_INTERNAL_H
+#endif  // LITE_LLM_SRC_PIPELINE_ENGINE_INTERNAL_H
