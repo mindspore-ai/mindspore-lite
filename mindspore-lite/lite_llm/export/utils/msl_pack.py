@@ -14,8 +14,9 @@
 # ============================================================================
 """msl_pack — pack/unpack single-file ``.msl`` (MindSpore Lite model) containers.
 
-Single-file, self-contained model container: header + an empty key-value
-region + resource table + data region.  The model contract travels inside
+Single-file, self-contained model container: header + key-value region
+(empty except for LoRA contracts) + resource table + data region.  The model
+contract travels inside
 the file as the ``manifest.json`` resource (access=read), a graph manifest
 with ``format_version`` ``"1.0"`` that the runtime loads through
 ``ParseGraphManifest``.
@@ -48,9 +49,11 @@ runtime (``src/manifest/msl_format.h``):
     Data region: payloads, each starting at an offset aligned to
     ``alignment`` and laid out consecutively by ``size``.
 
-The key-value region is part of the container layout and is written empty
-(``kv_count`` 0).  Its value types are a closed set; unknown types are
-rejected on unpack:
+The key-value region is part of the container layout.  Regular model packages
+write it empty (``kv_count`` 0); LoRA base-model and adapter packages write
+the LoRA contract into it (``_validate_lora_meta`` / ``pack_lora_adapter_msl``),
+which the runtime reads through ``ReadLoraKv``.  Its value types are a closed
+set; unknown types are rejected on unpack:
 
     bool / uint32 / uint64 / float32 / string / string[]
 
@@ -89,7 +92,7 @@ U32_SIZE = 4
 # Rows of the logit-bias tables of the in-graph sampler (MsSample OpDef).
 SAMPLE_BIAS_MAX = 64
 
-# ─── KV value types (closed set; the region is written empty) ──────────────
+# ─── KV value types (closed set; LoRA packages only) ──────────────────────
 TYPE_BOOL = 0
 TYPE_UINT32 = 1
 TYPE_UINT64 = 2

@@ -436,6 +436,22 @@ def test_validate_meta_rejects_overlap_and_rank():
         validate_meta(bad)
 
 
+def test_validate_meta_rejects_non16_rank():
+    """The shared layout identity pins rank to the end-to-end value."""
+    meta = {
+        "format_name": "mslite_lora",
+        "format_version": "0.1",
+        "rank": 32,
+        "num_tensors": 1,
+        "total_bytes": 2048,
+        "tensors": [
+            {"name": "a", "shape": [128, 16], "dtype": "int8", "offset": 0, "size": 2048},
+        ],
+    }
+    with pytest.raises(ValueError, match="rank must be 16"):
+        validate_meta(meta)
+
+
 def test_msl_pack_accepts_lora_container_version(tmp_path):
     """LoRA packages are v1 containers with model.format_version 1.0."""
     import utils.msl_pack as mp

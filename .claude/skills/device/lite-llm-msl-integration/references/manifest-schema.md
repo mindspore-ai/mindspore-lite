@@ -34,7 +34,7 @@
 
 ## 3. 容器与顶层
 
-- `.msl` 容器：头部 24B（magic `.MSL`、`version=1`、`kv_count`、`resource_count`、`alignment=4096`、1 个 reserved）；资源表每项 88B（`name[64] | offset u64 | size u64 | access u32 | reserved u32`）；载荷 4096 对齐；模型包 KV 区当前写空（`kv_count=0`），元数据全部走 `manifest.json`。**LoRA 适配器包例外**：契约写在 KV 区（`package.kind=lora`、`lora_id`、`lora.total_bytes`），资源为 `lora_meta.json` 与 `lora_weights.bin`。
+- `.msl` 容器：头部 24B（magic `.MSL`、`version=1`、`kv_count`、`resource_count`、`alignment=4096`、1 个 reserved）；资源表每项 88B（`name[64] | offset u64 | size u64 | access u32 | reserved u32`）；载荷 4096 对齐。普通模型包 KV 区写空（`kv_count=0`），元数据全部走 `manifest.json`。**LoRA 例外**（键注册表见 PROTOCOL.md「KV 键注册表」）：① **LoRA 基模包**（`--input-lora-meta`）在 KV 写 `lora.present=true`、`lora.input_name`、`lora.rank`、`lora.total_bytes`、`lora_id`，内嵌 `lora_meta.json` 资源，文本图多一个 `role=lora` 输入；② **LoRA 适配器包**在 KV 写 `package.kind=lora`、`model.format_version="1.0"`、`lora_id`、`lora.total_bytes`，资源只有 `lora_meta.json` 与 `lora_weights.bin`，没有 `manifest.json`。
 - `manifest.json` 是包内一个资源：名字固定、只出现一次、`access=1`（读）；`file` 指向的 omc 资源 `access=0`（mmap）。
 - 目录形态与单文件使用同一份 JSON，放在包根。
 - **容器 `version`（字节布局，`1`）与 manifest `format_version`（JSON 模式，`"1.0"`）是两个独立版本号，不要混淆。**

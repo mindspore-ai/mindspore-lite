@@ -80,15 +80,16 @@ class UnfusedSpecOpSet(NnrtOpSet):
 
 注意：`utils/onnx_postprocess.py` 的 `fuse_add_rmsnorm` 假设默认算子集的 `Add + MsRmsNorm` 模式；改 `rmsnorm`/matmul 原语时须同步导出侧融合 pass（跳过或扩展）。NNRT 图 I/O 契约（由 NPU 运行时固定）与算子集无关，换算子集不影响运行时契约。
 
-现有 `mslite_llm_ops` 顶层算子（**快照，以 Step 0 检查已安装 wheel 为准**）：`MsRotaryPosEmb`、`MsScatterND`、`MsRmsNorm`、`MsGroupMatmul`、`MsAddSoftmax`、`MsAddRmsNorm`（图后融合）、`MsQuant4N0Group32`（量化）、`MsFloatCastInt`（W4A8 激活量化）和 `MsTransRopeScatterNDUpdate`。wheel 中的类同时提供 eager 参考实现与 ONNX symbolic。
+现有 `mslite_llm_ops` 顶层算子（**快照，以 Step 0 检查已安装 wheel 为准**）：`MsRotaryPosEmb`、`MsScatterND`、`MsRmsNorm`、`MsGroupMatmul`、`MsAddSoftmax`、`MsAddRmsNorm`（图后融合）、`MsQuant4N0Group32`（q4_0 量化）、`MsQuant3N0Group32`（q3_0 量化，也是 LoRA 可挂接的目标节点）、`MsFloatCastInt`（W4A8 激活量化）、`MsTransRopeScatterNDUpdate`、`MsSample`（`--backend-sampling` 图内采样）和 `MsLoraA`/`MsLoraB`（LoRA，仅 kirin9030）。wheel 中的类同时提供 eager 参考实现与 ONNX symbolic。
 
 ## 4. 关键契约速查
 
 - **图输入按张量声明，不按固定位置**。generation 模板（`qwen3_generation.json`）的输入是 `valid_seq_len, lmhead_idx, rope_cos, rope_sin, inputs_embeds, attention_mask, embedding_weight` 加 `past_key_{i}/past_val_{i}`，输出只有 `logits`。这是该模板的实例，不是所有图的契约。
 - **I/O 校验契约**（输入按名字+个数、输出只按个数、KV `inplace` 不进 `outputs`）见 skill `lite-llm-msl-integration` 的 `manifest-schema.md` §5/§8，此处不重复。exporter 侧补充：embedding lookup 在 CPU 侧，`input_ids` 不是图输入。
+- **图内 NPU 采样（可选）**：导出加 `--backend-sampling` 后，`append_sample_node` 在图尾注入 `custom::MsSample`——图追加 13 个 `sample_*` 输入（排在 KV 输入之后），`logits` 降为内部张量，唯一输出为 `token_id`（int32 标量），采样旋钮由主机每步写入。对应 manifest 角色（`sample_*` / `token`）与成对校验规则见 manifest-schema.md；不加该开关时采样在主机侧完成，图输出 `logits`。
 - **KV scatter**：纯 `MsScatterND`，`past[:, :, pos:pos+seq, :] = state`，无 mask 输入，状态 cast fp16，layout 参数 `"BNSD"`。
 - **版本约束**：`transformers>=4.57,<5`（GGUF `gguf_file=` 为下限来源）、`torch>=2.0`；导出前必须安装与算子 `.run` 版本匹配的 `mslite_llm_ops` wheel。
-- **下游**：量化后的 ONNX 经 `omg` 编译为 `.omc`（`--framework=5 --target=omc`），再打包 `.msl`。`utils/msl_pack.py` 产出容器（`version 1` header、空 KV 区、`manifest.json` 作为包内资源），见 §6。
+- **下游**：量化后的 ONNX 经 `omg` 编译为 `.omc`（`--framework=5 --target=omc`），再打包 `.msl`。`utils/msl_pack.py` 产出容器（`version 1` header、KV 区默认空而 LoRA 基模/适配器例外见 §7.2 / §7.4、`manifest.json` 作为包内资源），见 §6。
 
 ## 5. 常见坑
 
@@ -181,7 +182,7 @@ python mslite_llm_export.py --lora ./task_b.gguf \
 | 报错 | 根因 | 处理 |
 |---|---|---|
 | `--input-lora-meta requires kirin9030` | 基模 target 不是 9030 | 加 `--target kirin9030` |
-| `--input-lora-meta is only supported for Qwen2.5 in this prototype` | 基模架构不支持 | 仅用 Qwen2.5 基模 |
+| `--input-lora-meta is only supported for Qwen2.5` | 基模架构不支持 | 仅用 Qwen2.5 基模 |
 | `LoRA --chunk-size must be 1, 64, or 128` | chunk-size 取值非法 | 改用 1/64/128 |
 | `--input-lora-meta mismatch at ...` | 阶段 ③ 适配器布局与参考不一致 | 核对投影/形状/rank，或重编基模 |
 | `lora.present=true requires lora_meta_path` | 基模声明了 LoRA 却未给布局快照 | 阶段 ② 必须传 `--input-lora-meta` |

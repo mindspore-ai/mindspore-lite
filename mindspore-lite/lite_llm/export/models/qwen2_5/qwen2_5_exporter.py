@@ -34,7 +34,7 @@ Contract differences vs the reference exporter:
 * ``kvcache_mask`` input removed.  KV update happens inside the fused
   ``MsTransRopeScatterNDUpdate`` operator at ``pos=valid_seq_len``.
 * ``embedding_weight`` (tied lm_head weight) is inserted as a graph input at
-  index 6 by ``apply_shared_weight`` (see ``utils/quant/quantize.py``), which
+  index 6 by ``apply_shared_weight`` (see ``utils/export_quant.py``), which
   matches the executor's 7-input shape check.
 * Fused inference ops (same contract as Qwen3): ``MsTransRopeScatterNDUpdate``
   performs BSND->BNSD, RoPE and the in-place packed-NZ cache update and returns
@@ -68,7 +68,7 @@ from mslite_llm_quant.q3_0 import (
     decoder_matmul_shapes, register_private_q3_0_type, validate_q3_0_geometry,
 )
 from lora.apply_lora import apply_lora_file
-from lora.lora_layout import END_TO_END_RANK, LORA_WEIGHTS_INPUT, load_lora_meta
+from lora.lora_layout import LORA_WEIGHTS_INPUT, load_lora_meta
 from models._base.decoder_export import (
     DecoderGraph, decoder_trace_names, write_decoder_assets, write_decoder_config,
 )
@@ -620,5 +620,5 @@ def _attach_lora_config(config, lora_meta):
         "present": True,
         "input_name": LORA_WEIGHTS_INPUT,
         "total_bytes": int(lora_meta_data["total_bytes"]),
-        "rank": END_TO_END_RANK,
+        "rank": int(lora_meta_data["rank"]),
     }

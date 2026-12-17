@@ -39,10 +39,15 @@ export/
 │       ├── qwen3_vl_embedding_gguf_loader.py # GGUF（LLM + mmproj）权重注入
 │       ├── export_helpers.py               # 导出辅助
 │       └── config.py                       # 模型配置
+├── lora/                       # LoRA 布局 / 打包 / 图改写（三阶段导出的共享契约）
+│   ├── lora_layout.py          # lora_meta.json 契约：字段、JCS 规范化、32B 对齐、rank / group 常量
+│   ├── lora_pack.py            # GGUF → lora_weights.bin + lora_meta.json（含参考布局逐字节比对）
+│   └── apply_lora.py           # 在量化 MatMul 上插入 MsLoraA / MsLoraB 与 lora_weights 图输入
 └── utils/                    # 跨模型通用（均为内部 API，无 CLI）
     ├── onnx_postprocess.py   # MsAddRmsNorm 融合 / NNRT 契约校验 / 共享 initializer 复制
     ├── gguf_mapping.py       # Q4_0 g32 重排等模型无关 GGUF 张量映射
     ├── export_quant.py       # 量化导出：配置类 + 位打包内核 + 图变换
+    ├── quantization.py       # 量化类型与预设注册表：QuantType / QuantPreset（q4_0 / q3_0 / s16s4）
     ├── export_tokenizer.py   # tokenizer → vocab.bin + policy（含 chat template IR 编译器）
     ├── omc_compiler.py       # DDK omg → .omc
     └── msl_pack.py           # .msl 单文件容器 pack/unpack + 资源组装（内置工具）
@@ -94,7 +99,7 @@ python mslite_llm_export.py --target kirin9020 \
     --model ./Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_0.gguf \
     --output ./Qwen2.5-0.5B-Instruct-Q4-0.msl
 
-# HF 原始权重，导出为 Q4_0 / W4A16 Group32
+# HF 原始权重，导出为 Q4_0（`--quant-type q4_0`，旧名 W4A16 Group32）
 python mslite_llm_export.py --target kirin9020 \
     --model ./Qwen2.5-0.5B-Instruct \
     --quant-type q4_0 \
@@ -126,6 +131,7 @@ python mslite_llm_export.py --target kirin9030 \
   --input-lora-meta FILE   基模编译使用的 LoRA 布局；导出任务权重时用于匹配参考布局
   --output-lora-meta FILE  导出任务权重时同时输出可独立传递的布局
   --keep-artifacts  保留中间产物（ONNX / .omc）供核查
+  --backend-sampling 图内 NPU 采样：图追加 13 个 sample_* 输入，唯一输出 token_id（默认关闭，主机侧采样、输出 logits）
   --verbose         详细日志
 
 ```

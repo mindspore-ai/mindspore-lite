@@ -292,6 +292,7 @@ def test_export_quantized_attention_shape_uses_model_head_dim(tmp_path, monkeypa
             onnx.save(model, path)
 
         def build_config(self, *_args):
+            """Return an empty config for the fixture export path."""
             return {}
 
     monkeypatch.setattr(qwen2_5_exporter, "Qwen2Onnx", Exporter)
@@ -490,6 +491,21 @@ def test_backend_sampling_append_node(tmp_path):
     assert by_name["sample_generated_tokens"].type.tensor_type.shape.dim[0].dim_value == 77
     assert by_name["sample_random"].type.tensor_type.elem_type == TensorProto.FLOAT16
     assert by_name["sample_do_sample"].type.tensor_type.elem_type == TensorProto.INT32
+
+
+def test_attach_lora_config_takes_rank_and_bytes_from_meta(monkeypatch):
+    """LoRA config carries rank and total_bytes read from the meta file."""
+    from models.qwen2_5 import qwen2_5_exporter
+    monkeypatch.setattr(qwen2_5_exporter, "load_lora_meta",
+                        lambda _path: {"rank": 16, "total_bytes": 4096})
+    config = {}
+    qwen2_5_exporter._attach_lora_config(config, "layout.json")  # pylint: disable=protected-access
+    assert config["lora"] == {
+        "present": True,
+        "input_name": "lora_weights",
+        "total_bytes": 4096,
+        "rank": 16,
+    }
 
 
 @pytest.mark.parametrize("hidden_size", [896, 1024])

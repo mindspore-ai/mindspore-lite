@@ -31,13 +31,9 @@ GROUP_SIZE = 32
 END_TO_END_RANK = 16
 LORA_FORMAT_NAME = "mslite_lora"
 LORA_LAYOUT_FORMAT_VERSION = "0.1"
-# Backward-compatible alias used by older callers in this tree.
-LORA_PACKAGE_FORMAT_VERSION = LORA_LAYOUT_FORMAT_VERSION
 Q8_0_GROUP = 32
 Q8_0_BLOCK_BYTES = 34  # 2-byte FP16 scale + 32 INT8 values
 LORA_WEIGHTS_INPUT = "lora_weights"
-# Backward-compatible alias until remaining call sites are renamed.
-PACKED_LORA_INPUT = LORA_WEIGHTS_INPUT
 LORA_META_RESOURCE = "lora_meta.json"
 LORA_WEIGHTS_RESOURCE = "lora_weights.bin"
 PACKAGE_KIND_BASE = "base_model"

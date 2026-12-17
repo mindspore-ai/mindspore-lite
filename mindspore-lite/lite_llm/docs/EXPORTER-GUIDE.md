@@ -92,6 +92,8 @@ NnrtOpSet                      # 算子集策略：rope / kv_scatter / qk_matmul
 
 契约由 `utils/onnx_postprocess.py::validate_contract` 强制校验，任何后处理改动后必须过它。约束：`max_length` 必须是 `chunk_size` 的正整数倍（NPU chunked prefill 要求）。
 
+**图内 NPU 采样（可选，`--backend-sampling`）**：`append_sample_node` 在图尾注入 `custom::MsSample`，图追加 13 个 `sample_*` 输入（排在 KV 输入之后），`logits` 降为内部张量，唯一输出为 `token_id`（int32 标量）；采样旋钮由主机每步写入，主机不再接触 logits。默认不加该开关时采样在主机侧完成，图输出 `logits`。对应的 manifest 角色（`sample_*` / `token`）与校验规则见 PROTOCOL.md 角色注册表。
+
 **embedding 任务变体**（`task="embedding"`，Qwen3-VL-Embedding）：无图内 lm_head，故**无 `embedding_weight` 输入**；`attention_mask` 之后跟 K 个稠密 `deepstack_embeds_{k}` `[1,chunk,hidden]` fp16（K=`len(vision_config.deepstack_visual_indexes)`，第 k 个加在第 k 层 decoder 输出后，非图像行 host 填零）；输出 `logits` 换成 `embedding[1,hidden]`（`lmhead_idx` 复用为 pool 行索引，last-token pooling，L2 归一化 host 侧）。vision tower 是**第二个静态图**（`pixel_values [h*w, C*tp*P*P]` → `image_embeds + deepstack_embeds [K,n,hidden]`，固定 `--vision-image-size` grid，位置常量在 wrapper 构建期烘焙），omg 各自编译，`.msl` 经 `litert.vision.path` 引用 vision omc、`model.task` 标记任务。omg 动态分档只保留 prefill 档（embedding 无 decode）。
 Qwen3-VL embedding 仅支持 `--quant-type q4_0`，文本图和视觉图中的线性层权重均使用 W4A16。
 `MSLLMEmbed` 接受纯文本、图片或有序的图文内容，图片输入为文件编码字节。
@@ -122,8 +124,11 @@ wheel 从包顶层导出各 `Ms<Op>` 适配类；forward 链路中的算子由
 | `MsRmsNorm` | `rmsnorm` | RMSNorm |
 | `MsTransRopeScatterNDUpdate` | `prepare_qkv`（Qwen2.5/Qwen3） | BSND→BNSD、RoPE 和 KV cache 更新；八输入/一输出，按 NZ 布局原地更新 cache |
 | `MsAddRmsNorm` | —（图后融合） | `fuse_add_rmsnorm` pass 把 `Add+MsRmsNorm` 模式融合为单节点 |
-| `MsQuant4N0Group32` | —（量化） | W4A16 反量化核 |
+| `MsQuant4N0Group32` | —（量化） | q4_0（旧名 W4A16）反量化核 |
+| `MsQuant3N0Group32` | —（量化） | q3_0（旧名 W3A16）反量化核；LoRA 可挂接的目标节点之一 |
 | `MsFloatCastInt` | —（量化） | W4A8 激活量化：FP16 截断饱和到 INT8 |
+| `MsLoraA` / `MsLoraB` | —（LoRA） | 在量化 MatMul 上叠加低秩更新，`lora_weights` 输入按 `lora_meta.json` 布局切片；仅 kirin9030 |
+| `MsSample` | —（图内采样） | `--backend-sampling` 时在图内完成采样，输出 `token_id` |
 
 `kv_scatter(past, current_pos, current)` 按绝对位置把当前 BNSD K/V 写入完整 cache；
 Q/K 在 BNSD 布局下通过 `rope(query, key, cos, sin)` 完成 RoPE。Qwen3 的逐头 Q/K
@@ -173,7 +178,7 @@ export() → 构造 wrapper → torch.onnx.export(opset_version=18,
                                                                     # legacy exporter 才走 Ms* symbolic
          → slim(skip_fusion_patterns=["FusionGemm"])
          → fuse_add_rmsnorm → duplicate_shared_initializers
-         → apply_quant(W4A16) 或 apply_shared_weight(插入 embedding_weight 到 index 6)   # 二选一，互斥
+         → apply_quant(q4_0，旧名 W4A16) 或 apply_shared_weight(插入 embedding_weight 到 index 6)   # 二选一，互斥
          → validate_contract
 ```
 
@@ -222,7 +227,7 @@ chat template 被限制在 v1 IR 子集（消息循环 + `add_generation_prompt`
 
 ## 6. 量化链路（`utils/export_quant.py`）
 
-- 配置类：`QuantizationConfig`（"W4A8"/"W4A16"/None）、`ModelConfig`、`LiteTurboConfig`
+- 配置类：`QuantizationConfig`（`QuantType.Q4_0` / `Q3_0` / `S16S4`，旧名 `W4A16` / `W3A16` 为兼容别名）、`ModelConfig`、`LiteTurboConfig`；CLI 预设与白名单见 `utils/quantization.py`（`QuantPreset` / `EXPORT_QUANT_TYPES`）
 - embedding：W4A8 仍走 `quantize_weight_g128_4bit_nz`；W4A16 统一调用 `MsQuant4N0Group32.quantize_weight_g32_4bit`，输出 compact signed int4 phase4 NZF。CPU 按需解码 NPU 使用的同一 ION blob，不展开全量 fp16 embedding。
 - decoder：`apply_quant` 图变换把 `MatMul` 换成 `MatMul_quant` + `MsQuant4N0Group32`；W4A16 与 embedding 使用同一个类的权重准备方法及 `q4_0_nzf_compact_phase4` 布局。
 - **互斥规则**：quant 分支直接 `apply_quant`；`apply_shared_weight` 是 FP16 分支专属（先插共享权重再 quant 会 KeyError）

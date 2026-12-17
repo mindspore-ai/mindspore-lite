@@ -370,7 +370,7 @@ def _base_lora_kv(args, export_config):
     cfg = export_config.get("lora") or {}
     return {
         "lora.present": True,
-        "lora.input_name": cfg.get("input_name") or "lora_weights",
+        "lora.input_name": cfg["input_name"],
         "lora.rank": int(cfg["rank"]),
         "lora.total_bytes": int(cfg["total_bytes"]),
         "lora_id": _base_lora_id(args),
@@ -414,7 +414,7 @@ def _snapshot_lora_meta(args, model_type, work_dir):
     if not getattr(args, "input_lora_meta", None):
         return args
     if model_type != "qwen2_5":
-        raise ValueError("--input-lora-meta is only supported for Qwen2.5 in this prototype")
+        raise ValueError("--input-lora-meta is only supported for Qwen2.5")
     from lora.lora_layout import load_lora_meta_bytes
 
     _, payload = load_lora_meta_bytes(args.input_lora_meta)
@@ -678,12 +678,13 @@ def build_parser():
                              "GGUF export; auto-detected as a sibling mmproj*.gguf when omitted")
     parser.add_argument("--keep-artifacts", action="store_true", help="Retain ONNX and OMC for verification")
     parser.add_argument("--backend-sampling", dest="backend_sampling", action="store_true",
-                        help="Keep sampling inputs on the graph and sample in Python instead of C++")
+                        help="Sample inside the NPU graph (MsSample, output token_id) instead of host-side sampling")
     parser.add_argument("--verbose", action="store_true", help="Verbose logging")
     parser.add_argument("--lora", default=None,
                         help="LoRA adapter GGUF -> adapter .msl package (with --output)")
     parser.add_argument("--input-lora-meta", dest="input_lora_meta", default=None,
-                        help="LoRA layout meta JSON shared with the base export")
+                        help="LoRA layout meta JSON: compile the base model against it, or (with --lora) "
+                             "require the adapter layout to match it byte-for-byte")
     parser.add_argument("--output-lora-meta", dest="output_lora_meta", default=None,
                         help="Write the produced adapter layout JSON here (with --lora)")
     return parser
@@ -791,6 +792,8 @@ def main(argv=None):
         raise ValueError("--output-lora-meta requires --lora")
     if args.input_lora_meta and not os.path.isfile(args.input_lora_meta):
         raise ValueError(f"--input-lora-meta file not found: {args.input_lora_meta}")
+    if args.lora and args.model:
+        raise ValueError("--model and --lora are mutually exclusive: export the base model and the adapter separately")
     if args.lora:
         return _run_lora_adapter_export(args)
     if not args.model:

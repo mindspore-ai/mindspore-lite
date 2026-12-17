@@ -29,7 +29,7 @@ from onnx import TensorProto, helper
 from lora.lora_layout import (
     END_TO_END_RANK,
     GROUP_SIZE,
-    PACKED_LORA_INPUT,
+    LORA_WEIGHTS_INPUT,
     load_lora_meta,
     parse_proj_prefix,
     tensor_map,
@@ -65,14 +65,14 @@ def build_shape_info(graph) -> Dict[str, List[int]]:
 def insert_packed_lora_input(graph, total_bytes: int) -> None:
     """Insert ``lora_weights`` after fixed inputs and before KV inputs."""
     existing = [value_info.name for value_info in graph.input]
-    if PACKED_LORA_INPUT in existing:
+    if LORA_WEIGHTS_INPUT in existing:
         raise ValueError("graph already has a lora_weights input")
     insert_at = len(existing)
     for index, name in enumerate(existing):
         if name.startswith("past_key_") or name.startswith("past_val_"):
             insert_at = index
             break
-    lora_input = helper.make_tensor_value_info(PACKED_LORA_INPUT, TensorProto.INT8, [int(total_bytes)])
+    lora_input = helper.make_tensor_value_info(LORA_WEIGHTS_INPUT, TensorProto.INT8, [int(total_bytes)])
     graph.input.insert(insert_at, lora_input)
 
 
@@ -170,7 +170,7 @@ def _append_lora_branch(node, proj_prefix: str, module: Dict[str, Dict], shape_i
 
     lora_a = helper.make_node(
         "MsLoraA",
-        inputs=[x_input, PACKED_LORA_INPUT],
+        inputs=[x_input, LORA_WEIGHTS_INPUT],
         outputs=[lora_a_out],
         name=f"{proj_prefix}/MsLoraA",
         domain="custom",
@@ -188,7 +188,7 @@ def _append_lora_branch(node, proj_prefix: str, module: Dict[str, Dict], shape_i
 
     lora_b = helper.make_node(
         "MsLoraB",
-        inputs=[lora_a_out, PACKED_LORA_INPUT],
+        inputs=[lora_a_out, LORA_WEIGHTS_INPUT],
         outputs=[lora_b_out],
         name=f"{proj_prefix}/MsLoraB",
         domain="custom",
