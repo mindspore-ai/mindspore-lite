@@ -14,18 +14,22 @@
  * limitations under the License.
  */
 #include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 #include "common/common_test.h"
 #include "schema/ops_generated.h"
 #include "src/common/ops/populate/populate_register.h"
+#include "nnacl_c/conv3d_parameter.h"
 #include "nnacl_c/split_parameter.h"
 
 namespace mindspore {
 namespace {
 // Wrap arbitrary bytes as the attr payload a SplitReduceConcatFusion Custom op
 // carries, mirroring what the online fusion pass serializes for legit models.
-const schema::Primitive *BuildSplitReduceConcatPrimitive(flatbuffers::FlatBufferBuilder &builder,
-                                                         const std::vector<std::vector<uint8_t>> &attrs_data) {
+// The caller owns the returned buffer and keeps it alive while reading prim.
+std::vector<uint8_t> BuildSplitReduceConcatPrimitive(flatbuffers::FlatBufferBuilder &builder,
+                                                     const std::vector<std::vector<uint8_t>> &attrs_data) {
   std::vector<flatbuffers::Offset<schema::Attribute>> attrs;
   int index = 0;
   for (const auto &data : attrs_data) {
@@ -37,15 +41,36 @@ const schema::Primitive *BuildSplitReduceConcatPrimitive(flatbuffers::FlatBuffer
   pb.add_value_type(schema::PrimitiveType_Custom);
   pb.add_value(custom_off.o);
   builder.Finish(pb.Finish());
-  // Copy out so the buffer outlives the builder.
-  static std::vector<uint8_t> storage;
-  storage.assign(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
-  return flatbuffers::GetRoot<schema::Primitive>(storage.data());
+  return std::vector<uint8_t>(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 }
 
 std::vector<uint8_t> StructBytes(const SplitParameter &param) {
   const auto *begin = reinterpret_cast<const uint8_t *>(&param);
   return std::vector<uint8_t>(begin, begin + sizeof(SplitParameter));
+}
+
+// Numeric attr payloads (stride/pad/format are serialized as int64 arrays).
+template <typename T>
+std::vector<uint8_t> NumericBytes(const std::vector<T> &values) {
+  const auto *begin = reinterpret_cast<const uint8_t *>(values.data());
+  return std::vector<uint8_t>(begin, begin + values.size() * sizeof(T));
+}
+
+// Conv3D Custom node; an empty attrs vector omits the optional flatbuffers
+// `attr` field entirely, which is a legal model encoding. The caller owns the
+// returned buffer and keeps it alive while reading prim.
+std::vector<uint8_t> BuildConv3DPrimitive(flatbuffers::FlatBufferBuilder &builder,
+                                          const std::vector<std::pair<std::string, std::vector<uint8_t>>> &attrs = {}) {
+  std::vector<flatbuffers::Offset<schema::Attribute>> attr_offsets;
+  for (const auto &entry : attrs) {
+    attr_offsets.emplace_back(schema::CreateAttributeDirect(builder, entry.first.c_str(), &entry.second));
+  }
+  auto custom_off = schema::CreateCustomDirect(builder, "Conv3D", attrs.empty() ? nullptr : &attr_offsets);
+  schema::PrimitiveBuilder pb(builder);
+  pb.add_value_type(schema::PrimitiveType_Custom);
+  pb.add_value(custom_off.o);
+  builder.Finish(pb.Finish());
+  return std::vector<uint8_t>(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 }
 
 lite::ParameterGen CustomCreator() {
@@ -74,8 +99,9 @@ TEST_F(CustomPopulateTest, PopulateSplitReduceConcat_never_keeps_attacker_destro
   const auto *sizes_bytes = reinterpret_cast<const uint8_t *>(split_sizes.data());
 
   flatbuffers::FlatBufferBuilder builder;
-  auto prim = BuildSplitReduceConcatPrimitive(
+  auto bytes = BuildSplitReduceConcatPrimitive(
     builder, {StructBytes(fake), std::vector<uint8_t>(sizes_bytes, sizes_bytes + split_sizes.size() * sizeof(int))});
+  const schema::Primitive *prim = flatbuffers::GetRoot<schema::Primitive>(bytes.data());
   ASSERT_NE(prim, nullptr);
   auto creator = CustomCreator();
   ASSERT_NE(creator, nullptr);
@@ -98,8 +124,9 @@ TEST_F(CustomPopulateTest, PopulateSplitReduceConcat_rejects_short_sizes_attr) {
   const auto *sizes_bytes = reinterpret_cast<const uint8_t *>(split_sizes.data());
 
   flatbuffers::FlatBufferBuilder builder;
-  auto prim = BuildSplitReduceConcatPrimitive(
+  auto bytes = BuildSplitReduceConcatPrimitive(
     builder, {StructBytes(fake), std::vector<uint8_t>(sizes_bytes, sizes_bytes + split_sizes.size() * sizeof(int))});
+  const schema::Primitive *prim = flatbuffers::GetRoot<schema::Primitive>(bytes.data());
   ASSERT_NE(prim, nullptr);
   auto creator = CustomCreator();
   ASSERT_NE(creator, nullptr);
@@ -117,8 +144,9 @@ TEST_F(CustomPopulateTest, PopulateSplitReduceConcat_rejects_negative_num_split)
   const auto *sizes_bytes = reinterpret_cast<const uint8_t *>(split_sizes.data());
 
   flatbuffers::FlatBufferBuilder builder;
-  auto prim = BuildSplitReduceConcatPrimitive(
+  auto bytes = BuildSplitReduceConcatPrimitive(
     builder, {StructBytes(fake), std::vector<uint8_t>(sizes_bytes, sizes_bytes + split_sizes.size() * sizeof(int))});
+  const schema::Primitive *prim = flatbuffers::GetRoot<schema::Primitive>(bytes.data());
   ASSERT_NE(prim, nullptr);
   auto creator = CustomCreator();
   ASSERT_NE(creator, nullptr);
@@ -132,11 +160,59 @@ TEST_F(CustomPopulateTest, PopulateSplitReduceConcat_rejects_missing_sizes_attr)
   SplitParameter fake{};
   fake.num_split_ = 4;
   flatbuffers::FlatBufferBuilder builder;
-  auto prim = BuildSplitReduceConcatPrimitive(builder, {StructBytes(fake)});
+  auto bytes = BuildSplitReduceConcatPrimitive(builder, {StructBytes(fake)});
+  const schema::Primitive *prim = flatbuffers::GetRoot<schema::Primitive>(bytes.data());
   ASSERT_NE(prim, nullptr);
   auto creator = CustomCreator();
   ASSERT_NE(creator, nullptr);
   auto *param = creator(prim);
   ASSERT_EQ(param, nullptr);
+}
+
+// Custom.attr is optional in the schema. A Conv3D node that omits the vector
+// must populate with the documented defaults instead of dereferencing the
+// null flatbuffers accessor (SIGSEGV on a crafted .ms model).
+TEST_F(CustomPopulateTest, PopulateConv3D_tolerates_missing_attr_vector) {
+  flatbuffers::FlatBufferBuilder builder;
+  auto bytes = BuildConv3DPrimitive(builder);
+  const schema::Primitive *prim = flatbuffers::GetRoot<schema::Primitive>(bytes.data());
+  ASSERT_NE(prim, nullptr);
+  auto creator = CustomCreator();
+  ASSERT_NE(creator, nullptr);
+  auto *param = creator(prim);
+  ASSERT_NE(param, nullptr);
+  auto *conv = reinterpret_cast<Conv3DParameter *>(param);
+  EXPECT_EQ(conv->op_parameter_.type_, PrimType_Inner_Conv3D);
+  for (int stride : conv->strides) {
+    EXPECT_EQ(stride, 1);
+  }
+  for (int pad : conv->pads) {
+    EXPECT_EQ(pad, 0);
+  }
+  EXPECT_EQ(conv->format, 0);
+  free(param);
+}
+
+// The guarded reader must still consume a complete, correctly sized attr set.
+TEST_F(CustomPopulateTest, PopulateConv3D_reads_present_attrs) {
+  flatbuffers::FlatBufferBuilder builder;
+  auto bytes = BuildConv3DPrimitive(builder, {{"stride", NumericBytes<int64_t>({2, 3, 4})},
+                                              {"pad", NumericBytes<int64_t>({1, 2, 3, 4, 5, 6})},
+                                              {"format", NumericBytes<int64_t>({1})}});
+  const schema::Primitive *prim = flatbuffers::GetRoot<schema::Primitive>(bytes.data());
+  ASSERT_NE(prim, nullptr);
+  auto creator = CustomCreator();
+  ASSERT_NE(creator, nullptr);
+  auto *param = creator(prim);
+  ASSERT_NE(param, nullptr);
+  auto *conv = reinterpret_cast<Conv3DParameter *>(param);
+  EXPECT_EQ(conv->op_parameter_.type_, PrimType_Inner_Conv3D);
+  EXPECT_EQ(conv->strides[0], 2);
+  EXPECT_EQ(conv->strides[1], 3);
+  EXPECT_EQ(conv->strides[2], 4);
+  EXPECT_EQ(conv->pads[0], 1);
+  EXPECT_EQ(conv->pads[5], 6);
+  EXPECT_EQ(conv->format, 1);
+  free(param);
 }
 }  // namespace mindspore

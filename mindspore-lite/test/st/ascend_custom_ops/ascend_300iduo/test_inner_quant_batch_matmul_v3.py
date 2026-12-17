@@ -34,17 +34,16 @@ takes part in binding only and drops bias on this per-token path.
 
 Rejection cases cover the guards that surface at GetWorkspaceSize: the shape
 contract in tiling (k a multiple of 32, x1/x2 k agreement, agreeing batch
-dims) and the op-def dtype/format contract (fp16 scale, ND x1). The attr
-contract (transpose_x1/transpose_x2, group_size, quant_dtype) and the
-scale/pertoken numel checks are NOT observable through aclnn: probe-verified,
-their failing tiling pass logs the error and a second tiling pass then
-accepts, so GetWorkspaceSize still returns success (a missing required
-pertoken_scale instead surfaces as a device fault at sync). Those guards
-bind on the GE path only and are not asserted here.
+dims), the op-def dtype/format contract (fp16 scale, ND x1), the scale,
+pertoken and bias numel contracts, and uint32/uint64 bounds for shapes and
+derived tiling fields. Oversized-shape cases declare metadata-only tensors
+and stop after the workspace query, so a missing guard fails cleanly without
+launching a kernel on an oversized buffer. Attribute values are fixed by the
+aclnn call and their contract is not varied here.
 """
 import numpy as np
 
-from aclnn_runtime import ACL_FORMAT_ND, BaseCase, nz2nd
+from aclnn_runtime import ACL_FORMAT_FRACTAL_NZ, ACL_FORMAT_ND, BaseCase, nz2nd
 from test_utils import salted_rng, smoke_metrics
 
 OP = "InnerQuantBatchMatmulV3"
@@ -232,7 +231,68 @@ def cases(runtime):
                          scale_dtype=np.float16, seed=8103))
     out.append(_rejected(runtime, "reject_x1_nd", (64, 256), (128, 256),
                          x1_nz=False, seed=8104))
+    # J. Guard failures restored by the bool-return fix and tiling overflow
+    #    boundaries (metadata-only descriptors; no kernel launch).
+    out.append(_rejected_meta(runtime, "reject_scale_numel", {
+        "x1": (64, 256), "x2": (128, 256), "scale": (127,)}, seed=8105))
+    out.append(_rejected_meta(runtime, "reject_pertoken_numel", {
+        "x1": (64, 256), "x2": (128, 256), "pertoken": (63,)}, seed=8106))
+    out.append(_rejected_meta(runtime, "reject_bias_numel", {
+        "x1": (64, 256), "x2": (128, 256), "bias": (127,)}, seed=8107))
+    out.append(_rejected_meta(runtime, "reject_batch_gt_u32", {
+        "x1": (4294967296, 64, 256),
+        "x2": (4294967296, 128, 256)}, seed=8108))
+    out.append(_rejected_meta(runtime, "reject_batch_product_gt_u32", {
+        "x1": (65536, 65536, 64, 256),
+        "x2": (65536, 65536, 128, 256)}, seed=8109))
+    out.append(_rejected_meta(runtime, "reject_m_gt_u32", {
+        "x1": (4294967296, 256), "x2": (128, 256)}, seed=8110))
+    out.append(_rejected_meta(runtime, "reject_k_gt_u32", {
+        "x1": (16, 4294967296), "x2": (16, 4294967296)}, seed=8111))
+    out.append(_rejected_meta(runtime, "reject_n_gt_u32", {
+        "x1": (16, 32), "x2": (4294967296, 32)}, seed=8112))
+    out.append(_rejected_meta(runtime, "reject_coreloop_gt_u32", {
+        "x1": (2, 8388608, 32), "x2": (2, 8388608, 32)}, seed=8113))
+    # The compact y descriptor keeps CANN's own size math in range; tiling must
+    # reject the uint64 loop-product overflow before output shape matters.
+    out.append(_rejected_meta(runtime, "reject_loop_product_overflow", {
+        "x1": (65536, 4294967295, 32),
+        "x2": (65536, 4294967295, 32),
+        "y": (65536, 1, 1)}, seed=8114))
     return out
+
+
+def _rejected_meta(runtime, name, shapes, seed=0):
+    """A metadata-only contract violation: GetWorkspaceSize must refuse it.
+
+    Shapes are declared to aclnn but backed by tiny buffers; the case stops at
+    workspace query so a missing guard fails instead of launching a kernel on
+    an oversized tensor. ``shapes`` may override x1, x2, m, n, scale,
+    pertoken, bias and y; defaults follow the standard matmul contract.
+    """
+    x1_shape = tuple(shapes["x1"])
+    x2_shape = tuple(shapes["x2"])
+    m_rows = int(shapes.get("m", x1_shape[-2]))
+    n_out = int(shapes.get("n", x2_shape[-2]))
+    scale_shape = tuple(shapes.get("scale", (n_out,)))
+    pertoken_shape = tuple(shapes.get("pertoken", (m_rows,)))
+    y_shape = tuple(shapes.get("y", x1_shape[:-1] + (n_out,)))
+    bias_shape = shapes.get("bias")
+    t_x1 = runtime.tensor_meta(x1_shape, np.int8, ACL_FORMAT_FRACTAL_NZ, "x1",
+                               INT8_FRACTAL_COLS)
+    t_x2 = runtime.tensor_meta(x2_shape, np.int8, ACL_FORMAT_FRACTAL_NZ, "x2",
+                               INT8_FRACTAL_COLS)
+    t_scale = runtime.tensor_meta(scale_shape, np.float32, name="scale")
+    t_bias = (runtime.tensor_meta(tuple(bias_shape), np.int32, name="bias")
+              if bias_shape is not None else None)
+    t_pertoken = runtime.tensor_meta(pertoken_shape, np.float32,
+                                     name="pertoken_scale")
+    t_y = runtime.tensor_meta(y_shape, np.float16, ACL_FORMAT_FRACTAL_NZ, "y",
+                              FP16_FRACTAL_COLS)
+    return BaseCase(name, OP,
+                    [t_x1, t_x2, t_scale, None, t_bias, t_pertoken,
+                     1, 0, 1, 0, t_y], [], "reject", lambda unused_outs: {},
+                    expect_error=True, query_only=True, seed=seed)
 
 
 def _rejected(runtime, name, x1_shape, x2_shape, scale_dtype=np.float32,

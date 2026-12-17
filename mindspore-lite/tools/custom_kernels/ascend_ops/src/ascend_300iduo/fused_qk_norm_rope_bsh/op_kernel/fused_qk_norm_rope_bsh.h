@@ -18,6 +18,7 @@
 #define FUSED_QK_NORM_ROPE_BSH_H
 
 #include "kernel_operator.h"                     // NOLINT(build/include_subdir)
+#include "fused_qk_norm_rope_bsh_common.h"       // NOLINT(build/include_subdir)
 #include "fused_qk_norm_rope_bsh_tiling_data.h"  // NOLINT(build/include_subdir)
 
 using namespace AscendC;  // NOLINT(build/namespaces)
@@ -82,14 +83,15 @@ namespace FusedQKNormRopeBSH {
 // the MTE2-in buffers; waited only by the next prefetch or the kernel-end
 // drain).
 // ---------------------------------------------------------------------------
-constexpr uint32_t kGroupHeads = 16;  // vnchwconv stream count
+// Shared caps, UB cost model and overflow checks (fused_qk_norm_rope_bsh_common.h)
+// are also used by op_host tiling, so host and kernel cannot drift apart.
+using namespace fused_qk_layout;  // NOLINT(build/namespaces)
 // MTE3 store copies per fence (310P law: >4 unfenced DMA descriptors drop).
 constexpr uint32_t kMte3ChunkCopies = 4;
 constexpr uint8_t kEvtMte2ToV = 0;            // MTE2_V: loads landed
 constexpr uint8_t kEvtVToMte3 = 1;            // V_MTE3: V output ready
 constexpr uint8_t kEvtMte3ToV = 2;            // MTE3_V: out16 drained
 constexpr uint8_t kEvtVToMte2 = 3;            // V_MTE2: in-buffers free
-constexpr uint32_t kRopeHalves = 2;           // NeoX rotate-half (each head splits in two)
 constexpr uint32_t kF32PerBlk = 8;            // fp32 elements per 32B block
 constexpr uint32_t kBrcbBlocksPerRepeat = 8;  // Brcb default repeat writes 8 32B blocks
 constexpr uint32_t kF32RepeatUnit = 64;       // plain-count fp32 op repeat unit, in elements
@@ -108,16 +110,14 @@ class FusedQKNormRopeBSH {
     rowBlock_ = tiling->rowBlock;
     epsilon_ = tiling->epsilon;
     invD_ = tiling->invD;
-    span_ = kGroupHeads * d_;     // interleaved elements per slot
-    half_ = span_ / kRopeHalves;  // rope half span (= 8*d)
-    qGroups_ = (hq_ + kGroupHeads - 1) / kGroupHeads;
-    kGroups_ = (hkv_ + kGroupHeads - 1) / kGroupHeads;
-    groups_ = qGroups_ + kGroups_;
+
+    InitLayout();
 
     // Row blocks striped over cores: [blockIdx*B/coreNum, (blockIdx+1)*B/coreNum).
-    uint32_t blocks = (m_ + rowBlock_ - 1) / rowBlock_;
-    bStart_ = blockIdx_ * blocks / coreNum_;
-    bEnd_ = (blockIdx_ + 1) * blocks / coreNum_;
+    // uint64 keeps a near-UINT32_MAX m_ from wrapping the block arithmetic.
+    const uint64_t blocks = CeilDiv64(m_, rowBlock_);
+    bStart_ = static_cast<uint32_t>(static_cast<uint64_t>(blockIdx_) * blocks / coreNum_);
+    bEnd_ = static_cast<uint32_t>((static_cast<uint64_t>(blockIdx_) + 1) * blocks / coreNum_);
     rowEnd_ = m_;
 
     qGm_.SetGlobalBuffer((__gm__ half *)q);
@@ -129,7 +129,9 @@ class FusedQKNormRopeBSH {
     qoGm_.SetGlobalBuffer((__gm__ half *)qOut);
     koGm_.SetGlobalBuffer((__gm__ half *)kOut);
 
-    uint32_t tile = rowBlock_ * groups_ * span_;  // concat tile elements
+    // InitLayout() keeps this product <= kMaxFlatCount (or normalizes it to a
+    // minimal layout), so the narrowing cast below cannot wrap.
+    const uint32_t tile = static_cast<uint32_t>(static_cast<uint64_t>(rowBlock_) * groups_ * span_);
     pipe->InitBuffer(natBuf_, tile * sizeof(half));
     pipe->InitBuffer(ilvBuf_, tile * sizeof(half));
     pipe->InitBuffer(outBuf_, tile * sizeof(half));
@@ -168,7 +170,9 @@ class FusedQKNormRopeBSH {
   }
 
   __aicore__ inline void Process() {
-    if (bStart_ >= bEnd_) {
+    // A tiling block InitLayout() rejected has no valid work to do; returning
+    // here keeps every wrapped-offset path out of the device task.
+    if (!valid_ || bStart_ >= bEnd_) {
       return;
     }
     BuildGammaTables();
@@ -186,6 +190,33 @@ class FusedQKNormRopeBSH {
   }
 
  private:
+  // Validate the tiling block in uint64 against the same caps the host tiling
+  // enforces, then derive the layout. An unusable block is normalized to
+  // minimal sizes so InitBuffer stays well-defined and Process() no-ops.
+  __aicore__ inline void InitLayout() {
+    const uint64_t qGroups64 = CeilDiv64(hq_, kGroupHeads);
+    const uint64_t kGroups64 = CeilDiv64(hkv_, kGroupHeads);
+    const uint64_t groups64 = qGroups64 + kGroups64;
+    const uint64_t span64 = static_cast<uint64_t>(kGroupHeads) * d_;
+    valid_ = coreNum_ != 0 && d_ >= kMinHeadDim && d_ <= kMaxHeadDim && IsPow2(d_) && rowBlock_ != 0 &&
+             groups64 <= UINT32_MAX && FlatCountFits(rowBlock_, groups64, span64, kMaxFlatCount) &&
+             ConcatUbBytes(rowBlock_, groups64, d_) <= kUbBudgetBytes;
+    if (!valid_) {
+      m_ = 0;
+      coreNum_ = kMinBlockDim;
+      rowBlock_ = 1;
+      d_ = kMinHeadDim;
+      qGroups_ = 1;
+      kGroups_ = 1;
+    } else {
+      qGroups_ = static_cast<uint32_t>(qGroups64);
+      kGroups_ = static_cast<uint32_t>(kGroups64);
+    }
+    groups_ = qGroups_ + kGroups_;
+    span_ = kGroupHeads * d_;     // interleaved elements per slot
+    half_ = span_ / kRopeHalves;  // rope half span (= 8*d)
+  }
+
   __aicore__ inline uint32_t BlockRows(uint32_t m0) {
     uint32_t rows = rowEnd_ - m0;
     if (rows > rowBlock_) {
@@ -505,6 +536,7 @@ class FusedQKNormRopeBSH {
   uint32_t bStart_ = 0;
   uint32_t bEnd_ = 0;
   uint32_t rowEnd_ = 0;
+  bool valid_ = false;  // tiling block passed InitLayout()'s uint64 checks
 
   GlobalTensor<half> qGm_;
   GlobalTensor<half> kGm_;
