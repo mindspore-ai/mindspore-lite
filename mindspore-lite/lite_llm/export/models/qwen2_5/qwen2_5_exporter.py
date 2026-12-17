@@ -55,7 +55,7 @@ import logging
 import os
 import re
 from glob import glob
-from typing import Optional
+from typing import NamedTuple, Optional
 
 import numpy as np
 import onnx
@@ -146,6 +146,19 @@ def validate_qwen2_5_geometry(config) -> dict:
                          f"{ATTENTION_TILE_ALIGNMENT} (ATTENTION_TILE_ALIGNMENT)")
     geometry["head_dim"] = head_dim
     return geometry
+
+
+def _attention_matches_head_dim(attention, config) -> bool:
+    """Whether the constructed attention projections match GGUF head_dim geometry."""
+    expected_q = config.num_attention_heads * config.head_dim
+    expected_kv = config.num_key_value_heads * config.head_dim
+    return (
+        attention.head_dim == config.head_dim
+        and attention.q_proj.out_features == expected_q
+        and attention.k_proj.out_features == expected_kv
+        and attention.v_proj.out_features == expected_kv
+        and attention.o_proj.in_features == expected_q
+    )
 
 
 def validate_attention_shapes(max_seq_len, chunk_size, head_dim):
@@ -318,15 +331,7 @@ class Qwen2Onnx:
             self.model = AutoModelForCausalLM.from_config(self.config, torch_dtype=dtype, attn_implementation="eager")
             if key_length is not None:
                 attention = self.model.model.layers[0].self_attn
-                expected_q = self.config.num_attention_heads * self.config.head_dim
-                expected_kv = self.config.num_key_value_heads * self.config.head_dim
-                attention_ok = (
-                    attention.head_dim == self.config.head_dim
-                    and attention.q_proj.out_features == expected_q
-                    and attention.k_proj.out_features == expected_kv
-                    and attention.v_proj.out_features == expected_kv
-                    and attention.o_proj.in_features == expected_q)
-                if not attention_ok:
+                if not _attention_matches_head_dim(attention, self.config):
                     raise ValueError("Installed Transformers cannot construct the GGUF attention head dimension")
             _preserve_gguf_bias_slots(self.model)
             if layers is not None and layers != gguf_geometry["num_hidden_layers"]:
@@ -562,6 +567,26 @@ def _resolve_quant_configs(embedding_quant, decoder_quant):
     return embedding_config, decoder_config
 
 
+class _Qwen25ArtifactSpec(NamedTuple):
+    """Decoder write inputs that must not be rediscovered from a stubbed config."""
+
+    output_dir: str
+    max_length: int
+    config: dict
+    graph: DecoderGraph
+    embedding_quant: object
+
+
+def _write_qwen2_5_artifacts(exporter, spec):
+    """Write decoder assets/config and return the config path."""
+    write_decoder_assets(
+        exporter, spec.output_dir, spec.max_length, spec.config, spec.graph.embedding, spec.embedding_quant)
+    config_path = write_decoder_config(
+        spec.output_dir, "qwen2_5_config.json", spec.config, spec.graph.onnx_path)
+    logger.info("Qwen2.5 export complete. Config: %s", config_path)
+    return config_path
+
+
 def export_qwen2_5(
     model_dir: str,
     output_dir: str,
@@ -585,7 +610,6 @@ def export_qwen2_5(
 
     Returns the path to ``qwen2_5_config.json``.
     """
-    # pylint: disable=too-many-locals
     embedding_quant_config, decoder_quant_config = _resolve_quant_configs(embedding_quant, decoder_quant)
     if max_length <= 0 or chunk_size <= 0 or max_length % chunk_size != 0:
         raise ValueError(f"max_length {max_length} must be a positive multiple of chunk_size {chunk_size}")
@@ -604,11 +628,9 @@ def export_qwen2_5(
     )
     config = exporter.build_config(max_length, chunk_size, embedding_quant_config, decoder_quant_config)
     _attach_lora_config(config, lora_meta)
-    write_decoder_assets(exporter, output_dir, max_length, config, graph.embedding,
-                         embedding_quant_config.quant_method)
-    config_path = write_decoder_config(output_dir, "qwen2_5_config.json", config, graph.onnx_path)
-    logger.info("Qwen2.5 export complete. Config: %s", config_path)
-    return config_path
+    return _write_qwen2_5_artifacts(
+        exporter, _Qwen25ArtifactSpec(
+            output_dir, max_length, config, graph, embedding_quant_config.quant_method))
 
 
 def _attach_lora_config(config, lora_meta):

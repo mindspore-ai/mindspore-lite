@@ -158,8 +158,10 @@ def test_hit_inside_elf_body_warns(caplog):
     for start, end in _pads(dirty):
         assert out[start:end] == bytes(end - start)
     assert stats.body_hit_kernels == 1 and stats.body_hits == 1
-    warnings = [rec for rec in caplog.records if rec.name == kb.__name__
-                and rec.levelno == logging.WARNING]
+    warnings = []
+    for rec in caplog.records:
+        if rec.name == kb.__name__ and rec.levelno == logging.WARNING:
+            warnings.append(rec)
     assert len(warnings) == 1
     text = warnings[0].getMessage()
     assert "inside kernel ELF code" in text
@@ -180,8 +182,10 @@ def test_body_hits_in_two_kernels_warn_with_stats(caplog):
     assert out[first:first + 4] == BLACKLISTED
     assert out[second:second + 4] == BLACKLISTED
     assert out[third:third + 4] == BLACKLISTED
-    warnings = [rec for rec in caplog.records if rec.name == kb.__name__
-                and rec.levelno == logging.WARNING]
+    warnings = []
+    for rec in caplog.records:
+        if rec.name == kb.__name__ and rec.levelno == logging.WARNING:
+            warnings.append(rec)
     assert len(warnings) == 2
 
 
@@ -386,6 +390,16 @@ def _contiguous_runs(kernels):
     return runs
 
 
+def _encode_omc_records(blobs):
+    """Encode synthetic kernel-bin table records for one contiguous run."""
+    records = b""
+    for magic, name, blob in blobs:
+        name_bytes = name.encode() + b"\x00"
+        rec_len = 24 + len(name_bytes)
+        records += struct.pack("<IQIII", 1, rec_len, magic, len(blob), 0) + name_bytes
+    return records
+
+
 def _synthetic_omc(kernels):
     """OMC with the golden blob offsets, sizes and pads, synthetic names and dirty fillers."""
     chunks, cursor, index = [], 0, 0
@@ -398,11 +412,7 @@ def _synthetic_omc(kernels):
                 blobs.append(_builtin(name, size))
             else:
                 blobs.append(_cube(name, elf_end - blob_off, size - (elf_end - blob_off)))
-        records = b""
-        for magic, name, blob in blobs:
-            name_bytes = name.encode() + b"\x00"
-            rec_len = 24 + len(name_bytes)
-            records += struct.pack("<IQIII", 1, rec_len, magic, len(blob), 0) + name_bytes
+        records = _encode_omc_records(blobs)
         table_start = run[0][1] - len(records) - 8
         assert table_start >= cursor, f"golden run at {run[0][1]} leaves no room for its records"
         chunks.append(bytes([0x5A]) * (table_start - cursor) + records)

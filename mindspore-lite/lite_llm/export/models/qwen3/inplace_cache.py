@@ -77,8 +77,11 @@ def _cache_update(view, output, cache, fused, is_key):
         output = node.input[0]
     index = view.producers.get(output)
     node = view.nodes[index] if index is not None else None
-    if (node is None or node.domain or node.op_type != "ScatterND"
-            or len(node.input) != 3 or list(node.output) != [output] or node.input[0] != cache):
+    if node is None:
+        raise ValueError(f"Unexpected traced cache update for {cache}")
+    if node.domain or node.op_type != "ScatterND":
+        raise ValueError(f"Unexpected traced cache update for {cache}")
+    if len(node.input) != 3 or list(node.output) != [output] or node.input[0] != cache:
         raise ValueError(f"Unexpected traced cache update for {cache}")
     anchors = set(fused.input)
     sources, payload = view.trace(node.input[2], anchors)
@@ -94,16 +97,19 @@ def _cache_update(view, output, cache, fused, is_key):
 def _layer_plan(view, fused, layer):
     """Validate the Q dependency, cache copies and attention inputs for a layer."""
     caches = [f"past_key_{layer}", f"past_val_{layer}"]
-    if (len(fused.input) != 8 or len(fused.output) != 1
-            or list(fused.input[5:7]) != caches or not set(caches) <= view.inputs):
+    if len(fused.input) != 8 or len(fused.output) != 1:
+        raise ValueError(f"Unexpected fused cache interface: {fused.name}")
+    if list(fused.input[5:7]) != caches or not set(caches) <= view.inputs:
         raise ValueError(f"Unexpected fused cache interface: {fused.name}")
     readers = [index for index, node in enumerate(view.nodes) if fused.output[0] in node.input]
     if len(readers) != 1:
         raise ValueError(f"Unexpected packed query consumers: {fused.name}")
     attention = view.nodes[readers[0]]
-    if (attention.domain != "custom" or attention.op_type != "MsAttention"
-            or len(attention.input) != 6 or attention.input[0] != fused.output[0]
-            or attention.input[5] != fused.input[7]):
+    if attention.domain != "custom" or attention.op_type != "MsAttention":
+        raise ValueError(f"Unexpected attention cache consumers: {fused.name}")
+    if len(attention.input) != 6 or attention.input[0] != fused.output[0]:
+        raise ValueError(f"Unexpected attention cache consumers: {fused.name}")
+    if attention.input[5] != fused.input[7]:
         raise ValueError(f"Unexpected attention cache consumers: {fused.name}")
     candidates, copies = set(), set()
     for offset, cache in enumerate(caches):
@@ -216,10 +222,15 @@ def _validate_attention_consumers(graph, fused):
         query, key, value = node.output
         attention = _single_reader(graph, key)
         expected_inputs = [query, key, value]
-        if (attention is None or _single_reader(graph, value) != attention
-                or attention.op_type != "MsAttention" or attention.domain != "custom"
-                or len(attention.input) != 6 or list(attention.input[:3]) != expected_inputs
-                or attention.input[5] != node.input[7]):
+        if attention is None:
+            raise ValueError(f"Unexpected attention cache consumers: {node.name}")
+        if _single_reader(graph, value) != attention:
+            raise ValueError(f"Unexpected attention cache consumers: {node.name}")
+        if attention.op_type != "MsAttention" or attention.domain != "custom":
+            raise ValueError(f"Unexpected attention cache consumers: {node.name}")
+        if len(attention.input) != 6 or list(attention.input[:3]) != expected_inputs:
+            raise ValueError(f"Unexpected attention cache consumers: {node.name}")
+        if attention.input[5] != node.input[7]:
             raise ValueError(f"Unexpected attention cache consumers: {node.name}")
         if _single_reader(graph, query) != attention:
             raise ValueError(f"Unexpected packed query consumers: {node.name}")

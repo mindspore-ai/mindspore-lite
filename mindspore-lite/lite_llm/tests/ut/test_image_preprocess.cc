@@ -92,7 +92,8 @@ void CheckAgainstGolden(const mslite::vision::PreprocessConfig &cfg, const std::
   ASSERT_EQ(rgb.size(), static_cast<size_t>(src_h) * src_w * kRgbChannels);
 
   std::vector<uint16_t> pixels;
-  ASSERT_TRUE(mslite::vision::PreprocessRgbImage(rgb.data(), src_h, src_w, cfg, &pixels, &err)) << err;
+  const mslite::vision::PreprocessImageInput image{rgb.data(), src_h, src_w};
+  ASSERT_TRUE(mslite::vision::PreprocessRgbImage(image, cfg, &pixels, &err)) << err;
 
   const int grid_h = cfg.target_height / cfg.patch_size;
   const int grid_w = cfg.target_width / cfg.patch_size;
@@ -151,7 +152,8 @@ TEST(ImagePreprocess, RoundingCanCarryIntoTheNextExponent) {
   cfg.std_dev[0] = cfg.std_dev[1] = 1.0f;
   const uint8_t rgb[] = {0, 0, 0};
   std::vector<uint16_t> pixels;
-  ASSERT_TRUE(mslite::vision::PreprocessRgbImage(rgb, 1, 1, cfg, &pixels, nullptr));
+  const mslite::vision::PreprocessImageInput image{rgb, 1, 1};
+  ASSERT_TRUE(mslite::vision::PreprocessRgbImage(image, cfg, &pixels, nullptr));
   ASSERT_EQ(pixels.size(), 3u);
   EXPECT_EQ(pixels[0], 0x4000u);
   EXPECT_EQ(pixels[1], 0xc000u);
@@ -196,7 +198,8 @@ TEST(ImagePreprocess, RejectsInvalidGeometry) {
   std::vector<uint8_t> rgb(4 * 4 * 3, 0);
   std::vector<uint16_t> pixels;
   std::string err;
-  EXPECT_FALSE(mslite::vision::PreprocessRgbImage(rgb.data(), 4, 4, cfg, &pixels, &err));
+  const mslite::vision::PreprocessImageInput image{rgb.data(), 4, 4};
+  EXPECT_FALSE(mslite::vision::PreprocessRgbImage(image, cfg, &pixels, &err));
   EXPECT_FALSE(err.empty());
 }
 

@@ -224,11 +224,11 @@ int main(int argc, char **argv) {
   int i = kMinArgc;
   // Value-taking flag helper: consumes the value, reports a usage error when
   // the flag is malformed (explicit failure instead of a hidden empty body).
-  auto next_value = [argc, argv, &i]() -> const char * {
+  auto next_value = [argc, argv, &i]() {
     if (i + 1 >= argc) {
-      return nullptr;
+      return static_cast<const char *>(nullptr);
     }
-    return argv[++i];
+    return static_cast<const char *>(argv[++i]);
   };
   auto usage_exit = [argv]() {
     PrintUsage(argv[0]);
@@ -241,23 +241,37 @@ int main(int argc, char **argv) {
     } else if (arg == "--do-sample") {
       do_sample = true;
     } else if (arg == "--temperature") {
-      if (!parse_float(next_value(), &temperature)) return usage_exit();
+      if (!parse_float(next_value(), &temperature)) {
+        return usage_exit();
+      }
     } else if (arg == "--top-p") {
-      if (!parse_float(next_value(), &top_p)) return usage_exit();
+      if (!parse_float(next_value(), &top_p)) {
+        return usage_exit();
+      }
     } else if (arg == "--repetition-penalty") {
       // 0 falls back to the 1.0 default per the API contract; negatives are invalid.
-      if (!parse_float(next_value(), &repetition_penalty) || repetition_penalty < 0.0f) return usage_exit();
+      if (!parse_float(next_value(), &repetition_penalty) || repetition_penalty < 0.0f) {
+        return usage_exit();
+      }
     } else if (arg == "--top-k") {
-      if (!parse_non_negative(next_value(), &top_k)) return usage_exit();
+      if (!parse_non_negative(next_value(), &top_k)) {
+        return usage_exit();
+      }
     } else if (arg == "--seed") {
-      if (!parse_non_negative(next_value(), &seed)) return usage_exit();
+      if (!parse_non_negative(next_value(), &seed)) {
+        return usage_exit();
+      }
     } else if (arg == "--prompt-file" && prompt_file == nullptr) {
       const char *v = next_value();
-      if (v == nullptr || v[0] == '\0' || v[0] == '-') return usage_exit();
+      if (v == nullptr || v[0] == '\0' || v[0] == '-') {
+        return usage_exit();
+      }
       prompt_file = v;  // long prompts travel as a pushed file, not argv
     } else if (arg == "--profiling" && profiling_dir == nullptr) {
       const char *v = next_value();
-      if (v == nullptr || v[0] == '\0' || v[0] == '-') return usage_exit();
+      if (v == nullptr || v[0] == '\0' || v[0] == '-') {
+        return usage_exit();
+      }
       profiling_dir = v;
     } else if (prompt_arg == nullptr) {
       prompt_arg = argv[i];  // first free positional: the PROMPT
@@ -279,7 +293,7 @@ int main(int argc, char **argv) {
   if (prompt_arg == nullptr && prompt_file == nullptr) {
     return usage_exit();  // neither a positional PROMPT nor --prompt-file
   }
-  const char *prompt = prompt_arg;  // superseded by the --prompt-file content below
+  std::string prompt_text = prompt_arg != nullptr ? prompt_arg : "";
   std::string prompt_from_file;
   if (prompt_file != nullptr) {
     std::FILE *f = std::fopen(prompt_file, "rb");
@@ -305,7 +319,7 @@ int main(int argc, char **argv) {
       std::cerr << "[error] prompt file is empty or contains only newlines: " << prompt_file << '\n';
       return 1;
     }
-    prompt = prompt_from_file.c_str();
+    prompt_text = std::move(prompt_from_file);
   }
 
   if (!PrintModelInfo(model_path)) {
@@ -346,11 +360,11 @@ int main(int argc, char **argv) {
 
   std::string rendered_prompt;
   if (use_chat_template) {
-    if (!RenderUserPrompt(model, prompt, &rendered_prompt)) {
+    if (!RenderUserPrompt(model, prompt_text.c_str(), &rendered_prompt)) {
       MSLLMDestroyModel(&model);
       return 1;
     }
-    prompt = rendered_prompt.c_str();
+    prompt_text = std::move(rendered_prompt);
   }
 
   StreamSink sink;
@@ -361,8 +375,8 @@ int main(int argc, char **argv) {
   // Worker thread runs the blocking stream generator; its callback queues
   // tokens and signals the condvar.  The main thread below prints tokens as
   // they arrive.
-  std::thread worker([&sink, model, prompt] {
-    sink.generate_status = MSLLMStreamGenerate(model, prompt, OnStreamToken, &sink);
+  std::thread worker([&sink, model, &prompt_text] {
+    sink.generate_status = MSLLMStreamGenerate(model, prompt_text.c_str(), OnStreamToken, &sink);
     {  // generator returned: no more tokens will be queued
       std::lock_guard<std::mutex> lock(sink.mtx);
       sink.done = true;

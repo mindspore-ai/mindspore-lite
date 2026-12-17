@@ -277,10 +277,13 @@ def _validate_gguf_embedding(reader, tensors, geometry):
 
     embedding = tensors.get("token_embd.weight")
     vocab = geometry["vocab_size"]
-    if (len(tensors) != len(reader.tensors) or embedding is None
-            or embedding.tensor_type != gguf.GGMLQuantizationType.Q4_0
-            or len(embedding.shape) != 2 or int(embedding.shape[0]) != geometry["hidden_size"]
-            or int(embedding.shape[1]) <= 0 or (vocab is not None and int(embedding.shape[1]) != vocab)):
+    if len(tensors) != len(reader.tensors) or embedding is None:
+        raise ValueError("GGUF requires a Q4_0 token embedding matching hidden and vocabulary sizes")
+    if embedding.tensor_type != gguf.GGMLQuantizationType.Q4_0 or len(embedding.shape) != 2:
+        raise ValueError("GGUF requires a Q4_0 token embedding matching hidden and vocabulary sizes")
+    if int(embedding.shape[0]) != geometry["hidden_size"] or int(embedding.shape[1]) <= 0:
+        raise ValueError("GGUF requires a Q4_0 token embedding matching hidden and vocabulary sizes")
+    if vocab is not None and int(embedding.shape[1]) != vocab:
         raise ValueError("GGUF requires a Q4_0 token embedding matching hidden and vocabulary sizes")
     head = tensors.get("output.weight")
     if head is not None and tuple(head.shape) != tuple(embedding.shape):
@@ -346,6 +349,19 @@ def _copy_gguf_metadata(reader, writer):
     writer.data_alignment = reader.alignment
 
 
+def _write_converted_tensor(writer, tensor, projections, q3_type, dequantize):
+    """Write one source tensor, requantizing decoder projections to Q3 or skipping the head."""
+    if tensor.name == "output.weight":
+        return
+    if tensor.name in projections:
+        values = dequantize(tensor.data, tensor.tensor_type)
+        data = quantize_q3_0_blocks(values.T)
+        data = data.reshape(values.shape[0], values.shape[1] // Q3_0_BLOCK_SIZE * Q3_0_BLOCK_BYTES)
+        writer.add_tensor(tensor.name, data, raw_dtype=q3_type)
+    else:
+        writer.add_tensor(tensor.name, tensor.data, raw_dtype=tensor.tensor_type)
+
+
 def _convert_gguf(model, output, quant_type):
     """Requantize Q4 decoder rows while retaining the Q4 embedding and metadata."""
     import gguf
@@ -375,15 +391,7 @@ def _convert_gguf(model, output, quant_type):
     try:
         _copy_gguf_metadata(reader, writer)
         for tensor in reader.tensors:
-            if tensor.name == "output.weight":
-                continue
-            if tensor.name in projections:
-                values = dequantize(tensor.data, tensor.tensor_type)
-                data = quantize_q3_0_blocks(values.T)
-                data = data.reshape(values.shape[0], values.shape[1] // Q3_0_BLOCK_SIZE * Q3_0_BLOCK_BYTES)
-                writer.add_tensor(tensor.name, data, raw_dtype=q3_type)
-            else:
-                writer.add_tensor(tensor.name, tensor.data, raw_dtype=tensor.tensor_type)
+            _write_converted_tensor(writer, tensor, projections, q3_type, dequantize)
         writer.write_header_to_file()
         writer.write_kv_data_to_file()
         writer.write_tensors_to_file(progress=True)

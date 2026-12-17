@@ -148,43 +148,49 @@ def fold_lora_scale(tensors: "OrderedDict[str, np.ndarray]", scale: float) -> "O
     return scaled
 
 
+def _lora_entries_for_tensor(tensor, reader, seen):
+    """Convert one GGUF tensor into zero or more packed LoRA entries."""
+    from gguf.constants import GGMLQuantizationType
+
+    parsed = parse_gguf_tensor_name(tensor.name)
+    if parsed is None:
+        if tensor.name.endswith((".lora_a", ".lora_b")):
+            raise ValueError(f"unsupported LoRA tensor name {tensor.name!r}")
+        logger.info("skipping non-LoRA GGUF tensor %s", tensor.name)
+        return []
+    if tensor.name in seen:
+        raise ValueError(f"duplicate GGUF tensor {tensor.name}")
+    seen.add(tensor.name)
+    layer, model_proj, lora_part = parsed
+    logical_shape = _gguf_logical_shape(tensor)
+    if lora_part == "lora_a":
+        if tensor.tensor_type != GGMLQuantizationType.Q8_0:
+            raise ValueError(f"{tensor.name} must be Q8_0, got {tensor.tensor_type}")
+        qweight, scale = extract_q8_0_weight_and_scale(tensor.data, logical_shape, reader.byte_order)
+        return [
+            (meta_tensor_name(layer, model_proj, "lora_a/weight"),
+             layer, model_proj, "lora_a/weight", qweight),
+            (meta_tensor_name(layer, model_proj, "lora_a/scale"),
+             layer, model_proj, "lora_a/scale", scale),
+        ]
+    if lora_part == "lora_b":
+        if tensor.tensor_type != GGMLQuantizationType.F16:
+            raise ValueError(f"{tensor.name} must be F16, got {tensor.tensor_type}")
+        data = np.asarray(tensor.data, dtype=np.float16).T.copy()
+        return [(meta_tensor_name(layer, model_proj, "lora_b/weight"),
+                 layer, model_proj, "lora_b/weight", data)]
+    raise ValueError(f"unsupported LoRA part in {tensor.name}")
+
+
 def collect_lora_tensors_from_gguf(gguf_path: str, fold_scale: bool = True) -> "OrderedDict[str, np.ndarray]":
     """Read LoRA A/B tensors from a GGUF adapter and return an ordered map."""
-    # pylint: disable=too-many-locals
     from utils.gguf_mapping import open_gguf_reader
-    from gguf.constants import GGMLQuantizationType
 
     reader = open_gguf_reader(gguf_path)
     entries: List[Tuple[str, int, str, str, np.ndarray]] = []
     seen = set()
     for tensor in reader.tensors:
-        parsed = parse_gguf_tensor_name(tensor.name)
-        if parsed is None:
-            if tensor.name.endswith((".lora_a", ".lora_b")):
-                raise ValueError(f"unsupported LoRA tensor name {tensor.name!r}")
-            logger.info("skipping non-LoRA GGUF tensor %s", tensor.name)
-            continue
-        if tensor.name in seen:
-            raise ValueError(f"duplicate GGUF tensor {tensor.name}")
-        seen.add(tensor.name)
-        layer, model_proj, lora_part = parsed
-        logical_shape = _gguf_logical_shape(tensor)
-        if lora_part == "lora_a":
-            if tensor.tensor_type != GGMLQuantizationType.Q8_0:
-                raise ValueError(f"{tensor.name} must be Q8_0, got {tensor.tensor_type}")
-            qweight, scale = extract_q8_0_weight_and_scale(tensor.data, logical_shape, reader.byte_order)
-            entries.append((meta_tensor_name(layer, model_proj, "lora_a/weight"),
-                            layer, model_proj, "lora_a/weight", qweight))
-            entries.append((meta_tensor_name(layer, model_proj, "lora_a/scale"),
-                            layer, model_proj, "lora_a/scale", scale))
-        elif lora_part == "lora_b":
-            if tensor.tensor_type != GGMLQuantizationType.F16:
-                raise ValueError(f"{tensor.name} must be F16, got {tensor.tensor_type}")
-            data = np.asarray(tensor.data, dtype=np.float16).T.copy()
-            entries.append((meta_tensor_name(layer, model_proj, "lora_b/weight"),
-                            layer, model_proj, "lora_b/weight", data))
-        else:
-            raise ValueError(f"unsupported LoRA part in {tensor.name}")
+        entries.extend(_lora_entries_for_tensor(tensor, reader, seen))
 
     if not entries:
         raise ValueError(
@@ -430,6 +436,30 @@ def _publish_lora_pair(tmp_msl: str, output_msl: str, tmp_meta: str, output_meta
             os.unlink(backup_msl)
 
 
+def _write_lora_meta_temp(output_meta: str, meta_bytes: bytes) -> str:
+    """Write layout bytes to a temporary file beside the final metadata path."""
+    meta_dir = os.path.dirname(os.path.abspath(output_meta))
+    os.makedirs(meta_dir, exist_ok=True)
+    meta_fd, tmp_meta = tempfile.mkstemp(prefix=".lora_meta_", dir=meta_dir)
+    owned_fd = meta_fd
+    try:
+        with os.fdopen(meta_fd, "wb") as handle:
+            owned_fd = -1
+            handle.write(meta_bytes)
+    except Exception:
+        if owned_fd >= 0:
+            try:
+                os.close(owned_fd)
+            except OSError:
+                pass
+        try:
+            os.remove(tmp_meta)
+        except FileNotFoundError:
+            pass
+        raise
+    return tmp_meta
+
+
 def export_lora_package(gguf_path: str, output_msl: str, output_meta: Optional[str] = None,
                         ref_meta_path: Optional[str] = None) -> Dict:
     """Pack a LoRA GGUF into a LoRA ``.msl`` and optional shared layout file.
@@ -441,7 +471,6 @@ def export_lora_package(gguf_path: str, output_msl: str, output_meta: Optional[s
     not a transaction: concurrent readers can observe a mixed pair, and crashes
     or concurrent writers can prevent restoration. Callers must serialize writers.
     """
-    # pylint: disable=too-many-locals
     from utils.msl_pack import pack_lora_adapter_msl
 
     if not os.path.isfile(gguf_path):
@@ -470,12 +499,7 @@ def export_lora_package(gguf_path: str, output_msl: str, output_meta: Optional[s
             model_format_version=MODEL_FORMAT_VERSION_LORA,
         )
         if output_meta:
-            meta_dir = os.path.dirname(os.path.abspath(output_meta))
-            os.makedirs(meta_dir, exist_ok=True)
-            meta_fd, tmp_meta = tempfile.mkstemp(prefix=".lora_meta_", dir=meta_dir)
-            os.close(meta_fd)
-            with open(tmp_meta, "wb") as handle:
-                handle.write(meta_bytes)
+            tmp_meta = _write_lora_meta_temp(output_meta, meta_bytes)
         if tmp_meta:
             _publish_lora_pair(tmp_msl, output_msl, tmp_meta, output_meta)
         else:

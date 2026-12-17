@@ -31,6 +31,18 @@
 #include "tokenizer/tokenizer.h"
 
 namespace {
+constexpr size_t kMaxBoundaryPromptAttempts = 256;
+constexpr size_t kCapacityGrowthFactor = 2;
+constexpr int kDecimalBase = 10;
+constexpr int kExpectedArgc = 6;
+constexpr int kPromptArgIndex = 4;
+constexpr size_t kHeaderSize = 32;
+constexpr size_t kKvPrefixBytes = 4096;
+constexpr int kMinGeneratedTokens = 2;
+constexpr int kNibbleShift = 4;
+constexpr size_t kReadBufferSize = 8192;
+constexpr size_t kReferenceStageBase = 6;
+constexpr size_t kSha256HexLen = 64;
 constexpr size_t kTextCapacity = 1024 * 1024;
 constexpr int32_t kMaxTokens = 4096;
 constexpr int kNotRun = -1;
@@ -80,7 +92,7 @@ class Model {
 };
 
 bool ParseArguments(int argc, char **argv, Arguments *args) {
-  if (argc != 6) {
+  if (argc != kExpectedArgc) {
     return false;
   }
   for (int i = 1; i < argc; ++i) {
@@ -90,15 +102,15 @@ bool ParseArguments(int argc, char **argv, Arguments *args) {
   }
   int32_t tokens = 0;
   for (const char *p = argv[5]; *p != '\0'; ++p) {
-    if (*p < '0' || *p > '9' || tokens > (kMaxTokens - (*p - '0')) / 10) {
+    if (*p < '0' || *p > '9' || tokens > (kMaxTokens - (*p - '0')) / kDecimalBase) {
       return false;
     }
-    tokens = tokens * 10 + (*p - '0');
+    tokens = tokens * kDecimalBase + (*p - '0');
   }
-  if (tokens < 2 || std::strlen(argv[4]) >= kTextCapacity) {
+  if (tokens < kMinGeneratedTokens || std::strlen(argv[kPromptArgIndex]) >= kTextCapacity) {
     return false;
   }
-  *args = {argv[1], argv[2], argv[3], argv[4], tokens};
+  *args = {argv[1], argv[2], argv[3], argv[kPromptArgIndex], tokens};
   return true;
 }
 
@@ -140,7 +152,7 @@ bool Initialize(const Arguments &args, Model *model, Result *result) {
 
 bool RenderPrompt(MSLLMModelHandle handle, const char *prompt, std::string *rendered, Result *result) {
   const MSLLMChatMessage messages[] = {{MSLLM_ROLE_SYSTEM, "You are a helpful assistant."}, {MSLLM_ROLE_USER, prompt}};
-  for (size_t capacity = 4096; capacity <= kTextCapacity; capacity *= 2) {
+  for (size_t capacity = 4096; capacity <= kTextCapacity; capacity *= kCapacityGrowthFactor) {
     std::vector<char> buffer(capacity);
     const auto status = MSLLMApplyChatTemplate(handle, messages, 2, buffer.data(), static_cast<int>(capacity));
     if (status == kMSLLM_SUCCESS) {
@@ -198,7 +210,7 @@ bool Generate(MSLLMModelHandle handle, const std::string &prompt, Stage *stage, 
   }
   const bool finished =
     capture.finish_reason == kMSLLM_FINISHED_BY_EOS || capture.finish_reason == kMSLLM_FINISHED_BY_MAX_OUTPUT_LENGTH;
-  if (capture.invalid || capture.terminal_count != 1 || !finished || capture.token_count < 2) {
+  if (capture.invalid || capture.terminal_count != 1 || !finished || capture.token_count < kMinGeneratedTokens) {
     stage->status = kInvariantFailure;
     result->error = "Generation must finish normally with at least two tokens and one terminal callback";
     return false;
@@ -246,7 +258,7 @@ class TemporaryPackage {
     return fseeko(file_, static_cast<off_t>(offset), SEEK_SET) == 0 && std::fputc(value, file_) != EOF;
   }
   bool Flush() { return std::fflush(file_) == 0; }
-  const char *path() const { return path_.c_str(); }
+  const std::string &path() const { return path_; }
 
  private:
   std::string path_;
@@ -257,12 +269,12 @@ class TruncatedPackage {
  public:
   bool Create(const char *source) {
     std::ifstream input(source, std::ios::binary);
-    std::array<char, 32> header{};
+    std::array<char, kHeaderSize> header{};
     input.read(header.data(), header.size());
     return input.gcount() == static_cast<std::streamsize>(header.size()) && file_.Create(source) &&
            file_.Write(header.data(), header.size()) && file_.Flush();
   }
-  const char *path() const { return file_.path(); }
+  const std::string &path() const { return file_.path(); }
 
  private:
   TemporaryPackage file_;
@@ -283,12 +295,12 @@ class CorruptPackage {
     char replacement = '!';
     if (corrupt_id) {
       std::string id;
-      if (!reader.GetKvString("lora_id", &id) || id.size() != 64) {
+      if (!reader.GetKvString("lora_id", &id) || id.size() != kSha256HexLen) {
         return false;
       }
       input.clear();
       input.seekg(0);
-      std::string prefix(4096, '\0');
+      std::string prefix(kKvPrefixBytes, '\0');
       input.read(&prefix[0], prefix.size());
       prefix.resize(static_cast<size_t>(input.gcount()));
       const auto position = prefix.find(id);
@@ -309,7 +321,7 @@ class CorruptPackage {
     if (!input || !file_.Create(source)) {
       return false;
     }
-    std::array<char, 8192> buffer{};
+    std::array<char, kReadBufferSize> buffer{};
     while (input.read(buffer.data(), buffer.size()) || input.gcount() > 0) {
       if (!file_.Write(buffer.data(), static_cast<size_t>(input.gcount()))) {
         return false;
@@ -317,7 +329,7 @@ class CorruptPackage {
     }
     return !input.bad() && file_.Replace(offset, replacement) && file_.Flush();
   }
-  const char *path() const { return file_.path(); }
+  const std::string &path() const { return file_.path(); }
 
  private:
   TemporaryPackage file_;
@@ -336,12 +348,12 @@ bool CheckRejectedPackages(const Arguments &args, MSLLMModelHandle handle, const
     result->error = "Unable to create corrupt adapters";
     return false;
   }
-  const std::array<const char *, 5> invalid = {args.base, "", truncated.path(), bad_id.path(), bad_meta.path()};
+  const std::array<std::string, 5> invalid = {args.base, "", truncated.path(), bad_id.path(), bad_meta.path()};
   const std::array<MSLLMStatus, 5> expected = {kMSLLM_ERROR_MODEL_LOAD, kMSLLM_ERROR_INVALID_ARGS,
                                                kMSLLM_ERROR_MODEL_LOAD, kMSLLM_ERROR_MISMATCHED_LORA,
                                                kMSLLM_ERROR_MODEL_LOAD};
   for (size_t i = 0; i < invalid.size(); ++i) {
-    const auto status = MSLLMSetLora(handle, invalid[i]);
+    const auto status = MSLLMSetLora(handle, invalid[i].c_str());
     if (status != expected[i]) {
       result->error = "Invalid adapter returned unexpected status " + std::to_string(status);
       return false;
@@ -370,8 +382,9 @@ bool CheckBuildRejectsAdapter(const Arguments &args, Result *result) {
     result->error = "Unable to create truncated base";
     return false;
   }
-  for (const char *path : {args.adapter_a, truncated.path()}) {
-    const auto status = MSLLMBuildModel(model.handle, path);
+  const std::array<std::string, 2> invalid_bases = {args.adapter_a, truncated.path()};
+  for (const auto &path : invalid_bases) {
+    const auto status = MSLLMBuildModel(model.handle, path.c_str());
     if (status != kMSLLM_ERROR_MODEL_LOAD) {
       result->error = "Invalid base returned unexpected status " + std::to_string(status);
       return false;
@@ -383,7 +396,7 @@ bool CheckBuildRejectsAdapter(const Arguments &args, Result *result) {
 bool MakeBoundaryPrompt(MSLLMModelHandle handle, mslite_llm::TokenizerBase *tokenizer, size_t target,
                         std::string *prompt, Result *result) {
   std::string user_prompt;
-  for (size_t i = 0; i < 256; ++i) {
+  for (size_t i = 0; i < kMaxBoundaryPromptAttempts; ++i) {
     if (!RenderPrompt(handle, user_prompt.c_str(), prompt, result)) {
       return false;
     }
@@ -488,7 +501,7 @@ void PrintJsonString(const std::string &text) {
     if (ch == '"' || ch == '\\') {
       std::cout << '\\' << static_cast<char>(ch);
     } else if (ch < 0x20) {
-      std::cout << "\\u00" << kHex[ch >> 4] << kHex[ch & 0xf];
+      std::cout << "\\u00" << kHex[ch >> kNibbleShift] << kHex[ch & 0xf];
     } else {
       std::cout << static_cast<char>(ch);
     }
@@ -562,7 +575,7 @@ int main(int argc, char **argv) {
   }
   const std::array<const char *, 3> adapters = {args.adapter_a, args.adapter_b, nullptr};
   for (size_t i = 0; i < adapters.size(); ++i) {
-    if (!RunReference(args, adapters[i], &result.stages[6 + i], &result)) {
+    if (!RunReference(args, adapters[i], &result.stages[kReferenceStageBase + i], &result)) {
       return PrintResult(&result);
     }
   }

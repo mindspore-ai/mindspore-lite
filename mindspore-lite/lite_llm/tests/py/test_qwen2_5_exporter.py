@@ -270,11 +270,13 @@ def test_export_quantized_attention_shape_uses_model_head_dim(tmp_path, monkeypa
         def __init__(self):
             self.config = config
 
-        def load(self, model_path, layers):
+        @staticmethod
+        def load(model_path, layers):
             """Keep the fixture geometry for the requested source."""
             assert model_path == "source.gguf" and layers is None
 
-        def export(self, path, max_seq_len, chunk_size):
+        @staticmethod
+        def export(path, max_seq_len, chunk_size):
             """Write an ONNX graph with an attention output to infer."""
             del max_seq_len, chunk_size
             attention = helper.make_node("MsAttention", ["query"], ["context"], domain="custom")
@@ -291,7 +293,8 @@ def test_export_quantized_attention_shape_uses_model_head_dim(tmp_path, monkeypa
                                                              helper.make_opsetid("custom", 1)])
             onnx.save(model, path)
 
-        def build_config(self, *_args):
+        @staticmethod
+        def build_config(*_args):
             """Return an empty config for the fixture export path."""
             return {}
 

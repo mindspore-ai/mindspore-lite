@@ -68,6 +68,36 @@ def test_unsupported_lora_tensor_names_rejected(monkeypatch, name):
         collect_lora_tensors_from_gguf("adapter.gguf")
 
 
+
+
+def test_write_lora_meta_temp_removes_file_when_write_fails(tmp_path, monkeypatch):
+    """Failed meta writes must not leave .lora_meta_* temps behind."""
+    from lora import lora_pack
+    from utils import msl_pack
+
+    adapter = tmp_path / "adapter.gguf"
+    adapter.write_bytes(b"adapter")
+    output = tmp_path / "adapter.msl"
+    metadata = tmp_path / "layout.meta"
+    before = {path.name for path in tmp_path.iterdir()}
+
+    def boom_fdopen(fd, mode):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(lora_pack.os, "fdopen", boom_fdopen)
+    monkeypatch.setattr(
+        lora_pack, "collect_lora_tensors_from_gguf",
+        lambda unused: _module_tensors(0, "self_attn/q_proj", 128, 128))
+    monkeypatch.setattr(msl_pack, "pack_lora_adapter_msl", lambda **kwargs: None)
+    with pytest.raises(OSError, match="disk full"):
+        lora_pack.export_lora_package(str(adapter), str(output), str(metadata))
+    leftover = [
+        path.name for path in tmp_path.iterdir()
+        if path.name not in before and path.name.startswith(".lora_meta_")
+    ]
+    assert leftover == [], leftover
+
+
 def test_adapter_export_preserves_unrelated_temporary_files(tmp_path, monkeypatch):
     """A failing export must not overwrite or remove another process's files."""
     from lora import lora_pack

@@ -96,6 +96,10 @@ def fixture_embedding_pipeline_stubs(tmp_path, monkeypatch):
         (tmp_path / "architecture.json").write_text(json.dumps(architecture))
 
     def fake_compile(**kwargs):
+        options = kwargs.pop("options", None)
+        if options is not None:
+            for field in ("omc_path", "platform", "save_external_weights", "input_shapes"):
+                kwargs[field] = getattr(options, field)
         calls.setdefault("compiles", []).append(kwargs)
         directory = Path(kwargs["omc_path"])
         directory.mkdir()

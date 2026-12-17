@@ -42,10 +42,16 @@ struct PreprocessConfig {
   float std_dev[3] = {0.5f, 0.5f, 0.5f};
 };
 
-/// Preprocess an RGB uint8 image (row-major [height*width*3], top row first)
-/// into the vision graph's pixel_values fp16 tensor.  Returns false with
-/// \p error set on invalid geometry.
-bool PreprocessRgbImage(const uint8_t *rgb, int32_t src_height, int32_t src_width, const PreprocessConfig &cfg,
+/// RGB uint8 image view (row-major [height*width*3], top row first).
+struct PreprocessImageInput {
+  const uint8_t *rgb = nullptr;
+  int32_t height = 0;
+  int32_t width = 0;
+};
+
+/// Preprocess an RGB uint8 image into the vision graph's pixel_values fp16
+/// tensor.  Returns false with \p error set on invalid geometry.
+bool PreprocessRgbImage(const PreprocessImageInput &image, const PreprocessConfig &cfg,
                         std::vector<uint16_t> *pixel_values, std::string *error);
 
 }  // namespace vision

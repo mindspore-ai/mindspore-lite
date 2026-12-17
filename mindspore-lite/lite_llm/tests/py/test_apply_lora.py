@@ -59,35 +59,44 @@ def _quant_matmul(name, input_name, output_name, weight_name, k_dim, n_dim):
     return node, weight
 
 
-def _one_layer_graph(path, include_extra=False):
-    """Write a 1-layer Q4 graph with q/k/v/o and mlp projections plus KV inputs."""
-    hidden, intermediate, seq = 128, 256, 64
-    nodes = []
-    inits = []
-    value_infos = []
-    projections = (
-        ("/model/layers.0/self_attn/q_proj/MatMul_quant", hidden, hidden),
-        ("/model/layers.0/self_attn/k_proj/MatMul_quant", hidden, 128),
-        ("/model/layers.0/self_attn/v_proj/MatMul_quant", hidden, 128),
-        ("/model/layers.0/self_attn/o_proj/MatMul_quant", hidden, hidden),
-        ("/model/layers.0/mlp/gate_proj/MatMul_quant", hidden, intermediate),
-        ("/model/layers.0/mlp/up_proj/MatMul_quant", hidden, intermediate),
-        ("/model/layers.0/mlp/down_proj/MatMul_quant", intermediate, hidden),
-    )
-    for index, (name, k_dim, n_dim) in enumerate(projections):
+_HIDDEN = 128
+_INTERMEDIATE = 256
+_SEQ = 64
+_ONE_LAYER_PROJECTIONS = (
+    ("/model/layers.0/self_attn/q_proj/MatMul_quant", _HIDDEN, _HIDDEN),
+    ("/model/layers.0/self_attn/k_proj/MatMul_quant", _HIDDEN, 128),
+    ("/model/layers.0/self_attn/v_proj/MatMul_quant", _HIDDEN, 128),
+    ("/model/layers.0/self_attn/o_proj/MatMul_quant", _HIDDEN, _HIDDEN),
+    ("/model/layers.0/mlp/gate_proj/MatMul_quant", _HIDDEN, _INTERMEDIATE),
+    ("/model/layers.0/mlp/up_proj/MatMul_quant", _HIDDEN, _INTERMEDIATE),
+    ("/model/layers.0/mlp/down_proj/MatMul_quant", _INTERMEDIATE, _HIDDEN),
+)
+
+
+def _append_projection_graph(nodes, inits, value_infos):
+    """Append the seven q/k/v/o/mlp projection nodes and their value_infos."""
+    for index, (name, k_dim, n_dim) in enumerate(_ONE_LAYER_PROJECTIONS):
         out = f"proj_out_{index}"
         inp = "inputs_embeds"
-        if k_dim != hidden:
-            mlp_in = helper.make_tensor_value_info("mlp_in", TensorProto.FLOAT16, [1, seq, intermediate])
-            value_infos.append(mlp_in)
+        if k_dim != _HIDDEN:
+            value_infos.append(helper.make_tensor_value_info(
+                "mlp_in", TensorProto.FLOAT16, [1, _SEQ, _INTERMEDIATE]))
             inp = "mlp_in"
         node, weight = _quant_matmul(name, inp, out, f"w_{index}", k_dim, n_dim)
         nodes.append(node)
         inits.append(weight)
-        value_infos.append(helper.make_tensor_value_info(out, TensorProto.FLOAT16, [1, seq, n_dim]))
+        value_infos.append(helper.make_tensor_value_info(out, TensorProto.FLOAT16, [1, _SEQ, n_dim]))
+
+
+def _one_layer_graph(path, include_extra=False):
+    """Write a 1-layer Q4 graph with q/k/v/o and mlp projections plus KV inputs."""
+    nodes = []
+    inits = []
+    value_infos = []
+    _append_projection_graph(nodes, inits, value_infos)
     if include_extra:
         extra, extra_w = _quant_matmul(
-            "/model/lm_head/MatMul_quant", "proj_out_6", "logits_pre", "w_lm", hidden, hidden
+            "/model/lm_head/MatMul_quant", "proj_out_6", "logits_pre", "w_lm", _HIDDEN, _HIDDEN
         )
         nodes.append(extra)
         inits.append(extra_w)

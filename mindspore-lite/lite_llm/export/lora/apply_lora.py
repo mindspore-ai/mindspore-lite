@@ -153,6 +153,56 @@ def _validate_lora_shapes(node, proj_prefix: str, module: Dict[str, Dict],
             raise ValueError(f"LoRA {label} features unknown at {proj_prefix}")
 
 
+def _make_lora_a_node(proj_prefix: str, x_input: str, lora_a_out: str, module: Dict[str, Dict]):
+    """Build the MsLoraA node for one projection."""
+    return helper.make_node(
+        "MsLoraA",
+        inputs=[x_input, LORA_WEIGHTS_INPUT],
+        outputs=[lora_a_out],
+        name=f"{proj_prefix}/MsLoraA",
+        domain="custom",
+        qw_offset=[int(module["weight"]["offset"])],
+        scale_offset=[int(module["scale"]["offset"])],
+        weight_shape=[int(dim) for dim in module["weight"]["shape"]],
+        group_size=[GROUP_SIZE],
+    )
+
+
+def _make_lora_b_node(proj_prefix: str, lora_a_out: str, lora_b_out: str, module: Dict[str, Dict]):
+    """Build the MsLoraB node for one projection."""
+    return helper.make_node(
+        "MsLoraB",
+        inputs=[lora_a_out, LORA_WEIGHTS_INPUT],
+        outputs=[lora_b_out],
+        name=f"{proj_prefix}/MsLoraB",
+        domain="custom",
+        w_offset=[int(module["b"]["offset"])],
+        weight_shape=[int(dim) for dim in module["b"]["shape"]],
+    )
+
+
+def _register_branch_shape(output_name: str, source_shape, out_features: int,
+                           shape_info: Dict[str, List[int]], new_value_infos: List):
+    """Propagate a source shape through a LoRA branch and declare the FP16 output."""
+    if not source_shape:
+        return None
+    shape = list(source_shape[:-1]) + [int(out_features)]
+    new_value_infos.append(_make_fp16_info(output_name, shape))
+    shape_info[output_name] = shape
+    return shape
+
+
+def _validate_lora_b_shape(proj_prefix: str, base_output: str, lora_b_shape,
+                           shape_info: Dict[str, List[int]]) -> None:
+    """Require the LoRA B output shape to match the original base output shape."""
+    base_shape = shape_info.get(base_output, [])
+    if base_shape and lora_b_shape:
+        if len(base_shape) != len(lora_b_shape):
+            raise ValueError(f"LoRA B output shape {lora_b_shape} does not match base {base_shape} at {proj_prefix}")
+        if any(base > 0 and lora > 0 and base != lora for base, lora in zip(base_shape, lora_b_shape)):
+            raise ValueError(f"LoRA B output shape {lora_b_shape} does not match base {base_shape} at {proj_prefix}")
+
+
 def _append_lora_branch(node, proj_prefix: str, module: Dict[str, Dict], shape_info: Dict[str, List[int]],
                         new_value_infos: List) -> List:
     """Build MsLoraA, MsLoraB, and Add nodes for one quantized matmul."""
@@ -164,46 +214,17 @@ def _append_lora_branch(node, proj_prefix: str, module: Dict[str, Dict], shape_i
     lora_b_out = f"{original_output}_lora_b"
     node.output[0] = base_output
 
-    base_shape = list(shape_info.get(original_output, []))
-    if base_shape:
-        shape_info[base_output] = list(base_shape)
+    if shape_info.get(original_output):
+        shape_info[base_output] = list(shape_info[original_output])
 
-    lora_a = helper.make_node(
-        "MsLoraA",
-        inputs=[x_input, LORA_WEIGHTS_INPUT],
-        outputs=[lora_a_out],
-        name=f"{proj_prefix}/MsLoraA",
-        domain="custom",
-        qw_offset=[int(module["weight"]["offset"])],
-        scale_offset=[int(module["scale"]["offset"])],
-        weight_shape=[int(dim) for dim in module["weight"]["shape"]],
-        group_size=[GROUP_SIZE],
-    )
-    x_shape = shape_info.get(x_input)
-    lora_a_shape = None
-    if x_shape:
-        lora_a_shape = list(x_shape[:-1]) + [int(module["weight"]["shape"][1])]
-        new_value_infos.append(_make_fp16_info(lora_a_out, lora_a_shape))
-        shape_info[lora_a_out] = lora_a_shape
+    lora_a = _make_lora_a_node(proj_prefix, x_input, lora_a_out, module)
+    lora_a_shape = _register_branch_shape(
+        lora_a_out, shape_info.get(x_input), module["weight"]["shape"][1], shape_info, new_value_infos)
 
-    lora_b = helper.make_node(
-        "MsLoraB",
-        inputs=[lora_a_out, LORA_WEIGHTS_INPUT],
-        outputs=[lora_b_out],
-        name=f"{proj_prefix}/MsLoraB",
-        domain="custom",
-        w_offset=[int(module["b"]["offset"])],
-        weight_shape=[int(dim) for dim in module["b"]["shape"]],
-    )
-    lora_b_shape = None
-    if lora_a_shape:
-        lora_b_shape = list(lora_a_shape[:-1]) + [int(module["b"]["shape"][1])]
-        new_value_infos.append(_make_fp16_info(lora_b_out, lora_b_shape))
-        shape_info[lora_b_out] = lora_b_shape
-    if base_shape and lora_b_shape and (
-            len(base_shape) != len(lora_b_shape)
-            or any(base > 0 and lora > 0 and base != lora for base, lora in zip(base_shape, lora_b_shape))):
-        raise ValueError(f"LoRA B output shape {lora_b_shape} does not match base {base_shape} at {proj_prefix}")
+    lora_b = _make_lora_b_node(proj_prefix, lora_a_out, lora_b_out, module)
+    lora_b_shape = _register_branch_shape(
+        lora_b_out, lora_a_shape, module["b"]["shape"][1], shape_info, new_value_infos)
+    _validate_lora_b_shape(proj_prefix, base_output, lora_b_shape, shape_info)
 
     add = helper.make_node(
         "Add",
@@ -235,21 +256,22 @@ def _assert_official_attrs(node) -> None:
             raise ValueError(f"{node.name} domain must be custom, got {node.domain!r}")
 
 
-def apply_lora(model: onnx.ModelProto, lora_meta_path: str) -> onnx.ModelProto:
-    """Rewrite ``model`` in place and return it."""
-    meta = load_lora_meta(lora_meta_path)
-    tensors = tensor_map(meta)
-    graph = model.graph
+def _prepare_lora_graph(graph, tensors: Dict[str, Dict]):
+    """Validate target nodes and output shapes before rewriting the graph."""
     targets = _require_target_nodes(graph, tensors)
     _validate_target_output_types(graph, targets)
     shape_info = build_shape_info(graph)
     for index, prefix in targets.items():
         _validate_lora_shapes(graph.node[index], prefix, _lookup_module(prefix, tensors), shape_info)
-    insert_packed_lora_input(graph, int(meta["total_bytes"]))
+    return targets, shape_info
+
+
+def _rewrite_target_nodes(graph, targets: Dict[int, str], tensors: Dict[str, Dict],
+                          shape_info: Dict[str, List[int]]):
+    """Replace target quantized matmuls with their LoRA branches."""
     used_keys: Set[str] = set()
     new_nodes = []
     new_value_infos = []
-
     for index, node in enumerate(graph.node):
         if index not in targets:
             new_nodes.append(node)
@@ -259,17 +281,33 @@ def apply_lora(model: onnx.ModelProto, lora_meta_path: str) -> onnx.ModelProto:
         for key in lora_tensor_keys(proj_prefix):
             used_keys.add(key)
         new_nodes.extend(_append_lora_branch(node, proj_prefix, module, shape_info, new_value_infos))
+    return new_nodes, new_value_infos, used_keys
 
-    unused = [name for name in tensors if name not in used_keys]
-    if unused:
-        raise ValueError(f"LoRA meta contains unused tensors not present in the graph: {unused}")
 
+def _replace_graph_nodes(graph, new_nodes, new_value_infos) -> None:
+    """Publish new value_info declarations and node order into the graph."""
     for value_info in new_value_infos:
         graph.value_info.append(value_info)
     while len(graph.node) > 0:
         graph.node.pop()
     for node in new_nodes:
         graph.node.append(node)
+
+
+def apply_lora(model: onnx.ModelProto, lora_meta_path: str) -> onnx.ModelProto:
+    """Rewrite ``model`` in place and return it."""
+    meta = load_lora_meta(lora_meta_path)
+    tensors = tensor_map(meta)
+    graph = model.graph
+    targets, shape_info = _prepare_lora_graph(graph, tensors)
+    insert_packed_lora_input(graph, int(meta["total_bytes"]))
+    new_nodes, new_value_infos, used_keys = _rewrite_target_nodes(graph, targets, tensors, shape_info)
+
+    unused = [name for name in tensors if name not in used_keys]
+    if unused:
+        raise ValueError(f"LoRA meta contains unused tensors not present in the graph: {unused}")
+
+    _replace_graph_nodes(graph, new_nodes, new_value_infos)
     logger.info("inserted LoRA branches for %d projections from %s", len(targets), lora_meta_path)
     return model
 
@@ -279,7 +317,7 @@ def apply_lora_file(onnx_path: str, lora_meta_path: str, output_path: Optional[s
     from utils.onnx_postprocess import _save_onnx
 
     model = onnx.load(onnx_path)
-    apply_lora(model, lora_meta_path)
+    model = apply_lora(model, lora_meta_path)
     destination = output_path or onnx_path
     _save_onnx(model, destination)
     return destination
