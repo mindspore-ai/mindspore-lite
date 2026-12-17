@@ -303,6 +303,7 @@ WikiText-2 连续文本、3072 prompt，生成 64 token，表内为 ms/token，�
 | `LB_GDN_CONV_UPDATE` | `1` | conv 状态更新走自定义实现 |
 | `LB_TP_VOCAB_PARALLEL` | 300IDUO 上开 | 词表并行 |
 | `LB_BATCH_FULL_LEN` | `0` | `1` 表示调用方承诺 batch 内每行都是完整长度 prompt；存在 padding 时必须为 `0` |
+| `LB_SPEC_MASK_CACHE_ENTRIES` | `8` | speculative verify/causal mask LRU 上限，显存允许时可调大 |
 
 ## 7. 常见问题
 

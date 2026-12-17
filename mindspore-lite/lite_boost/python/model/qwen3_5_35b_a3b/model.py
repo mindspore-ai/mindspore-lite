@@ -35,6 +35,7 @@ expert.  Three pieces are Ascend-specific and drive this file:
 
 from __future__ import annotations
 
+import collections
 import logging
 import math
 import os
@@ -50,6 +51,7 @@ from lite_boost.ops import chunk_gated_delta_rule, recurrent_gated_delta_rule
 from lite_boost.parallel import get_hcom_name, is_distributed_active
 
 from .hf_loader import ShardDims, _shrink_config, _slice_tensor
+from .._cache_limits import cache_limit_from_env
 
 logger = logging.getLogger(__name__)
 
@@ -1130,7 +1132,11 @@ def _pfa_prompt_mask(n, pad, device):
     return mask
 
 
-_SPEC_MASK_CACHE: dict = {}
+# Small masks, but kv_len grows every speculative round; keep a handful of
+# recent geometries for concurrent requests without retaining every round.
+# Users can override the cap with LB_SPEC_MASK_CACHE_ENTRIES.
+_SPEC_MASK_CACHE_ENTRIES = 8
+_SPEC_MASK_CACHE: dict = collections.OrderedDict()
 
 
 def _spec_causal_mask(seq_len, kv_len, device, dtype):
@@ -1139,23 +1145,37 @@ def _spec_causal_mask(seq_len, kv_len, device, dtype):
     The same geometry as `_pfa_prompt_mask`, in the additive form HF's eager
     attention uses: visible entries are 0 and masked ones are the dtype's
     minimum.  Query row ``i`` sees the cached prefix plus its own key row.
+    Bounded LRU: kv_len grows every speculative round, so an unbounded cache
+    would retain one mask per round.
+
+    Captured verify/draft rounds call ``set_write_start`` before each forward,
+    so ``_attn_spec`` receives ``starts`` and builds a fresh per-sequence
+    ``_spec_batch_mask`` inside the graph instead of reading this LRU.  Only
+    eager forwards with ``starts=None`` use this cache, so eviction cannot
+    release a mask baked into a captured graph.
     """
     key = (seq_len, kv_len, str(device), str(dtype))
     mask = _SPEC_MASK_CACHE.get(key)
-    if mask is None:
-        prefix = kv_len - seq_len
-        masked = torch.triu(
-            torch.ones(seq_len, seq_len, dtype=torch.bool, device=device),
-            diagonal=1,
-        )
-        if prefix > 0:
-            masked = torch.cat(
-                (torch.zeros(seq_len, prefix, dtype=torch.bool, device=device),
-                 masked), dim=1)
-        mask = torch.zeros(1, 1, seq_len, kv_len, dtype=dtype, device=device)
-        mask.masked_fill_(masked.unsqueeze(0).unsqueeze(0),
-                          torch.finfo(dtype).min)
-        _SPEC_MASK_CACHE[key] = mask
+    if mask is not None:
+        _SPEC_MASK_CACHE.move_to_end(key)
+        return mask
+    prefix = kv_len - seq_len
+    masked = torch.triu(
+        torch.ones(seq_len, seq_len, dtype=torch.bool, device=device),
+        diagonal=1,
+    )
+    if prefix > 0:
+        masked = torch.cat(
+            (torch.zeros(seq_len, prefix, dtype=torch.bool, device=device),
+             masked), dim=1)
+    mask = torch.zeros(1, 1, seq_len, kv_len, dtype=dtype, device=device)
+    mask.masked_fill_(masked.unsqueeze(0).unsqueeze(0),
+                      torch.finfo(dtype).min)
+    _SPEC_MASK_CACHE[key] = mask
+    limit = cache_limit_from_env(
+        "LB_SPEC_MASK_CACHE_ENTRIES", _SPEC_MASK_CACHE_ENTRIES)
+    while len(_SPEC_MASK_CACHE) > limit:
+        _SPEC_MASK_CACHE.popitem(last=False)
     return mask
 
 

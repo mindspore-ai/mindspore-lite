@@ -228,6 +228,8 @@ prefill 回退约 46 ms；`opt_recurrent_op_f2` 在 decode 进图后测不到收
   cache 与图静态 buffer，因此一次只处理一个请求。
 - cache 容量为 `max(buckets) + max_new_tokens + 16`；超出时 `pooled_decode` 报错，
   需在启动时把 `max_new_tokens` 配大。
+- eager PFA causal mask 默认按 LRU 保留 8 档（覆盖默认 6 个 bucket 并留有余量），
+  显存允许时可通过 `LB_PFA_CAUSAL_MASK_ENTRIES` 调大。
 
 ## 5. 性能数据（Ascend A2 280T，CANN 9.2.0，bf16，`--opts mid`）
 

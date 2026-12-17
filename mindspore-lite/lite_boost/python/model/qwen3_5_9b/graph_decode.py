@@ -29,6 +29,8 @@ import torch
 import torch_npu  # noqa: F401
 from transformers import StaticCache
 
+from .model import DEFAULT_PREFILL_BUCKETS
+
 logger = logging.getLogger(__name__)
 
 
@@ -532,7 +534,7 @@ def _reset_cache_for_prefill(model, cache, real_len, bucket, device):
 
 def init_bucket_pipelines(
     model,
-    buckets=(128, 256, 512, 1024, 2048, 4096),
+    buckets=DEFAULT_PREFILL_BUCKETS,
     device="npu:0",
     num_warmup: int = 3,
     stream=None,
