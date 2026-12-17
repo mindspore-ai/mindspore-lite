@@ -42,7 +42,11 @@ OpParameter *PopulateTensorArrayOpParameter(const BaseOperatorPtr &base_operator
   param->identical_element_shapes_ = op->get_identical_element_shapes();
   param->element_shape_size_ = static_cast<int>(op->get_element_shape().size());
   auto size = sizeof(int) * static_cast<size_t>(param->element_shape_size_);
-  MS_CHECK_LE(size, MAX_SHAPE_SIZE, nullptr);
+  if (size > MAX_SHAPE_SIZE) {
+    MS_LOG(ERROR) << "TensorArray element shape size is too large: " << size;
+    MSLiteFree(param);
+    return nullptr;
+  }
   memset(param->element_shape_, 0, size);
   memcpy(param->element_shape_, op->get_element_shape().data(), size);
   param->data_type_ = op->get_data_type();

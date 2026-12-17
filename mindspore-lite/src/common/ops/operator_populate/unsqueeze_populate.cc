@@ -34,6 +34,7 @@ OpParameter *PopulateUnsqueezeOpParameter(const BaseOperatorPtr &base_operator) 
   auto op = dynamic_cast<ops::Unsqueeze *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "operator is not Unsqueeze.";
+    MSLiteFree(param);
     return nullptr;
   }
 

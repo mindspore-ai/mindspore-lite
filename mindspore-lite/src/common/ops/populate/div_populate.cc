@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "src/litert/allocator_dispatch.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "src/common/ops/populate/arithmetic_populate.h"
 using mindspore::schema::PrimitiveType_DivFusion;
@@ -33,6 +34,7 @@ OpParameter *PopulateDivParameter(const void *prim) {
   auto value = primitive->value_as_DivFusion();
   if (value == nullptr) {
     MS_LOG(ERROR) << "value is nullptr";
+    MSLiteFree(param);
     return nullptr;
   }
   param->op_parameter_.type_ = primitive->value_type();

@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <algorithm>
 #include <string_view>
 #include "include/api/model.h"
 #include "include/api/model_group.h"
@@ -28,6 +29,23 @@
 namespace mindspore::lite {
 namespace py = pybind11;
 
+bool ValidateOutputPtrs(const std::vector<MSTensorPtr> &outputs_ptr) {
+  if (std::any_of(outputs_ptr.begin(), outputs_ptr.end(),
+                  [](const MSTensorPtr &output) { return output == nullptr; })) {
+    MS_LOG(ERROR) << "Output tensor cannot be nullptr";
+    return false;
+  }
+  return true;
+}
+
+bool ValidateOutputsTensors(const std::vector<MSTensor> &outputs, const std::vector<MSTensorPtr> &outputs_ptr) {
+  if (outputs.size() != outputs_ptr.size()) {
+    MS_LOG(ERROR) << "Output tensor count mismatch, expected " << outputs_ptr.size() << ", got " << outputs.size();
+    return false;
+  }
+  return true;
+}
+
 std::vector<MSTensorPtr> PyModelPredict(Model *model, const std::vector<MSTensorPtr> &inputs_ptr,
                                         const std::vector<MSTensorPtr> &outputs_ptr) {
   if (model == nullptr) {
@@ -37,12 +55,18 @@ std::vector<MSTensorPtr> PyModelPredict(Model *model, const std::vector<MSTensor
   std::vector<MSTensor> inputs = MSTensorPtrToMSTensor(inputs_ptr);
   std::vector<MSTensor> outputs;
   if (!outputs_ptr.empty()) {
+    if (!ValidateOutputPtrs(outputs_ptr)) {
+      return {};
+    }
     outputs = MSTensorPtrToMSTensor(outputs_ptr);
   }
   if (!model->Predict(inputs, &outputs).IsOk()) {
     return {};
   }
   if (!outputs_ptr.empty()) {
+    if (!ValidateOutputsTensors(outputs, outputs_ptr)) {
+      return {};
+    }
     for (size_t i = 0; i < outputs.size(); i++) {
       outputs_ptr[i]->SetShape(outputs[i].Shape());
       outputs_ptr[i]->SetDataType(outputs[i].DataType());
@@ -200,12 +224,18 @@ std::vector<MSTensorPtr> PyExecPredict(ModelExecutor *executor, const std::vecto
   std::vector<MSTensor> inputs = MSTensorPtrToMSTensor(inputs_ptr);
   std::vector<MSTensor> outputs;
   if (!outputs_ptr.empty()) {
+    if (!ValidateOutputPtrs(outputs_ptr)) {
+      return {};
+    }
     outputs = MSTensorPtrToMSTensor(outputs_ptr);
   }
   if (!executor->Predict(inputs, &outputs).IsOk()) {
     return {};
   }
   if (!outputs_ptr.empty()) {
+    if (!ValidateOutputsTensors(outputs, outputs_ptr)) {
+      return {};
+    }
     for (size_t i = 0; i < outputs.size(); i++) {
       outputs_ptr[i]->SetShape(outputs[i].Shape());
       outputs_ptr[i]->SetDataType(outputs[i].DataType());
@@ -321,9 +351,15 @@ std::vector<MSTensorPtr> PyModelParallelRunnerPredict(ModelParallelRunner *runne
   std::vector<MSTensor> inputs = MSTensorPtrToMSTensor(inputs_ptr);
   std::vector<MSTensor> outputs;
   if (!outputs_ptr.empty()) {
+    if (!ValidateOutputPtrs(outputs_ptr)) {
+      return {};
+    }
     outputs = MSTensorPtrToMSTensor(outputs_ptr);
   }
   if (!runner->Predict(inputs, &outputs, before, after).IsOk()) {
+    return {};
+  }
+  if (!outputs_ptr.empty() && !ValidateOutputsTensors(outputs, outputs_ptr)) {
     return {};
   }
   return MSTensorToMSTensorPtr(outputs);

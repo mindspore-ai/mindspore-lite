@@ -179,7 +179,7 @@ TRITONSERVER_Error *TRITONBACKEND_ModelInstanceExecute(TRITONBACKEND_ModelInstan
   void *vinstance_state = nullptr;
   RETURN_IF_ERROR(TRITONBACKEND_ModelInstanceState(instance, &vinstance_state));
   auto *model_instance_state = static_cast<ModelInstanceState *>(vinstance_state);
-  ModelState *model_state = static_cast<ModelState *>(model_instance_state->Model());
+  ModelState *model_state = reinterpret_cast<ModelState *>(model_instance_state->Model());
 
   LOG_MESSAGE(TRITONSERVER_LOG_VERBOSE,
               (std::string("model ") + model_state->Name() + ", instance " + model_instance_state->Name() +

@@ -46,7 +46,11 @@ OpParameter *PopulateTensorArrayParameter(const void *prim) {
   std::vector<int> primitive_element_shape(value->element_shape()->begin(), value->element_shape()->end());
   param->element_shape_size_ = static_cast<int>(primitive_element_shape.size());
   auto size = sizeof(int) * static_cast<size_t>(param->element_shape_size_);
-  MS_CHECK_LE(size, MAX_SHAPE_SIZE, nullptr);
+  if (size > MAX_SHAPE_SIZE) {
+    MS_LOG(ERROR) << "TensorArray element shape size is too large: " << size;
+    MSLiteFree(param);
+    return nullptr;
+  }
   memset(param->element_shape_, 0, size);
   memcpy(param->element_shape_, primitive_element_shape.data(), size);
   param->data_type_ = value->data_type();

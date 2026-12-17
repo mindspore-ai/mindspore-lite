@@ -421,18 +421,18 @@ Status ModelProcess::InitOutputsBuffer() {
     if (!is_dynamic_output) {
       buffer_size = CALL_ASCEND_API(aclmdlGetOutputSizeByIndex, model_desc_, i);
     }
-    void *data_mem_buffer = nullptr;
-    auto status = CreateDataBuffer(&data_mem_buffer, buffer_size, outputs_);
-    if (status != kSuccess) {
-      MS_LOG(ERROR) << "Add output data buffer failed, buffer size " << buffer_size;
-      return status;
-    }
     aclFormat format = CALL_ASCEND_API(aclmdlGetOutputFormat, model_desc_, i);
     MS_LOG(DEBUG) << "The output format of om is " << format;
     aclDataType data_type = CALL_ASCEND_API(aclmdlGetOutputDataType, model_desc_, i);
     if (data_type == aclDataType::ACL_DT_UNDEFINED) {
       MS_LOG(ERROR) << "ModelProcess InitOutputsBuffer ERROR" << data_type;
       return Status(kLiteAclInitFailed, "Get model output data type is invalid.");
+    }
+    void *data_mem_buffer = nullptr;
+    auto status = CreateDataBuffer(&data_mem_buffer, buffer_size, outputs_);
+    if (status != kSuccess) {
+      MS_LOG(ERROR) << "Add output data buffer failed, buffer size " << buffer_size;
+      return status;
     }
     std::vector<int64_t> shape(dims.dims, dims.dims + dims.dimCount);
     if (is_dynamic_output) {
@@ -896,18 +896,32 @@ Status ModelProcess::Load(const void *om_data, size_t om_data_size) {
   }
   status = PreInitModelResource();
   if (status != kSuccess) {
-    (void)CALL_ASCEND_API(aclmdlUnload, model_id_);
     MS_LOG(ERROR) << "Pre init model resource failed.";
+    CleanupFailedLoad();
     return status;
   }
   loaded_ = true;
   status = CreateModelOutputs();
   if (status != kSuccess) {
     MS_LOG(ERROR) << "Cannot pre-allocate buffer for tensor in static shape.";
+    CleanupFailedLoad();
     return status;
   }
   MS_LOG(INFO) << "Load model success.";
   return kSuccess;
+}
+
+void ModelProcess::CleanupFailedLoad() {
+  loaded_ = false;
+  auto acl_ret = options_->is_bundle_model ? CALL_ASCEND_API(aclmdlBundleUnload, model_id_)
+                                           : CALL_ASCEND_API(aclmdlUnload, model_id_);
+  if (acl_ret != ACL_SUCCESS) {
+    MS_LOG(ERROR) << "Unload model failed, ret = " << acl_ret;
+  }
+  auto cleanup_status = DestroyModelRuntimeResources();
+  if (cleanup_status != kSuccess) {
+    MS_LOG(ERROR) << "Destroy model resources failed.";
+  }
 }
 
 void ModelProcess::ReleaseModelResources() {
@@ -933,6 +947,46 @@ void ModelProcess::ReleaseModelResources() {
   }
 }
 
+Status ModelProcess::DestroyModelRuntimeResources() {
+  Status status = kSuccess;
+  if (model_desc_ != nullptr) {
+    auto ret = CALL_ASCEND_API(aclmdlDestroyDesc, model_desc_);
+    if (ret != ACL_SUCCESS) {
+      MS_LOG(ERROR) << "Destroy model desc failed, ret = " << ret;
+      status = Status(kLiteAclInitFailed, "Destroy model desc failed!");
+    }
+    model_desc_ = nullptr;
+  }
+  ReleaseModelResources();
+  model_outputs_.clear();
+  if (dynamic_dims_ != nullptr) {
+    delete[] dynamic_dims_;
+    dynamic_dims_ = nullptr;
+  }
+  dynamic_shape_options_.dynamic_dims = std::make_pair(nullptr, 0);
+  if (stream_ != nullptr) {
+    auto ret = CALL_ASCEND_API(aclrtDestroyStream, stream_);
+    if (ret != ACL_SUCCESS) {
+      MS_LOG(ERROR) << "Destroy stream failed";
+      if (status == kSuccess) {
+        status = Status(kLiteAclInitFailed, "Destroy stream failed");
+      }
+    }
+    stream_ = nullptr;
+  }
+  if (exec_config_handle_ != nullptr) {
+    auto ret = CALL_ASCEND_API(aclmdlDestroyExecConfigHandle, exec_config_handle_);
+    if (ret != ACL_SUCCESS) {
+      MS_LOG(ERROR) << "Destroy exec config handle failed";
+      if (status == kSuccess) {
+        status = Status(kLiteAclInitFailed, "Destroy exec config handle failed");
+      }
+    }
+    exec_config_handle_ = nullptr;
+  }
+  return status;
+}
+
 Status ModelProcess::UnLoad() {
   if (!loaded_) {
     MS_LOG(INFO) << "Model has not been loaded or has been unloaded";
@@ -943,32 +997,15 @@ Status ModelProcess::UnLoad() {
                                        : CALL_ASCEND_API(aclmdlUnload, model_id_);
   if (ret != ACL_SUCCESS) {
     MS_LOG(ERROR) << "Unload model failed, ret = " << ret;
+    auto cleanup_status = DestroyModelRuntimeResources();
+    if (cleanup_status != kSuccess) {
+      MS_LOG(ERROR) << "Destroy model resources failed.";
+    }
     return Status(kLiteAclInitFailed, "Unload model failed!");
   }
-  if (model_desc_ != nullptr) {
-    ret = CALL_ASCEND_API(aclmdlDestroyDesc, model_desc_);
-    if (ret != ACL_SUCCESS) {
-      MS_LOG(ERROR) << "Unload model failed, ret = " << ret;
-      return Status(kLiteAclInitFailed, "Unload model failed!");
-    }
-    model_desc_ = nullptr;
-  }
-  ReleaseModelResources();
-  if (stream_ != nullptr) {
-    ret = CALL_ASCEND_API(aclrtDestroyStream, stream_);
-    if (ret != ACL_SUCCESS) {
-      MS_LOG(ERROR) << "Destroy stream failed";
-      return Status(kLiteAclInitFailed, "Destroy stream failed");
-    }
-    stream_ = nullptr;
-  }
-  if (exec_config_handle_ != nullptr) {
-    ret = CALL_ASCEND_API(aclmdlDestroyExecConfigHandle, exec_config_handle_);
-    if (ret != ACL_SUCCESS) {
-      MS_LOG(ERROR) << "Destroy exec config handle failed";
-      return Status(kLiteAclInitFailed, "Destroy exec config handle failed");
-    }
-    exec_config_handle_ = nullptr;
+  auto cleanup_status = DestroyModelRuntimeResources();
+  if (cleanup_status != kSuccess) {
+    return cleanup_status;
   }
   MS_LOG(INFO) << "End unload model " << model_id_;
   return kSuccess;

@@ -51,6 +51,45 @@ struct ModelInferContextGuard {
   aclrtContext context_;
   bool stored_ = false;
 };
+void CleanupContextAndStream(aclrtContext *context, aclrtStream *stream, bool enable_default_context) {
+  if (stream != nullptr && *stream != nullptr) {
+    aclError ret = CALL_ASCEND_API(aclrtDestroyStream, *stream);
+    if (ret != ACL_SUCCESS) {
+      MS_LOG(ERROR) << "Destroy stream failed, ret = " << ret;
+    }
+    *stream = nullptr;
+  }
+  // A shared context is owned by the caller, destroying it here would invalidate other models using it.
+  if (!enable_default_context && context != nullptr && *context != nullptr) {
+    aclError ret = CALL_ASCEND_API(aclrtDestroyContext, *context);
+    if (ret != ACL_SUCCESS) {
+      MS_LOG(ERROR) << "Destroy context failed, ret = " << ret;
+    }
+  }
+  if (context != nullptr) {
+    *context = nullptr;
+  }
+}
+
+Status SetDeviceOverflowMode() {
+  std::string overflow_mode = common::GetEnv("MS_ASCEND_CHECK_OVERFLOW_MODE");
+  if (overflow_mode == "INFNAN_MODE") {
+    auto mode = aclrtFloatOverflowMode::ACL_RT_OVERFLOW_MODE_INFNAN;
+    aclError ret = CALL_ASCEND_API(aclrtSetDeviceSatMode, mode);
+    if (ret != ACL_SUCCESS) {
+      MS_LOG(ERROR) << "Set INFNAN mode failed";
+      return Status(kLiteAclInitFailed, "Set INFNAN mode failed!");
+    }
+  } else if (overflow_mode == "SATURATION_MODE") {
+    auto mode = aclrtFloatOverflowMode::ACL_RT_OVERFLOW_MODE_SATURATION;
+    aclError ret = CALL_ASCEND_API(aclrtSetDeviceSatMode, mode);
+    if (ret != ACL_SUCCESS) {
+      MS_LOG(ERROR) << "Set SATURATION mode failed";
+      return Status(kLiteAclInitFailed, "Set SATURATION mode failed!");
+    }
+  }
+  return kSuccess;
+}
 }  // namespace
 
 ModelInfer::ModelInfer(const std::shared_ptr<AclModelOptions> &options)
@@ -93,33 +132,23 @@ Status ModelInfer::Init() {
   }
   MS_LOG(INFO) << "Open device " << device_id << " success.";
 
-  std::string overflow_mode = common::GetEnv("MS_ASCEND_CHECK_OVERFLOW_MODE");
-  if (overflow_mode == "INFNAN_MODE") {
-    auto mode = aclrtFloatOverflowMode::ACL_RT_OVERFLOW_MODE_INFNAN;
-    ret = CALL_ASCEND_API(aclrtSetDeviceSatMode, mode);
-    if (ret != ACL_SUCCESS) {
-      MS_LOG(ERROR) << "Set INFNAN mode failed";
-      return Status(kLiteAclInitFailed, "Set INFNAN mode failed!");
-    }
-  } else if (overflow_mode == "SATURATION_MODE") {
-    auto mode = aclrtFloatOverflowMode::ACL_RT_OVERFLOW_MODE_SATURATION;
-    ret = CALL_ASCEND_API(aclrtSetDeviceSatMode, mode);
-    if (ret != ACL_SUCCESS) {
-      MS_LOG(ERROR) << "Set SATURATION mode failed";
-      return Status(kLiteAclInitFailed, "Set SATURATION mode failed!");
-    }
+  auto overflow_status = SetDeviceOverflowMode();
+  if (overflow_status != kSuccess) {
+    return overflow_status;
   }
   {
     ModelInferContextGuard guard;
     if (options_->enable_default_context) {
       ret = CALL_ASCEND_API(aclrtGetCurrentContext, &context_);
       if (ret != ACL_SUCCESS || context_ == nullptr) {
+        context_ = nullptr;
         MS_LOG(ERROR) << "Get current acl context failed, ret " << ret;
         return Status(kLiteAclInitFailed, "Get current acl context failed!");
       }
     } else {
       ret = CALL_ASCEND_API(aclrtCreateContext, &context_, device_id);
       if (ret != ACL_SUCCESS) {
+        context_ = nullptr;
         MS_LOG(ERROR) << "Acl create context failed.";
         return Status(kLiteAclInitFailed, "Acl create context failed!");
       }
@@ -129,6 +158,7 @@ Status ModelInfer::Init() {
     ret = CALL_ASCEND_API(aclrtGetRunMode, &run_mode);
     if (ret != ACL_SUCCESS) {
       MS_LOG(ERROR) << "Acl get run mode failed.";
+      CleanupContextAndStream(&context_, &stream_, options_->enable_default_context);
       return Status(kLiteAclInitFailed, "Acl get run mode failed!");
     }
     bool is_device = (run_mode == ACL_DEVICE);
@@ -137,7 +167,9 @@ Status ModelInfer::Init() {
     if (profiling_.IsProfilingOpen()) {
       ret = CALL_ASCEND_API(aclrtCreateStream, &stream_);
       if (ret != ACL_SUCCESS) {
+        stream_ = nullptr;
         MS_LOG(ERROR) << "Acl create stream failed";
+        CleanupContextAndStream(&context_, &stream_, options_->enable_default_context);
         return Status(kLiteAclInitFailed, "Acl create stream failed!");
       }
       MS_LOG(INFO) << "Create stream for profiling success on device id " << device_id;

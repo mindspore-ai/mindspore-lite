@@ -58,7 +58,7 @@ OpParameter *PopulateGruOpParameter(const BaseOperatorPtr &base_operator) {
   // linear_before_reset
   auto attr_linear_before_reset = base_operator->GetPrim()->GetAttr(kGruAttrLinearBeforeReset);
   if (attr_linear_before_reset != nullptr) {
-    param->linear_before_reset_ = (GetValue<int>(attr_linear_before_reset));
+    param->linear_before_reset_ = GetValue<int64_t>(attr_linear_before_reset) != 0;
   }
 
   auto attr_reverse = base_operator->GetPrim()->GetAttr(kGruAttrReverse);
