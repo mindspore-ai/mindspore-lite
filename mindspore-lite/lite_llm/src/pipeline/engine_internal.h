@@ -85,6 +85,10 @@ struct InternalEngine {
   MSLLMGenerationConfig gen_config = {};
   std::mutex config_mutex;
 
+  // Only the generation thread writes while generating. Readers hold
+  // engine_mutex and require kReady. A zero struct_size means no result.
+  MSLLMGenerationStats generation_stats = {};
+
   // ── Concurrency ─────────────────────────────────────────────────────
   std::mutex engine_mutex;
   // The counter is guarded by engine_mutex. Zero denotes an idle engine.

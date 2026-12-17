@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -91,11 +92,13 @@ class TestExecutor final : public GraphExecutor {
   void *InputTensor(size_t gear, size_t slot) override { return Input(gear, slot).data; }
   MSLlmStatus AttachInput(size_t slot, void *tensor, const ExecutorBuffer &buffer) override {
     if (!tensor || !buffer.data ||
-        std::find(plan_.imported_inputs.begin(), plan_.imported_inputs.end(), slot) == plan_.imported_inputs.end())
+        std::find(plan_.imported_inputs.begin(), plan_.imported_inputs.end(), slot) == plan_.imported_inputs.end()) {
       return MSLLM_ERROR_INVALID_ARGS;
+    }
     for (auto &gear : inputs_) {
-      if (gear[slot].buffer.attr.shape != buffer.attr.shape || gear[slot].buffer.attr.dtype != buffer.attr.dtype)
+      if (gear[slot].buffer.attr.shape != buffer.attr.shape || gear[slot].buffer.attr.dtype != buffer.attr.dtype) {
         return MSLLM_ERROR_INVALID_ARGS;
+      }
       gear[slot] = {{}, buffer};
     }
     return MSLLM_SUCCESS;
@@ -130,7 +133,9 @@ class TestExecutor final : public GraphExecutor {
     auto *history = static_cast<uint16_t *>(cache.data);
     launches.push_back(std::string(predict ? "predict" : "target") + std::to_string(desc.seq) + "@" +
                        std::to_string(position));
-    if (abort_flag_on_run != nullptr && launches.size() == abort_at_launch) abort_flag_on_run->store(true);
+    if (abort_flag_on_run != nullptr && launches.size() == abort_at_launch) {
+      abort_flag_on_run->store(true);
+    }
     if (!predict) {
       target_cache = cache;
       last_target_embeddings = Input(gear, embeds_slot);
@@ -160,18 +165,26 @@ class TestExecutor final : public GraphExecutor {
       // Scalar LM-head selection is part of the ordinary fake compiled graph.
       const int selected = one_row ? *static_cast<int32_t *>(Input(gear, lmhead_slot).data) : row;
       auto *logits = static_cast<float *>(Output(gear, 0).data) + (one_row ? 0 : row) * vocab;
-      if (row != selected) continue;
+      if (row != selected) {
+        continue;
+      }
       std::fill_n(logits, vocab, -10.0f);
       int next = (token + 1) % (vocab - 1);
-      if (predict) next = (static_cast<int>(Fp16BitsToFp32(embeds[0])) + row) % (vocab - 1);
-      if (predict && row == bad_proposal) next = (next + 2) % (vocab - 1);
+      if (predict) {
+        next = (static_cast<int>(Fp16BitsToFp32(embeds[0])) + row) % (vocab - 1);
+      }
+      if (predict && row == bad_proposal) {
+        next = (next + 2) % (vocab - 1);
+      }
       logits[next] = 10.0f;
       if (soft_logits && !predict) {
         for (size_t i = 0; i < vocab; ++i) logits[i] = -0.3f * static_cast<float>(i);
         logits[next] = 1.0f;
       }
       // Padding rows deliberately contain unusable logits: nodes must ignore them.
-      if (position + row >= logical_limit) std::fill_n(logits, vocab, std::numeric_limits<float>::quiet_NaN());
+      if (position + row >= logical_limit) {
+        std::fill_n(logits, vocab, std::numeric_limits<float>::quiet_NaN());
+      }
       if (!predict) {
         auto *draft = static_cast<uint16_t *>(draft_cache.data);
         std::copy_n(embeds + row * hidden, hidden, draft + (position + row) * hidden);
@@ -231,7 +244,9 @@ class LookupBlockNode final : public LlmGraphNode {
     *ctx->output = {};
     ctx->output->logits = static_cast<const float *>(buffer.data);
     ctx->output->logits_size = sample_vocab();
-    if (!ctx->sampling || !ctx->sampling->sample_logits) return MSLLM_SUCCESS;
+    if (!ctx->sampling || !ctx->sampling->sample_logits) {
+      return MSLLM_SUCCESS;
+    }
     const size_t count = ctx->valid;
     for (size_t row = 0; row < count; ++row) generated_[row] = (tokens_[row] + 1) % (vocab_size() - 1);
     ctx->output->generated_token_ids = generated_.data();
@@ -252,8 +267,12 @@ class SampledOutputNode final : public LlmGraphNode {
 
  protected:
   MSLlmStatus OnCollectOutput(PipelineContext *ctx, size_t) override {
-    if (!ctx->tail_chunk) return MSLLM_SUCCESS;
-    if (ctx->sampling == nullptr) return MSLLM_ERROR_INVALID_ARGS;
+    if (!ctx->tail_chunk) {
+      return MSLLM_SUCCESS;
+    }
+    if (ctx->sampling == nullptr) {
+      return MSLLM_ERROR_INVALID_ARGS;
+    }
     EXPECT_FALSE(ctx->sampling->sample_logits);
     for (int32_t i = 0; i < ctx->sampling->valid_len; ++i) {
       EXPECT_EQ(ctx->sampling->generated_tokens[i], i + 2);
@@ -301,7 +320,9 @@ struct StreamCapture {
     if (capture->cancel_after != 0 && capture->text.size() >= capture->cancel_after) {
       EXPECT_EQ(MSLLMAbort(capture->handle), kMSLLM_SUCCESS);
     }
-    if (capture->fail_after != 0 && capture->text.size() == capture->fail_after) fail_next = true;
+    if (capture->fail_after != 0 && capture->text.size() == capture->fail_after) {
+      fail_next = true;
+    }
   }
 };
 class DFlashTest : public ::testing::Test {
@@ -333,7 +354,9 @@ class DFlashTest : public ::testing::Test {
     manifest_.graphs.erase(manifest_.graphs.begin() + 1);
     manifest_.graphs[0].kind = kind;
     for (auto &input : manifest_.graphs[0].inputs) {
-      if (input.role == "lmhead_index") input.shape = {ShapeDim{true, 1, {}}};
+      if (input.role == "lmhead_index") {
+        input.shape = {ShapeDim{true, 1, {}}};
+      }
     }
     if (kind == "llm" && !all_rows) {
       for (auto &output : manifest_.graphs[0].outputs) output.shape.clear();
@@ -373,7 +396,9 @@ class DFlashTest : public ::testing::Test {
     return engine_.pipeline->RunStep(request, &output_);
   }
   std::vector<int32_t> Tokens() const {
-    if (output_.generated_token_count == 0) return {};
+    if (output_.generated_token_count == 0) {
+      return {};
+    }
     return {output_.generated_token_ids, output_.generated_token_ids + output_.generated_token_count};
   }
   void PrepareEngine(pipeline::InternalEngine *engine, int max_new) {
@@ -515,7 +540,9 @@ TEST_F(DFlashTest, VerificationUsesTargetTableWhenDraftEmbeddingsDiffer) {
     }
   }
   for (auto &input : MutableGraph("predict")->inputs) {
-    if (input.role == "embedding_weight") input.table = "assets/draft_embedding.bin";
+    if (input.role == "embedding_weight") {
+      input.table = "assets/draft_embedding.bin";
+    }
   }
   ASSERT_EQ(engine_.pipeline->Compile({&manifest_, &resources_, 0}), MSLLM_SUCCESS);
   Prompt({0});
@@ -537,23 +564,31 @@ void RenameContract(GraphManifest *manifest) {
       const std::string name = "port_" + std::to_string(&port - graph.inputs.data());
       for (auto &link : entry.sharing) {
         for (const auto &stage : entry.stages) {
-          if (stage.graph != graph.id) continue;
-          if (link.from_stage == stage.id)
+          if (stage.graph != graph.id) {
+            continue;
+          }
+          if (link.from_stage == stage.id) {
             std::replace(link.from_inputs.begin(), link.from_inputs.end(), port.name, name);
-          if (link.to_stage == stage.id) std::replace(link.to_inputs.begin(), link.to_inputs.end(), port.name, name);
+          }
+          if (link.to_stage == stage.id) {
+            std::replace(link.to_inputs.begin(), link.to_inputs.end(), port.name, name);
+          }
         }
       }
       for (auto &binding : entry.bindings) {
         for (const auto &stage : entry.stages) {
-          if (stage.graph == graph.id && stage.id == binding.to_stage && binding.to_input == port.name)
+          if (stage.graph == graph.id && stage.id == binding.to_stage && binding.to_input == port.name) {
             binding.to_input = name;
+          }
         }
       }
       port.name = name;
     }
     const std::string id = "model_" + std::to_string(&graph - manifest->graphs.data());
     for (auto &stage : entry.stages) {
-      if (stage.graph == graph.id) stage.graph = id;
+      if (stage.graph == graph.id) {
+        stage.graph = id;
+      }
     }
     graph.id = id;
   }
@@ -595,7 +630,9 @@ TEST_F(DFlashTest, KvInputsUseInplacePortsWithoutKind) {
   size_t cache_count = 0;
   for (const auto &graph : parsed.graphs) {
     for (const auto &input : graph.inputs) {
-      if (input.role != kRoleKvCache) continue;
+      if (input.role != kRoleKvCache) {
+        continue;
+      }
       EXPECT_EQ(input.feed, Feed::kNone);
       EXPECT_TRUE(input.inplace);
       ++cache_count;
@@ -630,7 +667,9 @@ TEST_F(DFlashTest, PackedS16S4WeightSizeInfersFullVocabulary) {
   graph.dims["hidden_size"] = 128;
   graph.dims["vocab_size"] = 128;
   for (auto &input : graph.inputs) {
-    if (input.role != "embedding_weight") continue;
+    if (input.role != "embedding_weight") {
+      continue;
+    }
     input.dtype = TensorDtype::kInt8;
     input.shape = {ShapeDim{true, 128, {}}, ShapeDim{true, 64, {}}};
   }
@@ -662,12 +701,20 @@ TEST_F(DFlashTest, StageIdsAreIdentityLabels) {
   for (auto &stage : entry.stages) {
     const std::string renamed = "renamed_" + stage.id;
     for (auto &binding : entry.bindings) {
-      if (binding.from_stage == stage.id) binding.from_stage = renamed;
-      if (binding.to_stage == stage.id) binding.to_stage = renamed;
+      if (binding.from_stage == stage.id) {
+        binding.from_stage = renamed;
+      }
+      if (binding.to_stage == stage.id) {
+        binding.to_stage = renamed;
+      }
     }
     for (auto &sharing : entry.sharing) {
-      if (sharing.from_stage == stage.id) sharing.from_stage = renamed;
-      if (sharing.to_stage == stage.id) sharing.to_stage = renamed;
+      if (sharing.from_stage == stage.id) {
+        sharing.from_stage = renamed;
+      }
+      if (sharing.to_stage == stage.id) {
+        sharing.to_stage = renamed;
+      }
     }
     stage.id = renamed;
   }
@@ -998,6 +1045,61 @@ TEST_F(DFlashTest, GraphKindsSelectBatchProcessingWithoutAlgorithmSelectors) {
   ASSERT_EQ(StepBatch(1, 1), MSLLM_SUCCESS);
   EXPECT_EQ(Tokens(), (std::vector<int32_t>{2, 3, 4, 5}));
 }
+TEST_F(DFlashTest, GenerationStatsChecksStateAndCallerSize) {
+  pipeline::InternalEngine engine;
+  PrepareEngine(&engine, 1);
+  const auto handle = reinterpret_cast<MSLLMModelHandle>(&engine);
+  struct ExtendedStats {
+    MSLLMGenerationStats stats;
+    int64_t extra;
+  } extended = {};
+  auto &stats = extended.stats;
+  stats.struct_size = sizeof(stats);
+  EXPECT_EQ(MSLLMGetGenerationStats(nullptr, &stats), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(MSLLMGetGenerationStats(handle, nullptr), kMSLLM_ERROR_INVALID_ARGS);
+  EXPECT_EQ(MSLLMGetGenerationStats(handle, &stats), kMSLLM_ERROR_INVALID_ARGS);
+  engine.state.store(pipeline::EngineState::Value::kGenerating);
+  EXPECT_EQ(MSLLMGetGenerationStats(handle, &stats), kMSLLM_ERROR_BUSY);
+  engine.state.store(pipeline::EngineState::Value::kReady);
+
+  char text[16] = {};
+  ASSERT_EQ(MSLLMGenerate(handle, "prompt", text, sizeof(text)), kMSLLM_SUCCESS);
+  stats.struct_size = offsetof(MSLLMGenerationStats, tpot_ms);
+  EXPECT_EQ(MSLLMGetGenerationStats(handle, &stats), kMSLLM_ERROR_BUFFER_TOO_SMALL);
+  EXPECT_EQ(stats.output_tokens, 0);
+  extended.extra = 42;
+  stats.ttft_ms = -1;
+  stats.struct_size = sizeof(extended);
+  ASSERT_EQ(MSLLMGetGenerationStats(handle, &stats), kMSLLM_SUCCESS);
+  EXPECT_EQ(stats.struct_size, sizeof(stats));
+  EXPECT_EQ(extended.extra, 42);
+  EXPECT_EQ(stats.input_tokens, 1);
+  EXPECT_EQ(stats.output_tokens, 1);
+  // A mock inference step can complete within one clock tick.
+  EXPECT_GE(stats.ttft_ms, 0);
+  EXPECT_EQ(stats.tpot_ms, 0);
+}
+
+TEST_F(DFlashTest, GenerationStatsResetOnImmediateEos) {
+  pipeline::InternalEngine engine;
+  PrepareEngine(&engine, 6);
+  const auto handle = reinterpret_cast<MSLLMModelHandle>(&engine);
+  char text[16] = {};
+  MSLLMGenerationStats stats = {};
+  stats.struct_size = sizeof(stats);
+  stats.tpot_ms = -1;
+  ASSERT_EQ(MSLLMGenerate(handle, "prompt", text, sizeof(text)), kMSLLM_SUCCESS);
+  ASSERT_EQ(MSLLMGetGenerationStats(handle, &stats), kMSLLM_SUCCESS);
+  EXPECT_EQ(stats.output_tokens, 6);
+  EXPECT_GE(stats.tpot_ms, 0);
+  static_cast<DigitTokenizer *>(engine.tokenizer.get())->stop = 1;
+  ASSERT_EQ(MSLLMGenerate(handle, "prompt", text, sizeof(text)), kMSLLM_SUCCESS);
+  ASSERT_EQ(MSLLMGetGenerationStats(handle, &stats), kMSLLM_SUCCESS);
+  EXPECT_EQ(stats.output_tokens, 0);
+  EXPECT_EQ(stats.ttft_ms, 0);
+  EXPECT_EQ(stats.tpot_ms, 0);
+}
+
 TEST_F(DFlashTest, PublicGenerationStopsAndResetsBetweenRequests) {
   pipeline::InternalEngine engine;
   PrepareEngine(&engine, 6);
@@ -1007,7 +1109,9 @@ TEST_F(DFlashTest, PublicGenerationStopsAndResetsBetweenRequests) {
   EXPECT_STREQ(text, "123456");
   EXPECT_EQ(launches.size(), 5);
   launches.clear();
-  engine.gen_config.max_new_tokens = 2;
+  auto config = engine.gen_config;
+  config.max_new_tokens = 2;
+  ASSERT_EQ(MSLLMSetGenerationConfig(handle, config), kMSLLM_SUCCESS);
   EXPECT_EQ(MSLLMGenerate(handle, "prompt", text, sizeof(text)), kMSLLM_SUCCESS);
   EXPECT_STREQ(text, "12");
   EXPECT_EQ(launches.size(), 3);
@@ -1024,6 +1128,10 @@ TEST_F(DFlashTest, PublicStreamingHonorsEosAndCancellationAtBatchBoundary) {
   EXPECT_EQ(capture.text, "123");
   EXPECT_EQ(capture.chunks, (std::vector<std::string>{"1", "23"}));
   EXPECT_EQ(capture.finish, kMSLLM_FINISHED_BY_EOS);
+  MSLLMGenerationStats stats = {};
+  stats.struct_size = sizeof(stats);
+  ASSERT_EQ(MSLLMGetGenerationStats(handle, &stats), kMSLLM_SUCCESS);
+  EXPECT_EQ(stats.output_tokens, 3);
   EXPECT_EQ(launches.size(), 3);
   launches.clear();
   tokenizer->stop = -1;
@@ -1034,6 +1142,8 @@ TEST_F(DFlashTest, PublicStreamingHonorsEosAndCancellationAtBatchBoundary) {
   EXPECT_EQ(capture.text, "12345");
   EXPECT_EQ(capture.chunks, (std::vector<std::string>{"1", "2345"}));
   EXPECT_EQ(capture.finish, kMSLLM_STOPPED_BY_USER);
+  ASSERT_EQ(MSLLMGetGenerationStats(handle, &stats), kMSLLM_SUCCESS);
+  EXPECT_EQ(stats.output_tokens, 5);
   EXPECT_EQ(launches.size(), 3);
   EXPECT_EQ(engine.state.load(), pipeline::EngineState::Value::kReady);
 }
@@ -1042,11 +1152,16 @@ TEST_F(DFlashTest, PublicStreamingReportsRoundFailureAndRecovers) {
   PrepareEngine(&engine, 3);
   StreamCapture capture;
   capture.handle = reinterpret_cast<MSLLMModelHandle>(&engine);
+  MSLLMGenerationStats stats = {};
+  stats.struct_size = sizeof(stats);
+  char text[16] = {};
+  ASSERT_EQ(MSLLMGenerate(capture.handle, "prompt", text, sizeof(text)), kMSLLM_SUCCESS);
+  ASSERT_EQ(MSLLMGetGenerationStats(capture.handle, &stats), kMSLLM_SUCCESS);
   capture.fail_after = 1;
   EXPECT_EQ(MSLLMStreamGenerate(capture.handle, "prompt", StreamCapture::Receive, &capture), kMSLLM_SUCCESS);
   EXPECT_EQ(capture.text, "1");
   EXPECT_EQ(capture.finish, kMSLLM_FINISHED_BY_ERROR);
-  char text[16] = {};
+  EXPECT_EQ(MSLLMGetGenerationStats(capture.handle, &stats), kMSLLM_ERROR_INVALID_ARGS);
   EXPECT_EQ(MSLLMGenerate(capture.handle, "prompt", text, sizeof(text)), kMSLLM_SUCCESS);
   EXPECT_STREQ(text, "123");
 }
