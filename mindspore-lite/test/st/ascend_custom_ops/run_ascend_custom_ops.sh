@@ -16,8 +16,10 @@
 
 # CI runner for the Ascend custom single-operator unit cases (no MindSpore /
 # MindSpore Lite / torch dependency, pure numpy + ctypes against the CANN aclnn
-# interface). run_benchmark_nets.sh calls this for the arm_ascend310p_cloud
-# backend AFTER run_ascend.sh has extracted the release package under
+# interface). run_benchmark_nets.sh calls this for the ascend_300iduo backend
+# (arm_ascend310p_cloud) and the ascend_a2 backend
+# (mslite_large_model_inference_arm_ascend910B) AFTER run_ascend.sh has
+# extracted the release package under
 # /home/$USER/benchmark_test/<device_id>; this script installs the prebuilt
 # mslite_custom_ops vendor shipped in that package (built by the CI build
 # stage) via the package's tools/custom_kernels/install.sh, runs the test_*.py
@@ -27,6 +29,7 @@
 # so this script performs no cleanup itself.
 #
 # Example: bash run_ascend_custom_ops.sh -p <pkg_dir> -d 0 -e arm_ascend310p_cloud
+#          bash run_ascend_custom_ops.sh -p <pkg_dir> -d 0 -e mslite_large_model_inference_arm_ascend910B
 #
 # Operator scope is NOT configured here: common/run.py discovers every
 # test_*.py module of the SoC directory (see the backend -> SoC mapping in
@@ -62,6 +65,7 @@ common_dir="${basepath}/common"
 soc_dir_of() {
     case "${1}" in
         arm_ascend310p_cloud) echo "ascend_300iduo" ;;
+        mslite_large_model_inference_arm_ascend910B) echo "ascend_a2" ;;
         *) return 1 ;;
     esac
 }
@@ -71,6 +75,14 @@ if [[ -z "${soc_name}" ]]; then
     exit 1
 fi
 soc_path="${basepath}/${soc_name}"
+
+# A newly wired SoC directory can be missing (git does not track empty dirs) or
+# empty until its operator PRs land; an empty suite is not a failure. Checked
+# before the CANN/package discovery so an unwired SoC needs no release package.
+if [[ ! -d "${soc_path}" ]] || ! compgen -G "${soc_path}/test_*.py" > /dev/null; then
+    echo "no custom-op cases under ${soc_path}; nothing to run"
+    exit 0
+fi
 
 # Scratch dir for the vendor install and the per-op logs; the CI job cleans
 # its workspace between runs, so no cleanup is done here.
@@ -138,8 +150,9 @@ fi
 # environment when the runtime dlopens libNNopbase.so / libascendcl.so and
 # calls aclInit. nnopbase scans ASCEND_CUSTOM_OPP_PATH (registering each op's
 # AddConfig from op_proto.so) at first init, so setting it later (e.g. inside
-# the Python runtime) is too late and yields EZ1009 "SoC version ascend310p
-# verification failed". install.sh writes this file; source it once per shell
+# the Python runtime) is too late and yields EZ1009, e.g. "SoC version
+# ascend310p verification failed" on the 300I Duo backend (on A2 the same check
+# reports ascend910b). install.sh writes this file; source it once per shell
 # (its own doc).
 set_env_sh="${vendor}/bin/set_env.bash"
 if [[ ! -f "${set_env_sh}" ]]; then
@@ -147,11 +160,6 @@ if [[ ! -f "${set_env_sh}" ]]; then
     exit 1
 fi
 source "${set_env_sh}"
-
-if [[ ! -d "${soc_path}" ]]; then
-    echo "SoC case dir not found: ${soc_path}" >&2
-    exit 1
-fi
 
 echo "Run ${soc_name} custom ops unit cases"
 # Fresh data per gate run strengthens the guard; every run's seed salt is

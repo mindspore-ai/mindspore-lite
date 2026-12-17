@@ -484,3 +484,14 @@ mindspore-lite/mindspore-lite/tools/converter/micro/coder/train/training_graph_m
 # planners are being migrated step by step; revisit after the sampler migration.
 mindspore-lite/mindspore-lite/lite_llm/src/graph/llm_graph_node.cc:mslite_llm::LlmGraphNode::OnInit, mslite_llm::LlmGraphNode::CacheOutputs
 mindspore-lite/mindspore-lite/lite_llm/src/pipeline/pipeline.cc:mslite_llm::pipeline::Pipeline::PlanBindings, mslite_llm::pipeline::Pipeline::Compile, mslite_llm::pipeline::Pipeline::RunStages
+# Qwen4 descend: fused A2 kernels whose tiling setup and row body are
+# one straight-line sequence of UB steps.
+mindspore-lite/mindspore-lite/lite_boost/src/ops/register_ops.cc:TORCH_LIBRARY
+mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_update/op_kernel/fused_causal_conv_update.cpp:fused_causal_conv_update
+mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_hyperconn_mix_inject/op_host/fused_hyperconn_mix_inject_infershape.cpp:ops::InferShapeFusedHyperconnMixInject
+mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_hyperconn_mix_inject/op_host/fused_hyperconn_mix_inject_tiling.cpp:optiling::TilingFunc
+mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_hyperconn_mix_inject/op_kernel/fused_hyperconn_mix_inject.cpp:fused_hyperconn_mix_inject
+mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qsa_sparse_attention/op_host/fused_qsa_sparse_attention_tiling.cpp:optiling::FusedQsaSparseAttentionTilingFunc
+mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_hyperconn_group_norm/op_host/inner_hyperconn_group_norm_tiling.cpp:optiling::TilingFunc
+mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_hyperconn_group_norm/op_kernel/inner_hyperconn_group_norm.cpp:inner_hyperconn_group_norm
+mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_moe_decode_down/op_kernel/inner_moe_decode_down.cpp:inner_moe_decode_down

@@ -98,10 +98,10 @@
 "mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/fp32_grad/softmax_cross_entropy_with_logits.c" "invalidFunctionArg"
 
 # The constVariablePointer/constParameterPointer/constParameterCallback checks and
-# the stricter truncLongCastReturn value flow arrived in cppcheck 2.x; the gate
-# runs 1.90, which does not emit them. The flagged lines are the upstream nnacl
-# kernels whose locals and signatures stay as they are, so suppress by file+id
-# instead of rewriting the ported sources.
+# the stricter truncLongCastReturn value flow are cppcheck 2.x checks (the repo
+# requires >= 2.7, see scripts/pre_commit/versions.sh). The flagged lines are the
+# upstream nnacl kernels whose locals and signatures stay as they are, so
+# suppress by file+id instead of rewriting the ported sources.
 "mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/common_func.c"                                 "truncLongCastReturn"
 "mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/fp32/lstm_fp32_low_memory.c"                   "constParameterPointer"
 "mindspore-lite/mindspore-lite/src/litert/kernel/cpu/nnacl_c/fp32/lstm_fp32_low_memory.c"                   "constVariablePointer"
@@ -166,3 +166,25 @@
 # expected[i].access); cppcheck does not trace the member read through the gtest
 # EXPECT_EQ macro over the returned vector reference.
 "mindspore-lite/mindspore-lite/lite_llm/tests/ut/test_msl_golden.cc" "unusedStructMember"
+# Qwen4 descend: the A2 custom op bodies are straight-line AscendC kernels
+# whose tiling structs are raw launch contracts, and their OP_ADD
+# registrations generate callback signatures cppcheck cannot model.
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_update/op_host/fused_causal_conv_update_def.cpp"  "constParameterCallback"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_hyperconn_mix_inject/op_host/fused_hyperconn_mix_inject_def.cpp"  "constParameterCallback"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_kv_row_write/op_host/fused_kv_row_write_def.cpp"  "constParameterCallback"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_kv_row_write/op_host/fused_kv_row_write_infershape.cpp"  "constParameterCallback"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qsa_sparse_attention/op_host/fused_qsa_sparse_attention_def.cpp"  "constParameterCallback"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_hyperconn_group_norm/op_host/inner_hyperconn_group_norm_def.cpp"  "constParameterCallback"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_moe_decode_down/op_host/inner_moe_decode_down_def.cpp"  "constParameterCallback"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_moe_decode_up/op_host/inner_moe_decode_up_def.cpp"  "constParameterCallback"
+
+# The same `if ASCEND_IS_AIV {` guard the earlier A2 kernels already filter: the
+# AIV-only entry condition has no C++ counterpart cppcheck can parse, so every
+# first-round kernel file is registered one by one instead of by directory.
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_causal_conv_update/op_kernel/fused_causal_conv_update.cpp"  "syntaxError"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_hyperconn_mix_inject/op_kernel/fused_hyperconn_mix_inject.cpp"  "syntaxError"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_kv_row_write/op_kernel/fused_kv_row_write.cpp"  "syntaxError"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/fused_qsa_sparse_attention/op_kernel/fused_qsa_sparse_attention.cpp"  "syntaxError"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_hyperconn_group_norm/op_kernel/inner_hyperconn_group_norm.cpp"  "syntaxError"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_moe_decode_down/op_kernel/inner_moe_decode_down.cpp"  "syntaxError"
+"mindspore-lite/mindspore-lite/tools/custom_kernels/ascend_ops/src/ascend_a2/inner_moe_decode_up/op_kernel/inner_moe_decode_up.cpp"  "syntaxError"

@@ -48,6 +48,13 @@ import sys
 
 import numpy as np
 
+try:  # bf16 tensors (numpy has no native bfloat16 dtype)
+    import ml_dtypes
+
+    BF16 = ml_dtypes.bfloat16
+except ImportError:  # pragma: no cover - fp16/int8 SoC suites do not need it
+    BF16 = None
+
 # ---------------------------------------------------------------- constants
 ACL_FLOAT = 0
 ACL_FLOAT16 = 1
@@ -615,12 +622,16 @@ def decode_outputs(case):
 
 def _dtype_enum(dt):
     dt = np.dtype(dt)
+    if BF16 is not None and dt == np.dtype(BF16):
+        return ACL_BF16
     return {np.float32: ACL_FLOAT, np.float16: ACL_FLOAT16, np.int8: ACL_INT8,
             np.int32: ACL_INT32, np.uint8: ACL_UINT8, np.int64: ACL_INT64,
             np.uint64: ACL_UINT64, np.bool_: ACL_BOOL}[dt.type]
 
 
 def _np_dtype(enum):
+    if enum == ACL_BF16 and BF16 is not None:
+        return np.dtype(BF16)
     return {ACL_FLOAT: np.float32, ACL_FLOAT16: np.float16, ACL_INT8: np.int8,
             ACL_INT32: np.int32, ACL_UINT8: np.uint8, ACL_INT64: np.int64,
             ACL_UINT64: np.uint64, ACL_BOOL: np.bool_}[enum]
