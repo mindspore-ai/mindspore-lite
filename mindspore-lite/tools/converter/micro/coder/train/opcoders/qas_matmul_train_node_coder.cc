@@ -4,6 +4,7 @@
  */
 #include "tools/converter/micro/coder/train/opcoders/qas_matmul_train_node_coder.h"
 
+#include <limits>
 #include <vector>
 
 #include "include/errorcode.h"
@@ -98,11 +99,13 @@ int QasMatMulTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, Code
   const float output_scale = static_cast<float>(y->quant_params().front().scale);
   MS_CHECK_TRUE_MSG(input_scale > 0.0f && output_scale > 0.0f, RET_ERROR, "QAS MatMul scale must be positive.");
   std::vector<float> effective_scale(output_size);
-  const auto &weight_quant = weight->quant_params();
+  std::vector<int32_t> weight_zero_points(output_size);
+  const auto weight_quant = weight->quant_params();
   for (int out = 0; out < output_size; ++out) {
     const auto &quant = weight_quant.at(weight_quant.size() == kPerTensorQuantParamCount ? kDataInputIndex : out);
     MS_CHECK_TRUE_MSG(quant.scale > 0.0, RET_ERROR, "QAS MatMul weight scale must be positive.");
     effective_scale[out] = input_scale * static_cast<float>(quant.scale) / output_scale;
+    weight_zero_points[out] = quant.zeroPoint;
   }
   const auto dx_id = OutputGradForTensor(context.node, x_id);
   const auto dw_id = OutputGradForTensor(context.node, weight_id);
@@ -123,13 +126,16 @@ int QasMatMulTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, Code
                     "QAS MatMul backward has an empty generated address.");
   Collect(coder_context, {"nnacl_c/int8_grad/matmul_grad_int8.h"}, {"matmul_grad_int8.c"});
   Serializer code;
+  code.precision(std::numeric_limits<float>::max_digits10);
   code << TrainNodeTag(context.node);
   const auto scale_name = "qas_effective_scale_" + std::to_string(context.node.id);
   code.CodeArray(scale_name, effective_scale.data(), output_size);
   const auto *parameter =
     static_cast<const MatMulParameter *>(static_cast<const void *>(forward.op_coder->get_parameter()));
-  code.CodeFunction("MatMulGradInt8", x_addr, weight_addr, dy_addr, dx_addr, dw_addr, db_addr, scale_name,
-                    x->quant_params().front().zeroPoint, batch, input_size, output_size,
+  const auto zero_point_name = "qas_weight_zero_point_" + std::to_string(context.node.id);
+  code.CodeArray(zero_point_name, weight_zero_points.data(), output_size);
+  code.CodeFunction("MatMulGradInt8Ex", x_addr, weight_addr, dy_addr, dx_addr, dw_addr, db_addr, scale_name,
+                    zero_point_name, x->quant_params().front().zeroPoint, batch, input_size, output_size,
                     parameter->b_transpose_ ? kTransposeEnabled : kTransposeDisabled);
   coder_context->AppendCode(code.str());
   return RET_OK;

@@ -45,7 +45,7 @@ int MatMulBaseInt8Coder::ReSize(CoderContext *const context) {
 int MatMulBaseInt8Coder::CalcWeightBiasSumsMatrixBOffline() {
   if (bias_tensor_ != nullptr) {
     for (int i = 0; i < param_->batch; ++i) {
-      int8_t *cur_b = reinterpret_cast<int8_t *>(filter_tensor_->data()) + i * param_->deep_ * param_->col_;
+      const int8_t *cur_b = reinterpret_cast<const int8_t *>(filter_tensor_->data()) + i * param_->deep_ * param_->col_;
       if (param_->b_transpose_) {
         CalcWeightBiasSums(cur_b, param_->deep_, param_->col_, quant_.input_.zp_, quant_.filter_zp_,
                            reinterpret_cast<int *>(bias_tensor_->data()), weight_bias_sums_ + i * param_->col_,
@@ -63,7 +63,7 @@ int MatMulBaseInt8Coder::CalcWeightBiasSumsMatrixBOffline() {
     }
   } else {
     for (int i = 0; i < param_->batch; ++i) {
-      int8_t *cur_b = reinterpret_cast<int8_t *>(filter_tensor_->data()) + i * param_->deep_ * param_->col_;
+      const int8_t *cur_b = reinterpret_cast<const int8_t *>(filter_tensor_->data()) + i * param_->deep_ * param_->col_;
       if (param_->b_transpose_) {
         CalcWeightBiasSums(cur_b, param_->deep_, param_->col_, quant_.input_.zp_, quant_.filter_zp_, nullptr,
                            weight_bias_sums_ + i * param_->col_, ColMajor, filter_per_channel_);
@@ -76,8 +76,8 @@ int MatMulBaseInt8Coder::CalcWeightBiasSumsMatrixBOffline() {
   return RET_OK;
 }
 
-int MatMulBaseInt8Coder::CalcWeightBiasSumsMatrixBOnline(std::string filter_tensor_name, std::string bias_ptr_str,
-                                                         NNaclInt8Serializer &code) {
+int MatMulBaseInt8Coder::CalcWeightBiasSumsMatrixBOnline(const std::string &filter_tensor_name,
+                                                         const std::string &bias_ptr_str, NNaclInt8Serializer &code) {
   std::string weight_bias_sums_str = allocator_->GetRuntimeAddr(weight_bias_sums_);
   for (int i = 0; i < param_->batch; i++) {
     code << "\n  {\n";
@@ -91,27 +91,17 @@ int MatMulBaseInt8Coder::CalcWeightBiasSumsMatrixBOnline(std::string filter_tens
     } else {
       current_sums_str = weight_bias_sums_str + "+" + std::to_string(b_offset_[i] * param_->col_align_);
     }
+    code.CodeArray("tmp_filter_zp", quant_.filter_zp_, weight_quant_num_, false);
     if (param_->b_transpose_) {
       if (target_ != kRiscV) {
         code.CodeFunction("RowMajor2Row16x4MajorInt8", current_src_b, current_pack_b_str, param_->col_, param_->deep_);
       }
       code.CodeFunction("CalcWeightBiasSums", current_src_b, param_->deep_, param_->col_, quant_.input_.zp_,
-                        quant_.filter_zp_, bias_ptr_str, current_sums_str, ColMajor, filter_per_channel_);
+                        "tmp_filter_zp", bias_ptr_str, current_sums_str, ColMajor, filter_per_channel_);
     } else {
       if (target_ != kRiscV) {
         code.CodeFunction("RowMajor2Col16x4MajorInt8", current_src_b, current_pack_b_str, param_->deep_, param_->col_);
       }
-      std::string value_str_end = ";\n";
-      // get filter_zp of quant parameters
-      std::string tmp_weight_zp = "int32_t tmp_filter_zp[" + std::to_string(weight_quant_num_) + "] = {";
-      if (weight_quant_num_ > 0) {
-        tmp_weight_zp += std::to_string(quant_.filter_zp_[0]);
-      }
-      for (int index = 1; index < weight_quant_num_; index++) {
-        tmp_weight_zp += ", " + std::to_string(quant_.filter_zp_[index]);
-      }
-      tmp_weight_zp += "}";
-      code << tmp_weight_zp << value_str_end;
       code.CodeFunction("CalcWeightBiasSums", current_src_b, param_->deep_, param_->col_, quant_.input_.zp_,
                         "tmp_filter_zp", bias_ptr_str, current_sums_str, RowMajor, filter_per_channel_);
     }

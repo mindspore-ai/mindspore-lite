@@ -131,7 +131,9 @@ void ReduceFP32Coder::GenerateCode(CoderContext *const context) {
     outer_size_ = outer_sizes_.at(i);
     inner_size_ = inner_sizes_.at(i);
     axis_size_ = axis_sizes_.at(i);
-    code.CodeFunction(reduce_, outer_size_, inner_size_, axis_size_, src_addr, dst_addr, 0, thread_num_);
+    // Only the first reduction consumes the original values. Later axes sum partial squares.
+    const std::string &reducer = (i > 0 && reduce_ == "ReduceSumSquare") ? "ReduceSum" : reduce_;
+    code.CodeFunction(reducer, outer_size_, inner_size_, axis_size_, src_addr, dst_addr, 0, thread_num_);
     src_addr = dst_addr;
   }
 

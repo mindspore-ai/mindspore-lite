@@ -3,6 +3,7 @@
  * Licensed under the Apache License, Version 2.0 (the "License");
  */
 #include "tools/converter/micro/coder/train/opcoders/qas_activation_train_node_coder.h"
+#include <cmath>
 #include "include/errorcode.h"
 #include "nnacl_c/activation_parameter.h"
 #include "schema/inner/ops_generated.h"
@@ -15,6 +16,12 @@
 namespace mindspore::lite::micro {
 namespace {
 constexpr size_t kSingleTensorCount = 1;
+
+// Backward needs the forward input value to pick the branch, so every supported
+// subtype must have a kernel that consumes x and the incoming dy.
+bool IsSupportedQasActivationType(int type) {
+  return type == schema::ActivationType_RELU || type == schema::ActivationType_LEAKY_RELU;
+}
 }  // namespace
 
 int QasActivationTrainNodeCoder::Prepare(const TrainNodeCodegenContext &context) const {
@@ -26,8 +33,12 @@ int QasActivationTrainNodeCoder::Prepare(const TrainNodeCodegenContext &context)
                     RET_ERROR, "QAS Activation backward requires one input, output, dy and dx.");
   const auto *parameter =
     static_cast<const ActivationParameter *>(static_cast<const void *>(forward->op_coder->get_parameter()));
-  if (!(parameter != nullptr && parameter->type_ == schema::ActivationType_RELU)) {
-    MS_LOG(ERROR) << "QAS Activation backward currently supports only ReLU: " << context.node.name;
+  if (!(parameter != nullptr && IsSupportedQasActivationType(parameter->type_))) {
+    MS_LOG(ERROR) << "QAS Activation backward supports only ReLU and LeakyReLU: " << context.node.name;
+    return RET_NOT_SUPPORT;
+  }
+  if (parameter->type_ == schema::ActivationType_LEAKY_RELU && !std::isfinite(parameter->alpha_)) {
+    MS_LOG(ERROR) << "Invalid LeakyReLU slope for " << context.node.name;
     return RET_NOT_SUPPORT;
   }
   const auto *input = ForwardTensorOf(context.graph, forward->inputs.front());
@@ -45,6 +56,9 @@ int QasActivationTrainNodeCoder::Prepare(const TrainNodeCodegenContext &context)
 
 int QasActivationTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, CoderContext *coder_context) const {
   const auto &forward = *context.node.forward_node;
+  const auto *parameter =
+    static_cast<const ActivationParameter *>(static_cast<const void *>(forward.op_coder->get_parameter()));
+  MS_CHECK_TRUE_MSG(parameter != nullptr, RET_ERROR, "QAS Activation backward has no parameter.");
   const auto *input = context.graph.forward_tensors.at(forward.inputs.front()).tensor;
   const auto *output = context.graph.forward_tensors.at(forward.outputs.front()).tensor;
   const float input_scale = static_cast<float>(input->quant_params().front().scale);
@@ -58,8 +72,25 @@ int QasActivationTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, 
   Collect(coder_context, {"nnacl_c/int8_grad/activation_grad_int8.h"}, {"activation_grad_int8.c"});
   Serializer code;
   code << TrainNodeTag(context.node);
-  code.CodeFunction("ReluGradInt8", dy_addr, input_addr, dx_addr, input->ElementsNum(),
-                    input->quant_params().front().zeroPoint, FloatLiteral(input_scale / output_scale));
+  // Both kernels take (dy, x, dx, length, zp_in, s_in/s_out); the gradient
+  // buffers hold s_T * real_grad, so crossing the node multiplies s_in/s_out.
+  // The mask branch mirrors the forward kernels: x_q <= zp_in takes the
+  // negative-slope (LeakyReLU) or zero (ReLU) branch.
+  switch (parameter->type_) {
+    case schema::ActivationType_RELU:
+      code.CodeFunction("ReluGradInt8", dy_addr, input_addr, dx_addr, input->ElementsNum(),
+                        input->quant_params().front().zeroPoint, FloatLiteral(input_scale / output_scale));
+      break;
+    case schema::ActivationType_LEAKY_RELU:
+      code.CodeFunction("LReluGradInt8", dy_addr, input_addr, dx_addr, input->ElementsNum(),
+                        input->quant_params().front().zeroPoint, FloatLiteral(input_scale / output_scale),
+                        FloatLiteral(parameter->alpha_));
+      break;
+    default:
+      MS_LOG(ERROR) << "unsupported QAS Activation backward type: " << parameter->type_
+                    << ", node=" << context.node.name;
+      return RET_NOT_SUPPORT;
+  }
   coder_context->AppendCode(code.str());
   return RET_OK;
 }

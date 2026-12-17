@@ -10,6 +10,8 @@ extern "C" {
 #endif
 void ReluGradInt8(const float *dy, const int8_t *input, float *dx, int elements, int input_zero_point,
                   float input_output_scale_ratio);
+void LReluGradInt8(const float *dy, const int8_t *input, float *dx, int elements, int input_zero_point,
+                   float input_output_scale_ratio, float alpha);
 void ReluMaskGradInt8(const float *dy, const int8_t *output, float *masked_dy, int elements, int output_zero_point);
 #ifdef __cplusplus
 }

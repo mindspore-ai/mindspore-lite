@@ -11,6 +11,13 @@ void ReluGradInt8(const float *dy, const int8_t *input, float *dx, int elements,
   }
 }
 
+void LReluGradInt8(const float *dy, const int8_t *input, float *dx, int elements, int input_zero_point,
+                   float input_output_scale_ratio, float alpha) {
+  for (int i = 0; i < elements; ++i) {
+    dx[i] = input[i] > input_zero_point ? dy[i] * input_output_scale_ratio : dy[i] * input_output_scale_ratio * alpha;
+  }
+}
+
 void ReluMaskGradInt8(const float *dy, const int8_t *output, float *masked_dy, int elements, int output_zero_point) {
   for (int i = 0; i < elements; ++i) {
     masked_dy[i] = output[i] <= output_zero_point ? 0.0f : dy[i];

@@ -44,9 +44,12 @@ class ResizeInt8Coder final : public ResizeBaseCoder {
   int DoCode(CoderContext *const context) override;
 
  private:
+  bool UseFixedPointBilinear() const {
+    return quant_in_->zp_ == 0 && coordinate_transform_mode_ != schema::CoordinateTransformMode_HALF_PIXEL;
+  }
+
   int ReSize();
   void FreeArgs();
-  static void FreeAxisArrays(int32_t **arr);
   ResizeParameter *param_{nullptr};
   ::QuantArg *quant_in_{nullptr};
   ::QuantArg *quant_out_{nullptr};
@@ -196,7 +199,7 @@ inline int CalFloatInterpolationRangeCommon(float *x_axis_index, int32_t *x_axis
         coordinate_mode == schema::CoordinateTransformMode_ALIGN_CORNERS) {
       scaled_index = i * ratio_y;
     } else if (coordinate_mode == schema::CoordinateTransformMode_HALF_PIXEL) {
-      scaled_index = (i + HALF_PIXEL_OFFSET) * ratio_y - HALF_PIXEL_OFFSET;
+      scaled_index = std::max((i + HALF_PIXEL_OFFSET) * ratio_y - HALF_PIXEL_OFFSET, 0.0f);
     } else {
       MS_LOG(ERROR) << "coordinate_transform_mode_ is invalid." << coordinate_mode;
       return RET_ERROR;
@@ -212,7 +215,7 @@ inline int CalFloatInterpolationRangeCommon(float *x_axis_index, int32_t *x_axis
         coordinate_mode == schema::CoordinateTransformMode_ALIGN_CORNERS) {
       scaled_index = i * ratio_x;
     } else if (coordinate_mode == schema::CoordinateTransformMode_HALF_PIXEL) {
-      scaled_index = (i + HALF_PIXEL_OFFSET) * ratio_x - HALF_PIXEL_OFFSET;
+      scaled_index = std::max((i + HALF_PIXEL_OFFSET) * ratio_x - HALF_PIXEL_OFFSET, 0.0f);
     } else {
       MS_LOG(ERROR) << "coordinate_transform_mode_ is invalid." << coordinate_mode;
       return RET_ERROR;

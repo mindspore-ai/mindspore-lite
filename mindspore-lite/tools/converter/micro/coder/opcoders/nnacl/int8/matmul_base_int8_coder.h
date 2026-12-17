@@ -55,7 +55,7 @@ class MatMulBaseInt8Coder : public OperatorCoder {
   int CalcWeightBiasSumsMatrixBOffline();
   // Train updates RISC-V constant weights in RAM, so their bias sums must be recomputed at runtime.
   bool UseOnlineWeightBiasSums() const;
-  int CalcWeightBiasSumsMatrixBOnline(std::string filter_tensor_name, std::string bias_ptr_str,
+  int CalcWeightBiasSumsMatrixBOnline(const std::string &filter_tensor_name, const std::string &bias_ptr_str,
                                       NNaclInt8Serializer &code);
   // Expand quantization scales to output-column granularity for FC backward and SGD update.
   int PrepareTrainingScales(std::vector<float> *effective_scale, std::vector<float> *weight_inv_scale_square,

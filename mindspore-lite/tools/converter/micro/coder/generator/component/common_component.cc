@@ -338,7 +338,7 @@ void CodeCortexSetWorkspace(std::ofstream &ofs, const std::unique_ptr<CoderConte
       << "    SetBuffer" << ctx->GetCurModelIndex() << "(NULL);\n"
       << "    return;\n"
       << "  }\n";
-  auto array_tostring = [&ofs](Tensor *tensor, const std::string &prefix, size_t index) {
+  auto array_tostring = [&ofs](const Tensor *tensor, const std::string &prefix, size_t index) {
     ofs << kAlignedString << prefix << "_tensors[" << index << "]->type = " << EnumNameMSDataType(tensor->data_type())
         << ";\n";
     ofs << kAlignedString << prefix << "_tensors[" << index << "]->format = kMSFormatNHWC;\n";
@@ -406,7 +406,7 @@ static void CodeRuntimeBufferInit(std::ofstream &ofs, const std::unique_ptr<Code
   }
 }
 
-static void CodeTensorDynamicInit(std::ofstream &ofs, Tensor *tensor, const std::string &prefix, size_t index) {
+static void CodeTensorDynamicInit(std::ofstream &ofs, const Tensor *tensor, const std::string &prefix, size_t index) {
   ofs << kAlignedString << prefix << "_tensors[" << index << "] = malloc(sizeof(MicroTensor));\n";
   ofs << "  if (" << prefix << "_tensors[" << index << "] == NULL) {\n"
       << "    return kMSStatusLiteMemoryFailed;\n"
@@ -429,7 +429,7 @@ static void CodeTensorDynamicInit(std::ofstream &ofs, Tensor *tensor, const std:
   ofs << kAlignedString << prefix << "_tensors[" << index << "]->name = \"" << tensor->tensor_name() << "\";\n";
 }
 
-static void CodeTensorStaticInit(std::ofstream &ofs, Tensor *tensor, const std::string &prefix, size_t index) {
+static void CodeTensorStaticInit(std::ofstream &ofs, const Tensor *tensor, const std::string &prefix, size_t index) {
   ofs << kAlignedString << "g_" << prefix << "_ptrs[" << index << "] = &g_" << prefix << "_tensor" << index << ";\n";
   ofs << kAlignedString << "g_" << prefix << "_tensor" << index << ".type = " << EnumNameMSDataType(tensor->data_type())
       << ";\n";
@@ -637,17 +637,12 @@ void CodeRealDimImplement(std::ofstream &ofs, const Configurator &config,
     MS_LOG(ERROR) << "config.dynamic_symbols_map() is empty";
     return;
   }
-  for (auto &item : symbol_to_indexes) {
+  for (const auto &item : symbol_to_indexes) {
     ofs << "  int dim" << index << " = shape_infos[" << item.second[0] << "].shape[" << item.second[1] << "];\n";
     (*inner_to_outer)[item.first] = "dim" + std::to_string(index);
-    std::string cur_dim_symbol;
-    for (std::map<std::string, std::string>::const_iterator it = user_to_inner.begin(); it != user_to_inner.end();
-         ++it) {
-      if (it->second == item.first) {
-        cur_dim_symbol = it->first;
-        break;
-      }
-    }
+    const auto symbol_it = std::find_if(user_to_inner.begin(), user_to_inner.end(),
+                                        [&item](const auto &entry) { return entry.second == item.first; });
+    const std::string cur_dim_symbol = symbol_it == user_to_inner.end() ? "" : symbol_it->first;
     if (config.dynamic_symbols_map().find(cur_dim_symbol) == config.dynamic_symbols_map().end()) {
       MS_LOG(ERROR) << "cur_dim_symbol not found in config.dynamic_symbols_map";
       return;
@@ -666,7 +661,7 @@ void CodeMSModelResizeDynanmicSymbol(const Configurator &config, std::map<std::s
                                      std::map<std::string, std::string> *user_to_inner, std::ofstream &ofs) {
   const auto &dynamic_symbols = config.dynamic_symbols();
   int id = 0;
-  for (auto &symbol : dynamic_symbols) {
+  for (const auto &symbol : dynamic_symbols) {
     auto cur_dim = (*inner_to_outer)[(*user_to_inner)[symbol]];
     auto dim_list = cur_dim + "_range";
     ofs << "  int index" << id << " = 0;\n";
@@ -1002,9 +997,9 @@ void CodeCopyOutputsImplement(std::ofstream &ofs, const std::unique_ptr<CoderCon
   for (size_t i = 0; i < outputs_size; ++i) {
     auto out_str = ctx->tensor_addr(outputs[i]);
     if (out_str.empty()) {
-      ofs << tensor_map[outputs[i]] << ", ";
+      ofs << "(unsigned char *)" << tensor_map[outputs[i]] << ", ";
     } else {
-      ofs << out_str << ", ";
+      ofs << "(unsigned char *)" << out_str << ", ";
     }
   }
   ofs << "};\n";
@@ -1100,14 +1095,14 @@ void CodeGraphQuantArgsImplement(std::ofstream &ofs, const std::unique_ptr<Coder
     MS_LOG(ERROR) << "graph input tensors' number is 0";
     return;
   }
-  Tensor *in_tensor = graph_inputs.at(kInputIndex);
+  const Tensor *in_tensor = graph_inputs.at(kInputIndex);
   MS_CHECK_PTR_IF_NULL(in_tensor);
   std::vector<Tensor *> graph_outputs = ctx->graph_outputs();
   if (graph_outputs.empty()) {
     MS_LOG(ERROR) << "graph output tensors' number is 0";
     return;
   }
-  Tensor *out_tensor = graph_outputs.at(kOutputIndex);
+  const Tensor *out_tensor = graph_outputs.at(kOutputIndex);
   MS_CHECK_PTR_IF_NULL(out_tensor);
   std::vector<LiteQuantParam> in_quant_args = in_tensor->quant_params();
   std::vector<LiteQuantParam> out_quant_args = out_tensor->quant_params();
