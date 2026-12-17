@@ -22,12 +22,6 @@
 namespace mindspore {
 namespace lite {
 PrimitiveCPtr OnnxIdentityParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
-  MS_CHECK_EQ(onnx_node.input_size(), C1NUM, nullptr);
-  MS_CHECK_EQ(onnx_node.output_size(), C1NUM, nullptr);
-  if (onnx_graph.node_size() == C1NUM) {
-    MS_LOG(ERROR) << "Identity-only ONNX model is not supported.";
-    return nullptr;
-  }
   auto prim = std::make_unique<ops::Identity>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
   return prim->GetPrim();
