@@ -34,6 +34,7 @@ from __future__ import annotations
 # so touching protected members and ignoring some arguments is deliberate here.
 # pylint: disable=protected-access,unused-argument
 
+import collections
 import math
 import types
 from typing import Optional
@@ -53,6 +54,8 @@ from lite_boost.parallel.tensor_parallel import (
     shard_colwise,
     shard_rowwise,
 )
+
+from .._cache_limits import cache_limit_from_env
 
 
 def l2norm(x: torch.Tensor, dim: int = -1, eps: float = 1e-6) -> torch.Tensor:
@@ -225,7 +228,7 @@ def _fused_inproj_ba_forward(
         mixed_qkv, z, ba = torch.split(
             combined, self._inproj_4way_sizes, dim=-1
         )
-        x_conv = combined
+        x_conv = mixed_qkv
     else:
         mixed_qkv = self.in_proj_qkv(hidden_states)
         z = self.in_proj_z(hidden_states)
@@ -791,7 +794,13 @@ def _full_attn_project(self, hidden_states):
     )
 
 
-_PFA_CAUSAL_MASKS = {}
+# Buckets captured by the default graph/runner configuration.  The mask cap
+# keeps one entry per default bucket plus headroom for a live chunked-prefill
+# geometry instead of evicting the oldest bucket mask.  Users can override it
+# with LB_PFA_CAUSAL_MASK_ENTRIES when NPU memory allows.
+DEFAULT_PREFILL_BUCKETS = (128, 256, 512, 1024, 2048, 4096)
+_PFA_CAUSAL_MASK_ENTRIES = 8
+_PFA_CAUSAL_MASKS = collections.OrderedDict()
 
 
 def _pfa_causal_mask(seq_len, kv_len, device):
@@ -801,23 +810,36 @@ def _pfa_causal_mask(seq_len, kv_len, device):
     expects for ``sparse_mode=0``.  Query row ``i`` sees key rows ``[0,
     kv_len - seq_len + i]``: the leading ``kv_len - seq_len`` columns belong to
     an already-complete cached prefix (chunked prefill over a KV cache) and are
-    left fully visible.  Masks are cached per (length, device) so the steady
-    state costs a dict lookup.
+    left fully visible.  Masks are cached per (length, device) in a bounded
+    LRU so the steady state costs a dict lookup without growing with every
+    prompt length seen.
+
+    Only eager forwards reach this cache: graph mode uses
+    ``qwen3_5_full_attn_forward_static``, whose bucketed prefill reads the
+    mask pinned by ``_reset_cache_for_prefill`` and whose decode reads
+    ``_get_static_buffers``.  Eviction therefore cannot release a mask baked
+    into a captured graph.
     """
     key = (seq_len, kv_len, str(device))
     mask = _PFA_CAUSAL_MASKS.get(key)
-    if mask is None:
-        prefix = kv_len - seq_len
-        causal = torch.triu(
-            torch.ones(seq_len, seq_len, dtype=torch.bool, device=device), diagonal=1,
+    if mask is not None:
+        _PFA_CAUSAL_MASKS.move_to_end(key)
+        return mask
+    prefix = kv_len - seq_len
+    causal = torch.triu(
+        torch.ones(seq_len, seq_len, dtype=torch.bool, device=device), diagonal=1,
+    )
+    if prefix > 0:
+        causal = torch.cat(
+            (torch.zeros(seq_len, prefix, dtype=torch.bool, device=device), causal),
+            dim=1,
         )
-        if prefix > 0:
-            causal = torch.cat(
-                (torch.zeros(seq_len, prefix, dtype=torch.bool, device=device), causal),
-                dim=1,
-            )
-        mask = causal.unsqueeze(0).unsqueeze(0)
-        _PFA_CAUSAL_MASKS[key] = mask
+    mask = causal.unsqueeze(0).unsqueeze(0)
+    _PFA_CAUSAL_MASKS[key] = mask
+    limit = cache_limit_from_env(
+        "LB_PFA_CAUSAL_MASK_ENTRIES", _PFA_CAUSAL_MASK_ENTRIES)
+    while len(_PFA_CAUSAL_MASKS) > limit:
+        _PFA_CAUSAL_MASKS.popitem(last=False)
     return mask
 
 

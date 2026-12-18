@@ -25,6 +25,7 @@ Serve: sess = CommonPrefixSession(model, prefix_ids, device=...);
 """
 from __future__ import annotations
 
+import collections
 import logging
 import os
 import time
@@ -35,6 +36,7 @@ import torch
 import torch_npu
 from transformers import StaticCache
 
+from .._cache_limits import cache_limit_from_env
 from .model import _get_causal_mask_2048
 
 logger = logging.getLogger(__name__)
@@ -220,30 +222,49 @@ def reset_static_masks(real_len, max_cache_len, device, num_layers=None):
                 elif mask.ndim == 4:
                     mask[:, :, :, :real_len] = False
 
-_PFA_PREFILL_MASKS: dict = {}
+# One entry per default prefill bucket: the prefix-free path captures a mask
+# for every bucket in PREFILL_BUCKETS and must not evict a live one.  Users can
+# raise it with LB_PFA_PREFILL_MASK_ENTRIES when NPU memory allows.
+_PFA_PREFILL_MASK_ENTRIES = len(PREFILL_BUCKETS)
+_PFA_PREFILL_MASKS: dict = collections.OrderedDict()
 
 
 def _pfa_prefill_mask_cache(seq_len, device, prefix_len=0):
-    """Causal bool mask (True = masked)."""
+    """Causal bool mask (True = masked), bounded LRU cache."""
     key = (seq_len, prefix_len, str(device))
     m = _PFA_PREFILL_MASKS.get(key)
-    if m is None:
-        if prefix_len > 0:
-            m = torch.cat(
-                (
-                    torch.zeros(seq_len, prefix_len, dtype=torch.bool, device=device),
-                    torch.triu(
-                        torch.ones(seq_len, seq_len, dtype=torch.bool, device=device), diagonal=1,
-                    ),
+    if m is not None:
+        _PFA_PREFILL_MASKS.move_to_end(key)
+        return m
+    if prefix_len > 0:
+        m = torch.cat(
+            (
+                torch.zeros(seq_len, prefix_len, dtype=torch.bool, device=device),
+                torch.triu(
+                    torch.ones(seq_len, seq_len, dtype=torch.bool, device=device), diagonal=1,
                 ),
-                dim=1,
-            ).unsqueeze(0).unsqueeze(0)
-        else:
-            m = torch.triu(
-                torch.ones(seq_len, seq_len, dtype=torch.bool, device=device), diagonal=1,
-            ).unsqueeze(0).unsqueeze(0)
-        _PFA_PREFILL_MASKS[key] = m
+            ),
+            dim=1,
+        ).unsqueeze(0).unsqueeze(0)
+    else:
+        m = torch.triu(
+            torch.ones(seq_len, seq_len, dtype=torch.bool, device=device), diagonal=1,
+        ).unsqueeze(0).unsqueeze(0)
+    _PFA_PREFILL_MASKS[key] = m
+    limit = cache_limit_from_env(
+        "LB_PFA_PREFILL_MASK_ENTRIES", _PFA_PREFILL_MASK_ENTRIES)
+    while len(_PFA_PREFILL_MASKS) > limit:
+        _PFA_PREFILL_MASKS.popitem(last=False)
     return m
+
+
+def _prefill_mask_ref(bucket_size, write_base, device):
+    """Return the cached prefill mask so a captured graph keeps it alive.
+
+    The mask cache may evict the lookup entry while the graph is still live;
+    the graph entry holds this reference until the graph itself is released.
+    """
+    return _PFA_PREFILL_MASKS.get((bucket_size, write_base, str(device)))
 
 _MROPE_POSITIONS: dict = {}
 _MROPE_COS_SIN: dict = {}
@@ -1364,6 +1385,14 @@ def _capture_prefill_graph(model, bucket_size, device, cache, pad_token_id,
         (_LB_PREFILL_WRITE_BASE, _LB_PREFILL_POS_OFFSET, _LB_PREFIX_KV_ACTIVE) = _saved_globals
 
 
+def _reset_prefill_cache_cumulative(cache, write_base):
+    """Reset every layer's cumulative_length to the capture write base."""
+    for layer in cache.layers:
+        cum = getattr(layer, "cumulative_length", None)
+        if torch.is_tensor(cum):
+            cum.fill_(write_base)
+
+
 def _capture_prefill_graph_inner(model, bucket_size, device, cache, pad_token_id,
                                  write_base):
     """Capture body — runs with the suffix-prefill globals already set."""
@@ -1373,9 +1402,13 @@ def _capture_prefill_graph_inner(model, bucket_size, device, cache, pad_token_id
 
     static_ids = torch.full((1, bucket_size), pad_token_id, dtype=torch.long, device=device)
 
+    # Warmup runs write the full bucket into the static cache on every pass,
+    # so rewind cumulative_length between passes; otherwise the second pass
+    # indexes past max_cache_len.
     with torch_npu.npu.stream(capture_stream):
         for _ in range(2):
             with torch.inference_mode():
+                _reset_prefill_cache_cumulative(cache, write_base)
                 _pf_out = text_model(
                     input_ids=static_ids,
                     attention_mask=None,
@@ -1391,11 +1424,7 @@ def _capture_prefill_graph_inner(model, bucket_size, device, cache, pad_token_id
     _tp_barrier()
 
     with torch.inference_mode():
-        for layer in cache.layers:
-            if hasattr(layer, "cumulative_length") and torch.is_tensor(layer.cumulative_length):
-                layer.cumulative_length.copy_(
-                    torch.tensor([write_base], dtype=layer.cumulative_length.dtype,
-                                 device=layer.cumulative_length.device).reshape(layer.cumulative_length.shape))
+        _reset_prefill_cache_cumulative(cache, write_base)
 
     lm_head_weight = model.lm_head.weight
     _ = getattr(model.lm_head, "bias", None)
@@ -1446,6 +1475,8 @@ def _capture_prefill_graph_inner(model, bucket_size, device, cache, pad_token_id
         "bucket_size": bucket_size,
         "write_base": write_base,
         "cum_tensors": cum_tensors,
+        "prefill_mask": _prefill_mask_ref(
+            bucket_size, write_base, static_ids.device),
     }
 
 
@@ -1514,7 +1545,28 @@ def prefill_warmup(model, input_ids, attention_mask):
             _ = _lm(_t_out.last_hidden_state[:, -1:, :])
     torch_npu.npu.synchronize()
 
-_SUFFIX_PREFILL_GRAPHS: dict = {}
+# A single shared prefix can use every default bucket; keep one graph per
+# bucket before starting to evict the least recently used entry.  Users can
+# raise it with LB_SUFFIX_PREFILL_GRAPH_POOL_ENTRIES when NPU memory allows.
+_SUFFIX_PREFILL_GRAPH_POOL_ENTRIES = len(PREFILL_BUCKETS)
+_SUFFIX_PREFILL_GRAPHS: dict = collections.OrderedDict()
+
+
+def _store_suffix_prefill_graph(key, entry):
+    """Insert into the prefix-keyed graph pool, evicting the LRU entry.
+
+    The key includes prefix_len, which varies per request, so the pool needs
+    an explicit bound: each entry pins an NPUGraph and its device tensors.
+    Evicted entries are cleared so the graph and tensors are released.
+    """
+    _SUFFIX_PREFILL_GRAPHS[key] = entry
+    _SUFFIX_PREFILL_GRAPHS.move_to_end(key)
+    limit = cache_limit_from_env(
+        "LB_SUFFIX_PREFILL_GRAPH_POOL_ENTRIES",
+        _SUFFIX_PREFILL_GRAPH_POOL_ENTRIES)
+    while len(_SUFFIX_PREFILL_GRAPHS) > limit:
+        _, evicted = _SUFFIX_PREFILL_GRAPHS.popitem(last=False)
+        evicted.clear()
 
 
 def prefill_prefix(model, prefix_ids, device="npu:0", timing=None):
@@ -1831,10 +1883,16 @@ def graph_generate(
         if _graph_key not in _graphs_dict:
             if timing is not None:
                 timing["prefill_capture_first"] = True
-            _graphs_dict[_graph_key] = _capture_prefill_graph(
+            _entry = _capture_prefill_graph(
                 model, prefill_bucket, device, cache, pad_token_id,
                 **_capture_kwargs,
             )
+            if _graphs_dict is _SUFFIX_PREFILL_GRAPHS:
+                _store_suffix_prefill_graph(_graph_key, _entry)
+            else:
+                _graphs_dict[_graph_key] = _entry
+        elif _graphs_dict is _SUFFIX_PREFILL_GRAPHS:
+            _graphs_dict.move_to_end(_graph_key)
         _sync()
         t_prefill_cap = time.time() - t_prefill_cap_0
         if timing is not None:

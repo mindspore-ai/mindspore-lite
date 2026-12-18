@@ -308,6 +308,8 @@ decode 时延与历史上下文长度基本无关；prefill 时延随档位近�
 | `LB_TP_VOCAB_PARALLEL` | `0` | 切分 embed_tokens / lm_head（词表 151936） |
 | `LB_TP_SEPARATE_MM_AR` | — | 图模式下置 `1`，行并行 all-reduce 走独立通信算子 |
 | `LB_PREFILL_GRAPH` / `LB_IFA_MASK` | — | 图捕获由推理脚本设置（`1` / `2`） |
+| `LB_PFA_PREFILL_MASK_ENTRIES` | `5`（默认 bucket 数） | prefill mask LRU 上限，显存允许时可调大 |
+| `LB_SUFFIX_PREFILL_GRAPH_POOL_ENTRIES` | `5`（默认 bucket 数） | suffix prefill 图池上限，显存允许时可调大 |
 | `LB_DECODE_ARGMAX_IN_GRAPH` | `1` | argmax 放进 decode 图内 |
 | `HCCL_DETERMINISTIC` | `false` | 置 `true` 固定集合通信归约顺序；精度用例自动开启，bf16 TP 结果才可复现 |
 | `QWEN3_30B_A3B_MODEL_DIR` | — | 测试用权重目录 |
