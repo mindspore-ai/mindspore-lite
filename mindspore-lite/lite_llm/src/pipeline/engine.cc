@@ -129,6 +129,33 @@ static MSLLMStatus ValidateLoraBaseFields(const mslite_llm::GraphManifest &manif
 // every adapter is validated against, plus the base lora_meta.json read from
 // the package. Called after Compile, so the engine is only committed to the
 // contract when the pipeline was accepted.
+static MSLLMStatus ReadBaseLoraMetaFromReader(InternalEngine *e, const mslite_llm::ModelResources &resources) {
+  if (!resources.package_reader->Read(mslite_llm::kLoraMetaResourceName, &e->lora_base_meta) ||
+      e->lora_base_meta.empty()) {
+    GraphLogError() << "base package is missing " << mslite_llm::kLoraMetaResourceName;
+    e->lora_base_meta.clear();
+    return kMSLLM_ERROR_MODEL_LOAD;
+  }
+  return kMSLLM_SUCCESS;
+}
+
+static MSLLMStatus ReadBaseLoraMetaFromFile(InternalEngine *e, const std::string &path) {
+  const std::string meta_path = path + "/" + mslite_llm::kLoraMetaResourceName;
+  struct stat meta_stat {};
+  if (::stat(meta_path.c_str(), &meta_stat) != 0 || !S_ISREG(meta_stat.st_mode)) {
+    GraphLogError() << "base package is missing " << meta_path;
+    return kMSLLM_ERROR_MODEL_LOAD;
+  }
+  std::ifstream input(meta_path, std::ios::binary);
+  const std::string content((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  if (content.empty()) {
+    GraphLogError() << "base package has an empty " << meta_path;
+    return kMSLLM_ERROR_MODEL_LOAD;
+  }
+  e->lora_base_meta.assign(content.begin(), content.end());
+  return kMSLLM_SUCCESS;
+}
+
 static MSLLMStatus LoadEngineLora(InternalEngine *e, const mslite_llm::GraphManifest &manifest,
                                   const mslite_llm::ModelResources &resources, const std::string &path) {
   // A failed Build may be retried on the same handle: start from no contract.
@@ -143,27 +170,10 @@ static MSLLMStatus LoadEngineLora(InternalEngine *e, const mslite_llm::GraphMani
   if (base_fields != kMSLLM_SUCCESS) {
     return base_fields;
   }
-  if (resources.single_file) {
-    if (!resources.package_reader->Read(mslite_llm::kLoraMetaResourceName, &e->lora_base_meta) ||
-        e->lora_base_meta.empty()) {
-      GraphLogError() << "base package is missing " << mslite_llm::kLoraMetaResourceName;
-      e->lora_base_meta.clear();
-      return kMSLLM_ERROR_MODEL_LOAD;
-    }
-  } else {
-    const std::string meta_path = path + "/" + mslite_llm::kLoraMetaResourceName;
-    struct stat meta_stat {};
-    if (::stat(meta_path.c_str(), &meta_stat) != 0 || !S_ISREG(meta_stat.st_mode)) {
-      GraphLogError() << "base package is missing " << meta_path;
-      return kMSLLM_ERROR_MODEL_LOAD;
-    }
-    std::ifstream input(meta_path, std::ios::binary);
-    const std::string content((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    if (content.empty()) {
-      GraphLogError() << "base package has an empty " << meta_path;
-      return kMSLLM_ERROR_MODEL_LOAD;
-    }
-    e->lora_base_meta.assign(content.begin(), content.end());
+  const MSLLMStatus meta_status =
+    resources.single_file ? ReadBaseLoraMetaFromReader(e, resources) : ReadBaseLoraMetaFromFile(e, path);
+  if (meta_status != kMSLLM_SUCCESS) {
+    return meta_status;
   }
   std::string error;
   if (!mslite_llm::ValidateLoraBaseMetadata(e->lora_base_meta, manifest.lora.total_bytes, &error)) {

@@ -16,7 +16,7 @@
 
 import pytest
 
-from utils.omc_compiler import build_omg_command, validate_generation_input_shape_order
+from utils.omc_compiler import OmgOptions, build_omg_command, validate_generation_input_shape_order
 
 
 def _tiny_config():
@@ -41,7 +41,8 @@ def _build(config=None, embedding_quant=None, lora_total_bytes=None, chunk_sizes
     return build_omg_command(
         "m.onnx", "out", config if config is not None else _tiny_config(),
         max_seq_len=64, chunk_sizes=chunk_sizes, embedding_quant=embedding_quant,
-        platform=platform, omg="/fake/omg", lora_total_bytes=lora_total_bytes, backend_sampling=backend_sampling,
+        options=OmgOptions(platform=platform, omg="/fake/omg",
+                           lora_total_bytes=lora_total_bytes, backend_sampling=backend_sampling),
     )
 
 
@@ -61,6 +62,7 @@ def test_s16s4_places_packed_lora_after_embedding_scale():
 
 @pytest.mark.parametrize("embedding_quant,platform", [("q4_0", "kirin9020"), ("s16s4", "kirin9030")])
 def test_lora_and_backend_sampling_preserve_input_order(embedding_quant, platform):
+    """Cover: lora and backend sampling preserve input order."""
     _, names = _shape_names(_build(embedding_quant=embedding_quant, platform=platform,
                                   lora_total_bytes=16, backend_sampling=True))
     lora_index = names.index("lora_weights")
@@ -85,6 +87,7 @@ def test_config_lora_total_bytes_is_used():
 
 
 def test_explicit_lora_total_bytes_overrides_config():
+    """Cover: explicit lora total bytes overrides config."""
     config = _tiny_config()
     config["lora"] = {"total_bytes": 8}
     items, _ = _shape_names(_build(config=config, lora_total_bytes=24))
@@ -92,8 +95,9 @@ def test_explicit_lora_total_bytes_overrides_config():
 
 
 def test_rejects_non_positive_lora_size():
+    """Cover: rejects non positive lora size."""
     with pytest.raises(ValueError, match="positive"):
-        _build(lora_total_bytes=0)
+        _ = _build(lora_total_bytes=0)
 
 
 def test_validate_rejects_packed_lora_after_kv():

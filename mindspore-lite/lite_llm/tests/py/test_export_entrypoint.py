@@ -230,6 +230,10 @@ def _stub_generation_outputs(work_dir, model_info, calls, quant_type):
         return str(config_path)
 
     def fake_compile(**kwargs):
+        options = kwargs.pop("options", None)
+        if options is not None:
+            for field in options._fields:
+                kwargs[field] = getattr(options, field)
         calls["onnx_path"] = kwargs["onnx_path"]
         calls["compile_quant"] = kwargs["embedding_quant"]
         calls["platform"] = kwargs["platform"]
@@ -288,14 +292,58 @@ def _install_generation_doubles(export_module, monkeypatch, work_dir, case):
     return calls
 
 
-@pytest.mark.parametrize("case", list(_generation_quantization_cases()))
-@pytest.mark.parametrize("target", ["kirin9020", "kirin9030"])
-def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case, target):  # pylint: disable=too-many-locals
-    """The selected mode controls export, weight injection and package metadata."""
-    family, layers, kind, quant_type = case
+def _injects_gguf_weights(quant_type, kind):
+    """Whether this quantization case injects weights from a GGUF source."""
+    return quant_type in ("q4_0", "q3_0") and kind == "gguf"
+
+
+def _assert_generation_quant_calls(calls, case, export_module):
+    """Check export, weight injection and compile choices for one quantization case."""
+    layers = case[1]
+    quant_type = case[3]
     quant = export_module.QuantType(quant_type)
     embedding_quant = export_module.QuantType.Q4_0 if quant_type == "q3_0" else quant
+    inject_gguf = _injects_gguf_weights(quant_type, case[2])
+    assert calls["export_layers"] == layers
+    assert calls["decoder_quant"] == quant
+    assert calls["embedding_quant"] == embedding_quant
+    assert calls.get("loader_layers") == (layers if inject_gguf else None)
+    assert calls["compile_quant"] == embedding_quant
+
+
+def _assert_generation_output_paths(calls, case, export_module, work_dir):
+    """Check ONNX and embedding artifact paths selected for one quantization case."""
+    model_info = export_module.MODEL_TYPES[case[0]]
+    inject_gguf = _injects_gguf_weights(case[3], case[2])
+    assert calls["onnx_path"] == str(
+        work_dir / model_info["gguf_name" if inject_gguf else "quant_name"])
+    assert calls["embedding_path"] == str(
+        work_dir / ("embedding_weight.bin" if inject_gguf else "embedding_quant.bin"))
+
+
+def _assert_generation_npu_config(calls, case, export_module):
+    """Check packaged NPU metadata for one quantization case."""
+    family = case[0]
+    quant_type = case[3]
     model_info = export_module.MODEL_TYPES[family]
+    assert calls["npu_config"]["embedding_format"] == ("S16S4" if quant_type == "s16s4" else "W4A16")
+    assert calls["npu_config"]["scale_gp_size"] == (128 if quant_type == "s16s4" else 32)
+    assert "activation_scale" not in calls["npu_config"]
+    assert calls["npu_config"].get("embedding_activation_scale") == (
+        0.125 if quant_type == "s16s4" else None)
+    assert calls["package_name"] == "custom-output"
+    assert calls["architecture"]["name"] == model_info["model_name"]
+    assert calls["npu_config"].get("q4_0_weight_layout") == (
+        "q4_0_nzf_compact_phase4" if quant_type in ("q4_0", "q3_0") else None
+    )
+    assert calls["save_external_weights"] == (family in ("qwen3", "qwen2_5"))
+
+
+@pytest.mark.parametrize("case", list(_generation_quantization_cases()))
+@pytest.mark.parametrize("target", ["kirin9020", "kirin9030"])
+def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case, target):
+    """The selected mode controls export, weight injection and package metadata."""
+    quant_type = case[3]
     work_dir = tmp_path / "work"
     work_dir.mkdir()
 
@@ -309,25 +357,10 @@ def test_model_quantization_pipeline(export_module, monkeypatch, tmp_path, case,
         quant_type=quant_type,
     )
     assert export_module.run_pipeline(args, str(work_dir)) == args.output
-    assert calls["export_layers"] == layers
-    assert calls["decoder_quant"] == quant
-    assert calls["embedding_quant"] == embedding_quant
-    inject_gguf = quant_type in ("q4_0", "q3_0") and kind == "gguf"
-    assert calls.get("loader_layers") == (layers if inject_gguf else None)
-    assert calls["compile_quant"] == embedding_quant
-    assert calls["onnx_path"] == str(work_dir / model_info["gguf_name" if inject_gguf else "quant_name"])
-    assert calls["embedding_path"] == str(work_dir / ("embedding_weight.bin" if inject_gguf else "embedding_quant.bin"))
-    assert calls["npu_config"]["embedding_format"] == ("S16S4" if quant_type == "s16s4" else "W4A16")
-    assert calls["npu_config"]["scale_gp_size"] == (128 if quant_type == "s16s4" else 32)
-    assert "activation_scale" not in calls["npu_config"]
-    assert calls["npu_config"].get("embedding_activation_scale") == (0.125 if quant_type == "s16s4" else None)
-    assert calls["package_name"] == "custom-output"
-    assert calls["architecture"]["name"] == model_info["model_name"]
-    assert calls["npu_config"].get("q4_0_weight_layout") == (
-        "q4_0_nzf_compact_phase4" if quant_type in ("q4_0", "q3_0") else None
-    )
+    _assert_generation_quant_calls(calls, case, export_module)
+    _assert_generation_output_paths(calls, case, export_module, work_dir)
+    _assert_generation_npu_config(calls, case, export_module)
     assert calls["platform"] == args.target
-    assert calls["save_external_weights"] == (family in ("qwen3", "qwen2_5"))
 
 
 
@@ -640,7 +673,9 @@ def test_embedding_omg_command_shape():
     }
     cmd = omc.build_omg_command(
         "m.onnx", "out", config, max_seq_len=64, chunk_sizes=(32,),
-        embedding_quant=None, omg="/fake/omg", input_shapes=embedding_input_shapes({**config, "num_deepstack": 1}, 64),
+        embedding_quant=None,
+        options=omc.OmgOptions(omg="/fake/omg",
+                               input_shapes=embedding_input_shapes({**config, "num_deepstack": 1}, 64)),
     )
     shape = [part for part in cmd if part.startswith("--input_shape=")][0]
     assert "embedding_weight" not in shape
@@ -653,7 +688,7 @@ def test_embedding_omg_command_shape():
 
     generation_cmd = omc.build_omg_command(
         "m.onnx", "out", config, max_seq_len=64, chunk_sizes=(32,),
-        embedding_quant=None, omg="/fake/omg",
+        embedding_quant=None, options=omc.OmgOptions(omg="/fake/omg"),
     )
     gen_shape = [part for part in generation_cmd if part.startswith("--input_shape=")][0]
     assert "embedding_weight:64000" in gen_shape  # fp16: 1000 * 64
@@ -890,17 +925,13 @@ def test_lora_rejects_target_without_adapter_kernels(export_module, tmp_path, qu
         export_module.run_pipeline(args, str(tmp_path))
 
 
-@pytest.mark.parametrize("quant_type", ["q4_0", "q3_0"])
-def test_input_lora_meta_enters_base_lora_export_path(export_module, tmp_path, monkeypatch, quant_type):  # pylint: disable=too-many-locals
-    """Q4/Q3 decoder exports retain Q4 embeddings and the LoRA input on 9030."""
-    model_info = export_module.MODEL_TYPES["qwen2_5"]
-    work_dir = tmp_path / "work"
-    work_dir.mkdir()
-    layout = tmp_path / "layout.json"
+def _write_single_projection_lora_meta(tmp_path):
+    """Pack one projection layout and verify canonical JSON serialization."""
     from lora.lora_layout import jcs_dumps
     from lora.lora_pack import pack_tensor_map
     import numpy as np
 
+    layout = tmp_path / "layout.json"
     prefix = "/model/layers.0/self_attn/q_proj"
     _, meta, meta_bytes = pack_tensor_map({
         prefix + "/lora_a/weight": np.ones((128, 16), dtype=np.int8),
@@ -909,6 +940,12 @@ def test_input_lora_meta_enters_base_lora_export_path(export_module, tmp_path, m
     })
     assert meta_bytes == jcs_dumps(meta)
     layout.write_bytes(meta_bytes)
+    return layout, meta, meta_bytes
+
+
+def _install_lora_export_pipeline_doubles(export_module, monkeypatch, work_dir, model_info,
+                                          layout, meta, meta_bytes):
+    """Install export pipeline stage doubles for the LoRA base-export test."""
     calls = {}
 
     def fake_exporter(**kwargs):
@@ -934,6 +971,10 @@ def test_input_lora_meta_enters_base_lora_export_path(export_module, tmp_path, m
         return str(config_path)
 
     def fake_compile(**kwargs):
+        options = kwargs.pop("options", None)
+        if options is not None:
+            for field in options._fields:
+                kwargs[field] = getattr(options, field)
         calls["compile"] = kwargs
         output_dir = work_dir / "model"
         output_dir.mkdir()
@@ -966,6 +1007,18 @@ def test_input_lora_meta_enters_base_lora_export_path(export_module, tmp_path, m
     monkeypatch.setattr(export_module, "compile_omc", fake_compile)
     monkeypatch.setattr(export_module, "export_tokenizer", fake_tokenizer)
     monkeypatch.setattr(export_module, "build_single_file_msl", fake_pack)
+    return calls
+
+
+@pytest.mark.parametrize("quant_type", ["q4_0", "q3_0"])
+def test_input_lora_meta_enters_base_lora_export_path(export_module, tmp_path, monkeypatch, quant_type):
+    """Q4/Q3 decoder exports retain Q4 embeddings and the LoRA input on 9030."""
+    model_info = export_module.MODEL_TYPES["qwen2_5"]
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    layout, meta, meta_bytes = _write_single_projection_lora_meta(tmp_path)
+    calls = _install_lora_export_pipeline_doubles(
+        export_module, monkeypatch, work_dir, model_info, layout, meta, meta_bytes)
 
     args = export_module.build_parser().parse_args([
         "--model", "model.gguf",

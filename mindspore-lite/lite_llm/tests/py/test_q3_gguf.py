@@ -37,7 +37,9 @@ def _decode_shape(input1_shape):
            for v in input1_shape):
         raise ValueError("input1_shape must contain integers")
     k_dim, n_dim = map(int, input1_shape)
-    if k_dim <= 0 or k_dim > 16384 or k_dim % 32 or n_dim <= 0 or n_dim % 16:
+    if k_dim <= 0 or k_dim > 16384 or k_dim % 32:
+        raise ValueError("input1_shape requires 0<K<=16384, K%32==0 and positive N%16==0")
+    if n_dim <= 0 or n_dim % 16:
         raise ValueError("input1_shape requires 0<K<=16384, K%32==0 and positive N%16==0")
     if n_dim * k_dim // 32 * BLOCK_BYTES > np.iinfo(np.uint32).max:
         raise ValueError("weight exceeds kernel address limits")
@@ -52,6 +54,19 @@ def _tiles(k_dim, n_dim):
             yield n_start, min(64, n_dim - n_start), group_start, min(8, groups - group_start)
 
 
+def _decode_q3_tile(tile, count, n_count, group_count, lanes):
+    """Decode one packed N64/K256 tile into row-major FP16 values."""
+    qh = tile[:count * QH_BYTES]
+    qs = tile[count * QH_BYTES:count * (QH_BYTES + QS_BYTES)].reshape(-1, 2)
+    low = (qs[:, lanes // 4] >> (2 * (lanes % 4))) & 3
+    high = (qh[:, None] >> lanes) & 1
+    ordered = (low | (high << 2)).reshape(n_count // 16, group_count, 2, 4, 8, 4, 2)
+    codes = ordered.transpose(0, 5, 3, 1, 2, 4, 6).reshape(count, 32)
+    values = codes.astype(np.float32) - np.float32(4)
+    scales = tile[count * (QH_BYTES + QS_BYTES):].view("<f2").astype(np.float32)
+    return (values * scales[:, None]).reshape(n_count, group_count * 32)
+
+
 def dequantize_q3_0_planes(blob: Union[bytes, np.ndarray], input1_shape) -> np.ndarray:
     """Reference decode of MsQuant3N0Group32 plane blobs to FP16 [K, N].
 
@@ -64,24 +79,15 @@ def dequantize_q3_0_planes(blob: Union[bytes, np.ndarray], input1_shape) -> np.n
         raw = np.ascontiguousarray(blob).reshape(-1)
     else:
         raise ValueError("weight must be bytes or a UINT8 ndarray")
-    expected = n_dim * k_dim // 32 * BLOCK_BYTES
-    if raw.size != expected:
+    if raw.size != n_dim * k_dim // 32 * BLOCK_BYTES:
         raise ValueError("packed weight byte size does not match input1_shape")
     result = np.empty((k_dim, n_dim), dtype=np.float16)
-    j = np.arange(8, dtype=np.uint8)
+    lanes = np.arange(8, dtype=np.uint8)
     offset = 0
     for n_start, n_count, group_start, group_count in _tiles(k_dim, n_dim):
         count = n_count * group_count
         tile = raw[offset:offset + count * BLOCK_BYTES]
-        qh = tile[:count * QH_BYTES]
-        qs = tile[count * QH_BYTES:count * (QH_BYTES + QS_BYTES)].reshape(-1, 2)
-        low = (qs[:, j // 4] >> (2 * (j % 4))) & 3
-        high = (qh[:, None] >> j) & 1
-        ordered = (low | (high << 2)).reshape(n_count // 16, group_count, 2, 4, 8, 4, 2)
-        codes = ordered.transpose(0, 5, 3, 1, 2, 4, 6).reshape(count, 32)
-        values = codes.astype(np.float32) - np.float32(4)
-        scales = tile[count * (QH_BYTES + QS_BYTES):].view("<f2").astype(np.float32)
-        decoded = (values * scales[:, None]).reshape(n_count, group_count * 32)
+        decoded = _decode_q3_tile(tile, count, n_count, group_count, lanes)
         result[group_start * 32:(group_start + group_count) * 32, n_start:n_start + n_count] = decoded.T
         offset += count * BLOCK_BYTES
     return result
@@ -115,6 +121,20 @@ def _write_mixed_file(path, blocks):
         writer.close()
 
 
+def _scalar_q3_reference(blocks):
+    """Scalar decoding intentionally independent of the adapter implementation."""
+    reference = np.empty((64, 16), dtype=np.float32)
+    for row in range(16):
+        for group in range(2):
+            block = blocks[row, group]
+            scale = block[:2].copy().view("<f2")[0]
+            for lane in range(32):
+                low = (int(block[6 + lane // 4]) >> (2 * (lane % 4))) & 3
+                high = (int(block[2 + lane // 8]) >> (lane % 8)) & 1
+                reference[group * 32 + lane, row] = ((low | (high << 2)) - 4) * scale
+    return reference
+
+
 def test_type41_file_roundtrip_and_weight_values(tmp_path):
     """Real file injection preserves logical Q3 values across physical layouts."""
     blocks = _raw_blocks()
@@ -132,17 +152,7 @@ def test_type41_file_roundtrip_and_weight_values(tmp_path):
                                                   QuantType.Q3_0, QuantType.Q4_0)
     assert embedding_path.stat().st_size == 16 * 2 * 18
     restored = dequantize_q3_0_planes(weights[tensor.name], (64, 16))
-    # Scalar decoding is intentionally independent of the adapter implementation.
-    reference = np.empty((64, 16), dtype=np.float32)
-    for row in range(16):
-        for group in range(2):
-            block = blocks[row, group]
-            scale = block[:2].copy().view("<f2")[0]
-            for lane in range(32):
-                low = (int(block[6 + lane // 4]) >> (2 * (lane % 4))) & 3
-                high = (int(block[2 + lane // 8]) >> (lane % 8)) & 1
-                reference[group * 32 + lane, row] = ((low | (high << 2)) - 4) * scale
-    np.testing.assert_array_equal(restored, reference)
+    np.testing.assert_array_equal(restored, _scalar_q3_reference(blocks))
 
 
 def test_registration_is_idempotent():

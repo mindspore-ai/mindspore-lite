@@ -48,8 +48,8 @@ MSLLMStatus PrepareEmbedPixels(InternalEngine *e, const std::vector<MSLLMImageBy
     }
     std::vector<uint16_t> pixel_values;
     std::string preprocess_error;
-    if (!mslite::vision::PreprocessRgbImage(decoded.pixels.data(), decoded.height, decoded.width, cfg, &pixel_values,
-                                            &preprocess_error)) {
+    const mslite::vision::PreprocessImageInput preprocess_input{decoded.pixels.data(), decoded.height, decoded.width};
+    if (!mslite::vision::PreprocessRgbImage(preprocess_input, cfg, &pixel_values, &preprocess_error)) {
       GraphLogError() << preprocess_error;
       return kMSLLM_ERROR_INVALID_ARGS;
     }

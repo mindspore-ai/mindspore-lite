@@ -39,6 +39,16 @@ class _MetadataWriter(gguf.GGUFWriter):
         return super()._pack_val(val, vtype, add_vtype, sub_type)
 
 
+def _copy_metadata(reader, writer):
+    """Copy source metadata verbatim except GGUF bookkeeping fields."""
+    for field in reader.fields.values():
+        if field.name.startswith("GGUF.") or field.name == "general.architecture":
+            continue
+        writer.add_key_value(field.name, _RawMetadata(b"".join(p.tobytes() for p in field.parts[2:])),
+                             field.types[0])
+    writer.data_alignment = reader.alignment
+
+
 def expand_adapter(source, destination):
     """Write 168 Q8_0/F16 pairs; preserve source metadata and task tensors."""
     source, destination = Path(source), Path(destination)
@@ -52,17 +62,13 @@ def expand_adapter(source, destination):
     if set(original) != expected_original:
         raise ValueError("expected the two task projection tensors")
     a, b = (original[f"blk.23.ffn_down.weight.lora_{part}"] for part in ("a", "b"))
-    if (a.tensor_type != gguf.GGMLQuantizationType.Q8_0 or tuple(a.shape) != (4864, RANK)
-            or b.tensor_type != gguf.GGMLQuantizationType.F16 or tuple(b.shape) != (RANK, 896)):
+    if a.tensor_type != gguf.GGMLQuantizationType.Q8_0 or tuple(a.shape) != (4864, RANK):
+        raise ValueError("unexpected task adapter shape or type")
+    if b.tensor_type != gguf.GGMLQuantizationType.F16 or tuple(b.shape) != (RANK, 896):
         raise ValueError("unexpected task adapter shape or type")
     writer = _MetadataWriter(str(destination), "qwen2", use_temp_file=True)
     try:
-        for field in reader.fields.values():
-            if field.name.startswith("GGUF.") or field.name == "general.architecture":
-                continue
-            writer.add_key_value(field.name, _RawMetadata(b"".join(p.tobytes() for p in field.parts[2:])),
-                                 field.types[0])
-        writer.data_alignment = reader.alignment
+        _copy_metadata(reader, writer)
         for layer in range(24):
             for projection, (k, n) in PROJECTIONS.items():
                 prefix = f"blk.{layer}.{projection}.weight.lora_"

@@ -126,6 +126,7 @@ run_embedding_pipeline = import_module("models.qwen3_vl_embedding.export_helpers
 
 EXTERNAL_WEIGHT_FILE = _compiler.EXTERNAL_WEIGHT_FILE
 compile_omc = _compiler.compile_omc
+OmgCompileOptions = _compiler.OmgCompileOptions
 resolve_omg = _compiler.resolve_omg
 SingleFileMslRequest = _pack.SingleFileMslRequest
 build_single_file_msl = _pack.build_single_file_msl
@@ -524,11 +525,13 @@ def _compile_generation_graph(args, work_dir, mt, graph, embedding_quant):
         max_seq_len=args.max_length,
         chunk_sizes=(DECODE_GEAR, args.chunk_size),  # decode=1 / prefill=chunk_size
         embedding_quant=embedding_quant,
-        omc_path=os.path.join(work_dir, "model"),
-        platform=args.target,
-        save_external_weights=bool(mt.get("external_weights", False)),
-        lora_total_bytes=_packed_lora_total_bytes(args, graph.config),
-        backend_sampling=backend_sampling,
+        options=OmgCompileOptions(
+            omc_path=os.path.join(work_dir, "model"),
+            platform=args.target,
+            save_external_weights=bool(mt.get("external_weights", False)),
+            lora_total_bytes=_packed_lora_total_bytes(args, graph.config),
+            backend_sampling=backend_sampling,
+        ),
     )
     return omc_path, architecture
 

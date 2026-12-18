@@ -23,7 +23,13 @@ import subprocess
 
 import onnx
 
-from utils.omc_compiler import EXTERNAL_WEIGHT_FILE, build_omg_invocation, compile_omc, resolve_omg
+from utils.omc_compiler import (
+    EXTERNAL_WEIGHT_FILE,
+    OmgCompileOptions,
+    build_omg_invocation,
+    compile_omc,
+    resolve_omg,
+)
 from utils.export_quant import QuantizationConfig
 from utils.export_tokenizer import export_tokenizer
 from utils.msl_pack import SingleFileMslRequest, build_single_file_msl
@@ -235,10 +241,12 @@ def _compile_embedding_graphs(args, work_dir, mt, architecture, graphs):
         max_seq_len=args.max_length,
         chunk_sizes=(args.chunk_size,),
         embedding_quant=GGUF_QUANT,
-        omc_path=text_omc_dir,
-        platform=args.target,
-        input_shapes=embedding_input_shapes(architecture, args.max_length),
-        save_external_weights=use_external_weights,
+        options=OmgCompileOptions(
+            omc_path=text_omc_dir,
+            platform=args.target,
+            input_shapes=embedding_input_shapes(architecture, args.max_length),
+            save_external_weights=use_external_weights,
+        ),
     )
     vision_omc_path = _compile_embedding_vision(args, work_dir, mt, architecture["vision"], graphs.vision)
     vision_omc_dir = os.path.join(work_dir, "vision_model")

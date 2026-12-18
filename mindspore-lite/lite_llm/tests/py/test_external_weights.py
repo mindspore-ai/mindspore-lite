@@ -52,8 +52,8 @@ def test_omg_external_weight_flag_and_output_contract(monkeypatch, tmp_path):
 
     text_out = tmp_path / "model"
     result = omc_compiler.compile_omc(
-        "input.onnx", _architecture(), omc_path=str(text_out),
-        save_external_weights=True,
+        "input.onnx", _architecture(),
+        options=omc_compiler.OmgCompileOptions(omc_path=str(text_out), save_external_weights=True),
     )
     assert calls[0][1] is True
     assert "--save_weights_as_external_data=true" in calls[0][0]
@@ -76,7 +76,8 @@ def test_omg_embedding_input_matches_compact_payload(n, k):
     arch = _architecture()
     arch.update(vocab_size=n, hidden_size=k)
     command = omc_compiler.build_omg_command(
-        "input.onnx", "output", arch, 1024, (1, 64), "W4A16", omg="omg", save_external_weights=True
+        "input.onnx", "output", arch, 1024, (1, 64), "W4A16",
+        omc_compiler.OmgOptions(omg="omg", save_external_weights=True),
     )
     shapes = next(arg.split("=", 1)[1] for arg in command if arg.startswith("--input_shape="))
     dimensions = dict(part.split(":", 1) for part in shapes.split(";"))
@@ -93,7 +94,8 @@ def test_omg_rejects_shapes_outside_compact_kernel_contract(n, k):
     arch = _architecture()
     arch.update(vocab_size=n, hidden_size=k)
     with pytest.raises(ValueError):
-        omc_compiler.build_omg_command("input.onnx", "output", arch, 1024, (64,), "W4A16", omg="omg")
+        omc_compiler.build_omg_command(
+            "input.onnx", "output", arch, 1024, (64,), "W4A16", omc_compiler.OmgOptions(omg="omg"))
 
 
 @pytest.mark.parametrize("quant,expected", [(None, 17 * 128), ("FP16", 17 * 128), ("W4A8", 32 * 68)])
@@ -119,7 +121,8 @@ def test_compile_omc_sets_soc_version(monkeypatch):
 
     output = omc_compiler.compile_omc(
         "input.onnx", _architecture(), max_seq_len=128,
-        chunk_sizes=(32,), embedding_quant=None, platform="kirin9020",
+        chunk_sizes=(32,), embedding_quant=None,
+        options=omc_compiler.OmgCompileOptions(platform="kirin9020"),
     )
 
     assert output == "input.omc"

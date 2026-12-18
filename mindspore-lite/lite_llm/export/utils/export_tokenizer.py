@@ -427,11 +427,11 @@ def _qwen_bpe_backend(tokenizer):
     stages = config.get("pre_tokenizer", {}).get("pretokenizers", [])
     if len(stages) != 2 or stages[0].get("pattern", {}).get("Regex") != QWEN_BPE_PATTERN:
         raise ValueError("Unsupported Qwen BPE pre-tokenizer pattern")
-    isolated = stages[0].get("behavior") == "Isolated" and not stages[0].get("invert", False)
-    byte_level = (stages[1].get("type") == "ByteLevel" and not stages[1].get("add_prefix_space", False)
-                  and not stages[1].get("use_regex", False))
-    normalizer_ok = config.get("normalizer") in (None, {"type": "NFC"})
-    if not (isolated and byte_level and normalizer_ok):
+    if stages[0].get("behavior") != "Isolated" or stages[0].get("invert", False):
+        raise ValueError("Unsupported Qwen BPE pre-tokenizer configuration")
+    if stages[1].get("type") != "ByteLevel" or stages[1].get("add_prefix_space", False):
+        raise ValueError("Unsupported Qwen BPE pre-tokenizer configuration")
+    if stages[1].get("use_regex", False) or config.get("normalizer") not in (None, {"type": "NFC"}):
         raise ValueError("Unsupported Qwen BPE pre-tokenizer configuration")
     return config
 

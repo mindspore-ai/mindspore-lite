@@ -23,7 +23,7 @@ from utils.export_quant import (
     quantize_linear_ops,
     QuantizationConfig,
 )
-from utils.omc_compiler import build_omg_command
+from utils.omc_compiler import OmgOptions, build_omg_command
 from utils.quantization import QuantType
 
 
@@ -100,7 +100,7 @@ def test_omg_contract_shared_weight():
         "head_dim": 128,
     }
     cmd = build_omg_command(
-        "in.onnx", "out", config, 1024, (1, 64), "W4A16", omg="/omg"
+        "in.onnx", "out", config, 1024, (1, 64), "W4A16", OmgOptions(omg="/omg")
     )
     shapes = next((arg.split("=", 1)[1] for arg in cmd if arg.startswith("--input_shape="))).split(";")
     assert len(shapes) == 72 + 8
@@ -244,7 +244,7 @@ def test_shared_s16s4_compiler_shapes():
     config = {"vocab_size": 151936, "num_layers": 36, "hidden_size": 2560,
               "num_kv_heads": 8, "num_heads": 32, "head_dim": 128}
     cmd = build_omg_command("in", "out", config, 1024, (1, 64), "S16S4",
-                            platform="kirin9030", omg="/omg")
+                            OmgOptions(platform="kirin9030", omg="/omg"))
     shapes = next(arg for arg in cmd if arg.startswith("--input_shape="))
     assert "embedding_weight:151936,1280;embedding_scale:1187,20,128,2;skip_lmhead:1;past_key_0" in shapes
 
@@ -304,7 +304,7 @@ def test_q4_compiler_shapes_skip_lmhead():
     config = {"vocab_size": 151936, "num_layers": 24, "hidden_size": 896,
               "num_kv_heads": 2, "num_heads": 14, "head_dim": 64}
     cmd = build_omg_command("in", "out", config, 2048, (1, 64), "Q4_0",
-                            platform="kirin9030", omg="/omg")
+                            OmgOptions(platform="kirin9030", omg="/omg"))
     shapes = next(arg for arg in cmd if arg.startswith("--input_shape="))
     elems = embedding_weight_elems(151936, 896, QuantType.Q4_0)
     assert f"embedding_weight:{elems};skip_lmhead:1;past_key_0" in shapes
@@ -314,7 +314,7 @@ def test_compiler_rejects_unsupported_quant_target():
     """Direct compilation must reject an unsupported kernel before invoking omg."""
     with pytest.raises(ValueError, match="kirin9030"):
         build_omg_command("in", "out", {}, 1024, (1, 64), "s16s4",
-                          platform="kirin9020", omg="/omg")
+                          OmgOptions(platform="kirin9020", omg="/omg"))
 
 
 @pytest.mark.parametrize("quant_type", [QuantType.Q4_0, QuantType.W4A8])

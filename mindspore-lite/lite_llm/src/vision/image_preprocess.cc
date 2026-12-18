@@ -310,15 +310,16 @@ bool PatchifyRgbImage(const std::vector<uint8_t> &resized, const PreprocessConfi
 
 }  // namespace
 
-bool PreprocessRgbImage(const uint8_t *rgb, int32_t src_height, int32_t src_width, const PreprocessConfig &cfg,
+bool PreprocessRgbImage(const PreprocessImageInput &image, const PreprocessConfig &cfg,
                         std::vector<uint16_t> *pixel_values, std::string *error) {
-  if (rgb == nullptr || pixel_values == nullptr) {
+  if (image.rgb == nullptr || pixel_values == nullptr) {
     return SetPreprocessError(error, "null buffer");
   }
-  if (!ValidatePreprocessGeometry(src_height, src_width, cfg, error)) {
+  if (!ValidatePreprocessGeometry(image.height, image.width, cfg, error)) {
     return false;
   }
-  const std::vector<uint8_t> resized = ResizeBicubic(rgb, src_height, src_width, cfg.target_height, cfg.target_width);
+  const std::vector<uint8_t> resized =
+    ResizeBicubic(image.rgb, image.height, image.width, cfg.target_height, cfg.target_width);
 
   return PatchifyRgbImage(resized, cfg, pixel_values, error);
 }

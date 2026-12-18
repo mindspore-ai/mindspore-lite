@@ -65,6 +65,15 @@ def tiny_hf_fixture(tmp_path):
     return tmp_path, config, tensors
 
 
+def _assert_q4_q_projection(reader, tensors):
+    """Verify the quantized q_proj payload matches upstream GGUF quantization."""
+    from gguf.quants import quantize
+
+    q = next(t for t in reader.tensors if t.name == "blk.0.attn_q.weight")
+    np.testing.assert_array_equal(q.data, quantize(
+        tensors["model.layers.0.self_attn.q_proj.weight"], gguf.GGMLQuantizationType.Q4_0))
+
+
 @pytest.mark.parametrize("quant_type,wire_type,block_bytes", [("q4_0", 2, 18), ("q3_0", 41, 14)])
 def test_full_hf_to_pure_gguf_and_loader(tiny_hf, quant_type, wire_type, block_bytes):
     """Real HF files -> CLI -> real GGUF -> type detection and runtime packing."""
@@ -96,10 +105,7 @@ def test_full_hf_to_pure_gguf_and_loader(tiny_hf, quant_type, wire_type, block_b
     assert len(packed) == len(reader.tensors)
     assert packed["blk.0.attn_q.weight"].size == 64 * 64 // 32 * block_bytes
     if quant_type == "q4_0":
-        from gguf.quants import quantize
-        q = next(t for t in reader.tensors if t.name == "blk.0.attn_q.weight")
-        np.testing.assert_array_equal(q.data, quantize(
-            tensors["model.layers.0.self_attn.q_proj.weight"], gguf.GGMLQuantizationType.Q4_0))
+        _assert_q4_q_projection(reader, tensors)
 
 
 def test_q4_untied_qwen3_keeps_pure_output(tiny_hf):
@@ -148,6 +154,28 @@ def _write_source_tensor(writer, tensor, mode, rng):
         writer.add_tensor(tensor.name, tensor.data, raw_dtype=tensor.tensor_type)
 
 
+def _copy_source_metadata(reader, writer, mode, rng):
+    """Copy source metadata, optional test fields and tensors into the writer."""
+    for field in reader.fields.values():
+        if field.name.startswith("GGUF.") or field.name == "general.architecture":
+            continue
+        subtype = field.types[-1] if field.types[0] == gguf.GGUFValueType.ARRAY else None
+        writer.add_key_value(field.name, field.contents(), field.types[0], subtype)
+    if mode == "arrays":
+        writer.add_key_value("test.empty", struct.pack("<IQ", 8, 0), gguf.GGUFValueType.ARRAY)
+        writer.add_key_value("test.nested", struct.pack("<IQIQII", 9, 1, 4, 2, 7, 8),
+                             gguf.GGUFValueType.ARRAY)
+    if mode == "head_dim":
+        writer.add_uint32("qwen2.attention.key_length", 32)
+        writer.add_uint32("qwen2.rope.dimension_count", 32)
+    if mode == "vocab":
+        writer.add_uint32("qwen2.vocab_size", 17)
+    if mode == "partial_rope":
+        writer.add_uint32("qwen2.rope.dimension_count", 8)
+    for tensor in reader.tensors:
+        _write_source_tensor(writer, tensor, mode, rng)
+
+
 def _write_q4_source(tiny_hf, mode=None):
     """Create a Qwen2 Q4 file with rectangular FFN matrices and an untied Q8 head."""
     model, _, tensors = tiny_hf
@@ -172,24 +200,7 @@ def _write_q4_source(tiny_hf, mode=None):
 
     writer = SourceWriter(str(source), "qwen2")
     try:
-        for field in reader.fields.values():
-            if field.name.startswith("GGUF.") or field.name == "general.architecture":
-                continue
-            subtype = field.types[-1] if field.types[0] == gguf.GGUFValueType.ARRAY else None
-            writer.add_key_value(field.name, field.contents(), field.types[0], subtype)
-        if mode == "arrays":
-            writer.add_key_value("test.empty", struct.pack("<IQ", 8, 0), gguf.GGUFValueType.ARRAY)
-            writer.add_key_value("test.nested", struct.pack("<IQIQII", 9, 1, 4, 2, 7, 8),
-                                 gguf.GGUFValueType.ARRAY)
-        if mode == "head_dim":
-            writer.add_uint32("qwen2.attention.key_length", 32)
-            writer.add_uint32("qwen2.rope.dimension_count", 32)
-        if mode == "vocab":
-            writer.add_uint32("qwen2.vocab_size", 17)
-        if mode == "partial_rope":
-            writer.add_uint32("qwen2.rope.dimension_count", 8)
-        for tensor in reader.tensors:
-            _write_source_tensor(writer, tensor, mode, rng)
+        _copy_source_metadata(reader, writer, mode, rng)
         writer.write_header_to_file()
         writer.write_kv_data_to_file()
         writer.write_tensors_to_file()
@@ -319,6 +330,7 @@ def test_q4_gguf_uses_explicit_attention_key_length(tiny_hf):
 
 @pytest.mark.parametrize("mode", ["vocab", "missing_bias", "bad_bias", "partial_rope"])
 def test_q4_gguf_rejects_bad_vocab_or_bias_without_overwriting(tiny_hf, mode):
+    """Cover: q4 gguf rejects bad vocab or bias without overwriting."""
     source = _write_q4_source(tiny_hf, mode)
     target = source.with_name("existing.gguf")
     target.write_bytes(b"keep existing output")
@@ -401,10 +413,10 @@ def test_quant_package_never_imports_export():
     sources = sorted(path for path in quant_dir.rglob("*.py")
                      if "tests" not in path.relative_to(quant_dir).parts)
     assert sources
-    violations = [
-        f"{path.relative_to(LITE_LLM_DIR)}:{line} imports {root}"
-        for path in sources
-        for line, root in _imported_roots(ast.parse(path.read_text(encoding="utf-8")))
-        if root in forbidden
-    ]
+    violations = []
+    for path in sources:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for line, root in _imported_roots(tree):
+            if root in forbidden:
+                violations.append(f"{path.relative_to(LITE_LLM_DIR)}:{line} imports {root}")
     assert not violations, violations

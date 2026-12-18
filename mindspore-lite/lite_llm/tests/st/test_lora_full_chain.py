@@ -42,20 +42,44 @@ def _is_integer(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _stage_failed(stage):
+    """Whether a stage payload is missing or reports a non-zero status."""
+    return not isinstance(stage, dict) or not _is_integer(stage.get("status")) or stage["status"] != 0
+
+
+def _stage_text_invalid(text):
+    """Whether generated text contains invalid UTF-8 or is punctuation-only."""
+    if "�" in text:
+        return True
+    return not any(character.isalnum() for character in text)
+
+
+def _stage_count_invalid(count):
+    """Whether token_count is outside the requested multi-token window."""
+    return not _is_integer(count) or not 2 <= count <= MAX_TOKENS
+
+
+def _stage_reason_invalid(reason, count):
+    """Whether finish_reason is outside the accepted terminal set."""
+    if not _is_integer(reason) or reason not in (1, 3):
+        return True
+    return reason == 3 and count != MAX_TOKENS
+
+
 def _assert_stage(name, stage):
     """Validate generated text without exposing device output in pytest failures."""
-    if not isinstance(stage, dict) or not _is_integer(stage.get("status")) or stage["status"] != 0:
+    if _stage_failed(stage):
         pytest.fail(f"{name} failed", pytrace=False)
     text = stage.get("generated")
     if not isinstance(text, str) or not text.strip():
         pytest.fail(f"{name} generated no text", pytrace=False)
-    if "\ufffd" in text or not any(character.isalnum() for character in text):
+    if _stage_text_invalid(text):
         pytest.fail(f"{name} generated invalid or punctuation-only text", pytrace=False)
     count = stage.get("token_count")
-    if not _is_integer(count) or not 2 <= count <= MAX_TOKENS:
+    if _stage_count_invalid(count):
         pytest.fail(f"{name} violated the requested multi-token limit", pytrace=False)
     reason = stage.get("finish_reason")
-    if not _is_integer(reason) or reason not in (1, 3) or (reason == 3 and count != MAX_TOKENS):
+    if _stage_reason_invalid(reason, count):
         pytest.fail(f"{name} reported an invalid terminal reason or length", pytrace=False)
 
 
@@ -97,6 +121,23 @@ def assert_lora_result(stdout):
     return report
 
 
+def _assert_base_manifest(manifest, root):
+    """Verify the full-model base package resources and LoRA manifest fields."""
+    graph, = (graph for graph in manifest["graphs"] if graph["id"] == "text")
+    expected = {"num_layers": 24, "hidden_size": 896, "vocab_size": 151936, "max_length": 1024}
+    for key, value in expected.items():
+        assert graph["dims"][key] == value, f"full Qwen2.5 base has wrong {key}"
+    assert manifest["lora.present"] is True
+    assert manifest["lora.input_name"] == "lora_weights"
+    resources = (
+        graph["file"], "vocab/vocab.bin",
+        "assets/embedding_quant.bin", "assets/rope_cos.bin",
+        "assets/rope_sin.bin", "assets/attention_mask.bin",
+    )
+    for resource in resources:
+        assert (root / resource).stat().st_size > 0, f"missing {resource}"
+
+
 def _assert_packages(packages, msl_pack):
     """Check full-model geometry and the byte-identical adapter layout contract."""
     meta = packages["base"].with_name("lora_meta.json").read_bytes()
@@ -110,19 +151,7 @@ def _assert_packages(packages, msl_pack):
             assert (root / "lora_meta.json").read_bytes() == meta, f"{name} layout mismatch"
             assert manifest["lora_id"] == lora_id, f"{name} LoRA identity mismatch"
             if name == "base":
-                graph, = (graph for graph in manifest["graphs"] if graph["id"] == "text")
-                expected = {"num_layers": 24, "hidden_size": 896, "vocab_size": 151936, "max_length": 1024}
-                for key, value in expected.items():
-                    assert graph["dims"][key] == value, f"full Qwen2.5 base has wrong {key}"
-                assert manifest["lora.present"] is True
-                assert manifest["lora.input_name"] == "lora_weights"
-                resources = (
-                    graph["file"], "vocab/vocab.bin",
-                    "assets/embedding_quant.bin", "assets/rope_cos.bin",
-                    "assets/rope_sin.bin", "assets/attention_mask.bin",
-                )
-                for resource in resources:
-                    assert (root / resource).stat().st_size > 0, f"missing {resource}"
+                _assert_base_manifest(manifest, root)
             else:
                 assert manifest["package.kind"] == "lora"
                 assert "lora.weight_sha256" not in manifest
@@ -130,42 +159,75 @@ def _assert_packages(packages, msl_pack):
                 assert weights.stat().st_size == manifest["lora.total_bytes"] > 0
 
 
+def _assert_lora_operators(graph, prefixes):
+    """Require exactly one A and B branch per metadata projection prefix."""
+    for operator in ("MsLoraA", "MsLoraB"):
+        branches = [node for node in graph.node if node.op_type == operator]
+        expected_names = {f"{prefix}/{operator}" for prefix in prefixes}
+        assert len(branches) == len(prefixes) and {node.name for node in branches} == expected_names, (
+            f"{operator} projections differ from LoRA metadata")
+
+
+def _assert_live_residual(graph, base, lora_b, live):
+    """Require the LoRA B output to feed a live residual Add node."""
+    has_live_residual = any(
+        node.op_type == "Add"
+        and set(node.input) == {base.output[0], lora_b.output[0]}
+        and node.output[0] in live
+        for node in graph.node
+    )
+    assert has_live_residual, "missing live LoRA residual addition"
+
+
+def _assert_lora_branch_attributes(prefix, lora_a, lora_b, tensors):
+    """Check custom-domain attributes against the packed metadata offsets."""
+    from onnx import helper
+
+    a_weight = tensors[f"{prefix}/lora_a/weight"]
+    a_scale = tensors[f"{prefix}/lora_a/scale"]
+    b_weight = tensors[f"{prefix}/lora_b/weight"]
+    expected = (
+        (lora_a, {"qw_offset": [a_weight["offset"]], "scale_offset": [a_scale["offset"]],
+                  "weight_shape": a_weight["shape"], "group_size": [32]}),
+        (lora_b, {"w_offset": [b_weight["offset"]], "weight_shape": b_weight["shape"]}),
+    )
+    for node, attributes in expected:
+        actual = {attr.name: helper.get_attribute_value(attr) for attr in node.attribute}
+        assert node.domain == "custom" and actual == attributes, "LoRA attributes differ from metadata"
+
+
+def _assert_lora_branch(prefix, graph, nodes, tensors, live):
+    """Check one projection's connected A/B residual path and attributes."""
+    base = nodes[f"{prefix}/MatMul_quant"]
+    lora_a, lora_b = (nodes[f"{prefix}/{operator}"] for operator in ("MsLoraA", "MsLoraB"))
+    assert list(lora_a.input) == [base.input[0], "lora_weights"], "disconnected LoRA A"
+    assert list(lora_b.input) == [lora_a.output[0], "lora_weights"], "disconnected LoRA B"
+    _assert_live_residual(graph, base, lora_b, live)
+    _assert_lora_branch_attributes(prefix, lora_a, lora_b, tensors)
+
+
 def _assert_lora_branches(graph, nodes, meta, live):
     """Check packed input, metadata offsets and the connected A/B residual path."""
-    from onnx import TensorProto, helper
+    from onnx import TensorProto
 
     packed = next(value for value in graph.input if value.name == "lora_weights")
     assert packed.type.tensor_type.elem_type == TensorProto.INT8
     assert [dim.dim_value for dim in packed.type.tensor_type.shape.dim] == [meta["total_bytes"]]
     tensors = {tensor["name"]: tensor for tensor in meta["tensors"]}
     prefixes = {name.rsplit("/", 2)[0] for name in tensors}
-    expected = {f"/model/layers.{layer}/{projection}" for layer in range(24)
-                for projection in ("self_attn/q_proj", "self_attn/k_proj", "self_attn/v_proj",
-                                   "self_attn/o_proj", "mlp/gate_proj", "mlp/up_proj", "mlp/down_proj")}
+    projections = (
+        "self_attn/q_proj", "self_attn/k_proj", "self_attn/v_proj",
+        "self_attn/o_proj", "mlp/gate_proj", "mlp/up_proj", "mlp/down_proj",
+    )
+    expected = set()
+    for layer in range(24):
+        for projection in projections:
+            expected.add(f"/model/layers.{layer}/{projection}")
     assert prefixes == expected and len(meta["tensors"]) == 504 and meta["num_tensors"] == 504, (
         "LoRA metadata must cover all 24 x 7 projections")
-    for operator in ("MsLoraA", "MsLoraB"):
-        branches = [node for node in graph.node if node.op_type == operator]
-        assert len(branches) == len(prefixes) and {node.name for node in branches} == {
-            f"{prefix}/{operator}" for prefix in prefixes
-        }, f"{operator} projections differ from LoRA metadata"
+    _assert_lora_operators(graph, prefixes)
     for prefix in prefixes:
-        base = nodes[f"{prefix}/MatMul_quant"]
-        lora_a, lora_b = (nodes[f"{prefix}/{operator}"] for operator in ("MsLoraA", "MsLoraB"))
-        assert list(lora_a.input) == [base.input[0], "lora_weights"], "disconnected LoRA A"
-        assert list(lora_b.input) == [lora_a.output[0], "lora_weights"], "disconnected LoRA B"
-        assert any(node.op_type == "Add" and set(node.input) == {base.output[0], lora_b.output[0]}
-                   and node.output[0] in live for node in graph.node), "missing live LoRA residual addition"
-        a_weight, a_scale, b_weight = (tensors[f"{prefix}/{suffix}"] for suffix in (
-            "lora_a/weight", "lora_a/scale", "lora_b/weight"))
-        expected = (
-            (lora_a, {"qw_offset": [a_weight["offset"]], "scale_offset": [a_scale["offset"]],
-                      "weight_shape": a_weight["shape"], "group_size": [32]}),
-            (lora_b, {"w_offset": [b_weight["offset"]], "weight_shape": b_weight["shape"]}),
-        )
-        for node, attributes in expected:
-            actual = {attr.name: helper.get_attribute_value(attr) for attr in node.attribute}
-            assert node.domain == "custom" and actual == attributes, "LoRA attributes differ from metadata"
+        _assert_lora_branch(prefix, graph, nodes, tensors, live)
 
 
 def assert_q3_graph(graph, meta, quant_type="q3_0"):
@@ -249,19 +311,22 @@ def run_on_device(device, runner, packages):
     artifacts = [runner, *(packages[name] for name in ("base", "task_a", "task_b"))]
     completed = False
     try:
-        run_device_command(command + ["push", str(runner), f"{remote}/{runner.name}"],
-                           runner.parent, f"push_{runner.name}", 600)
+        _ = run_device_command(command + ["push", str(runner), f"{remote}/{runner.name}"],
+                               runner.parent, f"push_{runner.name}", 600)
         listing = run_device_command(command + ["ls", remote], runner.parent, "ls", 60, allow_nonzero=True)
         execution_remote = remote if listing is not None else f"bin/{remote}"
         for artifact in artifacts[1:]:
-            run_device_command(command + ["push", str(artifact), f"{remote}/{artifact.name}"],
-                               runner.parent, f"push_{artifact.name}", 600)
+            _ = run_device_command(command + ["push", str(artifact), f"{remote}/{artifact.name}"],
+                                   runner.parent, f"push_{artifact.name}", 600)
         arguments = [*(f"@/{execution_remote}/{path.name}" for path in artifacts), PROMPT, str(MAX_TOKENS)]
         stdout = run_device_command(command + ["run", "--timeout", "1800", shlex.join(arguments)],
                                     runner.parent, "device", 1860)
-        report = assert_lora_result(stdout)
-        (runner.parent / "result.json").write_text(json.dumps(report, ensure_ascii=False) + "\n",
-                                                  encoding="utf-8")
+    except BaseException:
+        completed = False
+        raise
+    else:
+        (runner.parent / "result.json").write_text(
+            json.dumps(assert_lora_result(stdout), ensure_ascii=False) + "\n", encoding="utf-8")
         completed = True
     finally:
         try:

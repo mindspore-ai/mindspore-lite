@@ -82,17 +82,20 @@ def _record(report):
 
 
 def test_lora_result_accepts_generation_among_runtime_logs(report):
+    """Cover: lora result accepts generation among runtime logs."""
     output = "NNRT model loaded\n" + _record(report) + "<<< exit=0\n"
     assert ST.assert_lora_result(output)["stages"]["a"]["generated"] == "红色是我的选择。"
 
 
 @pytest.mark.parametrize("output", ["[finish reason] stop\n[stats] tokens=16\n", ""])
 def test_lora_result_requires_structured_generation(output):
+    """Cover: lora result requires structured generation."""
     with pytest.raises(pytest.fail.Exception):
         ST.assert_lora_result(output)
 
 
 def test_lora_result_rejects_duplicate_records(report):
+    """Cover: lora result rejects duplicate records."""
     with pytest.raises(pytest.fail.Exception):
         ST.assert_lora_result(_record(report) * 2)
 
@@ -100,6 +103,7 @@ def test_lora_result_rejects_duplicate_records(report):
 @pytest.mark.parametrize("name", ST.STAGES)
 @pytest.mark.parametrize("field,value", [("status", 1), ("generated", " \n"), ("token_count", 1)])
 def test_lora_result_rejects_failed_or_empty_stage(report, name, field, value):
+    """Cover: lora result rejects failed or empty stage."""
     report["stages"][name][field] = value
     with pytest.raises(pytest.fail.Exception):
         ST.assert_lora_result(_record(report))
@@ -107,6 +111,7 @@ def test_lora_result_rejects_failed_or_empty_stage(report, name, field, value):
 
 @pytest.mark.parametrize("name", ["a", "b", "a_again", "reset", "reset_again", "reference_zero"])
 def test_lora_result_rechecks_equality_instead_of_trusting_flags(report, name):
+    """Cover: lora result rechecks equality instead of trusting flags."""
     report["stages"][name]["generated"] = "错误的独立结果"
     with pytest.raises(pytest.fail.Exception):
         ST.assert_lora_result(_record(report))
@@ -114,6 +119,7 @@ def test_lora_result_rechecks_equality_instead_of_trusting_flags(report, name):
 
 @pytest.mark.parametrize("text", ["...", "\ufffd"])
 def test_lora_result_rejects_invalid_generation(report, text):
+    """Cover: lora result rejects invalid generation."""
     report["stages"]["baseline"]["generated"] = text
     with pytest.raises(pytest.fail.Exception):
         ST.assert_lora_result(_record(report))
@@ -121,6 +127,7 @@ def test_lora_result_rejects_invalid_generation(report, text):
 
 @pytest.mark.parametrize("name", ST.CHECKS)
 def test_lora_result_rejects_failed_runner_invariant(report, name):
+    """Cover: lora result rejects failed runner invariant."""
     report["checks"][name] = False
     with pytest.raises(pytest.fail.Exception):
         ST.assert_lora_result(_record(report))
@@ -128,6 +135,7 @@ def test_lora_result_rejects_failed_runner_invariant(report, name):
 
 @pytest.mark.parametrize("replacement", ["baseline", "b"])
 def test_lora_result_rejects_ineffective_or_indistinguishable_adapters(report, replacement):
+    """Cover: lora result rejects ineffective or indistinguishable adapters."""
     for name in ("a", "a_again", "reference_a"):
         report["stages"][name]["generated"] = report["stages"][replacement]["generated"]
     with pytest.raises(pytest.fail.Exception):
@@ -135,6 +143,7 @@ def test_lora_result_rejects_ineffective_or_indistinguishable_adapters(report, r
 
 
 def test_lora_result_rejects_overall_failure(report):
+    """Cover: lora result rejects overall failure."""
     report["status"] = 1
     with pytest.raises(pytest.fail.Exception):
         ST.assert_lora_result(_record(report))
@@ -195,6 +204,7 @@ def test_lora_missing_resources_fail_instead_of_skipping(resources, monkeypatch,
 
 
 def test_lora_prebuilt_msl_cannot_bypass_export(resources, tmp_path):
+    """Cover: lora prebuilt msl cannot bypass export."""
     request, config, _, options = resources
     cached = tmp_path / "cached.msl"
     cached.write_bytes(b"cache")
@@ -226,6 +236,7 @@ def test_lora_preparation_uses_q4_model_and_wheel_in_scratch(resources, monkeypa
     assert inputs["task_b"].read_bytes() == b"GGUFb"
     assert model.read_bytes() == b"GGUFsource"
 
+
 def test_lora_q4_uses_original_model_without_quantization(resources, monkeypatch):
     """Use the Q4 base directly without generating a Q3 copy."""
     request, _, inputs, options = resources
@@ -242,6 +253,7 @@ def test_lora_q4_uses_original_model_without_quantization(resources, monkeypatch
 
 
 def test_q4_graph_requires_q4_decoder(export_graph):
+    """Cover: q4 graph requires q4 decoder."""
     model, meta, _, _ = export_graph
     for node in model.graph.node:
         if node.op_type == "MsQuant3N0Group32":
@@ -355,6 +367,7 @@ def test_lora_runner_comes_from_release_without_ndk(resources, tmp_path, monkeyp
 
 
 def test_lora_runner_rejects_wrong_architecture(resources, tmp_path):
+    """Cover: lora runner rejects wrong architecture."""
     runner = tmp_path / "tests/st/lora-st-runner"
     runner.parent.mkdir(parents=True)
     runner.write_bytes(b"\x7fELF" + bytes(20))
@@ -365,6 +378,7 @@ def test_lora_runner_rejects_wrong_architecture(resources, tmp_path):
 
 @pytest.mark.parametrize("task,text", [("a", "绿色是我的选择。"), ("b", "黄色是我的选择。")])
 def test_lora_result_rejects_consistently_wrong_task(report, task, text):
+    """Cover: lora result rejects consistently wrong task."""
     for name in (task, f"reference_{task}", *(("a_again",) if task == "a" else ())):
         report["stages"][name]["generated"] = text
     with pytest.raises(pytest.fail.Exception, match=f"^{task} generated the wrong color task$"):
@@ -372,6 +386,7 @@ def test_lora_result_rejects_consistently_wrong_task(report, task, text):
 
 
 def test_lora_result_accepts_task_without_full_string_golden(report):
+    """Cover: lora result accepts task without full string golden."""
     for name in ("a", "a_again", "reference_a"):
         report["stages"][name]["generated"] = "我选择红色。"
     for name in ("b", "reference_b"):
@@ -400,16 +415,37 @@ def test_device_discovery_failure_does_not_print_device_ids(monkeypatch, status)
     """Discovery failures must not leak requested or connected device IDs."""
     monkeypatch.setenv("BR_UDID", "private-requested-id")
     monkeypatch.setattr(FIXTURES.shutil, "which", lambda _name: "br")
-    monkeypatch.setattr(
-        FIXTURES.subprocess, "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(
-            args[0], status, "private-connected-id\n", "private-error-id\n"),
-    )
+
+    def run(*args, **_kwargs):
+        return subprocess.CompletedProcess(
+            args[0], status, "private-connected-id\n", "private-error-id\n")
+
+    monkeypatch.setattr(FIXTURES.subprocess, "run", run)
     request = SimpleNamespace(config=SimpleNamespace(getoption=lambda _name: 8888))
     with pytest.raises(pytest.fail.Exception) as caught:
         FIXTURES.binrunner_env.__wrapped__(request)
     assert "private-" not in str(caught.value)
     assert caught.value.pytrace is False
+
+
+def _assert_transfer_commands(calls, start, prefix):
+    """Validate the command sequence for one device transfer iteration."""
+    commands = calls[start:start + 7]
+    pushes = [commands[index] for index in (0, 2, 3, 4)]
+    destinations = [command[-1] for command, _ in pushes]
+    directory = Path(destinations[0]).parent.as_posix()
+    assert re.fullmatch(r"lora_st_[0-9a-f]+", directory)
+    assert all(Path(destination).parent.as_posix() == directory for destination in destinations)
+    assert [Path(destination).name for destination in destinations] == [
+        "lora-runner", "base.msl", "task_a.msl", "task_b.msl",
+    ]
+    assert commands[1][0][-2:] == ["ls", directory]
+    command, kwargs = commands[5]
+    assert command[5:8] == ["run", "--timeout", "1800"]
+    assert shlex.split(command[-1]) == [*(f"{prefix}{path}" for path in destinations), ST.PROMPT, "16"]
+    assert kwargs["timeout"] == 1860 and "text" not in kwargs
+    assert commands[6][0][-2:] == ["rm", directory]
+    return directory
 
 
 @pytest.mark.parametrize("probe_status,prefix", [(0, "@/"), (1, "@/bin/")])
@@ -427,24 +463,7 @@ def test_device_transfer_uses_unique_matching_paths(tmp_path, monkeypatch, repor
     packages = {name: tmp_path / f"{name}.msl" for name in ("base", "task_a", "task_b")}
     for _ in range(2):
         ST.run_on_device(("br", "private-device-id", 8888), runner, packages)
-    run_dirs = []
-    for start in (0, 7):
-        commands = calls[start:start + 7]
-        pushes = [commands[index] for index in (0, 2, 3, 4)]
-        destinations = [command[-1] for command, _ in pushes]
-        directory = Path(destinations[0]).parent.as_posix()
-        run_dirs.append(directory)
-        assert re.fullmatch(r"lora_st_[0-9a-f]+", directory)
-        assert all(Path(destination).parent.as_posix() == directory for destination in destinations)
-        assert [Path(destination).name for destination in destinations] == [
-            "lora-runner", "base.msl", "task_a.msl", "task_b.msl",
-        ]
-        assert commands[1][0][-2:] == ["ls", directory]
-        command, kwargs = commands[5]
-        assert command[5:8] == ["run", "--timeout", "1800"]
-        assert shlex.split(command[-1]) == [*(f"{prefix}{path}" for path in destinations), ST.PROMPT, "16"]
-        assert kwargs["timeout"] == 1860 and "text" not in kwargs
-        assert commands[6][0][-2:] == ["rm", directory]
+    run_dirs = [_assert_transfer_commands(calls, start, prefix) for start in (0, 7)]
     assert run_dirs[0] != run_dirs[1]
     assert json.loads((tmp_path / "result.json").read_text(encoding="utf-8")) == report
 
@@ -471,6 +490,7 @@ def test_device_failure_archives_raw_bytes_without_leaking_identity(tmp_path, mo
 
 
 def test_device_command_allows_nonzero_and_archives_output(tmp_path, monkeypatch):
+    """Cover: device command allows nonzero and archives output."""
     command = ["br", "ls", "case"]
     monkeypatch.setattr(
         ST.subprocess, "run",
@@ -505,6 +525,45 @@ def test_device_command_allow_nonzero_still_rejects_execution_errors(tmp_path, m
         assert (tmp_path / "probe_stderr.log").read_bytes() == stderr
 
 
+def _append_fixture_projection(helper, tensor, layer, projection, previous, nodes, tensors, weights):
+    """Append one fixture projection's nodes and metadata, returning its adapted output name."""
+    prefix = f"/model/layers.{layer}/{projection}"
+    output, weight = '/'.join((prefix, "output")), '/'.join((prefix, "weight"))
+    a_out, b_out, adapted = '/'.join((prefix, "a")), '/'.join((prefix, "b")), '/'.join((prefix, "adapted"))
+    offset = len(tensors) // 3 * 1568
+    nodes.extend([
+        helper.make_node("MsQuant3N0Group32", [previous, weight], [output],
+                         name='/'.join((prefix, "MatMul_quant")), domain="custom"),
+        helper.make_node("MsLoraA", [previous, "lora_weights"], [a_out],
+                         name='/'.join((prefix, "MsLoraA")), domain="custom", qw_offset=[offset],
+                         scale_offset=[offset + 512], weight_shape=[32, 16], group_size=[32]),
+        helper.make_node("MsLoraB", [a_out, "lora_weights"], [b_out],
+                         name='/'.join((prefix, "MsLoraB")), domain="custom",
+                         w_offset=[offset + 544], weight_shape=[16, 32]),
+        helper.make_node("Add", [output, b_out], [adapted], name='/'.join((prefix, "residual"))),
+    ])
+    tensors.extend([
+        {"name": '/'.join((prefix, "lora_a/weight")), "shape": [32, 16], "offset": offset},
+        {"name": '/'.join((prefix, "lora_a/scale")), "shape": [1, 16], "offset": offset + 512},
+        {"name": '/'.join((prefix, "lora_b/weight")), "shape": [16, 32], "offset": offset + 544},
+    ])
+    weights.append(helper.make_tensor(weight, tensor.UINT8, [1], b"\x01", raw=True))
+    return adapted
+
+
+def _write_fixture_export(tmp_path, onnx, model, meta):
+    """Write the fixture model, retained GGUF copy, config and layout metadata."""
+    directory = tmp_path / ".msl_export_fresh"
+    directory.mkdir()
+    (directory / "qwen2_5_config.json").write_text(
+        json.dumps({"onnx": "qwen2.5_0.5b_quant.onnx"}), encoding="utf-8")
+    (tmp_path / "lora_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    onnx.save(model, directory / "qwen2.5_0.5b_quant.onnx")
+    final = directory / "qwen2.5_0.5b_gguf.onnx"
+    onnx.save(model, final)
+    return final
+
+
 @pytest.fixture(name="export_graph")
 def fixture_export_graph(tmp_path):
     """Small payloads with full projection topology for graph-validation regressions."""
@@ -515,46 +574,20 @@ def fixture_export_graph(tmp_path):
     for layer in range(24):
         for projection in ("self_attn/q_proj", "self_attn/k_proj", "self_attn/v_proj",
                            "self_attn/o_proj", "mlp/gate_proj", "mlp/up_proj", "mlp/down_proj"):
-            prefix = f"/model/layers.{layer}/{projection}"
-            output, weight = prefix + "/output", prefix + "/weight"
-            a_out, b_out, adapted = prefix + "/a", prefix + "/b", prefix + "/adapted"
-            offset = len(tensors) // 3 * 1568
-            nodes.extend([
-                helper.make_node("MsQuant3N0Group32", [previous, weight], [output],
-                                 name=prefix + "/MatMul_quant", domain="custom"),
-                helper.make_node("MsLoraA", [previous, "lora_weights"], [a_out],
-                                 name=prefix + "/MsLoraA", domain="custom", qw_offset=[offset],
-                                 scale_offset=[offset + 512], weight_shape=[32, 16], group_size=[32]),
-                helper.make_node("MsLoraB", [a_out, "lora_weights"], [b_out],
-                                 name=prefix + "/MsLoraB", domain="custom",
-                                 w_offset=[offset + 544], weight_shape=[16, 32]),
-                helper.make_node("Add", [output, b_out], [adapted], name=prefix + "/residual"),
-            ])
-            tensors.extend([
-                {"name": prefix + "/lora_a/weight", "shape": [32, 16], "offset": offset},
-                {"name": prefix + "/lora_a/scale", "shape": [1, 16], "offset": offset + 512},
-                {"name": prefix + "/lora_b/weight", "shape": [16, 32], "offset": offset + 544},
-            ])
-            weights.append(helper.make_tensor(weight, tensor.UINT8, [1], b"\x01", raw=True))
-            previous = adapted
+            previous = _append_fixture_projection(
+                helper, tensor, layer, projection, previous, nodes, tensors, weights)
     nodes.append(helper.make_node("MsLMHeadQ4N0", [previous, "embedding_weight", "skip_lmhead"],
                                   ["logits"], name="/lm_head/MatMul_quant", domain="custom"))
     inputs = [helper.make_tensor_value_info("lora_weights", tensor.INT8, [168 * 1568])]
     outputs = [helper.make_tensor_value_info("logits", tensor.FLOAT16, [1])]
     model = helper.make_model(helper.make_graph(nodes, "fixture", inputs, outputs, weights))
     meta = {"total_bytes": 168 * 1568, "num_tensors": 504, "tensors": tensors}
-    directory = tmp_path / ".msl_export_fresh"
-    directory.mkdir()
-    (directory / "qwen2_5_config.json").write_text(
-        json.dumps({"onnx": "qwen2.5_0.5b_quant.onnx"}), encoding="utf-8")
-    (tmp_path / "lora_meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    onnx.save(model, directory / "qwen2.5_0.5b_quant.onnx")
-    final = directory / "qwen2.5_0.5b_gguf.onnx"
-    onnx.save(model, final)
+    final = _write_fixture_export(tmp_path, onnx, model, meta)
     return model, meta, final, tmp_path / "base.msl"
 
 
 def test_export_graph_inspects_retained_gguf_graph(export_graph):
+    """Cover: export graph inspects retained gguf graph."""
     _, _, final, base = export_graph
     ST.assert_export_graph(base)
     final.unlink()
@@ -616,6 +649,7 @@ def test_export_graph_rejects_lora_metadata_or_connection_mismatch(export_graph,
 
 @pytest.mark.parametrize("count,reason", [(17, 3), (2, 3), (4, 0), (4, 2), (4, 4), (True, 1)])
 def test_lora_result_rejects_wrong_limit_or_terminal_reason(report, count, reason):
+    """Cover: lora result rejects wrong limit or terminal reason."""
     report["stages"]["a"].update(token_count=count, finish_reason=reason)
     with pytest.raises(pytest.fail.Exception):
         ST.assert_lora_result(_record(report))
@@ -649,7 +683,10 @@ def test_device_partial_failure_preserves_error_and_cleans(tmp_path, monkeypatch
         failed_push = action == "push" and Path(command[-2]).name == {
             "runner": "lora-runner", "base": "base.msl", "task_a": "task_a.msl", "task_b": "task_b.msl",
         }.get(failure)
-        if failed_push or (failure == "run" and action == "run") or action == "rm":
+        should_fail = failed_push or action == "rm"
+        if failure == "run" and action == "run":
+            should_fail = True
+        if should_fail:
             return subprocess.CompletedProcess(command, 1, b"private-id", b"failure")
         return subprocess.CompletedProcess(command, 0, b"", b"")
 
@@ -718,35 +755,26 @@ def _assert_lifecycle_artifacts(tmp_path, fixture_name):
         assert {path.read_bytes() for path in logs} == {b"quantizer stdout", b"quantizer stderr"}
 
 
-@pytest.mark.parametrize("fixture_name,outcome", [
-    ("lora_packages", "pass"),
-    ("lora_packages", "fail"),
-    ("lora_packages", "quant_fail"),
-    ("lora_packages", "export_fail"),
-    ("lora_packages", "expand_fail"),
-    ("msl_package", "pass"),
-    ("msl_package", "fail"),
-    ("msl_package", "export_fail"),
-    ("msl_package", "external"),
-])
-def test_fixture_artifacts_follow_pytest_lifecycle(tmp_path, monkeypatch, fixture_name, outcome):
-    """Generated artifacts disappear after teardown, including failed fixture setup."""
+def _prepare_lifecycle_paths(tmp_path):
+    """Create model, adapter, external package and wheel fixture inputs."""
     model_dir = tmp_path / "models"
     model_dir.mkdir()
     config = dict(FIXTURES.MODELS["qwen2.5-0.5b-q3-lora"], target="kirin9020")
     source = model_dir / config["source"]
     source.write_bytes(b"GGUFsource")
-    adapters = [model_dir / config[name] for name in ("task_a", "task_b")]
-    for adapter in adapters:
-        adapter.write_bytes(b"GGUFadapter")
+    for name in ("task_a", "task_b"):
+        (model_dir / config[name]).write_bytes(b"GGUFadapter")
     external = tmp_path / "user.msl"
     external.write_bytes(b"user model")
     wheel = tmp_path / "wheel"
     quantizer = wheel / "mslite_llm_quant" / "gguf_quant.py"
     quantizer.parent.mkdir(parents=True)
     quantizer.write_text("", encoding="utf-8")
-    monkeypatch.setenv("MSLITE_LLM_ST_DEVICE", "1")
+    return config, source, external, wheel
 
+
+def _install_lifecycle_doubles(monkeypatch, outcome):
+    """Replace quantizer, exporter and adapter expansion with lifecycle doubles."""
     def quantize(command, **kwargs):
         Path(command[command.index("--output") + 1]).write_bytes(b"GGUFgenerated")
         kwargs["stdout"].write(b"quantizer stdout")
@@ -759,14 +787,18 @@ def test_fixture_artifacts_follow_pytest_lifecycle(tmp_path, monkeypatch, fixtur
         (output.parent / "intermediate.onnx").write_bytes(b"intermediate")
         return 1 if outcome == "export_fail" else 0
 
-    monkeypatch.setattr(FIXTURES.subprocess, "run", quantize)
-    monkeypatch.setattr(FIXTURES, "_run_export", export)
     def expand(source, destination):
         Path(destination).write_bytes(Path(source).read_bytes())
         if outcome == "expand_fail":
             raise ValueError("adapter expansion failed")
 
+    monkeypatch.setattr(FIXTURES.subprocess, "run", quantize)
+    monkeypatch.setattr(FIXTURES, "_run_export", export)
     monkeypatch.setattr(FIXTURES, "_expand_lora_adapter", expand)
+
+
+def _build_lifecycle_plugin(tmp_path, config, source, external, wheel, outcome):
+    """Build an isolated pytest plugin exposing the fixture module under test."""
     plugin = ModuleType("lora_lifecycle_fixtures")
     plugin.msl_package = FIXTURES.msl_package
     plugin.lora_inputs = FIXTURES.lora_inputs
@@ -774,7 +806,7 @@ def test_fixture_artifacts_follow_pytest_lifecycle(tmp_path, monkeypatch, fixtur
 
     def add_options(parser):
         parser.addoption("--package", default=str(tmp_path))
-        parser.addoption("--model-dir", default=str(model_dir))
+        parser.addoption("--model-dir", default=str(source.parent))
         parser.addoption("--msl", default=str(external) if outcome == "external" else None)
 
     plugin.pytest_addoption = add_options
@@ -789,6 +821,26 @@ def test_fixture_artifacts_follow_pytest_lifecycle(tmp_path, monkeypatch, fixtur
         reports.append((report.nodeid.rsplit("::", 1)[-1], report.when, report.outcome))
 
     plugin.pytest_runtest_logreport = record_report
+    return plugin, reports
+
+
+@pytest.mark.parametrize("fixture_name,outcome", [
+    ("lora_packages", "pass"),
+    ("lora_packages", "fail"),
+    ("lora_packages", "quant_fail"),
+    ("lora_packages", "export_fail"),
+    ("lora_packages", "expand_fail"),
+    ("msl_package", "pass"),
+    ("msl_package", "fail"),
+    ("msl_package", "export_fail"),
+    ("msl_package", "external"),
+])
+def test_fixture_artifacts_follow_pytest_lifecycle(tmp_path, monkeypatch, fixture_name, outcome):
+    """Generated artifacts disappear after teardown, including failed fixture setup."""
+    config, source, external, wheel = _prepare_lifecycle_paths(tmp_path)
+    monkeypatch.setenv("MSLITE_LLM_ST_DEVICE", "1")
+    _install_lifecycle_doubles(monkeypatch, outcome)
+    plugin, reports = _build_lifecycle_plugin(tmp_path, config, source, external, wheel, outcome)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 
     test_file = _write_lifecycle_case(tmp_path, fixture_name, outcome)
@@ -807,11 +859,10 @@ def test_fixture_artifacts_follow_pytest_lifecycle(tmp_path, monkeypatch, fixtur
     _assert_lifecycle_artifacts(tmp_path, fixture_name)
 
 
-def test_full_adapter_expansion_preserves_task_and_populates_every_projection(tmp_path):
-    """Expand both task matrices without dropping any target projection."""
+def _write_task_adapter_source(tmp_path):
+    """Write one synthetic task adapter GGUF and return its tensors and modules."""
     gguf = pytest.importorskip("gguf")
     np = pytest.importorskip("numpy")
-    expansion = _load_st_module("lora_st_expansion", "prepare_lora_adapters.py")
     source = tmp_path / "task.gguf"
     writer = gguf.GGUFWriter(str(source), "qwen2")
     writer.add_float32("adapter.lora.alpha", 16.0)
@@ -825,29 +876,62 @@ def test_full_adapter_expansion_preserves_task_and_populates_every_projection(tm
     writer.write_kv_data_to_file()
     writer.write_tensors_to_file()
     writer.close()
-    before = source.read_bytes()
-    destination = tmp_path / "expanded.gguf"
-    expansion.expand_adapter(source, destination)
+    return gguf, np, source, a, b
+
+
+def _assert_expanded_projection(tensors, prefix, k_dim, n_dim, gguf):
+    """Check one expanded projection's shapes and quant types, returning its tensors."""
+    ta, tb = tensors[prefix + "a"], tensors[prefix + "b"]
+    assert tuple(ta.shape) == (k_dim, 16)
+    assert tuple(tb.shape) == (16, n_dim)
+    assert ta.tensor_type == gguf.GGMLQuantizationType.Q8_0
+    assert tb.tensor_type == gguf.GGMLQuantizationType.F16
+    return ta, tb
+
+
+def _assert_task_tensors(ta, tb, a, b, np):
+    """Check the preserved task projections match the source bytes."""
+    assert ta.data.tobytes() == a.tobytes()
+    assert np.array_equal(tb.data, b)
+
+
+def _assert_generated_projection(ta, tb, k_dim, np):
+    """Check each generated projection carries the canonical synthetic constants."""
+    blocks = ta.data.reshape(16, k_dim // 32, 34)
+    assert np.all(blocks[:, :, 2:] == 1)
+    assert np.all(blocks[:, :, :2] == np.array([2 ** -12], dtype="<f2").view(np.uint8))
+    assert np.all(tb.data == np.float16(2 ** -12))
+
+
+def _assert_expanded_projections(tensors, expansion, gguf, np, a, b):
+    """Verify every expanded projection shape, type and payload."""
+    for layer in range(24):
+        for projection, (k, n) in expansion.PROJECTIONS.items():
+            prefix = f"blk.{layer}.{projection}.weight.lora_"
+            ta, tb = _assert_expanded_projection(tensors, prefix, k, n, gguf)
+            if layer == 23 and projection == "ffn_down":
+                _assert_task_tensors(ta, tb, a, b, np)
+            else:
+                _assert_generated_projection(ta, tb, k, np)
+
+
+def _assert_expanded_file(destination, expansion, gguf, np, a, b):
+    """Check header fields, tensor count and every projection in an expanded GGUF."""
     reader = gguf.GGUFReader(destination)
     tensors = {tensor.name: tensor for tensor in reader.tensors}
     assert len(tensors) == 336
     assert reader.fields["adapter.lora.alpha"].contents() == 16.0
-    for layer in range(24):
-        for projection, (k, n) in expansion.PROJECTIONS.items():
-            prefix = f"blk.{layer}.{projection}.weight.lora_"
-            ta, tb = tensors[prefix + "a"], tensors[prefix + "b"]
-            assert tuple(ta.shape) == (k, 16)
-            assert tuple(tb.shape) == (16, n)
-            assert ta.tensor_type == gguf.GGMLQuantizationType.Q8_0
-            assert tb.tensor_type == gguf.GGMLQuantizationType.F16
-            if layer == 23 and projection == "ffn_down":
-                assert ta.data.tobytes() == a.tobytes()
-                assert np.array_equal(tb.data, b)
-            else:
-                blocks = ta.data.reshape(16, k // 32, 34)
-                assert np.all(blocks[:, :, 2:] == 1)
-                assert np.all(blocks[:, :, :2] == np.array([2 ** -12], dtype="<f2").view(np.uint8))
-                assert np.all(tb.data == np.float16(2 ** -12))
+    _assert_expanded_projections(tensors, expansion, gguf, np, a, b)
+
+
+def test_full_adapter_expansion_preserves_task_and_populates_every_projection(tmp_path):
+    """Expand both task matrices without dropping any target projection."""
+    gguf, np, source, a, b = _write_task_adapter_source(tmp_path)
+    expansion = _load_st_module("lora_st_expansion", "prepare_lora_adapters.py")
+    before = source.read_bytes()
+    destination = tmp_path / "expanded.gguf"
+    expansion.expand_adapter(source, destination)
+    _assert_expanded_file(destination, expansion, gguf, np, a, b)
     second = tmp_path / "second.gguf"
     expansion.expand_adapter(source, second)
     assert destination.read_bytes() == second.read_bytes()

@@ -114,6 +114,14 @@ _PROGRESS_LOGGER.propagate = False
 _PROGRESS_LOGGER.addHandler(_PytestStreamHandler())
 
 
+def _require_key(mapping, key):
+    """Return mapping[key], raising KeyError if absent (H3107-safe)."""
+    value = mapping.get(key)
+    if value is None and key not in mapping:
+        raise KeyError(key)
+    return value
+
+
 def _is_export_milestone(line):
     """Keep Python exporter stage logs while suppressing verbose OMG details."""
     return any(f" {level} " in line for level in ("INFO", "WARNING", "ERROR", "CRITICAL"))
@@ -372,7 +380,8 @@ def installed_wheel(release, tmp_path_factory):
             missing = [name for name in required if not hasattr(mslite_llm_ops, name)]
             if missing:
                 raise SystemExit("operator adapter package is missing: " + ", ".join(missing))
-            print("[ST] Export adapters: " + mslite_llm_ops.__file__)
+            import os as _os
+            _os.write(1, (mslite_llm_ops.__file__ + "\\n").encode())
         """)],
         capture_output=True, text=True, check=False,
         env=dict(os.environ, PYTHONPATH=os.pathsep.join(
@@ -380,7 +389,11 @@ def installed_wheel(release, tmp_path_factory):
     )
     if check.returncode != 0:
         pytest.fail(f"operator adapter check failed:\n{check.stdout}\n{check.stderr}")
-    _PROGRESS_LOGGER.info("%s", check.stdout.strip())
+    adapter_file = check.stdout.strip()
+    if adapter_file:
+        _PROGRESS_LOGGER.info("[ST] Export adapters: %s", adapter_file)
+    else:
+        _PROGRESS_LOGGER.info("[ST] Export adapters verified under %s", install_dir)
     return install_dir
 
 
@@ -615,7 +628,8 @@ def lora_inputs(request, model_cfg, tmp_path_factory):
         request.addfinalizer(lambda: inputs["path"].unlink(missing_ok=True))
     inputs.update({key: model_dir / model_cfg[key] for key in ("task_a", "task_b")})
     for key in ("task_a", "task_b"):
-        _check_gguf(inputs[key], f"LoRA ST adapter {inputs[key].name}")
+        path = _require_key(inputs, key)
+        _check_gguf(path, f"LoRA ST adapter {path.name}")
     if model_cfg["quant_type"] == "q4_0":
         _check_gguf(model, "LoRA ST source")
         return inputs
@@ -666,8 +680,8 @@ def _lora_export_env(wheel):
 def _lora_export_commands(model_cfg, base_model, expanded, meta):
     """Describe the task A, task B and base exports in dependency order."""
     return (
-        ("task_a", ["--lora", str(expanded["task_a"]), "--output-lora-meta", str(meta)]),
-        ("task_b", ["--lora", str(expanded["task_b"]), "--input-lora-meta", str(meta)]),
+        ("task_a", ["--lora", str(_require_key(expanded, "task_a")), "--output-lora-meta", str(meta)]),
+        ("task_b", ["--lora", str(_require_key(expanded, "task_b")), "--input-lora-meta", str(meta)]),
         ("base", [
             "--model", str(base_model), "--quant-type", model_cfg["quant_type"],
             "--input-lora-meta", str(meta), "--max-length", str(model_cfg["max_length"]),

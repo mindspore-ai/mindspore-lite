@@ -22,7 +22,7 @@ from lora.apply_lora import apply_lora_file
 from lora.lora_layout import jcs_dumps
 from lora.lora_pack import pack_tensors
 from utils.export_quant import QuantizationConfig, apply_shared_weight, quantize_linear_ops
-from utils.omc_compiler import build_omg_command
+from utils.omc_compiler import OmgOptions, build_omg_command
 from utils.onnx_postprocess import validate_contract
 from utils.quantization import QuantType, get_quant_preset
 
@@ -46,7 +46,7 @@ def _projection_graph(sequence):
     ]
     weight = np.tile(np.arange(-4, 4, dtype=np.float16), (128, 16))
     nodes = [
-        helper.make_node("MatMul", ["inputs_embeds", "decoder"], ["hidden"], name=PROJECTION + "/MatMul"),
+        helper.make_node("MatMul", ["inputs_embeds", "decoder"], ["hidden"], name='/'.join((PROJECTION, "MatMul"))),
         helper.make_node("MatMul", ["hidden", "head"], ["logits"], name="/lm_head/MatMul"),
     ]
     graph = helper.make_graph(
@@ -68,7 +68,7 @@ def test_q3_lora_retains_packing_and_q4_head_on_9030(tmp_path, sequence):
     embedding = apply_shared_weight(model)
     assert embedding.quant_type is QuantType.Q4_0
     nodes = {node.name: node for node in model.graph.node}
-    projection = nodes[PROJECTION + "/MatMul_quant"]
+    projection = nodes['/'.join((PROJECTION, "MatMul_quant"))]
     before = next(weight.SerializeToString() for weight in model.graph.initializer
                   if weight.name == projection.input[1])
     assert projection.op_type == "MsQuant3N0Group32"
@@ -76,9 +76,9 @@ def test_q3_lora_retains_packing_and_q4_head_on_9030(tmp_path, sequence):
     assert nodes["/lm_head/MatMul_quant"].input[1] == "embedding_weight"
     assert nodes["/lm_head/MatMul_quant"].op_type == "MsLMHeadQ4N0"
     meta = pack_tensors({
-        PROJECTION + "/lora_a/weight": np.ones((128, 16), dtype=np.int8),
-        PROJECTION + "/lora_a/scale": np.full((4, 16), 0.125, dtype=np.float16),
-        PROJECTION + "/lora_b/weight": np.full((16, 128), 0.25, dtype=np.float16),
+        '/'.join((PROJECTION, "lora_a/weight")): np.ones((128, 16), dtype=np.int8),
+        '/'.join((PROJECTION, "lora_a/scale")): np.full((4, 16), 0.125, dtype=np.float16),
+        '/'.join((PROJECTION, "lora_b/weight")): np.full((16, 128), 0.25, dtype=np.float16),
     }, str(tmp_path))
     meta_path = tmp_path / "lora_meta.json"
     assert meta_path.read_bytes() == jcs_dumps(meta)
@@ -89,14 +89,15 @@ def test_q3_lora_retains_packing_and_q4_head_on_9030(tmp_path, sequence):
     assert before in [weight.SerializeToString() for weight in rewritten.graph.initializer]
     validate_contract(str(model_path), 1, embedding_quant_method=QuantType.Q4_0, inplace_cache=True, has_lora=True)
     nodes = {node.name: node for node in rewritten.graph.node}
-    assert nodes[PROJECTION + "/MsLoraA"].input == ["inputs_embeds", "lora_weights"]
-    assert nodes[PROJECTION + "/LoraAdd"].output == ["hidden"]
+    assert nodes['/'.join((PROJECTION, "MsLoraA"))].input == ["inputs_embeds", "lora_weights"]
+    assert nodes['/'.join((PROJECTION, "LoraAdd"))].output == ["hidden"]
     assert nodes["/lm_head/MatMul_quant"].input == ["hidden", "embedding_weight", "skip_lmhead"]
     command = build_omg_command(
         str(model_path), str(tmp_path / "q3"),
         {"num_layers": 1, "hidden_size": 128, "vocab_size": 128, "num_heads": 2, "num_kv_heads": 1},
-        64, (1, 64), QuantType.Q4_0, platform="kirin9030", omg="/ddk/omg",
-        save_external_weights=True, lora_total_bytes=meta["total_bytes"],
+        64, (1, 64), QuantType.Q4_0,
+        OmgOptions(platform="kirin9030", omg="/ddk/omg",
+                   save_external_weights=True, lora_total_bytes=meta["total_bytes"]),
     )
     assert "--platform=kirin9030" in command
     assert "--save_weights_as_external_data=true" in command
