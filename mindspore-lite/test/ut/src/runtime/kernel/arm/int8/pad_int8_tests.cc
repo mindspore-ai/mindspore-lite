@@ -243,4 +243,46 @@ TEST_F(TestPadInt8, PadInt8TestInit4) {
   delete ctx;
   free(correct);
 }
+
+TEST_F(TestPadInt8, InvalidThirdInputRejectedWithoutCrash) {
+  for (int mode = 0; mode < 2; ++mode) {
+    std::vector<lite::Tensor *> inputs;
+    std::vector<lite::Tensor *> outputs;
+    auto *param = reinterpret_cast<PadParameter *>(calloc(1, sizeof(PadParameter)));
+    ASSERT_NE(param, nullptr);
+    auto *input = new Tensor(kNumberTypeInt8, {3}, NHWC, lite::Category::VAR);
+    ASSERT_EQ(lite::RET_OK, input->MallocData());
+    int8_t input_data[] = {1, 1, 1};
+    memcpy(input->MutableData(), input_data, sizeof(input_data));
+    LiteQuantParam quant = {0.31228156f, 10};
+    input->AddQuantParam(quant);
+    inputs.push_back(input);
+    inputs.push_back(new Tensor(kNumberTypeInt8, {1}, NHWC, lite::Category::VAR));
+    auto *constant_value = new Tensor(kNumberTypeInt8, {1}, NHWC, lite::Category::VAR);
+    if (mode == 0) {
+      ASSERT_EQ(lite::RET_OK, constant_value->MallocData());
+      *reinterpret_cast<int8_t *>(constant_value->MutableData()) = 5;
+    }
+    inputs.push_back(constant_value);
+    auto *output = new Tensor(kNumberTypeInt8, {7}, NHWC, lite::Category::VAR);
+    ASSERT_EQ(lite::RET_OK, output->MallocData());
+    output->AddQuantParam(quant);
+    outputs.push_back(output);
+    int paddings[] = {0, 0, 0, 0, 0, 0, 2, 2};
+    memcpy(param->paddings_, paddings, sizeof(paddings));
+    param->padding_length = 2;
+    auto *ctx = new lite::InnerContext;
+    ASSERT_EQ(lite::RET_OK, ctx->Init());
+    auto *pad = new kernel::PadInt8CPUKernel(&param->op_parameter_, inputs, outputs, ctx);
+    EXPECT_NE(lite::RET_OK, pad->Prepare());
+    delete pad;
+    delete ctx;
+    for (auto *tensor : inputs) {
+      delete tensor;
+    }
+    for (auto *tensor : outputs) {
+      delete tensor;
+    }
+  }
+}
 }  // namespace mindspore

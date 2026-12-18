@@ -55,6 +55,8 @@ int ArgMinMaxFP32Coder::ReSize() {
   ComputeStrides(output_shapes.data(), compute_.out_strides_, output_shapes.size());
   compute_.dims_size_ = static_cast<int>(input_shapes.size());
   compute_.axis_ = compute_.axis_ < 0 ? compute_.axis_ + compute_.dims_size_ : compute_.axis_;
+  MS_CHECK_TRUE_MSG(compute_.axis_ >= 0 && compute_.axis_ < compute_.dims_size_, RET_ERROR,
+                    "ArgMinMax axis is out of range");
   MS_CHECK_TRUE_MSG(compute_.topk_ == 1, RET_ERROR, "Only support compute the indices of the max or min elements");
   return RET_OK;
 }

@@ -36,12 +36,33 @@ inline std::string GetBenchmarkIncludes() {
 #include "src/tensor.h"
 #include <time.h>
 #include <inttypes.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef ENABLE_FP16
 #include <arm_neon.h>
 #endif
+)";
+}
+
+// Strict non-negative integer parsing for generated benchmark arguments.
+inline std::string GetParseArgumentHelper() {
+  return R"(
+static bool ParseNonNegativeIntArg(const char *text, int *value) {
+  if (text == NULL || value == NULL || *text == '\0') {
+    return false;
+  }
+  errno = 0;
+  char *end = NULL;
+  long parsed = strtol(text, &end, 10);
+  if (errno != 0 || end == text || *end != '\0' || parsed < 0 || parsed > INT_MAX) {
+    return false;
+  }
+  *value = (int)parsed;
+  return true;
+}
 )";
 }
 
@@ -226,9 +247,9 @@ inline std::string GetWarmupAndBenchmark(const std::string &predict_call = "MSMo
   oss << R"(
   int warm_up_loop_count = 3;
   if (argc >= 8) {
-      warm_up_loop_count = atoi(argv[7]);
-      if (warm_up_loop_count < 0) {
-        printf("The warm up loop count error! Cannot be less than 0.\n");
+      if (!ParseNonNegativeIntArg(argv[7], &warm_up_loop_count)) {
+        printf("The warm up loop count error! It must be a non-negative integer.\n");
+        MSModelDestroy(&model_handle);
         return kMSStatusLiteParamInvalid;
       }
   }
@@ -249,7 +270,12 @@ inline std::string GetWarmupAndBenchmark(const std::string &predict_call = "MSMo
   }
 
   if (argc >= 4) {
-    int loop_count = atoi(argv[3]);
+    int loop_count = 0;
+    if (!ParseNonNegativeIntArg(argv[3], &loop_count) || loop_count <= 0) {
+      printf("The loop count error! It must be a positive integer.\n");
+      MSModelDestroy(&model_handle);
+      return kMSStatusLiteParamInvalid;
+    }
     printf("\nloop count: %d\n", loop_count);
     uint64_t start_time = GetTimeUs();
     for (int i = 0; i < loop_count; ++i) {

@@ -15,6 +15,7 @@
 """Qwen2.5 metadata geometry, artifact names and weight-source validation."""
 
 import json
+import tracemalloc
 from types import SimpleNamespace
 
 import numpy as np
@@ -202,6 +203,20 @@ def test_source_layers(tmp_path):
     (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weights}))
     with pytest.raises(ValueError, match=r"config layers=28, weight layers=28.*missing indices=\[27\].*\[28\]"):
         validate_qwen2_5_source_layers(tmp_path, 28)
+
+
+def test_source_layers_huge_count_does_not_allocate_large_set(tmp_path):
+    """Reject an implausibly large layer count without building set(range(layers))."""
+    weights = {"model.layers.0.self_attn.q_proj.weight": "model.safetensors"}
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weights}), encoding="utf-8")
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError, match="config layers=1000000, weight layers=1"):
+            validate_qwen2_5_source_layers(tmp_path, 1_000_000)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 1024 * 1024
 
 
 @pytest.mark.parametrize("count", [28, 24])

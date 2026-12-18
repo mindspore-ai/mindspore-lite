@@ -37,6 +37,10 @@ class GruCPUKernel : public LiteKernel {
  private:
   void FreeTmpBuffer();
   void FreeRunBuffer();
+  int ValidateInputs() const;
+  int ValidateTensorMetadata() const;
+  int ValidateGruDimensions(int64_t *hidden_size) const;
+  int ValidateStateAndOutputs(int64_t hidden_size) const;
   int InitParam();
   int MallocRunBuffer();
   int InitInputWeightBias();

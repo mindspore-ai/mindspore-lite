@@ -1,5 +1,5 @@
 /**
- * Copyright 2020 Huawei Technologies Co., Ltd
+ * Copyright 2020-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -13,6 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <cstdlib>
+#include <cstring>
 #include "src/common/log_adapter.h"
 #include "common/common_test.h"
 #include "src/litert/kernel/cpu/fp32/l2_norm_fp32.h"
@@ -164,6 +166,39 @@ TEST_F(TestL2NormFp32, Test4) {
   EXPECT_EQ(0, ret);
 
   ASSERT_EQ(0, CompareOutputData(output_data, expect.data(), output_size, err_tol_));
+}
+
+TEST_F(TestL2NormFp32, InvalidAxisRejected) {
+  float input_data[18] = {0};
+  float output_data[18] = {0};
+  const std::vector<int> shape = {1, 3, 2, 3};
+  in_tensor_.set_data_type(kNumberTypeFloat32);
+  in_tensor_.set_format(mindspore::NHWC);
+  in_tensor_.set_shape(shape);
+  out_tensor_.set_data_type(kNumberTypeFloat32);
+  out_tensor_.set_shape(shape);
+  in_tensor_.set_data(input_data);
+  out_tensor_.set_data(output_data);
+  auto *param = static_cast<L2NormParameter *>(std::malloc(sizeof(L2NormParameter)));
+  ASSERT_NE(param, nullptr);
+  std::memset(param, 0, sizeof(L2NormParameter));
+  param->axis_num_ = 1;
+  param->axis_[0] = 4;  // rank is 4, valid axes are 0..3
+  param->epsilon_ = 1e-6;
+  param->act_type_ = ActType_No;
+  param->op_parameter_.thread_num_ = 1;
+  desc = {kernel::KERNEL_ARCH::kCPU, kNumberTypeFloat32, NHWC, schema::PrimitiveType_L2NormalizeFusion};
+  ctx_ = lite::InnerContext();
+  ctx_.thread_num_ = 1;
+  ASSERT_EQ(lite::RET_OK, ctx_.Init());
+  auto creator = lite::KernelRegistry::GetInstance()->GetCreator(desc);
+  ASSERT_NE(creator, nullptr);
+  kernel_ = creator(inputs_, outputs_, reinterpret_cast<OpParameter *>(param), &ctx_, desc);
+  if (kernel_ == nullptr) {
+    std::free(param);
+  }
+  ASSERT_NE(kernel_, nullptr);
+  EXPECT_NE(kernel_->Prepare(), lite::RET_OK);
 }
 
 }  // namespace mindspore

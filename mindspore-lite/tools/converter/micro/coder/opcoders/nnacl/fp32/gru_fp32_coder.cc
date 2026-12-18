@@ -15,8 +15,12 @@
  */
 
 #include "coder/opcoders/nnacl/fp32/gru_fp32_coder.h"
+
 #include <cfloat>
+#include <initializer_list>
 #include <string>
+
+#include "coder/opcoders/nnacl/fp32/micro_validation.h"
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_fp32_serializer.h"
 #include "coder/log.h"
 #include "coder/opcoders/file_collector.h"
@@ -32,6 +36,9 @@ constexpr int kWeightRIndex = 2;
 constexpr int kGruBiasIndex = 3;
 constexpr int kSeqLenIndex = 4;
 constexpr int kHiddenStateIndex = 5;
+bool CalcGruFloatBufferBytes(std::initializer_list<int> dims, size_t *bytes) {
+  return CalcMicroFloatBufferBytes(dims, bytes);
+}
 }  // namespace
 
 bool IsGruInitialHTensor(const Tensor *tensor, int num_directions, int batch, int hidden_size) {
@@ -73,13 +80,20 @@ int GruFP32Coder::InitParam() {
 int GruFP32Coder::MallocRunBuffer(CoderContext *const context) {
   // LowMemory: only need gate buffer and tmp buffer
   buffer_[0] = nullptr;
-  int tmp_size = kGateNum * gru_param_->hidden_size_ * gru_param_->batch_;
-  buffer_[1] = reinterpret_cast<float *>(
-    allocator_->Malloc(kNumberTypeFloat32, gru_param_->seq_len_ * tmp_size * sizeof(float), kWorkspace));
+  size_t bytes = 0;
+  if (!CalcGruFloatBufferBytes({gru_param_->seq_len_, kGateNum, gru_param_->hidden_size_, gru_param_->batch_},
+                               &bytes)) {
+    MS_LOG(ERROR) << "GRU gate workspace size overflows.";
+    return RET_ERROR;
+  }
+  buffer_[1] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
   MS_CHECK_PTR(buffer_[1]);
   buffer_[C2NUM] = nullptr;
-  buffer_[C3NUM] =
-    reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, tmp_size * sizeof(float), kWorkspace));
+  if (!CalcGruFloatBufferBytes({kGateNum, gru_param_->hidden_size_, gru_param_->batch_}, &bytes)) {
+    MS_LOG(ERROR) << "GRU state workspace size overflows.";
+    return RET_ERROR;
+  }
+  buffer_[C3NUM] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
   MS_CHECK_PTR(buffer_[C3NUM]);
   return RET_OK;
 }

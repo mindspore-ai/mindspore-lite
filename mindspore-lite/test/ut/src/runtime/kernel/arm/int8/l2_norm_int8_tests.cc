@@ -19,6 +19,7 @@
 #include "common/common_test.h"
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/l2_norm_parameter.h"
+#include "nnacl_c/int8/l2_norm_int8.h"
 
 namespace mindspore {
 class TestL2NormInt8 : public mindspore::CommonTest {
@@ -134,5 +135,76 @@ TEST_F(TestL2NormInt8, norm2) {
   in_tensor.set_data(nullptr);
   out_tensor.set_data(nullptr);
   delete kernel;
+}
+
+TEST_F(TestL2NormInt8, rejectsAccumulatorOverflow) {
+  constexpr int kOverflowLength = 150000;
+  std::vector<int8_t> input_data(kOverflowLength, 127);
+  std::vector<int8_t> output_data(kOverflowLength, 0x5a);
+  lite::Tensor in_tensor(kNumberTypeInt8, {1, 1, 1, kOverflowLength});
+  lite::Tensor out_tensor(kNumberTypeInt8, {1, 1, 1, kOverflowLength});
+  in_tensor.set_data(input_data.data());
+  out_tensor.set_data(output_data.data());
+  in_tensor.AddQuantParam({1.0f / 127.0f, 0});
+  out_tensor.AddQuantParam({1.0f / 127.0f, 0});
+  std::vector<lite::Tensor *> inputs = {&in_tensor};
+  std::vector<lite::Tensor *> outputs = {&out_tensor};
+  auto *param = new (std::nothrow) L2NormParameter();
+  ASSERT_NE(param, nullptr);
+  param->op_parameter_.type_ = schema::PrimitiveType_L2NormalizeFusion;
+  param->axis_num_ = 1;
+  param->axis_[0] = -1;
+  param->epsilon_ = 1e-6;
+  param->shape_ = nullptr;
+  kernel::KernelKey desc = {kernel::KERNEL_ARCH::kCPU, kNumberTypeInt8, NHWC, schema::PrimitiveType_L2NormalizeFusion};
+  auto creator = lite::KernelRegistry::GetInstance()->GetCreator(desc);
+  ASSERT_NE(creator, nullptr);
+  auto ctx = std::make_shared<lite::InnerContext>();
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+  auto *kernel = creator(inputs, outputs, reinterpret_cast<OpParameter *>(param), ctx.get(), desc);
+  ASSERT_NE(kernel, nullptr);
+  EXPECT_EQ(lite::RET_ERROR, kernel->Prepare());
+  for (int8_t value : output_data) {
+    EXPECT_EQ(0x5a, value);
+  }
+  in_tensor.set_data(nullptr);
+  out_tensor.set_data(nullptr);
+  delete kernel;
+}
+
+TEST_F(TestL2NormInt8, DefaultPZeroUsesSquaredNormAndZeroSizeIsNoOp) {
+  int32_t shape[] = {1, 4};
+  L2NormQuantArg quant{};
+  quant.in_.scale_ = 1.0f / 127.0f;
+  quant.in_.zp_ = 0;
+  quant.out_.scale_ = 1.0f / 127.0f;
+  quant.out_.zp_ = 0;
+  quant.out_shift_ = 15;
+  quant.out_multiplier_ = 32513;
+  int8_t input[] = {127, 127, 127, 127};
+  int8_t out_p_zero[4] = {0, 0, 0, 0};
+  int8_t out_p_two[4] = {0, 0, 0, 0};
+  L2NormParameter param{};
+  param.shape_ = shape;
+  param.shape_num_ = 2;
+  param.axis_num_ = 1;
+  param.axis_[0] = 1;
+  param.p_ = 0;
+  EXPECT_EQ(NNACL_OK, L2NormalizationInt8(input, out_p_zero, &param, &quant, 0, 1));
+  param.p_ = Num2;
+  EXPECT_EQ(NNACL_OK, L2NormalizationInt8(input, out_p_two, &param, &quant, 0, 1));
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_EQ(out_p_two[i], out_p_zero[i]);
+  }
+  int8_t sentinel = 0x5a;
+  L2NormParameter zero_param{};
+  int32_t zero_shape[] = {1, 0};
+  zero_param.shape_ = zero_shape;
+  zero_param.shape_num_ = 2;
+  zero_param.axis_num_ = 1;
+  zero_param.axis_[0] = 1;
+  zero_param.p_ = 0;
+  EXPECT_EQ(NNACL_OK, L2NormalizationWithAxisInt8(&sentinel, &sentinel, &zero_param, &quant, 1, 0, 1, 1, 0, 1));
+  EXPECT_EQ(0x5a, sentinel);
 }
 }  // namespace mindspore

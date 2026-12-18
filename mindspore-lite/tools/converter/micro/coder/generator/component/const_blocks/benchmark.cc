@@ -250,6 +250,7 @@ static std::string GetBenchmarkSourceStr() {
 
 )RAW")
     .append(benchmark_common::GetBenchmarkIncludes())
+    .append(benchmark_common::GetParseArgumentHelper())
     .append(GetBenchmarkSourcePreambleStr())
     .append(GetBenchmarkSourcePrintTensorStr())
     .append(GetBenchmarkSourceMainStr())

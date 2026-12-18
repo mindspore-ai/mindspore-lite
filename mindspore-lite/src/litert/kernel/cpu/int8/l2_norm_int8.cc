@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 #include "src/litert/kernel/cpu/int8/l2_norm_int8.h"
+#include <algorithm>
+#include <cmath>
 #include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
@@ -24,6 +26,11 @@ using mindspore::lite::RET_OK;
 using mindspore::schema::PrimitiveType_L2NormalizeFusion;
 
 namespace mindspore::kernel {
+namespace {
+bool IsSupportedL2NormInt8P(int p) { return p == Num1 || p == Num2 || p == 0; }
+bool IsInt8ZeroPoint(int64_t zp) { return zp >= INT8_MIN && zp <= INT8_MAX; }
+}  // namespace
+
 const int kPrecisionQ15 = 15;
 L2NormInt8CPUKernel::~L2NormInt8CPUKernel() {
   if (quant_param_ != nullptr) {
@@ -62,7 +69,18 @@ int L2NormInt8CPUKernel::Prepare() {
   quant_param_->in_.zp_ = input_params.front().zeroPoint;
   quant_param_->out_.scale_ = static_cast<float>(output_params.front().scale);
   quant_param_->out_.zp_ = output_params.front().zeroPoint;
+  if (!std::isfinite(quant_param_->in_.scale_) || quant_param_->in_.scale_ <= 0.0f ||
+      !std::isfinite(quant_param_->out_.scale_) || quant_param_->out_.scale_ <= 0.0f ||
+      quant_param_->in_.zp_ < INT8_MIN || quant_param_->in_.zp_ > INT8_MAX || quant_param_->out_.zp_ < INT8_MIN ||
+      quant_param_->out_.zp_ > INT8_MAX) {
+    MS_LOG(ERROR) << "L2Norm int8 op requires finite positive scales and int8 zero points.";
+    return RET_ERROR;
+  }
   float divisor = 128.0f * quant_param_->out_.scale_;
+  if (!std::isfinite(divisor) || divisor <= 0.0f) {
+    MS_LOG(ERROR) << "L2Norm int8 output quantization scale is out of range.";
+    return RET_ERROR;
+  }
   float multiplier_f = 1.0f / divisor;
   quant_param_->out_shift_ = kPrecisionQ15;
   if (multiplier_f > (float)INT_MAX / (1 << kPrecisionQ15)) {
@@ -70,7 +88,48 @@ int L2NormInt8CPUKernel::Prepare() {
   } else {
     quant_param_->out_multiplier_ = (int32_t)roundf(multiplier_f * (1 << kPrecisionQ15));
   }
-  return ReSize();
+  auto ret = ReSize();
+  if (ret != RET_OK) {
+    return ret;
+  }
+  return CheckInt8Contract();
+}
+
+int L2NormInt8CPUKernel::CheckInt8Contract() const {
+  if (l2_norm_param_ == nullptr || quant_param_ == nullptr) {
+    return RET_ERROR;
+  }
+  if (in_tensors_.empty() || in_tensors_[0] == nullptr) {
+    return RET_ERROR;
+  }
+  const auto shape = in_tensors_[0]->shape();
+  if (l2_norm_param_->axis_num_ != 1 || shape.empty() || l2_norm_param_->shape_num_ != shape.size()) {
+    return RET_ERROR;
+  }
+  const int p = l2_norm_param_->p_;
+  if (!IsSupportedL2NormInt8P(p)) {
+    return RET_ERROR;
+  }
+  const int axis = l2_norm_param_->axis_[0];
+  if (axis < 0 || axis >= static_cast<int>(shape.size()) || shape[axis] < 0) {
+    return RET_ERROR;
+  }
+  if (shape[axis] == 0) {
+    return RET_OK;
+  }
+  const int64_t zp = quant_param_->in_.zp_;
+  if (!IsInt8ZeroPoint(zp)) {
+    return RET_ERROR;
+  }
+  const int64_t max_diff =
+    std::max(std::llabs(static_cast<int64_t>(INT8_MIN) - zp), std::llabs(static_cast<int64_t>(INT8_MAX) - zp));
+  const int64_t elements = shape[axis];
+  const int64_t max_norm = (p == Num2 || p == 0) ? max_diff * max_diff * elements : max_diff * elements;
+  if (max_norm > INT32_MAX) {
+    MS_LOG(ERROR) << "L2Norm int8 reduction size " << elements << " can overflow the fixed-point accumulator.";
+    return RET_ERROR;
+  }
+  return RET_OK;
 }
 
 int L2NormInt8Run(void *cdata, int task_id, float, float) {
@@ -84,8 +143,8 @@ int L2NormInt8Run(void *cdata, int task_id, float, float) {
 }
 
 int L2NormInt8CPUKernel::Run() {
-  if (l2_norm_param_->axis_num_ != 1) {
-    MS_LOG(ERROR) << "L2Norm support reduce on any specified axis, instead of all axis.";
+  if (CheckInt8Contract() != RET_OK) {
+    MS_LOG(ERROR) << "L2Norm int8 contract is not satisfied.";
     return RET_ERROR;
   }
   auto ret = ParallelLaunch(this->ms_context_, L2NormInt8Run, this, op_parameter_->thread_num_);

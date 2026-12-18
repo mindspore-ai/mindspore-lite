@@ -15,6 +15,7 @@
  */
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <vector>
 #include "common/common_test.h"
@@ -26,6 +27,7 @@
 #include "coder/allocator/allocator.h"
 #include "coder/generator/component/component.h"
 #include "coder/opcoders/nnacl/int8/softmax_int8_coder.h"
+#include "coder/opcoders/nnacl/fp32/micro_validation.h"
 
 namespace mindspore {
 class TestSoftmaxInt8Coder : public mindspore::CommonTest {
@@ -99,4 +101,87 @@ TEST_F(TestSoftmaxInt8Coder, SoftmaxInt8CoderWorkspaceSize2x1536x2Axis2) { Check
 TEST_F(TestSoftmaxInt8Coder, SoftmaxInt8CoderWorkspaceSize4DAxis2) { CheckSoftmaxInt8Workspace({1, 2, 3, 4}, 2); }
 
 TEST_F(TestSoftmaxInt8Coder, SoftmaxInt8CoderWorkspaceSizeNegativeAxis) { CheckSoftmaxInt8Workspace({2, 3, 4}, -1); }
+
+static void CheckSoftmaxInt8NormalizesNegativeAxis(const std::vector<int> &shape, int axis, int expected_axis) {
+  auto *allocator = lite::micro::MemoryAllocator::GetInstance();
+  allocator->Free();
+  lite::Tensor in_tensor(kNumberTypeInt8, shape);
+  lite::Tensor out_tensor(kNumberTypeInt8, shape);
+  lite::LiteQuantParam in_quant;
+  in_quant.scale = 0.0352941;
+  in_quant.zeroPoint = -128;
+  in_tensor.AddQuantParam(in_quant);
+  lite::LiteQuantParam out_quant;
+  out_quant.scale = 0.00392157;
+  out_quant.zeroPoint = -128;
+  out_tensor.AddQuantParam(out_quant);
+
+  lite::LiteGraph::Node node;
+  node.name_ = "Default/Softmax-op0";
+  lite::micro::nnacl::SoftMaxInt8Coder coder({&in_tensor}, {&out_tensor}, &node, 0, lite::micro::Target::kX86);
+  auto *param = static_cast<SoftmaxParameter *>(malloc(sizeof(SoftmaxParameter)));
+  ASSERT_NE(param, nullptr);
+  (void)memset(param, 0, sizeof(SoftmaxParameter));
+  param->op_parameter_.type_ = schema::PrimitiveType_Softmax;
+  param->axis_ = axis;
+  coder.set_parameter(reinterpret_cast<OpParameter *>(param));
+
+  lite::micro::CoderContext context(0);
+  ASSERT_EQ(coder.Prepare(&context), lite::RET_OK);
+  EXPECT_EQ(param->axis_, expected_axis);
+  allocator->Free();
+}
+
+static void CheckSoftmaxInt8RejectsAxis(const std::vector<int> &shape, int axis) {
+  auto *allocator = lite::micro::MemoryAllocator::GetInstance();
+  allocator->Free();
+  lite::Tensor in_tensor(kNumberTypeInt8, shape);
+  lite::Tensor out_tensor(kNumberTypeInt8, shape);
+  lite::LiteQuantParam in_quant;
+  in_quant.scale = 0.0352941;
+  in_quant.zeroPoint = -128;
+  in_tensor.AddQuantParam(in_quant);
+  lite::LiteQuantParam out_quant;
+  out_quant.scale = 0.00392157;
+  out_quant.zeroPoint = -128;
+  out_tensor.AddQuantParam(out_quant);
+
+  lite::LiteGraph::Node node;
+  node.name_ = "Default/Softmax-op0";
+  lite::micro::nnacl::SoftMaxInt8Coder coder({&in_tensor}, {&out_tensor}, &node, 0, lite::micro::Target::kX86);
+  auto *param = static_cast<SoftmaxParameter *>(malloc(sizeof(SoftmaxParameter)));
+  ASSERT_NE(param, nullptr);
+  (void)memset(param, 0, sizeof(SoftmaxParameter));
+  param->op_parameter_.type_ = schema::PrimitiveType_Softmax;
+  param->axis_ = axis;
+  coder.set_parameter(reinterpret_cast<OpParameter *>(param));
+
+  lite::micro::CoderContext context(0);
+  EXPECT_NE(coder.Prepare(&context), lite::RET_OK);
+  allocator->Free();
+}
+
+// Prepare accepts axes in [-n_dim, n_dim - 1]; all negative axes must be normalized
+// before input_shape_[axis] is read and before the axis is written into generated code.
+TEST_F(TestSoftmaxInt8Coder, NegativeAxisIsNormalizedBeforeCodegen) {
+  CheckSoftmaxInt8NormalizesNegativeAxis({2, 3, 4}, -2, 1);
+  CheckSoftmaxInt8NormalizesNegativeAxis({2, 3, 4}, -3, 0);
+}
+
+TEST_F(TestSoftmaxInt8Coder, OutOfRangeAxisRejected) {
+  CheckSoftmaxInt8RejectsAxis({2, 3, 4}, -4);
+  CheckSoftmaxInt8RejectsAxis({2, 3, 4}, 3);
+}
+
+// Shared float-workspace arithmetic used by the LSTM/GRU Micro coders.
+TEST(MicroWorkspaceArithmeticTest, SharedFloatBufferCalculatorRejectsOverflow) {
+  size_t bytes = 0;
+  EXPECT_FALSE(lite::micro::nnacl::CalcMicroFloatBufferBytes({4, 1024, 1024, 4097}, &bytes));
+  EXPECT_FALSE(lite::micro::nnacl::CalcMicroFloatBufferBytes({65537, 3, 65536, 65537}, &bytes));
+  EXPECT_FALSE(lite::micro::nnacl::CalcMicroFloatBufferBytes({0, 8}, &bytes));
+  EXPECT_FALSE(lite::micro::nnacl::CalcMicroFloatBufferBytes({std::numeric_limits<int>::max(), 3}, &bytes));
+  EXPECT_TRUE(lite::micro::nnacl::CalcMicroFloatBufferBytes({4, 2, 3, 4}, &bytes));
+  EXPECT_EQ(bytes, 4u * 2u * 3u * 4u * sizeof(float));
+}
+
 }  // namespace mindspore

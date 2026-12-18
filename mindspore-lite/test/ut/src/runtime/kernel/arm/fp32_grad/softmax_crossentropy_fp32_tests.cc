@@ -13,11 +13,14 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <cstdint>
 #include <iostream>
 #include <memory>
+#include <vector>
 #include "src/common/log_adapter.h"
 #include "common/common_test.h"
 #include "src/common/file_utils.h"
+#include "nnacl_c/fp32_grad/softmax_cross_entropy_with_logits.h"
 #include "src/litert/kernel/cpu/fp32_grad/sparse_softmax_cross_entropy_with_logits.h"
 #include "src/litert/kernel_registry.h"
 
@@ -115,6 +118,26 @@ TEST_F(TestSoftmaxCrossEntropyFp32, SoftmaxCrossEntropyFp32) {
   grad_tensor.set_data(nullptr);
   delete kernel_obj;
   MS_LOG(INFO) << "SoftmaxCrossEntropyFp32 passed";
+}
+
+TEST_F(TestSoftmaxCrossEntropyFp32, SparseLabelsOutOfRangeRejected) {
+  constexpr int kBatchSize = 2;
+  constexpr int kClassNum = 4;
+  std::vector<float> logits(kBatchSize * kClassNum, 0.5f);
+  std::vector<float> loss(kBatchSize, 0.0f);
+  std::vector<float> grads(kBatchSize * kClassNum, 0.0f);
+  std::vector<int32_t> labels = {0, 1 << 30};
+  EXPECT_NE(SparseSoftmaxCrossEntropyWithLogitsFp32(logits.data(), labels.data(), loss.data(), grads.data(), kBatchSize,
+                                                    kClassNum),
+            0);
+  labels = {-1, 0};
+  EXPECT_NE(SparseSoftmaxCrossEntropyWithLogitsFp32(logits.data(), labels.data(), loss.data(), grads.data(), kBatchSize,
+                                                    kClassNum),
+            0);
+  labels = {0, kClassNum - 1};
+  EXPECT_EQ(SparseSoftmaxCrossEntropyWithLogitsFp32(logits.data(), labels.data(), loss.data(), grads.data(), kBatchSize,
+                                                    kClassNum),
+            0);
 }
 
 }  // namespace mindspore

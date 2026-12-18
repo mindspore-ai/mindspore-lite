@@ -55,6 +55,7 @@ import logging
 import os
 import re
 from glob import glob
+from itertools import islice
 from typing import NamedTuple, Optional
 
 import numpy as np
@@ -281,10 +282,11 @@ def validate_qwen2_5_source_layers(model_path, layers):
         pattern = r"^model\.layers\.(\d+)\."
     matches = (re.match(pattern, name) for name in names)
     found = {int(match.group(1)) for match in matches if match}
-    expected = set(range(layers))
-    if found != expected:
-        missing = sorted(expected - found)[:8]
-        extra = sorted(found - expected)[:8]
+    # Do not materialize range(layers): layers is external input and may be huge.
+    expected_count = max(layers, 0)
+    extra = sorted(index for index in found if index >= expected_count)[:8]
+    if len(found) != expected_count or extra:
+        missing = list(islice((index for index in range(expected_count) if index not in found), 8))
         raise ValueError(f"config layers={layers}, weight layers={len(found)}, "
                          f"missing indices={missing}, extra indices={extra}")
 

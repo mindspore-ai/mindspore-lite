@@ -31,6 +31,120 @@ using mindspore::lite::RET_OK;
 using mindspore::schema::PrimitiveType_GRU;
 
 namespace mindspore::kernel {
+namespace {
+constexpr size_t kLegacyHiddenStateIdx = 4;
+bool SafeMulPositive(int64_t lhs, int64_t rhs, int64_t *product) {
+  if (lhs <= 0 || rhs <= 0 || lhs > INT64_MAX / rhs) {
+    return false;
+  }
+  *product = lhs * rhs;
+  return true;
+}
+}  // namespace
+
+int GruCPUKernel::ValidateInputs() const {
+  if (ValidateTensorMetadata() != RET_OK) {
+    return RET_ERROR;
+  }
+  int64_t hidden_size = 0;
+  if (ValidateGruDimensions(&hidden_size) != RET_OK) {
+    return RET_ERROR;
+  }
+  if (ValidateStateAndOutputs(hidden_size) != RET_OK) {
+    return RET_ERROR;
+  }
+  return RET_OK;
+}
+
+int GruCPUKernel::ValidateTensorMetadata() const {
+  if (gru_param_ == nullptr || out_tensors_.size() < C2NUM) {
+    MS_LOG(ERROR) << "GRU requires 5 or 6 inputs and at least 2 outputs.";
+    return RET_ERROR;
+  }
+  if (in_tensors_.size() != DIMENSION_5D && in_tensors_.size() != DIMENSION_6D) {
+    MS_LOG(ERROR) << "GRU requires 5 or 6 inputs.";
+    return RET_ERROR;
+  }
+  for (size_t i = 0; i < in_tensors_.size(); ++i) {
+    if (in_tensors_[i] == nullptr) {
+      MS_LOG(ERROR) << "GRU input " << i << " is null.";
+      return RET_ERROR;
+    }
+    const bool is_seq_lens = in_tensors_.size() == DIMENSION_6D && i == static_cast<size_t>(seq_len_index);
+    if (!is_seq_lens && in_tensors_[i]->data_type() != kNumberTypeFloat32) {
+      MS_LOG(ERROR) << "GRU input " << i << " must be a non-null float32 tensor.";
+      return RET_ERROR;
+    }
+  }
+  for (size_t i = 0; i < C2NUM; ++i) {
+    if (out_tensors_[i] == nullptr || out_tensors_[i]->data_type() != kNumberTypeFloat32) {
+      MS_LOG(ERROR) << "GRU output " << i << " must be a non-null float32 tensor.";
+      return RET_ERROR;
+    }
+  }
+  return RET_OK;
+}
+
+int GruCPUKernel::ValidateGruDimensions(int64_t *hidden_size) const {
+  const auto &x_shape = in_tensors_[0]->shape();
+  const auto &wg_shape = in_tensors_[1]->shape();
+  const auto &wr_shape = in_tensors_[2]->shape();
+  const auto &bias_shape = in_tensors_[3]->shape();
+  if (x_shape.size() != C3NUM || wg_shape.size() != C3NUM || wr_shape.size() != C3NUM || bias_shape.size() != C2NUM) {
+    MS_LOG(ERROR) << "GRU input, weights or bias rank mismatch.";
+    return RET_ERROR;
+  }
+  const int64_t directions = gru_param_->bidirectional_ ? C2NUM : C1NUM;
+  if (x_shape[0] <= 0 || x_shape[1] <= 0 || x_shape[C2NUM] <= 0) {
+    MS_LOG(ERROR) << "GRU input dimensions must be positive.";
+    return RET_ERROR;
+  }
+  if (wg_shape[1] <= 0 || wg_shape[1] % gate_num != 0 || wg_shape[0] != directions || wr_shape[0] != directions ||
+      bias_shape[0] != directions) {
+    MS_LOG(ERROR) << "GRU weight or bias dimensions are invalid.";
+    return RET_ERROR;
+  }
+  const int64_t hidden = wg_shape[1] / gate_num;
+  if (wg_shape[C2NUM] != x_shape[C2NUM] || wr_shape[1] != wg_shape[1] || wr_shape[C2NUM] != hidden ||
+      bias_shape[1] != hidden * C6NUM) {
+    MS_LOG(ERROR) << "GRU weight or bias shape is inconsistent with the input.";
+    return RET_ERROR;
+  }
+  *hidden_size = hidden;
+  return RET_OK;
+}
+
+int GruCPUKernel::ValidateStateAndOutputs(int64_t hidden_size) const {
+  const auto &x_shape = in_tensors_[0]->shape();
+  const size_t hidden_state_idx = in_tensors_.size() == DIMENSION_6D ? hidden_state_index : kLegacyHiddenStateIdx;
+  const int64_t directions = gru_param_->bidirectional_ ? C2NUM : C1NUM;
+  int64_t expected_hidden = 1;
+  if (!SafeMulPositive(directions, x_shape[1], &expected_hidden) ||
+      !SafeMulPositive(expected_hidden, hidden_size, &expected_hidden)) {
+    MS_LOG(ERROR) << "GRU hidden state element count overflows.";
+    return RET_ERROR;
+  }
+  int64_t expected_output = 1;
+  if (!SafeMulPositive(directions, x_shape[0], &expected_output) ||
+      !SafeMulPositive(expected_output, x_shape[1], &expected_output) ||
+      !SafeMulPositive(expected_output, hidden_size, &expected_output) ||
+      expected_output != out_tensors_[0]->ElementsNum() ||
+      in_tensors_[hidden_state_idx]->ElementsNum() != expected_hidden ||
+      out_tensors_[1]->ElementsNum() != expected_hidden) {
+    MS_LOG(ERROR) << "GRU output or initial hidden state shape is inconsistent with the input.";
+    return RET_ERROR;
+  }
+  if (in_tensors_.size() != DIMENSION_6D) {
+    return RET_OK;
+  }
+  const auto *seq_lens = in_tensors_[seq_len_index];
+  if (seq_lens->data_type() != kNumberTypeInt32 || seq_lens->ElementsNum() < x_shape[1]) {
+    MS_LOG(ERROR) << "GRU seq_lens must be int32 with at least batch elements.";
+    return RET_ERROR;
+  }
+  return RET_OK;
+}
+
 void GruCPUKernel::FreeTmpBuffer() {
   if (weight_g_ptr_ != nullptr) {
     MSLiteFree(weight_g_ptr_);
@@ -186,7 +300,7 @@ int GruCPUKernel::InitStateWeightBias() {
 
 int GruCPUKernel::Prepare() {
   CHECK_LESS_RETURN(in_tensors_.size(), DIMENSION_5D);
-  CHECK_LESS_RETURN(out_tensors_.size(), 1);
+  CHECK_LESS_RETURN(out_tensors_.size(), C2NUM);
   if (!InferShapeDone()) {
     return RET_OK;
   }
@@ -194,6 +308,9 @@ int GruCPUKernel::Prepare() {
 }
 
 int GruCPUKernel::ReSize() {
+  if (ValidateInputs() != RET_OK) {
+    return RET_ERROR;
+  }
   auto ret = InitParam();
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "GruCPUKernel InitParam error.";
@@ -258,6 +375,9 @@ int GruCPUKernel::MallocRunBuffer() {
 }
 
 int GruCPUKernel::Run() {
+  if (ValidateInputs() != RET_OK) {
+    return RET_ERROR;
+  }
   auto input = in_tensors_.at(kInputIndex);
   auto input_ptr = reinterpret_cast<float *>(input->data());
   CHECK_NULL_RETURN(input_ptr);

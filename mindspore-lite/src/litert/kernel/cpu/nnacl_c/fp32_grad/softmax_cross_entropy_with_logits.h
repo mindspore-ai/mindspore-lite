@@ -26,8 +26,9 @@ extern "C" {
 
 void ForwardPostExecute(const float *labels, const float *logits, float *grads, float *output2,
                         size_t number_of_classes, int batch_size);
-void SparseSoftmaxCrossEntropyWithLogitsFp32(const float *logits, const int32_t *labels, float *loss, float *grads,
-                                             int batch_size, int number_of_classes);
+// Returns 0 on success and non-zero when a label is outside [0, number_of_classes).
+int SparseSoftmaxCrossEntropyWithLogitsFp32(const float *logits, const int32_t *labels, float *loss, float *grads,
+                                            int batch_size, int number_of_classes);
 
 #ifdef __cplusplus
 }

@@ -38,6 +38,7 @@ class BatchnormInt8CPUKernel : public LiteKernel {
   int DoExecute(int tid);
 
  private:
+  void FreeConstTensor();
   int InitConstTensor();
   int InitFusedConstTensor();
   int SetQuantArgs();
