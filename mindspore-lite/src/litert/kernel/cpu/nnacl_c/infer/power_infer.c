@@ -64,14 +64,23 @@ int PowerInferShape(const TensorC *const *inputs, size_t inputs_size, TensorC **
     SetShapeArray(output_tensor, output_shape, ndim);
 
     param->broadcasting_ = has_broad_cast;
-    param->ndim_ = ndim;
-    memcpy(param->in_shape0_, in_shape0, ndim * sizeof(int));
-    memcpy(param->in_shape1_, in_shape1, ndim * sizeof(int));
-    memcpy(param->out_shape_, output_shape, ndim * sizeof(int));
-    for (int i = ndim - 1; i >= 0; i--) {
-      param->in_strides0_[i] = (i == ndim - 1) ? 1 : param->in_strides0_[i + 1] * param->in_shape0_[i + 1];
-      param->in_strides1_[i] = (i == ndim - 1) ? 1 : param->in_strides1_[i + 1] * param->in_shape1_[i + 1];
-      param->out_strides_[i] = (i == ndim - 1) ? 1 : param->out_strides_[i + 1] * param->out_shape_[i + 1];
+    if (ndim > DIMENSION_4D) {
+      if (has_broad_cast && NNACLGetElementNum(exp_tensor) != 1) {
+        return NNACL_ERR;
+      }
+      param->ndim_ = 0;
+    } else {
+      param->ndim_ = ndim;
+      if (ndim > 0) {
+        memcpy(param->in_shape0_, in_shape0, (size_t)ndim * sizeof(int));
+        memcpy(param->in_shape1_, in_shape1, (size_t)ndim * sizeof(int));
+        memcpy(param->out_shape_, output_shape, (size_t)ndim * sizeof(int));
+      }
+      for (int i = ndim - 1; i >= 0; i--) {
+        param->in_strides0_[i] = (i == ndim - 1) ? 1 : param->in_strides0_[i + 1] * param->in_shape0_[i + 1];
+        param->in_strides1_[i] = (i == ndim - 1) ? 1 : param->in_strides1_[i + 1] * param->in_shape1_[i + 1];
+        param->out_strides_[i] = (i == ndim - 1) ? 1 : param->out_strides_[i + 1] * param->out_shape_[i + 1];
+      }
     }
   } else {
     SetShapeTensor(output_tensor, x_tensor);

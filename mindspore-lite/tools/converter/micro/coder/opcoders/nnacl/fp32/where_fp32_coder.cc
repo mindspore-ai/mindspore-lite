@@ -100,6 +100,9 @@ static void GenDataBroadcast(NNaclFp32Serializer *code, const DataBroadcastParam
   const auto &out_shape = param.out_shape;
   int rank = static_cast<int>(out_shape.size());
   int src_rank = static_cast<int>(src_shape.size());
+  if (src_rank > rank) {
+    return;
+  }
 
   // Pad src_shape to match output rank (align to the right)
   std::vector<int> padded_src(rank, 1);
@@ -154,6 +157,7 @@ int WhereFP32Coder::DoCode(CoderContext *const context) {
     auto out_shape = output->shape();
     int c_rank = static_cast<int>(cond_shape.size());
     int o_rank = static_cast<int>(out_shape.size());
+    MS_CHECK_TRUE_RET(c_rank <= o_rank, RET_ERROR);
     int rank_diff = o_rank - c_rank;
     // Validate: each condition dim is either 1 or matches the corresponding output dim
     for (int d = c_rank - 1; d >= 0; d--) {
@@ -175,6 +179,12 @@ int WhereFP32Coder::DoCode(CoderContext *const context) {
   bool need_cond_multi_bc = (condition_num != output_num && condition_num != 1);
   bool need_x_multi_bc = (x_num != output_num && x_num != 1);
   bool need_y_multi_bc = (y_num != output_num && y_num != 1);
+  if (need_x_multi_bc) {
+    MS_CHECK_TRUE_RET(x->shape().size() <= output->shape().size(), RET_ERROR);
+  }
+  if (need_y_multi_bc) {
+    MS_CHECK_TRUE_RET(y->shape().size() <= output->shape().size(), RET_ERROR);
+  }
   bool need_multi_bc = need_cond_multi_bc || need_x_multi_bc || need_y_multi_bc;
 
   if (data_type_ == kNumberTypeInt8) {

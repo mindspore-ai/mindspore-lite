@@ -52,6 +52,13 @@ int ReverseSequenceFP32Coder::Prepare(CoderContext *const context) {
   ConvertAxisToPositive(input0->shape(), &(this->reverse_sequence_param_->batch_axis_));
   ConvertAxisToPositive(input0->shape(), &(this->reverse_sequence_param_->seq_axis_));
   this->reverse_sequence_param_->ndim_ = static_cast<int>(input0->shape().size());
+  MS_CHECK_TRUE_RET(this->reverse_sequence_param_->ndim_ > 0 && this->reverse_sequence_param_->ndim_ <= DIMENSION_5D,
+                    RET_ERROR);
+  MS_CHECK_TRUE_RET(this->reverse_sequence_param_->batch_axis_ >= 0 &&
+                      this->reverse_sequence_param_->batch_axis_ < this->reverse_sequence_param_->ndim_ &&
+                      this->reverse_sequence_param_->seq_axis_ >= 0 &&
+                      this->reverse_sequence_param_->seq_axis_ < this->reverse_sequence_param_->ndim_,
+                    RET_ERROR);
   for (int i = 0; i < this->reverse_sequence_param_->ndim_; i++) {
     this->reverse_sequence_param_->input_shape0_[i] = input0->DimensionSize(i);
     this->reverse_sequence_param_->output_shape_[i] = output->DimensionSize(i);

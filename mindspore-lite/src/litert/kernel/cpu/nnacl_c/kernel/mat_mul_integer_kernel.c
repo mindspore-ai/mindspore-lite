@@ -17,6 +17,7 @@
 #include "nnacl_c/kernel/mat_mul_integer_kernel.h"
 #include <stdlib.h>
 #include <string.h>
+#include "litert/allocator_dispatch.h"
 #include "nnacl_c/base/mat_mul_integer.h"
 #include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/mat_mul_integer_parameter.h"
@@ -128,7 +129,7 @@ KernelBase *CreateMatMulInteger(OpParameter *param, int data_type) {
   if (param == NULL || (data_type != kNumberTypeInt8 && data_type != kNumberTypeUInt8)) {
     return NULL;
   }
-  KernelBase *kernel = (KernelBase *)malloc(sizeof(KernelBase));
+  KernelBase *kernel = (KernelBase *)MSLiteMalloc(sizeof(KernelBase));
   NNACL_MALLOC_CHECK_NULL_RETURN_NULL(kernel);
   (void)memset(kernel, 0, sizeof(KernelBase));
   kernel->Prepare = MatMulIntegerPrepare;

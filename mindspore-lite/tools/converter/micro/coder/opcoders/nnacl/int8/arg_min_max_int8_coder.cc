@@ -45,12 +45,12 @@ int ArgMinMaxInt8Coder::ReSize() {
   Tensor *input_tensor = input_tensors_.at(FIRST_INPUT);
   CHECK_NULL_RETURN(input_tensor);
   std::vector<int> input_shapes = input_tensor->shape();
-  MS_CHECK_TRUE_RET(!input_shapes.empty(), RET_ERROR);
+  MS_CHECK_TRUE_RET(!input_shapes.empty() && input_shapes.size() <= COMM_SHAPE_SIZE, RET_ERROR);
   ComputeStrides(input_shapes.data(), compute_.in_strides_, input_shapes.size());
   Tensor *output_tensor = output_tensors_.at(OUTPUT_INDEX);
   CHECK_NULL_RETURN(output_tensor);
   std::vector<int> output_shapes = output_tensor->shape();
-  MS_CHECK_TRUE_RET(!output_shapes.empty(), RET_ERROR);
+  MS_CHECK_TRUE_RET(!output_shapes.empty() && output_shapes.size() <= COMM_SHAPE_SIZE, RET_ERROR);
   ComputeStrides(output_shapes.data(), compute_.out_strides_, output_shapes.size());
   compute_.dims_size_ = static_cast<int>(input_shapes.size());
   compute_.axis_ = compute_.axis_ < 0 ? compute_.axis_ + compute_.dims_size_ : compute_.axis_;

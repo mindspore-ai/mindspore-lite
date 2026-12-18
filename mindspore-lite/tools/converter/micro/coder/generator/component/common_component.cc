@@ -915,6 +915,11 @@ void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
         << "    }\n"
         << "  }\n";
   }
+  if (isStaticAlloc) {
+    ofs << "#ifdef ENABLE_FP16\n"
+        << "  MSTensorResetStaticTransformBuf();\n"
+        << "#endif\n";
+  }
   ofs << "  const void *inputs_data_array[" << inputs_num << "];\n";
   ofs << "  int expect_types[" << inputs_num << "] = {";
   for (size_t i = 0; i < inputs_num; ++i) {

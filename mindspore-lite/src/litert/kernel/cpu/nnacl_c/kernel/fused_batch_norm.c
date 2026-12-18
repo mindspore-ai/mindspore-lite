@@ -129,7 +129,29 @@ int FusedBatchNormBatchnorm2Scale(FusedBatchNormStruct *fused_batch_norm, const 
   return NNACL_OK;
 }
 
+static void FusedBatchNormFreeConstBuffers(FusedBatchNormStruct *fused_batch_norm) {
+  ExecEnv *env = fused_batch_norm->bn_.base_.env_;
+  if (fused_batch_norm->scale_ != NULL) {
+    env->Free(env->allocator_, fused_batch_norm->scale_);
+    fused_batch_norm->scale_ = NULL;
+  }
+  if (fused_batch_norm->offset_ != NULL) {
+    env->Free(env->allocator_, fused_batch_norm->offset_);
+    fused_batch_norm->offset_ = NULL;
+  }
+  if (fused_batch_norm->bn_.mean_ != NULL) {
+    env->Free(env->allocator_, fused_batch_norm->bn_.mean_);
+    fused_batch_norm->bn_.mean_ = NULL;
+  }
+  if (fused_batch_norm->bn_.variance_ != NULL) {
+    env->Free(env->allocator_, fused_batch_norm->bn_.variance_);
+    fused_batch_norm->bn_.variance_ = NULL;
+  }
+  fused_batch_norm->is_scale_ = false;
+}
+
 int FusedBatchNormInitConstTensor(FusedBatchNormStruct *fused_batch_norm) {
+  FusedBatchNormFreeConstBuffers(fused_batch_norm);
   TensorC *scale_tensor = fused_batch_norm->bn_.base_.in_[SECOND_INPUT];
   TensorC *offset_tensor = fused_batch_norm->bn_.base_.in_[THIRD_INPUT];
   TensorC *mean_tensor = fused_batch_norm->bn_.base_.in_[FOURTH_INPUT];

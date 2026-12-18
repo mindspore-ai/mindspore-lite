@@ -59,7 +59,7 @@ class ConcatInt8Coder final : public OperatorCoder {
 
  private:
   ConcatParameter *concat_param_{nullptr};
-  ConcatInt8Args micro_concat_;
+  ConcatInt8Args micro_concat_{};
 };
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_NNACL_INT8_CONCAT_INT8_CODER_H_

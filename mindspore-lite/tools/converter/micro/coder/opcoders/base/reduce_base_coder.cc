@@ -102,6 +102,9 @@ int ReduceBaseCoder::CheckParameters() {
 }
 
 int ReduceBaseCoder::OptimizeAxes() {
+  if (input_tensors_.size() <= 1) {
+    return RET_OK;
+  }
   size_t input_rank = input_tensor_->shape().size();
   Tensor *axes_tensor = input_tensors_.at(1);
   int ori_num_axes = axes_tensor->ElementsNum();

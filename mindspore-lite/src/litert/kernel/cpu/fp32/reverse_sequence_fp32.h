@@ -35,7 +35,7 @@ class ReverseSequenceCPUKernel : public LiteKernel {
   int Run() override;
 
  private:
-  ReverseSequenceQuantArg quant_param_;
+  ReverseSequenceQuantArg quant_param_{};
   void ConvertAxisToPositive(const std::vector<int> shape, int *axis) const;
   int CalcCountPreAxis(const std::vector<int> shape, int axis) const;
   int CalcCountAfterAxis(const std::vector<int> shape, int axis) const;

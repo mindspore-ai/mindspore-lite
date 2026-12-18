@@ -15,6 +15,7 @@
  */
 
 #include "coder/opcoders/nnacl/fp32/fill_fp32_coder.h"
+#include <climits>
 #include <cmath>
 #include "coder/opcoders/file_collector.h"
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_fp32_serializer.h"
@@ -38,11 +39,9 @@ int FillFP32Coder::Prepare(CoderContext *context) {
       elem_num *= out_shape[i];
     }
   }
-  // Second fallback: use first input (value) element count = 1, meaning
-  // we fill at least 1 element (the scalar). The actual count is determined
-  // at runtime from the resolved output shape.
-  if (elem_num <= 0) {
-    elem_num = 1;
+  if (elem_num <= 0 || elem_num > INT_MAX) {
+    MS_LOG(ERROR) << "FillFP32Coder invalid output element num: " << elem_num;
+    return RET_ERROR;
   }
   fill_struct_.data_size_ = static_cast<int>(elem_num);
   fill_struct_.thread_sz_count_ = MSMIN(thread_num_, fill_struct_.data_size_);

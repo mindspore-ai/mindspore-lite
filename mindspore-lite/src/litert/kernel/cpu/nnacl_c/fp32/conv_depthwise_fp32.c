@@ -156,11 +156,12 @@ int DepthwiseConvFp32(float *output_data, const float *input_data, const float *
           }
         }
       }
+      float *row_out = output_data + ((n * OH + oh) * OW * C_out);
       if (relu) {
-        Fp32Relu(output_data, N * OH * OW * C_out, output_data);
+        Fp32Relu(row_out, OW * C_out, row_out);
       }
       if (relu6) {
-        Fp32Relu6(output_data, N * OH * OW * C_out, output_data);
+        Fp32Relu6(row_out, OW * C_out, row_out);
       }
     }
   }

@@ -20,22 +20,27 @@
 
 void DoReverseInt8(const int8_t *input, int8_t *output, int elem_size, const int *shape, int shape_size,
                    const int *axis, int num_axis) {
+  if (input == NULL || output == NULL || shape == NULL || axis == NULL || elem_size <= 0 || shape_size <= 0 ||
+      num_axis <= 0 || num_axis > REVERSE_SHAPE_MAX_SIZE) {
+    return;
+  }
   int strides[REVERSE_SHAPE_MAX_SIZE];
   int in_count[REVERSE_SHAPE_MAX_SIZE];
-  int out_count[REVERSE_SHAPE_MAX_SIZE];
 
-  // compute strides, in_count, out_count for each reversed axis
+  // compute strides and in_count for each reversed axis
   for (int i = 0; i < num_axis; i++) {
     int a = axis[i];
+    if (a < 0 || a >= shape_size || shape[a] <= 0) {
+      return;
+    }
     strides[i] = 1;
     for (int j = a + 1; j < shape_size; j++) {
+      if (shape[j] <= 0) {
+        return;
+      }
       strides[i] *= shape[j];
     }
     in_count[i] = shape[a];
-    out_count[i] = 1;
-    for (int j = 0; j < a; j++) {
-      out_count[i] *= shape[j];
-    }
   }
 
   // compute reversed position for each element and copy
