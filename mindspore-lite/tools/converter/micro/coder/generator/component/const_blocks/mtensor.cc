@@ -145,6 +145,9 @@ enum TypeTransMode {
 };
 
 void *TransformInput(MSTensorHandle tensor, int expect_type, bool *type_changed);
+#ifdef ENABLE_FP16
+void MSTensorResetStaticTransformBuf(void);
+#endif
 
 size_t DataTypeSize(const MSDataType type);
 MSTensorHandle MSTensorCreate(const char *name, MSDataType type, const int64_t *shape, size_t shape_num,
@@ -507,6 +510,9 @@ void *TransformInput(MSTensorHandle tensor, int expect_type, bool *type_changed)
   if (tensor == NULL) {
     return NULL;
   }
+  if (type_changed != NULL) {
+    *type_changed = false;
+  }
   MicroTensor* micro_tensor = (MicroTensor*)(tensor);
   int cur_type = micro_tensor->type;
   if (cur_type == expect_type) {
@@ -575,8 +581,14 @@ const char TENSOR_SOURCE_STATIC[] = R"RAW(
 #include <stdio.h>
 
 static char g_static_tensor_buf[__MICRO_TENSOR_STATIC_BUF_SIZE__];
+static size_t g_static_tensor_buf_offset = 0;
 #ifdef ENABLE_FP16
 static char g_static_transform_buf[__MICRO_TENSOR_STATIC_BUF_SIZE__];
+static size_t g_static_transform_buf_offset = 0;
+
+// Called once per MSModelPredict before its inputs are transformed, so slices from the
+// previous predict can be reused and the offset does not grow across predicts.
+void MSTensorResetStaticTransformBuf(void) { g_static_transform_buf_offset = 0; }
 #endif
 
 size_t DataTypeSize(const MSDataType type) {
@@ -657,13 +669,16 @@ void *MSTensorGetMutableData(const MSTensorHandle tensor) {
     return micro_tensor->data;
   }
   size_t data_size = MSTensorGetDataSize(tensor);
-  if (data_size > sizeof(g_static_tensor_buf)) {
+  size_t aligned_size = (data_size + 7U) & ~((size_t)7U);
+  if (aligned_size < data_size || aligned_size > sizeof(g_static_tensor_buf) - g_static_tensor_buf_offset) {
     printf("MSTensorGetMutableData failed, data_size exceeds static buffer size.");
     return NULL;
   }
+  void *ptr = g_static_tensor_buf + g_static_tensor_buf_offset;
+  g_static_tensor_buf_offset += aligned_size;
   micro_tensor->owned = false;
-  micro_tensor->data = g_static_tensor_buf;
-  return g_static_tensor_buf;
+  micro_tensor->data = ptr;
+  return ptr;
 }
 
 int64_t MSTensorGetElementNum(const MSTensorHandle tensor) {
@@ -706,6 +721,9 @@ void *TransformInput(MSTensorHandle tensor, int expect_type, bool *type_changed)
   if (tensor == NULL) {
     return NULL;
   }
+  if (type_changed != NULL) {
+    *type_changed = false;
+  }
   MicroTensor* micro_tensor = (MicroTensor*)(tensor);
   int cur_type = micro_tensor->type;
   if (cur_type == expect_type) {
@@ -722,31 +740,45 @@ void *TransformInput(MSTensorHandle tensor, int expect_type, bool *type_changed)
   }
 #ifdef ENABLE_FP16
   int shape_size = micro_tensor->ndim;
-  int num = 1;
+  int64_t num = 1;
   for (int i = 0; i < shape_size; ++i) {
+    if (micro_tensor->shape[i] <= 0 || num > (int64_t)sizeof(g_static_transform_buf) / micro_tensor->shape[i]) {
+      printf("TransformInput failed, tensor shape invalid or exceeds static transform buffer size.");
+      return NULL;
+    }
     num *= micro_tensor->shape[i];
   }
   if (type_trans_mode == TypeTransMode_FP32_TO_FP16) {
-    void *expect_input_fp16 = (void *)g_static_transform_buf;
-    if (expect_input_fp16 == NULL) {
-      printf("TransformInput failed, expect_input_fp16 is NULL.");
+    if ((size_t)num > sizeof(g_static_transform_buf) / sizeof(float16_t)) {
+      printf("TransformInput failed, fp16 data_size exceeds static transform buffer size.");
       return NULL;
     }
-    Fp32CastToFp16((float *)micro_tensor->data, (float16_t *)expect_input_fp16, num);
-    if (type_changed != NULL) {
-      *type_changed = true;
+    size_t fp16_size = (size_t)num * sizeof(float16_t);
+    size_t fp16_aligned_size = (fp16_size + 7U) & ~((size_t)7U);
+    if (fp16_aligned_size < fp16_size ||
+        fp16_aligned_size > sizeof(g_static_transform_buf) - g_static_transform_buf_offset) {
+      printf("TransformInput failed, fp16 data_size exceeds static transform buffer size.");
+      return NULL;
     }
+    void *expect_input_fp16 = (void *)(g_static_transform_buf + g_static_transform_buf_offset);
+    g_static_transform_buf_offset += fp16_aligned_size;
+    Fp32CastToFp16((float *)micro_tensor->data, (float16_t *)expect_input_fp16, (int)num);
     return expect_input_fp16;
   } else if (type_trans_mode == TypeTransMode_FP16_TO_FP32) {
-    void *expect_input_fp32 = (void *)g_static_transform_buf;
-    if (expect_input_fp32 == NULL) {
-      printf("TransformInput failed, expect_input_fp32 is NULL.");
+    if ((size_t)num > sizeof(g_static_transform_buf) / sizeof(float)) {
+      printf("TransformInput failed, fp32 data_size exceeds static transform buffer size.");
       return NULL;
     }
-    Fp16CastToFp32((float16_t *)micro_tensor->data, (float *)expect_input_fp32, num);
-    if (type_changed != NULL) {
-      *type_changed = true;
+    size_t fp32_size = (size_t)num * sizeof(float);
+    size_t fp32_aligned_size = (fp32_size + 7U) & ~((size_t)7U);
+    if (fp32_aligned_size < fp32_size ||
+        fp32_aligned_size > sizeof(g_static_transform_buf) - g_static_transform_buf_offset) {
+      printf("TransformInput failed, fp32 data_size exceeds static transform buffer size.");
+      return NULL;
     }
+    void *expect_input_fp32 = (void *)(g_static_transform_buf + g_static_transform_buf_offset);
+    g_static_transform_buf_offset += fp32_aligned_size;
+    Fp16CastToFp32((float16_t *)micro_tensor->data, (float *)expect_input_fp32, (int)num);
     return expect_input_fp32;
   }
 #endif

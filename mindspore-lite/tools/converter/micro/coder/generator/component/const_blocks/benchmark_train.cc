@@ -366,6 +366,7 @@ int main(int argc, const char **argv) {
   int ret = MSModelBuild(model_handle, NULL, 0, kMSModelTypeMindIR, ms_context_handle);
   MSContextDestroy(&ms_context_handle);
   if (ret != kMSStatusSuccess) {
+    MSModelDestroy(&model_handle);
     printf("MSModelBuild failed, ret: %d\n", ret);
     return ret;
   }
@@ -389,18 +390,21 @@ int main(int argc, const char **argv) {
   MSTensorHandleArray inputs_handle = MSModelGetInputs(model_handle);
   if (inputs_handle.handle_list == NULL) {
     printf("MSModelGetInputs failed, ret: %d", ret);
-    return ret;
+    MSModelDestroy(&model_handle);
+    return kMSStatusLiteError;
   }
   MSTensorHandleArray labels_handle = MSModelGetLabels(model_handle);
   if (labels_handle.handle_list == NULL) {
     printf("MSModelGetLabels failed, ret: %d", ret);
-    return ret;
+    MSModelDestroy(&model_handle);
+    return kMSStatusLiteError;
   }
 
   MSTensorHandleArray outputs_handle = MSModelGetOutputs(model_handle);
   if (!outputs_handle.handle_list) {
     printf("MSModelGetOutputs failed, ret: %d", ret);
-    return ret;
+    MSModelDestroy(&model_handle);
+    return kMSStatusLiteError;
   }
 
   MSTensorHandleArray predict_inputs_handle = {inputs_handle.handle_num, inputs_handle.handle_list};
@@ -473,6 +477,7 @@ int main(int argc, const char **argv) {
   if (argc >= 4) {
     warm_up_loop_count = atoi(argv[3]);
     if (warm_up_loop_count < 0) {
+      MSModelDestroy(&model_handle);
       printf("The warm up loop count error! Cannot be less than 0.\n");
       return kMSStatusLiteParamInvalid;
     }
@@ -496,6 +501,7 @@ int main(int argc, const char **argv) {
   if (argc >= 3) {
     loop_count = atoi(argv[2]);
     if (loop_count < 1) {
+      MSModelDestroy(&model_handle);
       printf("The train loop count error! It should be greater than 0.\n");
       return kMSStatusLiteParamInvalid;
     }
@@ -617,6 +623,7 @@ int main(int argc, const char **argv) {
     }
     ret = CompareOutputs(outputs_handle, &calib_tensors, calib_num, cosine_distance_threshold);
     if (ret != kMSStatusSuccess) {
+      FreeCalibTensors(&calib_tensors, calib_num);
       MSModelDestroy(&model_handle);
       return ret;
     }

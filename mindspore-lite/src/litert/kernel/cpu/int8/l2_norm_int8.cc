@@ -99,6 +99,7 @@ int L2NormInt8CPUKernel::L2NormalizationInt8Run(int task_id) {
   auto input_tensor = static_cast<lite::Tensor *>(in_tensors().front());
   int8_t *input_data = static_cast<int8_t *>(in_tensors().front()->MutableData());
   CHECK_NULL_RETURN(input_data);
+  MS_CHECK_TRUE_MSG(!input_tensor->shape().empty(), RET_ERROR, "Input shape of L2Norm is empty.");
   MS_CHECK_GT(input_tensor->shape().back(), 0, RET_ERROR);
   MS_CHECK_GT(input_tensor->ElementsNum(), 0, RET_ERROR);
   int8_t *output_data = static_cast<int8_t *>(out_tensors().front()->MutableData());
@@ -122,6 +123,11 @@ int L2NormInt8CPUKernel::L2NormalizationWithAxisInt8Run(int task_id) {
   int8_t *output_data = static_cast<int8_t *>(out_tensors().front()->MutableData());
   CHECK_NULL_RETURN(output_data);
   int target_axis = l2_norm_param_->axis_[0];
+  if (target_axis < 0 || target_axis >= static_cast<int>(input_tensor->shape().size())) {
+    MS_LOG(ERROR) << "L2NormInt8 invalid target_axis: " << target_axis
+                  << ", shape size: " << input_tensor->shape().size();
+    return RET_ERROR;
+  }
   int axis_size = input_tensor->shape()[target_axis];
   int left_size = 1;
   for (int i = 0; i < target_axis; ++i) {

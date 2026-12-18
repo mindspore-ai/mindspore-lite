@@ -41,6 +41,10 @@ int SliceInt8Coder::ReSize() {
   MS_CHECK_TRUE_MSG(input->shape().size() == static_cast<size_t>(size_tensor->ElementsNum()), RET_ERROR,
                     "The size tensor is invalid.");
 
+  if (slice_struct_.param_length_ > DIMENSION_8D) {
+    MS_LOG(ERROR) << "input dimension num should <= " << DIMENSION_8D;
+    return RET_ERROR;
+  }
   for (int i = 0; i < slice_struct_.param_length_; ++i) {
     slice_struct_.shape_[i] = input->shape().at(i);
     slice_struct_.begin_[i] = begin_data[i];

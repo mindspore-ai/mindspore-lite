@@ -64,7 +64,7 @@ class PadInt8CPUKernel : public LiteKernel {
   int out_strides[DEFAULT_PAD_NDIMS] = {0};
   int mirror_offset_ = 0;
   bool is_within_boundary_ = false;
-  PadQuantArg pad_quant_arg_;
+  PadQuantArg pad_quant_arg_{};
 };
 }  // namespace mindspore::kernel
 #endif  // MINDSPORE_LITE_SRC_RUNTIME_KERNEL_CPU_INT8_PAD_INT8_H_

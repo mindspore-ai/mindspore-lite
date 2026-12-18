@@ -63,6 +63,10 @@ int BatchnormInt8CPUKernel::SetQuantArgs() {
   CHECK_LESS_RETURN(scale->quant_params().size(), 1);
   CHECK_LESS_RETURN(offset->quant_params().size(), 1);
   CHECK_LESS_RETURN(output->quant_params().size(), 1);
+  if (quant_param_ != nullptr) {
+    free(quant_param_);
+    quant_param_ = nullptr;
+  }
   quant_param_ = reinterpret_cast<BatchNormQuantArg *>(malloc(sizeof(BatchNormQuantArg)));
   if (quant_param_ == nullptr) {
     MS_LOG(ERROR) << "Malloc BatchNormQuantArg for BatchNorm int8 op failed!";
@@ -110,6 +114,14 @@ int BatchnormInt8CPUKernel::InitConstTensor() {
   MS_CHECK_GT(mean->ElementsNum(), 0, RET_ERROR);
   MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(mean->ElementsNum(), sizeof(float)), RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(mean->ElementsNum()) * sizeof(float));
+  if (alpha_addr_ != nullptr) {
+    MSLiteFree(alpha_addr_);
+    alpha_addr_ = nullptr;
+  }
+  if (beta_addr_ != nullptr) {
+    MSLiteFree(beta_addr_);
+    beta_addr_ = nullptr;
+  }
   alpha_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(mean->ElementsNum()) * sizeof(float)));
   if (alpha_addr_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
@@ -179,6 +191,14 @@ int BatchnormInt8CPUKernel::InitFusedConstTensor() {
   MS_CHECK_GT(mean->ElementsNum(), 0, RET_ERROR);
   MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(mean->ElementsNum(), sizeof(float)), RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(mean->ElementsNum()) * sizeof(float));
+  if (alpha_addr_ != nullptr) {
+    MSLiteFree(alpha_addr_);
+    alpha_addr_ = nullptr;
+  }
+  if (beta_addr_ != nullptr) {
+    MSLiteFree(beta_addr_);
+    beta_addr_ = nullptr;
+  }
   alpha_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(mean->ElementsNum()) * sizeof(float)));
   if (alpha_addr_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";

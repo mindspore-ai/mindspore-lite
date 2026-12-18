@@ -140,6 +140,10 @@ int L2NormCPUKernel::CalcL2NormSpecifiedAxis(int task_id) const {
   auto shape = input->shape();
   MS_CHECK_TRUE_MSG(!shape.empty(), RET_ERROR, "Input shape of L2Norm is empty.");
   int target_axis = l2_norm_param_->axis_[0];
+  if (target_axis < 0 || target_axis >= static_cast<int>(shape.size())) {
+    MS_LOG(ERROR) << "L2Norm invalid target_axis: " << target_axis << ", shape size: " << shape.size();
+    return RET_ERROR;
+  }
   int axis_size = shape[target_axis];
   int left_size = 1;
   for (int i = 0; i < target_axis; ++i) {

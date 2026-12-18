@@ -55,6 +55,10 @@ int HardTanhInt8CPUKernel::Prepare() {
 int HardTanhInt8CPUKernel::ReSize() {
   element_size_ = in_tensors_.at(0)->ElementsNum();
   thread_count_ = MSMIN(element_size_, op_parameter_->thread_num_);
+  if (thread_count_ <= 0) {
+    thread_stride_ = 0;
+    return RET_OK;
+  }
   thread_stride_ = UP_DIV(element_size_, thread_count_);
   return RET_OK;
 }
@@ -75,8 +79,8 @@ int HardTanhInt8CPUKernel::DoActivation(int taskId) const {
     return RET_OK;
   }
 
-  HardTanhQuantInt8(input_data, output_data, current_size, clip_parameter->min_val_, clip_parameter->max_val_,
-                    &hard_tanh_quant_);
+  HardTanhQuantInt8(input_data + taskId * thread_stride_, output_data + taskId * thread_stride_, current_size,
+                    clip_parameter->min_val_, clip_parameter->max_val_, &hard_tanh_quant_);
   return RET_OK;
 }
 

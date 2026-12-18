@@ -18,6 +18,7 @@
 #include <memory>
 #include <vector>
 #include "schema/model_generated.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/kernel_registry.h"
 #include "include/errorcode.h"
 #include "include/securec.h"
@@ -178,7 +179,7 @@ LiteKernel *LstmInt8KernelCreator(const std::vector<lite::Tensor *> &inputs, con
   auto *kernel = new (std::nothrow) LstmInt8CPUKernel(parameter, inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(ERROR) << "kernel is nullptr";
-    free(parameter);
+    MSLiteFree(parameter);
     return nullptr;
   }
   return kernel;

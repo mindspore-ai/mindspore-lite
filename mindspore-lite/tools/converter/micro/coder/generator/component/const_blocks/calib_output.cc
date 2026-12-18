@@ -143,11 +143,16 @@ int ReadCalibData(const char *calib_data_path, CalibTensor **calib_tensor_pointe
           dims = atoi(p);
         }
         if (j >= 2 && j - 2 < dims) {
-          if (elements > kInt32Max / atoi(p)) {
+          int dim_val = atoi(p);
+          if (dim_val <= 0 || elements > kInt32Max / dim_val) {
             printf("Elements calculation overflow.");
+            free(calib_tensors[*calib_num].tensor_name);
+            calib_tensors[*calib_num].tensor_name = NULL;
+            FreeCalibTensors(&calib_tensors, *calib_num);
+            fclose(file);
             return kMSStatusLiteError;
           }
-          elements *= atoi(p);
+          elements *= dim_val;
           if (j - 2 == dims - 1) {
             calib_tensors[*calib_num].elemets_num_ = elements;
             break;

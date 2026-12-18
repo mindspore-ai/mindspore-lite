@@ -72,6 +72,8 @@ int DivInt8Coder::DoCode(CoderContext *const context) {
     ArithmeticParameter tile_para = {0};
     tile_para.broadcasting_ = broadcast_;
     auto out_shape = output_tensor_->shape();
+    MS_CHECK_TRUE_MSG(out_shape.size() <= ARITHMETIC_SUPPORT_DIMS_NUM, RET_ERROR,
+                      "Div output shape size exceeds max supported dims.");
     tile_para.ndim_ = out_shape.size();
     auto in_shape0 = input0_->shape();
     MS_CHECK_TRUE_MSG(out_shape.size() >= in_shape0.size(), RET_ERROR,

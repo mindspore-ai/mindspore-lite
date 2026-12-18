@@ -249,7 +249,8 @@ int ReduceOptimizeAxes(ReduceStruct *reduce) {
     }
   } else {
     if (axes_tensor->data_type_ == kNumberTypeInt32 || axes_tensor->data_type_ == kNumberTypeInt) {
-      NNACL_CHECK_FALSE(NNACLGetSize(axes_tensor) == 0, NNACL_REDUCE_AXES_TENSOR_ERROR);
+      NNACL_CHECK_FALSE(NNACLGetSize(axes_tensor) == 0 || NNACLGetSize(axes_tensor) > sizeof(reduce->axes_),
+                        NNACL_REDUCE_AXES_TENSOR_ERROR);
       reduce->num_axes_ = ori_num_axes;
       (void)memcpy(reduce->axes_, axes_tensor->data_, NNACLGetSize(axes_tensor));
     } else {
@@ -271,6 +272,7 @@ int ReduceOptimizeAxes(ReduceStruct *reduce) {
       }
       reduce->num_axes_ = unique_axes_count;
       if (unique_axes_count > MAX_SHAPE_SIZE) {
+        free(unique_ori_axes);
         return NNACL_REDUCE_AXES_TENSOR_ERROR;
       }
       (void)memcpy(reduce->axes_, unique_ori_axes, unique_axes_count * sizeof(int));

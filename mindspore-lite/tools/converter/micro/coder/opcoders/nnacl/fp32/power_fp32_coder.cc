@@ -59,7 +59,10 @@ int PowerFP32Coder::DoCode(CoderContext *const context) {
             "power_fp32.c",
           });
   NNaclFp32Serializer code;
-  if (broadcast && !is_scalar_broadcast) {
+  if (exp_tensor_ == nullptr) {
+    code.CodeStruct("pow_parameter", *pow_param);
+    code.CodeFunction("Power", input_tensor_, "&pow_parameter.power_", output_tensor_, len, scale_, shift_, true);
+  } else if (broadcast && !is_scalar_broadcast) {
     code.CodeStruct("pow_parameter", *pow_param);
     code.CodeFunction("PowerWithBroadcast", input_tensor_, exp_tensor_, output_tensor_, len, scale_, shift_,
                       "&pow_parameter");

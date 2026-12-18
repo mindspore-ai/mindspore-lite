@@ -179,6 +179,7 @@ int main(int argc, const char **argv) {
     printf("MSModelBuildFromFile failed, ret: %d\n", ret);
     free(model_buffer);
     model_buffer = NULL;
+    MSModelDestroy(&model_handle);
     return ret;
   }
   if (model_buffer) {
@@ -189,7 +190,8 @@ int main(int argc, const char **argv) {
   MSTensorHandleArray inputs_handle = MSModelGetInputs(model_handle);
   if (inputs_handle.handle_list == NULL) {
     printf("MSModelGetInputs failed, ret: %d", ret);
-    return ret;
+    MSModelDestroy(&model_handle);
+    return kMSStatusLiteError;
   }
   size_t inputs_num = inputs_handle.handle_num;
   void *inputs_binbuf[inputs_num];
@@ -207,6 +209,11 @@ int main(int argc, const char **argv) {
     void *input_data = MSTensorGetMutableData(inputs_handle.handle_list[i]);
     if (input_data == NULL) {
       printf("MSTensorGetMutableData failed");
+      for (size_t j = i; j < inputs_num; ++j) {
+        free(inputs_binbuf[j]);
+        inputs_binbuf[j] = NULL;
+      }
+      MSModelDestroy(&model_handle);
       return kMSStatusLiteError;
     }
     memcpy(input_data, inputs_binbuf[i], inputs_size[i]);
@@ -217,7 +224,8 @@ int main(int argc, const char **argv) {
   MSTensorHandleArray outputs_handle = MSModelGetOutputs(model_handle);
   if (!outputs_handle.handle_list) {
     printf("MSModelGetOutputs failed, ret: %d", ret);
-    return ret;
+    MSModelDestroy(&model_handle);
+    return kMSStatusLiteError;
   }
 )RAW");
 }

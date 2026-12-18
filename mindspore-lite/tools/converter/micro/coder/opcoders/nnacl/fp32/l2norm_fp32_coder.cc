@@ -54,8 +54,8 @@ int L2NormFP32Coder::DoCode(CoderContext *const context) {
     code << (i == 0 ? "" : ", ") << in_shape.at(i);
   }
   code << "};\n";
-  code << "  l2_norm_parm.shape_ = (int *)l2_norm_shape_;\n";
   code.CodeStruct("l2_norm_parm", *param_);
+  code << "  l2_norm_parm.shape_ = (int *)l2_norm_shape_;\n";
   Collect(context, {"nnacl_c/fp32/l2_norm_fp32.h"}, {"l2_norm_fp32.c"});
   if (param_->axis_num_ == 1 && param_->axis_[0] == static_cast<int>(param_->shape_num_) - 1) {
     CHECK_LESS_RETURN(shape[static_cast<int>(param_->shape_num_) - 1], 0);
@@ -63,6 +63,10 @@ int L2NormFP32Coder::DoCode(CoderContext *const context) {
     code.CodeFunction("ThreadTrailingAxis", input_tensor_, output_tensor_, "&l2_norm_parm", 0, outer_size);
   } else if (param_->axis_num_ == 1) {
     int target_axis = param_->axis_[0];
+    if (target_axis < 0 || target_axis >= static_cast<int>(shape.size())) {
+      MS_LOG(ERROR) << "L2NormFP32Coder invalid axis: " << target_axis << ", shape size: " << shape.size();
+      return RET_ERROR;
+    }
     int axis_size = shape[target_axis];
     int left_size = 1;
     for (int i = 0; i < target_axis; ++i) {
