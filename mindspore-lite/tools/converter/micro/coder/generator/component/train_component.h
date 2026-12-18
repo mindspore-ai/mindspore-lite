@@ -46,7 +46,7 @@ void CodeMSModelLoadWeight(std::ofstream &ofs, const int model_index);
 void CodeMSModelLoadWeightUnsupported(std::ofstream &ofs, const int model_index);
 void CodeLoadTrainWeightState(std::ofstream &ofs, const int model_index);
 void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
-                                const Configurator &config);
+                                const Configurator &config, const std::map<Tensor *, size_t> &file_offsets);
 void CodeCopyTrainOutputsState(std::ofstream &ofs, const int model_index);
 int CodeCopyTrainOutputsImplement(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx);
 }  // namespace mindspore::lite::micro

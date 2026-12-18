@@ -32,7 +32,7 @@ void CodeModelParamsState(std::ofstream &ofs, const std::map<std::string, Tensor
 void CodeModelParamsData(std::ofstream &ofs, const std::map<std::string, Tensor *> &weights);
 
 void SaveDataToNet(const std::unique_ptr<CoderContext> &ctx, const std::string &net_file, bool keep_weight,
-                   size_t *weight_size);
+                   size_t *weight_size, std::map<Tensor *, size_t> *file_offsets);
 void CodeModelParamsForNet(std::ofstream &hofs, std::ofstream &cofs, const std::unique_ptr<CoderContext> &ctx,
                            const Configurator &config);
 
