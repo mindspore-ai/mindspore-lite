@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "include/errorcode.h"
+#include "nnacl_c/op_base.h"
 #include "nnacl_c/transpose_parameter.h"
 #include "schema/inner/ops_generated.h"
 #include "tools/converter/micro/coder/log.h"
@@ -82,15 +83,32 @@ int QasTransposeTrainNodeCoder::Prepare(const TrainNodeCodegenContext &context) 
                     RET_ERROR, "QAS Transpose backward requires data, permutation, output, dy and dx.");
   const auto *input = ForwardTensorOf(context.graph, forward->inputs.front());
   const auto *output = ForwardTensorOf(context.graph, forward->outputs.front());
-  if (!(IsQasDataTensor(input) && IsQasDataTensor(output) &&
-        input->tensor->ElementsNum() == output->tensor->ElementsNum() &&
-        input->tensor->shape().size() == output->tensor->shape().size())) {
-    MS_LOG(ERROR) << "QAS Transpose requires equal-size, equal-rank quantized tensors: " << context.node.name;
-    return RET_NOT_SUPPORT;
-  }
+  MS_CHECK_TRUE_MSG(
+    IsQasDataTensor(input) && IsQasDataTensor(output) && input->tensor->data_type() == output->tensor->data_type(),
+    RET_NOT_SUPPORT, "QAS Transpose requires matching quantized types.");
+  const auto input_shape = input->tensor->shape();
+  const auto output_shape = output->tensor->shape();
+  MS_CHECK_TRUE_MSG(
+    !input_shape.empty() && input_shape.size() <= MAX_SHAPE_SIZE && input_shape.size() == output_shape.size(),
+    RET_NOT_SUPPORT, "QAS Transpose requires equal, supported input and output ranks.");
   std::vector<int32_t> perm;
-  return ReadPermutation(ForwardTensorOf(context.graph, forward->inputs.at(kPermutationInputIndex)),
-                         static_cast<int>(input->tensor->shape().size()), &perm);
+  MS_CHECK_RET_CODE(ReadPermutation(ForwardTensorOf(context.graph, forward->inputs.at(kPermutationInputIndex)),
+                                    static_cast<int>(input_shape.size()), &perm),
+                    "read QAS Transpose permutation failed.");
+  size_t bytes = sizeof(float);
+  for (size_t axis = 0; axis < perm.size(); ++axis) {
+    const int dim = output_shape[axis];
+    MS_CHECK_TRUE_MSG(dim > 0 && dim == input_shape[perm[axis]], RET_ERROR,
+                      "QAS Transpose output shape does not match permutation.");
+    MS_CHECK_TRUE_MSG(!SIZE_MUL_OVERFLOW(bytes, static_cast<size_t>(dim)), RET_NOT_SUPPORT,
+                      "QAS Transpose gradient size overflows.");
+    bytes *= static_cast<size_t>(dim);
+  }
+  const auto *dy = context.memory_plan.GetGradObject(context.node.input_grad_ids.front());
+  const auto *dx = context.memory_plan.GetGradObject(context.node.output_grad_ids.front());
+  MS_CHECK_TRUE_MSG(dy != nullptr && dx != nullptr && dy->bytes == bytes && dx->bytes == bytes, RET_NOT_SUPPORT,
+                    "QAS Transpose requires size-matched FP32 gradients.");
+  return RET_OK;
 }
 
 int QasTransposeTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, CoderContext *coder_context) const {

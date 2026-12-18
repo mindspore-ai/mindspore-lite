@@ -10,6 +10,8 @@
 #include "tools/converter/micro/coder/config.h"
 #include "tools/converter/micro/coder/train/fp32_train_node_coder_registry.h"
 #include "tools/converter/micro/coder/train/opcoders/adam_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/broadcast_to_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/cast_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/abs_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/activation_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/add_train_node_coder.h"
@@ -19,7 +21,9 @@
 #include "tools/converter/micro/coder/train/opcoders/gather_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/conv3d_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/grad_accum_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/instance_norm_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/loss_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/lstm_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/matmul_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/mul_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/optimizer_train_node_coder.h"
@@ -60,6 +64,18 @@ int RegisterDefaultFp32TrainNodeCoders(Fp32TrainNodeCoderRegistry *registry) {
   MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_MatMulFusion,
                                        []() { return std::make_unique<MatMulTrainNodeCoder>(); }),
                     "register FP32 MatMul backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_LSTM,
+                                       []() { return std::make_unique<LSTMTrainNodeCoder>(); }),
+                    "register FP32 LSTM backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_BroadcastTo,
+                                       []() { return std::make_unique<BroadcastToTrainNodeCoder>(); }),
+                    "register FP32 BroadcastTo backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_Cast,
+                                       []() { return std::make_unique<CastTrainNodeCoder>(); }),
+                    "register FP32 Cast identity backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_InstanceNorm,
+                                       []() { return std::make_unique<InstanceNormTrainNodeCoder>(); }),
+                    "register FP32 InstanceNorm backward coder failed.");
   MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_FullConnection,
                                        []() { return std::make_unique<MatMulTrainNodeCoder>(); }),
                     "register FP32 FullConnection backward coder failed.");

@@ -225,6 +225,15 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const LstmParamete
                  lstm_parameter.has_bias_);
 }
 
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const LstmGradParameter &lstm_grad_parameter) {
+  CodeBaseStruct<false>(
+    "LstmGradParameter", name, lstm_grad_parameter.op_parameter_, lstm_grad_parameter.input_size_,
+    lstm_grad_parameter.hidden_size_, lstm_grad_parameter.seq_len_, lstm_grad_parameter.batch_,
+    lstm_grad_parameter.output_step_, lstm_grad_parameter.bidirectional_, lstm_grad_parameter.zoneout_cell_,
+    lstm_grad_parameter.zoneout_hidden_, lstm_grad_parameter.input_row_align_, lstm_grad_parameter.input_col_align_,
+    lstm_grad_parameter.state_row_align_, lstm_grad_parameter.state_col_align_, lstm_grad_parameter.has_bias_);
+}
+
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const DeQuantArg &de_quant_arg) {
   // this clusters is meaningless which will be supported in future
   CodeBaseStruct("DeQuantArg", name, de_quant_arg.scale, de_quant_arg.zeroPoint, de_quant_arg.var_corr,

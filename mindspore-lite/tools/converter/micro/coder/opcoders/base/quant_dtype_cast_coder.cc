@@ -1,5 +1,5 @@
 /**
- * Copyright 2021 Huawei Technologies Co., Ltd
+ * Copyright 2021-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -66,6 +66,14 @@ int QuantDTypeCastCoder::DoCode(CoderContext *const context) {
           });
   Serializer code;
   code.precision(kPrecision);
+  constexpr int kMinSymmetricDequantElements = 256;
+  if (target_ == kRiscV && IsInt8ToFp32Dequant(src_dtype, dst_dtype) && quant_arg.zeroPoint == 0 &&
+      num_unit_thread >= kMinSymmetricDequantElements) {
+    code.CodeFunction("DoDequantizeInt8ToFp32ZeroPoint0", input_tensor_, output_tensor_, quant_arg.scale,
+                      num_unit_thread);
+    context->AppendCode(code.str());
+    return RET_OK;
+  }
   if (src_dtype == TypeId::kNumberTypeInt8 && dst_dtype == TypeId::kNumberTypeFloat32) {
     code.CodeFunction(
       Configurator::GetInstance()->target() == kRiscV ? "DoDequantizeInt8ToFp32LowMemory" : "DoDequantizeInt8ToFp32",

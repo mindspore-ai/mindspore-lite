@@ -1,5 +1,5 @@
 /**
- * Copyright 2020 Huawei Technologies Co., Ltd
+ * Copyright 2020-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -40,6 +40,13 @@ int DoChannelColFp32ToInt8(const float *real_values, int8_t *quant_values, float
                            int row_length, int32_t min_value, int32_t max_value);
 int DoQuantizeFp32ToInt8FromUint8Source(const float *real_values, int8_t *quant_values, float scale, int32_t zp,
                                         int size, int32_t min_value, int32_t max_value);
+// Used only by generated code with a symmetric INT8 input.
+static inline void DoDequantizeInt8ToFp32ZeroPoint0(const int8_t *input, float *output, float scale, int size) {
+  for (int i = 0; i < size; ++i) {
+    output[i] = input[i] * scale;
+  }
+}
+
 #ifdef ENABLE_ARM64
 void Fp32ToInt8_arm64(const float *real_values, int8_t *quant_values, float scale, int32_t zp, int size,
                       int32_t min_value, int32_t max_value);

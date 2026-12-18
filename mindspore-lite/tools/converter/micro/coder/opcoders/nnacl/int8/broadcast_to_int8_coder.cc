@@ -67,6 +67,14 @@ int BroadcastToInt8Coder::Resize() {
     MS_LOG(ERROR) << "BroadcastToInt8Coder only supports int8 input and output.";
     return RET_INPUT_PARAM_INVALID;
   }
+  const auto &input_quant = input_tensor_->quant_params();
+  const auto &output_quant = output_tensor_->quant_params();
+  if (input_quant.size() != 1 || output_quant.size() != 1 || input_quant.front().scale <= 0.0 ||
+      output_quant.front().scale <= 0.0 || input_quant.front().scale != output_quant.front().scale ||
+      input_quant.front().zeroPoint != output_quant.front().zeroPoint) {
+    MS_LOG(ERROR) << "BroadcastToInt8Coder requires identical positive per-tensor input/output quantization.";
+    return RET_NOT_SUPPORT;
+  }
 
   const auto &input_shape = input_tensor_->shape();
   const auto &output_shape = output_tensor_->shape();

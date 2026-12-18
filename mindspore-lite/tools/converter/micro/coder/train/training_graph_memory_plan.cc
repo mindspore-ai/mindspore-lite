@@ -39,6 +39,7 @@ void TrainingGraphMemoryPlan::Clear() {
   objects.clear();
   forward_object_ids.clear();
   grad_object_ids.clear();
+  scratch_object_ids.clear();
   reusable_graph_arena_bytes = 0;
   workspace_peak_bytes = 0;
   persistent_bytes = 0;
@@ -52,6 +53,14 @@ void TrainingGraphMemoryPlan::Clear() {
 const TrainingMemoryObject *TrainingGraphMemoryPlan::GetGradObject(GradTensorId grad_tensor_id) const {
   auto iter = grad_object_ids.find(grad_tensor_id);
   if (iter == grad_object_ids.end() || iter->second >= objects.size()) {
+    return nullptr;
+  }
+  return &objects.at(iter->second);
+}
+
+const TrainingMemoryObject *TrainingGraphMemoryPlan::GetScratchObject(TrainNodeId node_id) const {
+  auto iter = scratch_object_ids.find(node_id);
+  if (iter == scratch_object_ids.end() || iter->second >= objects.size()) {
     return nullptr;
   }
   return &objects.at(iter->second);
@@ -131,7 +140,27 @@ int TrainingGraphMemoryPlan::BindTrainWeightOffsets(const std::map<Tensor *, siz
 }
 
 int TrainingGraphMemoryPlan::Validate() const {
+  for (const auto &item : scratch_object_ids) {
+    MS_CHECK_TRUE_MSG(item.second < objects.size(), RET_ERROR, "scratch memory object id is out of range.");
+    const auto &object = objects.at(item.second);
+    MS_CHECK_TRUE_MSG(object.id == item.second && object.kind == TrainingMemoryObjectKind::kScratch, RET_ERROR,
+                      "scratch memory mapping does not reference a scratch object.");
+    MS_CHECK_TRUE_MSG(object.producers.size() == 1 && object.producers.front() == item.first &&
+                        object.consumers.size() == 1 && object.consumers.front() == item.first,
+                      RET_ERROR, "scratch memory mapping does not match its train node.");
+    auto step_iter = schedule.node_to_step.find(item.first);
+    MS_CHECK_TRUE_MSG(step_iter != schedule.node_to_step.end() && object.first_use == step_iter->second &&
+                        object.last_use == step_iter->second,
+                      RET_ERROR, "scratch memory lifetime does not match its scheduled train node.");
+    MS_CHECK_TRUE_MSG(object.lifetime == TrainingMemoryLifetimeKind::kTemporary &&
+                        object.data_type == kNumberTypeFloat32 && object.alignment == kDefaultTrainingMemoryAlignment,
+                      RET_ERROR, "scratch memory object has invalid allocation properties.");
+  }
   for (const auto &object : objects) {
+    if (object.kind == TrainingMemoryObjectKind::kScratch) {
+      MS_CHECK_TRUE_MSG(object.producers.size() == 1 && GetScratchObject(object.producers.front()) == &object,
+                        RET_ERROR, "scratch memory object is missing a consistent node mapping.");
+    }
     const bool is_optimizer_state = object.kind == TrainingMemoryObjectKind::kOptimizerState;
     MS_CHECK_TRUE_MSG(is_optimizer_state == (object.optimizer_state_role != OptimizerStateRole::kUnknown), RET_ERROR,
                       "optimizer state role does not match memory object kind.");

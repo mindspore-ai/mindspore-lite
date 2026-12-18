@@ -17,11 +17,19 @@
 #ifndef MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_TRAIN_TRAIN_NODE_CODER_H_
 #define MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_TRAIN_TRAIN_NODE_CODER_H_
 
+#include <cstddef>
+#include "include/errorcode.h"
 #include "tools/converter/micro/coder/config.h"
 #include "tools/converter/micro/coder/context.h"
 #include "tools/converter/micro/coder/train/training_address_resolver.h"
 
 namespace mindspore::lite::micro {
+struct TrainNodeScratchQueryContext {
+  const TrainNode &node;
+  const TrainingGraph &graph;
+  const MicroTrainParam &train_param;
+};
+
 struct TrainNodeCodegenContext {
   const TrainNode &node;
   const TrainingGraph &graph;
@@ -33,6 +41,14 @@ struct TrainNodeCodegenContext {
 class TrainNodeCoder {
  public:
   virtual ~TrainNodeCoder() = default;
+  virtual int QueryScratchBytes(const TrainNodeScratchQueryContext &context, size_t *bytes) const {
+    (void)context;
+    if (bytes == nullptr) {
+      return RET_NULL_PTR;
+    }
+    *bytes = 0;
+    return RET_OK;
+  }
   virtual int Prepare(const TrainNodeCodegenContext &context) const = 0;
   virtual int DoCode(const TrainNodeCodegenContext &context, CoderContext *coder_context) const = 0;
 };

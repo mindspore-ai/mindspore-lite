@@ -369,6 +369,7 @@ int CoderTrainSession::BuildTrainingMemoryPlan() {
     return RET_ERROR;
   }
   MS_CHECK_RET_CODE(ret, "analyze training graph memory failed.");
+  MS_CHECK_RET_CODE(AppendTrainNodeScratchObjects(), "append train-node scratch objects failed.");
   MemoryManager memory_manager;
   try {
     ret =
@@ -389,6 +390,52 @@ int CoderTrainSession::BuildTrainingMemoryPlan() {
     json_path += "training_memory.json";
     TrainingMemoryDumper dumper;
     MS_CHECK_RET_CODE(dumper.DumpJson(*training_memory_plan_, json_path), "dump training memory plan failed.");
+  }
+  return RET_OK;
+}
+
+int CoderTrainSession::AppendTrainNodeScratchObjects() {
+  MS_CHECK_TRUE_MSG(training_graph_ != nullptr && training_memory_plan_ != nullptr, RET_NULL_PTR,
+                    "training scratch planning state is nullptr.");
+  const auto &train_param = Configurator::GetInstance()->train_param();
+  for (const auto &step : training_memory_plan_->schedule.steps) {
+    if (step.kind == TrainNodeKind::kForwardRef) {
+      continue;
+    }
+    const auto *node = training_graph_->FindNode(step.node_id);
+    if (!(node != nullptr)) {
+      MS_LOG(ERROR) << "scratch query node does not exist: " << step.node_id;
+      return RET_ERROR;
+    }
+    auto coder_iter = train_node_coders_.find(step.node_id);
+    if (!(coder_iter != train_node_coders_.end() && coder_iter->second != nullptr)) {
+      MS_LOG(ERROR) << "scratch query TrainNodeCoder is not registered: " << node->name;
+      return RET_NOT_SUPPORT;
+    }
+    size_t bytes = 0;
+    const TrainNodeScratchQueryContext query_context{*node, *training_graph_, train_param};
+    MS_CHECK_RET_CODE(coder_iter->second->QueryScratchBytes(query_context, &bytes),
+                      "query train-node scratch bytes failed: " << node->name);
+    if (bytes == 0) {
+      continue;
+    }
+    TrainingMemoryObject object;
+    object.id = training_memory_plan_->objects.size();
+    object.name = node->name + "_scratch";
+    object.kind = TrainingMemoryObjectKind::kScratch;
+    object.lifetime = TrainingMemoryLifetimeKind::kTemporary;
+    object.data_type = kNumberTypeFloat32;
+    object.bytes = bytes;
+    object.alignment = kDefaultTrainingMemoryAlignment;
+    object.first_use = step.index;
+    object.last_use = step.index;
+    object.producers.emplace_back(node->id);
+    object.consumers.emplace_back(node->id);
+    if (!(training_memory_plan_->scratch_object_ids.emplace(node->id, object.id).second)) {
+      MS_LOG(ERROR) << "duplicate train-node scratch object: " << node->name;
+      return RET_ERROR;
+    }
+    training_memory_plan_->objects.emplace_back(std::move(object));
   }
   return RET_OK;
 }

@@ -27,6 +27,7 @@
 
 namespace mindspore::lite::micro {
 namespace {
+constexpr size_t kDivInputCount = 2;
 constexpr size_t kDataInputIndex = 0;
 constexpr size_t kIndicesInputIndex = 1;
 constexpr size_t kWeightInputIndex = 1;
@@ -303,6 +304,98 @@ class QasDequantGradRule final : public GradRule {
     return RET_OK;
   }
 };
+
+class QasConcatGradRule final : public GradRule {
+ public:
+  int Build(const GradRuleContext &context, GradRuleResult *result) const override {
+    MS_CHECK_TRUE_MSG(context.forward_node != nullptr && context.training_graph != nullptr && result != nullptr,
+                      RET_NULL_PTR, "QAS Concat forward node, training graph, or result is nullptr.");
+    const auto &node = *context.forward_node;
+    if (!(!node.inputs.empty() && node.outputs.size() == kSingleOutputCount)) {
+      MS_LOG(ERROR) << "QAS Concat requires at least one input and one output: " << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    const auto &forward_tensors = context.training_graph->forward_tensors;
+    // Concat has no weight parameters; every non-const data input receives an
+    // activation gradient (variable input count, so a dedicated rule is needed
+    // instead of the fixed-index QasIndexedGradRule). Backward needs only shape
+    // and axis metadata: no forward value is retained.
+    for (size_t index = 0; index < node.inputs.size(); ++index) {
+      if (!(node.inputs.at(index) < forward_tensors.size())) {
+        MS_LOG(ERROR) << "QAS Concat input tensor id is out of range: node=" << node.name << ", index=" << index;
+        return RET_ERROR;
+      }
+      if (!forward_tensors.at(node.inputs.at(index)).is_const) {
+        result->differentiable_input_indices.emplace_back(index);
+      }
+    }
+    result->trainable_input_indices.clear();
+    result->retained_input_indices.clear();
+    result->retained_output_indices.clear();
+    return RET_OK;
+  }
+};
+
+class QasDivGradRule final : public GradRule {
+ public:
+  int Build(const GradRuleContext &context, GradRuleResult *result) const override {
+    MS_CHECK_TRUE_MSG(context.forward_node != nullptr && context.training_graph != nullptr && result != nullptr,
+                      RET_NULL_PTR, "QAS Div forward node, graph, or result is nullptr.");
+    const auto &node = *context.forward_node;
+    result->differentiable_input_indices.clear();
+    result->trainable_input_indices.clear();
+    if (!(node.inputs.size() == kDivInputCount && node.outputs.size() == kSingleOutputCount)) {
+      MS_LOG(ERROR) << "QAS Div requires two inputs and one output: " << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    const auto &tensors = context.training_graph->forward_tensors;
+    for (size_t index = 0; index < kDivInputCount; ++index) {
+      if (!(node.inputs[index] < tensors.size())) {
+        MS_LOG(ERROR) << "QAS Div input tensor id is out of range: " << node.name;
+        return RET_ERROR;
+      }
+      if (tensors.at(node.inputs[index]).is_const) {
+        result->trainable_input_indices.emplace_back(index);
+      } else {
+        result->differentiable_input_indices.emplace_back(index);
+      }
+    }
+    result->retained_input_indices = {0, 1};
+    result->retained_output_indices.clear();
+    return RET_OK;
+  }
+};
+
+class QasInstanceNormGradRule final : public GradRule {
+ public:
+  int Build(const GradRuleContext &context, GradRuleResult *result) const override {
+    MS_CHECK_TRUE_MSG(context.forward_node != nullptr && context.training_graph != nullptr && result != nullptr,
+                      RET_NULL_PTR, "QAS InstanceNorm node, graph or result is nullptr.");
+    const auto &node = *context.forward_node;
+    if (!(node.inputs.size() == kConvInputCount && node.outputs.size() == kSingleOutputCount)) {
+      MS_LOG(ERROR) << "QAS InstanceNorm requires x, gamma, beta and one output: " << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    const auto &tensors = context.training_graph->forward_tensors;
+    for (size_t index = 0; index < kConvInputCount; ++index) {
+      if (!(node.inputs.at(index) < tensors.size())) {
+        MS_LOG(ERROR) << "QAS InstanceNorm input tensor id is out of range: " << node.name;
+        return RET_ERROR;
+      }
+    }
+    if (!(!tensors.at(node.inputs.at(kDataInputIndex)).is_const &&
+          tensors.at(node.inputs.at(kWeightInputIndex)).is_const &&
+          tensors.at(node.inputs.at(kBiasInputIndex)).is_const)) {
+      MS_LOG(ERROR) << "QAS InstanceNorm requires non-const x and const gamma/beta: " << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    result->differentiable_input_indices = {kDataInputIndex};
+    result->trainable_input_indices = {kWeightInputIndex, kBiasInputIndex};
+    result->retained_input_indices = {kDataInputIndex, kWeightInputIndex};
+    result->retained_output_indices.clear();
+    return RET_OK;
+  }
+};
 }  // namespace
 
 QasGradRuleRegistry *QasGradRuleRegistry::GetInstance() {
@@ -406,6 +499,22 @@ int RegisterBuiltinQasGradRules() {
   MS_CHECK_RET_CODE(
     registry->Register(schema::PrimitiveType_AddFusion, []() { return std::make_unique<QasAddGradRule>(); }),
     "register QAS Add grad rule failed.");
+
+  MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_InstanceNorm,
+                                       []() { return std::make_unique<QasInstanceNormGradRule>(); }),
+                    "register QAS InstanceNorm grad rule failed.");
+  MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_BroadcastTo,
+                                       []() {
+                                         return std::make_unique<QasIndexedGradRule>(
+                                           std::vector<size_t>{kDataInputIndex}, std::vector<size_t>{});
+                                       }),
+                    "register QAS BroadcastTo grad rule failed.");
+  MS_CHECK_RET_CODE(
+    registry->Register(schema::PrimitiveType_DivFusion, []() { return std::make_unique<QasDivGradRule>(); }),
+    "register QAS Div grad rule failed.");
+  MS_CHECK_RET_CODE(
+    registry->Register(schema::PrimitiveType_Concat, []() { return std::make_unique<QasConcatGradRule>(); }),
+    "register QAS Concat grad rule failed.");
   registered = true;
   return RET_OK;
 }

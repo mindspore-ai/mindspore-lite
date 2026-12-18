@@ -29,7 +29,7 @@ int ValidateTranspose(const ForwardTensor &input, const ForwardTensor &perm_tens
   const auto &input_shape = input.tensor->shape();
   const auto &output_shape = output.tensor->shape();
   const int rank = static_cast<int>(input_shape.size());
-  if (!(rank > 0 && rank < MAX_TRANSPOSE_DIM_SIZE && output_shape.size() == input_shape.size())) {
+  if (!(rank > 0 && rank <= MAX_SHAPE_SIZE && output_shape.size() == input_shape.size())) {
     MS_LOG(ERROR) << "FP32 Transpose backward requires equal static "
                      "input/output ranks from 1 to 19: "
                   << node_name;
