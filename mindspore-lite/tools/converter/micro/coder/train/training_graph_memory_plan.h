@@ -27,6 +27,7 @@ class TrainingGraphMemoryPlan {
  public:
   void Clear();
   const TrainingMemoryObject *GetGradObject(GradTensorId grad_tensor_id) const;
+  const TrainingMemoryObject *GetScratchObject(TrainNodeId node_id) const;
   const TrainingMemoryObject *GetOptimizerStateObject(TrainTensorId tensor_id, OptimizerStateRole role) const;
   int FinalizeLayout(size_t workspace_bytes, size_t train_weight_bytes);
   int BindTrainWeightOffsets(const std::map<Tensor *, size_t> &relative_offsets);
@@ -36,6 +37,7 @@ class TrainingGraphMemoryPlan {
   std::vector<TrainingMemoryObject> objects;
   std::map<TrainTensorId, TrainingMemoryObjectId> forward_object_ids;
   std::map<GradTensorId, TrainingMemoryObjectId> grad_object_ids;
+  std::map<TrainNodeId, TrainingMemoryObjectId> scratch_object_ids;
   size_t reusable_graph_arena_bytes{0};
   size_t workspace_peak_bytes{0};
   size_t persistent_bytes{0};

@@ -19,11 +19,15 @@
 #include "tools/converter/micro/coder/log.h"
 #include "tools/converter/micro/coder/train/opcoders/gather_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/grad_accum_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/instance_norm_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/loss_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/qas_activation_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/broadcast_to_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/qas_add_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/qas_concat_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/qas_conv2d_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/qas_conv3d_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/qas_div_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/qas_matmul_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/qas_optimizer_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/qas_pooling_train_node_coder.h"
@@ -103,6 +107,18 @@ int RegisterDefaultQasTrainNodeCoders(QasTrainNodeCoderRegistry *registry) {
   MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_AddFusion,
                                        []() { return std::make_unique<QasAddTrainNodeCoder>(); }),
                     "register QAS Add backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_Concat,
+                                       []() { return std::make_unique<QasConcatTrainNodeCoder>(); }),
+                    "register QAS Concat backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_InstanceNorm,
+                                       []() { return std::make_unique<QasInstanceNormTrainNodeCoder>(); }),
+                    "register QAS InstanceNorm backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_BroadcastTo,
+                                       []() { return std::make_unique<QasBroadcastToTrainNodeCoder>(); }),
+                    "register QAS BroadcastTo backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_DivFusion,
+                                       []() { return std::make_unique<QasDivTrainNodeCoder>(); }),
+                    "register QAS Div backward coder failed.");
   return RET_OK;
 }
 }  // namespace mindspore::lite::micro

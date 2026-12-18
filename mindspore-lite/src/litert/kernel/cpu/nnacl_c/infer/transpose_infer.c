@@ -17,6 +17,9 @@
 #include "nnacl_c/infer/transpose_infer.h"
 #include "nnacl_c/infer/infer_register.h"
 
+static const int nchw2nhwc[PERM_NUM_FOUR] = {Index0, Index2, Index3, Index1};
+static const int nhwc2nchw[PERM_NUM_FOUR] = {Index0, Index3, Index1, Index2};
+
 bool CheckPermTransFormat(const int *perm, const int *perm_transformat, const int size) {
   for (int i = 0; i < size; ++i) {
     if (perm[i] != perm_transformat[i]) {
@@ -26,8 +29,7 @@ bool CheckPermTransFormat(const int *perm, const int *perm_transformat, const in
   return true;
 }
 
-int SetOutputShape(int perms_num, const TensorC *input, TensorC *output, const int *perm, size_t perm_size,
-                   int *out_shape) {
+int SetOutputShape(const TensorC *input, TensorC *output, const int *perm, size_t perm_size, int *out_shape) {
   // set output shape
   size_t in_shape_size = input->shape_size_;
   output->shape_size_ = in_shape_size;
@@ -36,13 +38,18 @@ int SetOutputShape(int perms_num, const TensorC *input, TensorC *output, const i
       out_shape[in_shape_size - i - 1] = input->shape_[i];
     }
   } else if (perm_size != in_shape_size) {
+    // Format passes can insert a 4D layout permutation around lower-rank nodes such as a 2D BatchNorm.
+    if (perm_size != PERM_NUM_FOUR || (!CheckPermTransFormat(perm, nchw2nhwc, PERM_NUM_FOUR) &&
+                                       !CheckPermTransFormat(perm, nhwc2nchw, PERM_NUM_FOUR))) {
+      return NNACL_TRANSPOSE_PERM_DIMS_INVALID;
+    }
     for (size_t i = 0; i < in_shape_size; ++i) {
       out_shape[i] = input->shape_[i];
     }
   } else {
     output->shape_size_ = perm_size;
     for (size_t i = 0; i < perm_size; ++i) {
-      if (perm[i] >= input->shape_size_) {
+      if (perm[i] < 0 || (size_t)perm[i] >= input->shape_size_) {
         return NNACL_ERR;
       } else {
         out_shape[i] = input->shape_[perm[i]];
@@ -61,15 +68,16 @@ int GetAndCheckPerm(const TensorC *perm_tensor, const int perms_num, int *perm, 
   if (ret != NNACL_OK) {
     return ret;
   }
+  NNACL_CHECK_TRUE_RET(*perm_size == (size_t)perms_num, NNACL_TRANSPOSE_PERM_DIMS_INVALID);
+  bool visited[MAX_TRANSPOSE_DIM_SIZE] = {false};
   for (size_t i = 0; i < *perm_size; i++) {
-    NNACL_CHECK_TRUE_RET(perm[i] < perms_num, NNACL_ERR);
+    NNACL_CHECK_TRUE_RET(perm[i] >= 0 && perm[i] < perms_num && !visited[perm[i]], NNACL_ERR);
+    visited[perm[i]] = true;
   }
   return NNACL_OK;
 }
 
 void Handle4DPerm(const TensorC *input, TensorC *output, int *perm, size_t *perm_size) {
-  const int nchw2nhwc[4] = {Index0, Index2, Index3, Index1};
-  const int nhwc2nchw[4] = {Index0, Index3, Index1, Index2};
   const int trans3d[3] = {Index0, Index2, Index1};
   if (input->format_ == Format_NCHW && CheckPermTransFormat(perm, nchw2nhwc, PERM_NUM_FOUR)) {
     output->format_ = Format_NHWC;
@@ -123,13 +131,17 @@ int TransposeInferShape(const TensorC *const *inputs, size_t inputs_size, Tensor
   if (parameter->quant_type_ == Quant_QuantWeight) {
     output->data_type_ = kNumberTypeFloat32;
   }
+  // A format transpose may receive {-1} until its producer is inferred.
   if (!InferFlag(inputs, inputs_size)) {
     return NNACL_INFER_INVALID;
   }
 
   // set output shape
   int out_shape[MAX_TRANSPOSE_DIM_SIZE] = {0};
-  SetOutputShape(perms_num, input, output, perm, perm_size, out_shape);
+  ret = SetOutputShape(input, output, perm, perm_size, out_shape);
+  if (ret != NNACL_OK) {
+    return ret;
+  }
   SetShapeArray(output, out_shape, output->shape_size_);
   return NNACL_OK;
 }

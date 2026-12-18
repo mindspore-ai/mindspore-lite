@@ -47,6 +47,7 @@ class CoderTrainSession : public CoderSession {
   void FindEvalCoders(OperatorCoder *coder);
   int BuildTrainingGraph();
   int BuildTrainingMemoryPlan();
+  int AppendTrainNodeScratchObjects();
   int FinalizeTrainingMemoryPlan();
   int CompileOutputPlumbingCoders();
   int CompileTrainNodeCoders();

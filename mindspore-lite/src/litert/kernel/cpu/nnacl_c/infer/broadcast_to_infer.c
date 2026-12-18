@@ -28,31 +28,31 @@ int GetShapeByType(const TensorC *shape_tensor, int shape_size, int *dst_shape) 
   NNACL_CHECK_NULL_RETURN_ERR(shape_tensor->data_);
   switch (shape_tensor->data_type_) {
     case kNumberTypeInt8: {
-      int8_t *data = (int8_t *)(shape_tensor->data_);
+      const int8_t *data = (int8_t *)(shape_tensor->data_);
       for (int i = 0; i < shape_size; i++) {
         dst_shape[i] = data[i];
       }
     } break;
     case kNumberTypeInt32: {
-      int32_t *data = (int32_t *)(shape_tensor->data_);
+      const int32_t *data = (int32_t *)(shape_tensor->data_);
       for (int i = 0; i < shape_size; i++) {
         dst_shape[i] = data[i];
       }
     } break;
     case kNumberTypeInt64: {
-      int64_t *data = (int64_t *)(shape_tensor->data_);
+      const int64_t *data = (int64_t *)(shape_tensor->data_);
       for (int i = 0; i < shape_size; i++) {
         dst_shape[i] = (int)data[i];
       }
     } break;
     case kNumberTypeFloat: {
-      float *data = (float *)(shape_tensor->data_);
+      const float *data = (float *)(shape_tensor->data_);
       for (int i = 0; i < shape_size; i++) {
         dst_shape[i] = data[i];
       }
     } break;
     case kNumberTypeUInt32: {
-      uint32_t *data = (uint32_t *)(shape_tensor->data_);
+      const uint32_t *data = (uint32_t *)(shape_tensor->data_);
       for (int i = 0; i < shape_size; i++) {
         dst_shape[i] = (int)data[i];
       }
@@ -66,6 +66,10 @@ int GetShapeByType(const TensorC *shape_tensor, int shape_size, int *dst_shape) 
 
 void MakeUpInputShapes(const int input_shape0_size, const int input_shape1_size, const int *input_shape0,
                        const int *input_shape1, int *ndim, int *in_shape0, int *in_shape1) {
+  if (input_shape0_size == 0 && input_shape1_size == 0) {
+    *ndim = 0;
+    return;
+  }
   if (input_shape0_size < input_shape1_size) {
     *ndim = input_shape1_size;
     int fill_dim_num = input_shape1_size - input_shape0_size;

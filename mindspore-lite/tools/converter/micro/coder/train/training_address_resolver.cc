@@ -52,6 +52,14 @@ std::string TrainingAddressResolver::GradAddr(GradTensorId grad_id) const {
   return BufferAddr(object->offset);
 }
 
+std::string TrainingAddressResolver::ScratchAddr(TrainNodeId node_id) const {
+  const auto *object = memory_plan_.GetScratchObject(node_id);
+  if (object == nullptr || object->offset == kInvalidTrainingMemoryOffset) {
+    return "";
+  }
+  return BufferAddr(object->offset);
+}
+
 std::string TrainingAddressResolver::OptimizerStateAddr(TrainTensorId tensor_id, OptimizerStateRole role) const {
   const auto *object = memory_plan_.GetOptimizerStateObject(tensor_id, role);
   if (object == nullptr || object->offset == kInvalidTrainingMemoryOffset) {

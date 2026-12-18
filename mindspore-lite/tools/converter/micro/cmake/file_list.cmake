@@ -24,11 +24,15 @@ set(CODER_SRC ${CODER_SRC}
         ${MICRO_DIR}/coder/train/opcoders/conv2d_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/gather_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/conv3d_train_node_coder.cc
+        ${MICRO_DIR}/coder/train/opcoders/lstm_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/add_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/abs_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/sub_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/div_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/mul_train_node_coder.cc
+        ${MICRO_DIR}/coder/train/opcoders/broadcast_to_train_node_coder.cc
+        ${MICRO_DIR}/coder/train/opcoders/cast_train_node_coder.cc
+        ${MICRO_DIR}/coder/train/opcoders/instance_norm_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/activation_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/reshape_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/strided_slice_train_node_coder.cc
@@ -44,6 +48,7 @@ set(CODER_SRC ${CODER_SRC}
         ${MICRO_DIR}/coder/train/opcoders/weight_repack_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/register_default_fp32_train_node_coders.cc
         ${MICRO_DIR}/coder/train/opcoders/register_default_qas_train_node_coders.cc
+        ${MICRO_DIR}/coder/train/opcoders/qas_concat_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/qas_matmul_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/qas_quant_dtype_cast_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/qas_optimizer_train_node_coder.cc
@@ -57,6 +62,7 @@ set(CODER_SRC ${CODER_SRC}
         ${MICRO_DIR}/coder/train/opcoders/qas_conv2d_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/qas_conv3d_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/qas_add_train_node_coder.cc
+        ${MICRO_DIR}/coder/train/opcoders/qas_div_train_node_coder.cc
         ${MICRO_DIR}/coder/train/training_address_resolver.cc
         ${MICRO_DIR}/coder/train/grad_rule.cc
         ${MICRO_DIR}/coder/train/fp32_grad_rule_registry.cc

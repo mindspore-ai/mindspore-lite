@@ -16,6 +16,8 @@
 
 #include "tools/converter/micro/coder/train/fp32_grad_rule_registry.h"
 #include <utility>
+#include <cfloat>
+#include "nnacl_c/lstm_parameter.h"
 #include "include/errorcode.h"
 #include "nnacl_c/arithmetic_parameter.h"
 #include "nnacl_c/matmul_parameter.h"
@@ -26,6 +28,8 @@
 
 namespace mindspore::lite::micro {
 namespace {
+constexpr size_t kLstmInputCount = 6;
+constexpr size_t kLstmBiasInputIndex = 3;
 constexpr size_t kBinaryInputCount = 2;
 constexpr size_t kLinearMaximumInputCount = 3;
 constexpr size_t kBiasInputIndex = 2;
@@ -85,6 +89,52 @@ class LinearGradRule final : public GradRule {
     if (parameter->act_type_ != ActType_No) {
       result->retained_output_indices.emplace_back(0);
     }
+    return RET_OK;
+  }
+};
+
+class LSTMGradRule final : public GradRule {
+ public:
+  int Build(const GradRuleContext &context, GradRuleResult *result) const override {
+    MS_CHECK_TRUE_MSG(context.forward_node != nullptr && context.forward_node->op_coder != nullptr, RET_NULL_PTR,
+                      "LSTM forward node or operator coder is nullptr.");
+    MS_CHECK_TRUE_MSG(result != nullptr, RET_NULL_PTR, "LSTM GradRule result is nullptr.");
+    const auto &node = *context.forward_node;
+    const auto *parameter = reinterpret_cast<const LstmParameter *>(node.op_coder->get_parameter());
+    if (!(parameter != nullptr)) {
+      MS_LOG(ERROR) << "LSTM parameter is nullptr: node=" << node.name;
+      return RET_NULL_PTR;
+    }
+    if (parameter->bidirectional_) {
+      MS_LOG(ERROR) << "FP32 LSTM backward only supports unidirectional: node=" << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    if (!(parameter->zoneout_cell_ >= -FLT_EPSILON && parameter->zoneout_cell_ <= FLT_EPSILON) ||
+        !(parameter->zoneout_hidden_ >= -FLT_EPSILON && parameter->zoneout_hidden_ <= FLT_EPSILON)) {
+      MS_LOG(ERROR) << "FP32 LSTM backward does not support zoneout: node=" << node.name
+                    << ", zoneout_cell=" << parameter->zoneout_cell_
+                    << ", zoneout_hidden=" << parameter->zoneout_hidden_;
+      return RET_NOT_SUPPORT;
+    }
+    if (parameter->project_size_ != 0) {
+      MS_LOG(ERROR) << "FP32 LSTM backward does not support projection: node=" << node.name
+                    << ", project_size=" << parameter->project_size_;
+      return RET_NOT_SUPPORT;
+    }
+    if (!(node.inputs.size() == kLstmInputCount)) {
+      MS_LOG(ERROR) << "FP32 LSTM backward requires exactly six inputs (x, w_i, w_h, bias, init_h, init_c): node="
+                    << node.name << ", inputs=" << node.inputs.size();
+      return RET_NOT_SUPPORT;
+    }
+    result->differentiable_input_indices = {0};
+    result->trainable_input_indices = {1, 2};
+    if (parameter->has_bias_ && node.inputs.size() > kLstmBiasInputIndex) {
+      result->trainable_input_indices.emplace_back(kLstmBiasInputIndex);
+    }
+    // The backward recomputes the full forward recurrence, so every forward
+    // input has to stay alive; no forward output is needed.
+    result->retained_input_indices = {0, 1, 2, 3, 4, 5};
+    result->retained_output_indices.clear();
     return RET_OK;
   }
 };
@@ -230,10 +280,15 @@ class CastGradRule final : public GradRule {
       return RET_NOT_SUPPORT;
     }
     if (input_is_fp32 && output_is_fp32) {
-      MS_LOG(ERROR) << "floating-point Cast backward is not supported in FP32 "
-                       "TrainingGraph: node="
-                    << node.name << ", input_type=" << input_type << ", output_type=" << output_type;
-      return RET_NOT_SUPPORT;
+      if (!(input->shape() == output->shape())) {
+        MS_LOG(ERROR) << "FP32 Cast identity backward requires equal input/output shapes: node=" << node.name;
+        return RET_NOT_SUPPORT;
+      }
+      result->differentiable_input_indices = {0};
+      result->trainable_input_indices.clear();
+      result->retained_input_indices.clear();
+      result->retained_output_indices.clear();
+      return RET_OK;
     }
     if (!((input_is_fp32 || IsDiscreteType(input_type)) && (output_is_fp32 || IsDiscreteType(output_type)))) {
       MS_LOG(ERROR) << "unsupported Cast dtype boundary in FP32 TrainingGraph: node=" << node.name
@@ -290,6 +345,21 @@ int RegisterBuiltinFp32GradRules() {
                                            std::vector<size_t>{0}, std::vector<size_t>{}, std::vector<size_t>{0});
                                        }),
                     "register Activation FP32 grad rule failed.");
+  MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_LSTM, []() { return std::make_unique<LSTMGradRule>(); }),
+                    "register LSTM FP32 grad rule failed.");
+  MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_InstanceNorm,
+                                       []() {
+                                         return std::make_unique<IndexedGradRule>(std::vector<size_t>{0},
+                                                                                  std::vector<size_t>{1, 2},
+                                                                                  std::vector<size_t>{0, 1});
+                                       }),
+                    "register InstanceNorm FP32 grad rule failed.");
+  MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_BroadcastTo,
+                                       []() {
+                                         return std::make_unique<IndexedGradRule>(
+                                           std::vector<size_t>{0}, std::vector<size_t>{}, std::vector<size_t>{});
+                                       }),
+                    "register BroadcastTo FP32 grad rule failed.");
   MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_Reshape,
                                        []() {
                                          return std::make_unique<IndexedGradRule>(

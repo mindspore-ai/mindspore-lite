@@ -31,6 +31,7 @@ class TrainingAddressResolver {
 
   std::string ForwardAddr(TrainTensorId tensor_id) const;
   std::string GradAddr(GradTensorId grad_id) const;
+  std::string ScratchAddr(TrainNodeId node_id) const;
   std::string OptimizerStateAddr(TrainTensorId tensor_id, OptimizerStateRole role) const;
 
  private:
