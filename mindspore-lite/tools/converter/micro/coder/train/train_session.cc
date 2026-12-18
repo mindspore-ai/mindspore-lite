@@ -41,6 +41,23 @@
 namespace mindspore::lite::micro {
 int CoderTrainSession::Build() {
   MS_CHECK_RET_CODE(CoderSession::Build(), "code session build failed.");
+  if (Configurator::GetInstance()->uses_legacy_train_graph()) {
+    if (Configurator::GetInstance()->allocate_memory_type() == AllocateMemoryType::kStatic) {
+      MS_LOG(ERROR) << "Legacy Micro training requires dynamic output handle allocation.";
+      return RET_NOT_SUPPORT;
+    }
+    output_plumbing_coders_.clear();
+    for (const auto &coder : op_coders_) {
+      output_plumbing_coders_.push_back(coder.get());
+    }
+    if (std::none_of(output_plumbing_coders_.begin(), output_plumbing_coders_.end(), IsOptimizer)) {
+      MS_LOG(ERROR) << "Legacy Micro training requires an embedded optimizer. Configure [train] for a forward model.";
+      return RET_NOT_SUPPORT;
+    }
+    MS_CHECK_RET_CODE(coder_graph_->CompileLegacyTrainOutputs(output_plumbing_coders_), "compile legacy train outputs");
+    MS_CHECK_RET_CODE(coder_graph_->CompileLegacyEvalOutputs(output_plumbing_coders_), "compile legacy eval outputs");
+    return CompileEvalCoders(coder_graph_->GetEvalOutputsMap());
+  }
   MS_CHECK_RET_CODE(BuildTrainingGraph(), "BuildTrainingGraph failed");
   MS_CHECK_RET_CODE(CompileOutputPlumbingCoders(), "CompileOutputPlumbingCoders failed");
   MS_CHECK_RET_CODE(CompileTrainNodeCoders(), "CompileTrainNodeCoders failed");
@@ -49,6 +66,9 @@ int CoderTrainSession::Build() {
 }
 
 int CoderTrainSession::Run(const std::string &model_name) {
+  if (Configurator::GetInstance()->uses_legacy_train_graph()) {
+    return RunLegacy(model_name);
+  }
   MS_LOG(INFO) << "start run op coders";
   int ret = RET_ERROR;
   try {
@@ -95,6 +115,49 @@ int CoderTrainSession::Run(const std::string &model_name) {
   return RET_OK;
 }
 
+int CoderTrainSession::RunLegacy(const std::string &model_name) {
+  const char *run_stage = "preprocess";
+  try {
+    MS_CHECK_RET_CODE(Preprocess(), "legacy training preprocess failed");
+    run_stage = "forward code";
+    MS_CHECK_RET_CODE(DoCode(), "legacy training code generation failed");
+    run_stage = "reserve weight buffer";
+    MS_CHECK_RET_CODE(ReserveLegacyWeightBuffer(), "reserve legacy training weight buffer failed");
+    run_stage = "pass context arguments";
+    return PassArgsToContext(model_name);
+  } catch (const std::exception &exception) {
+    MS_LOG(ERROR) << "legacy training run threw an exception at " << run_stage << ": " << exception.what();
+    return RET_ERROR;
+  }
+}
+
+int CoderTrainSession::ReserveLegacyWeightBuffer() {
+  const auto tensors_map = allocator_->tensors_map();
+  auto legacy_weights = allocator_->saved_weights();
+  for (auto iter = legacy_weights.begin(); iter != legacy_weights.end();) {
+    if (!IsTrainWeightTensor(iter->first, iter->second, tensors_map)) {
+      iter = legacy_weights.erase(iter);
+    } else {
+      ++iter;
+    }
+  }
+  // The legacy graph supplies its own optimizer, so there is no training memory plan to mark writable weights.
+  context_->set_updatable_train_weights(legacy_weights);
+  const size_t weight_bytes = TrainWeightBufferSize(legacy_weights, tensors_map) + context_->weight_buffer_size();
+  if (weight_bytes == 0) {
+    return RET_OK;
+  }
+  const size_t buffer_size = allocator_->total_buffer_size();
+  const size_t weight_offset = TrainWeightAlignedOffset(buffer_size);
+  if (weight_offset < buffer_size || weight_bytes > SIZE_MAX - weight_offset) {
+    return RET_ERROR;
+  }
+  allocator_->AppendPersistentTrainingMemory(weight_offset - buffer_size + weight_bytes);
+  context_->set_train_weight_buffer_addr(kBufferPrefixNameAdd + std::to_string(weight_offset));
+  context_->set_train_weight_buffer_size(weight_bytes);
+  return RET_OK;
+}
+
 int CoderTrainSession::AssignSyntheticLossOutputs() {
   MS_CHECK_TRUE_MSG(loss_node_.coder != nullptr, RET_NULL_PTR, "loss coder is nullptr.");
   for (auto *output : loss_node_.coder->output_tensors()) {
@@ -130,14 +193,20 @@ int CoderTrainSession::DoCode() {
     auto code_blocks = context_->code_blocks();
     auto cur_indx = code_blocks.size();
     MS_CHECK_TRUE_MSG(cur_indx > last_idx, RET_ERROR, "append code failed.");
+    const bool train_only =
+      Configurator::GetInstance()->uses_legacy_train_graph() &&
+      std::find(eval_op_coders_.begin(), eval_op_coders_.end(), op_coder.get()) == eval_op_coders_.end();
     for (; last_idx < cur_indx; last_idx++) {
-      forward_code_blocks_.emplace_back(code_blocks.at(last_idx), false);
+      forward_code_blocks_.emplace_back(code_blocks.at(last_idx), train_only);
     }
   }
   return ret;
 }
 
 int CoderTrainSession::AssignMemory() {
+  if (Configurator::GetInstance()->uses_legacy_train_graph()) {
+    return CoderSession::AssignMemory();
+  }
   MS_CHECK_TRUE_MSG(training_memory_plan_ != nullptr, RET_NULL_PTR, "training graph memory plan is nullptr.");
   std::vector<lite::Tensor *> inputs = coder_graph_->input_tensors();
   const auto &labels = coder_graph_->label_tensors();

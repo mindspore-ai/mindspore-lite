@@ -375,7 +375,8 @@ void Generator::SelectTargetSpecificContent(bool isStaticAlloc, std::string *ben
     *log_source_txt = log_source;
   }
   if (config_->code_mode() == CodeMode::Train) {
-    *benchmark_source_txt = GetBenchmarkTrainSource();
+    *benchmark_source_txt =
+      config_->uses_legacy_train_graph() ? GetLegacyBenchmarkTrainSource() : GetBenchmarkTrainSource();
   }
   if (config_->target() == kCortex_M) {
     *bench_cmake_lists_txt = bench_cmake_lists_cortex;
@@ -790,9 +791,10 @@ int Generator::CodeMSModelImplement() {
   ofs << "                             .labels = {" << ctx_->graph_labels().size() << ", NULL},\n";
   ofs << "                             .build = MSModelBuild" << ctx_->GetCurModelIndex() << ",\n"
       << "                             .resize = MSModelResize" << ctx_->GetCurModelIndex() << ",\n";
-  if (config_->code_mode() == CodeMode::Inference) {
+  if (!config_->uses_legacy_train_graph()) {
     ofs << "                             .predict = MSModelPredict" << ctx_->GetCurModelIndex() << ",\n";
-  } else {
+  }
+  if (config_->code_mode() == CodeMode::Train) {
     ofs << "                             .run_step = MSModelRunStep" << ctx_->GetCurModelIndex() << ",\n"
         << "                             .set_train_mode = MSModelSetTrainMode" << ctx_->GetCurModelIndex() << ",\n"
         << "                             .export_weight = MSModelExportWeight" << ctx_->GetCurModelIndex() << ",\n"
@@ -828,7 +830,11 @@ int Generator::CodeMSModelImplement() {
   CodeMSModelPredict(ofs, ctx_, *config_);
   if (config_->code_mode() == CodeMode::Train) {
     CodeMSModelRunStep(ofs, ctx_);
-    CodeMSModelSetTrainMode(ofs, ctx_);
+    if (config_->uses_legacy_train_graph()) {
+      CodeLegacySetTrainMode(ofs, ctx_);
+    } else {
+      CodeMSModelSetTrainMode(ofs, ctx_);
+    }
     CodeMSModelExportWeight(ofs, ctx_->GetCurModelIndex());
     CodeMSModelLoadWeight(ofs, ctx_->GetCurModelIndex());
   } else {
@@ -888,6 +894,9 @@ int Generator::CodeWeightFile() {
     cofs << "int *" << kOffsetPrefixName << " = 0; \n";
     std::string net_file = model_dir_ + "net" + std::to_string(ctx_->GetCurModelIndex()) + ".bin";
     SaveDataToNet(ctx_, net_file, config_->keep_original_weight(), &weight_size_);
+    if (config_->code_mode() == CodeMode::Train) {
+      CodeModelParamsData(cofs, ctx_->saved_weights());
+    }
   } else {
     if (!ctx_->weight_buffer_size_code_blocks().empty()) {
       MS_LOG(ERROR) << "Weight init code generation error ";

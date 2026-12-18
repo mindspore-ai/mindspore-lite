@@ -85,7 +85,7 @@ int TrainGenerator::CodeNetCFile() {
   MS_CHECK_TRUE(!ofs.bad(), "filed to open file");
   MS_LOG(INFO) << "write " << net_impl_file;
   CodeCommonNetC(ofs);
-  CodeCopyTrainOutputsImplement(ofs, ctx_);
+  MS_CHECK_RET_CODE(CodeCopyTrainOutputsImplement(ofs, ctx_), "generate training output copies failed");
   CodeNetExecuteFunc(ofs);
   ofs.close();
   return RET_OK;

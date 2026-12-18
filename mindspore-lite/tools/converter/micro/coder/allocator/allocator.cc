@@ -233,8 +233,10 @@ int MemoryAllocator::AssignTraining(const std::vector<Tensor *> &inputs, const s
       continue;
     }
     if (object.forward_tensor != nullptr) {
-      MS_CHECK_TRUE_MSG(tensors_addr_.emplace(object.forward_tensor, runtime_addr).second, RET_ERROR,
-                        "duplicate training forward tensor address: " << object.name);
+      if (!tensors_addr_.emplace(object.forward_tensor, runtime_addr).second) {
+        MS_LOG(ERROR) << "duplicate training forward tensor address: " << object.name;
+        return RET_ERROR;
+      }
     }
   }
   tensors_size_ = memory_plan.reusable_graph_arena_bytes;

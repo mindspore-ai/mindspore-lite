@@ -49,6 +49,8 @@ class CoderGraph {
   int InitInputs();
   void InitOutputs();
 
+  int CompileLegacyTrainOutputs(const std::vector<OperatorCoder *> &train_coders);
+  int CompileLegacyEvalOutputs(const std::vector<OperatorCoder *> &train_coders);
   int CompileTrainOutputs(const std::vector<OperatorCoder *> &train_coders);
 
   int CompileEvalOutputs(const std::vector<OperatorCoder *> &train_coders);

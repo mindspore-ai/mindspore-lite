@@ -88,6 +88,8 @@ int SplitLineToMap(std::ifstream *ifs, std::map<std::string, std::map<std::strin
       section = raw_line.substr(1, raw_line.size() - 2);
       if (section == "model_param") {
         ++model_index;
+      } else if (section == "train") {
+        maps->try_emplace(section);
       }
       continue;
     }

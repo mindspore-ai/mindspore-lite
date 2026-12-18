@@ -15,6 +15,7 @@
  */
 
 #include "coder/generator/component/train_component.h"
+#include <algorithm>
 #include <cctype>
 #include <iomanip>
 #include <sstream>
@@ -182,7 +183,40 @@ MSStatus MSModelRunStep(MSModelHandle model, const MSKernelCallBackC before, con
 )RAW";
 }
 
+namespace {
+void CodeLegacyRunStep(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx) {
+  const auto index = ctx->GetCurModelIndex();
+  const auto input_count = ctx->graph_inputs().size();
+  const auto train_count = ctx->graph_train_outputs().size();
+  const auto eval_count = ctx->graph_eval_outputs().size();
+  ofs << "MSStatus MSModelRunStep" << index
+      << "(MSModelHandle model, const MSKernelCallBackC before, const MSKernelCallBackC after) {\n"
+      << "  MicroModel *micro_model = (MicroModel *)model;\n"
+      << "  if (micro_model == NULL) return kMSStatusLiteNullptr;\n"
+      << "  if (micro_model->inputs.handle_num != " << input_count << ") return kMSStatusLiteParamInvalid;\n"
+      << "  const void *inputs_data[" << input_count << "];\n"
+      << "  for (size_t i = 0; i < " << input_count << "; ++i) {\n"
+      << "    inputs_data[i] = ((MicroTensor *)micro_model->inputs.handle_list[i])->data;\n"
+      << "  }\n"
+      << "  SetInputs" << index << "(inputs_data, " << input_count << ");\n"
+      << "  if (Execute" << index << "(micro_model->train_mode) != RET_OK) return kMSStatusLiteError;\n"
+      << "  size_t count = micro_model->train_mode ? " << train_count << " : " << eval_count << ";\n"
+      << "  if (micro_model->outputs.handle_num != count) return kMSStatusLiteParamInvalid;\n"
+      << "  void *outputs_data[" << std::max(train_count, eval_count) << "];\n"
+      << "  for (size_t i = 0; i < count; ++i) {\n"
+      << "    outputs_data[i] = MSTensorGetMutableData(micro_model->outputs.handle_list[i]);\n"
+      << "    if (outputs_data[i] == NULL) return kMSStatusLiteNullptr;\n"
+      << "  }\n"
+      << "  return CopyOutputsDataWithFlag" << index << "(outputs_data, count, micro_model->train_mode) == RET_OK\n"
+      << "    ? kMSStatusSuccess : kMSStatusLiteError;\n}\n";
+}
+}  // namespace
+
 void CodeMSModelRunStep(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx) {
+  if (Configurator::GetInstance()->uses_legacy_train_graph()) {
+    CodeLegacyRunStep(ofs, ctx);
+    return;
+  }
   auto inputs_size = ctx->graph_inputs().size();
   auto labels_size = ctx->graph_labels().size();
   auto run_inputs_size = inputs_size + labels_size;
@@ -475,13 +509,42 @@ void CodeCopyTrainOutputsState(std::ofstream &ofs, const int model_index) {
   ofs << "int CopyOutputsDataWithFlag" << model_index << "(void **outputs, int num, bool train_mode);\n\n";
 }
 
-void CodeCopyTrainOutputsImplement(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx) {
+namespace {
+int CodeModeOutputCopies(std::ofstream &ofs, const std::vector<Tensor *> &outputs,
+                         const std::map<Tensor *, std::string> &addresses) {
+  ofs << "    if (num != " << outputs.size() << ") return RET_ERROR;\n";
+  for (size_t i = 0; i < outputs.size(); ++i) {
+    auto *output = outputs[i];
+    MS_CHECK_TRUE_MSG(output != nullptr, RET_NULL_PTR, "legacy training output is nullptr");
+    const auto address = addresses.find(output);
+    if (address == addresses.end() || address->second.empty()) {
+      MS_LOG(ERROR) << "missing legacy training output address for " << output->tensor_name();
+      return RET_ERROR;
+    }
+    ofs << "    memcpy(outputs[" << i << "], " << address->second << ", " << output->Size() << ");\n";
+  }
+  return RET_OK;
+}
+}  // namespace
+
+int CodeCopyTrainOutputsImplement(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx) {
+  if (Configurator::GetInstance()->uses_legacy_train_graph()) {
+    ofs << "int CopyOutputsDataWithFlag" << ctx->GetCurModelIndex() << "(void **outputs, int num, bool train_mode) {\n"
+        << "  if (outputs == NULL) return RET_ERROR;\n  if (train_mode) {\n";
+    const auto addresses = ctx->tensors_map();
+    MS_CHECK_RET_CODE(CodeModeOutputCopies(ofs, ctx->graph_train_outputs(), addresses),
+                      "generate legacy train outputs");
+    ofs << "  } else {\n";
+    MS_CHECK_RET_CODE(CodeModeOutputCopies(ofs, ctx->graph_eval_outputs(), addresses), "generate legacy eval outputs");
+    ofs << "  }\n  return RET_OK;\n}\n";
+    return RET_OK;
+  }
   auto tensor_map = ctx->tensors_map();
   std::vector<Tensor *> train_outputs = ctx->graph_train_outputs();
   std::vector<Tensor *> eval_outputs = ctx->graph_eval_outputs();
   size_t train_outputs_size = train_outputs.size();
   size_t eval_outputs_size = eval_outputs.size();
-  MS_CHECK_TRUE_RET_VOID(train_outputs_size == eval_outputs_size);
+  MS_CHECK_TRUE_MSG(train_outputs_size == eval_outputs_size, RET_ERROR, "train and eval output counts differ");
 
   ofs << "int CopyOutputsDataWithFlag" << ctx->GetCurModelIndex() << "(void **outputs, int num, bool train_mode) {\n"
       << "  if (outputs == NULL) {\n"
@@ -492,12 +555,15 @@ void CodeCopyTrainOutputsImplement(std::ofstream &ofs, const std::unique_ptr<Cod
       << "    return RET_ERROR;\n"
       << "  }\n";
   for (size_t i = 0; i < train_outputs_size; ++i) {
-    Tensor *output = train_outputs[i];
-    MS_CHECK_PTR_IF_NULL(output);
-    MS_CHECK_TRUE_RET_VOID(tensor_map.find(output) != tensor_map.end());
-    ofs << "  memcpy(outputs[" << i << "], " << tensor_map[output] << ", " << output->Size() << ");\n";
+    auto *output = train_outputs[i];
+    MS_CHECK_TRUE_MSG(output != nullptr, RET_NULL_PTR, "training output is nullptr");
+    const auto address = tensor_map.find(output);
+    MS_CHECK_TRUE_MSG(address != tensor_map.end() && !address->second.empty(), RET_ERROR,
+                      "missing training output address");
+    ofs << "  memcpy(outputs[" << i << "], " << address->second << ", " << output->Size() << ");\n";
   }
   ofs << "  return RET_OK;\n"
          "}\n\n";
+  return RET_OK;
 }
 }  // namespace mindspore::lite::micro
