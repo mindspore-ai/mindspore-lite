@@ -97,6 +97,11 @@ bool Int64CastInt32Pass::Run(const FuncGraphPtr &graph) {
         continue;
       }
     }
+
+    if (CheckPrimitiveType(node, prim::kPrimReturn)) {
+      continue;
+    }
+
     if (!IsRealCNodeKernel(cnode)) {
       continue;
     }
