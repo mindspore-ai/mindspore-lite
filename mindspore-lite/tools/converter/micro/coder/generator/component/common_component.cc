@@ -1082,9 +1082,9 @@ void CodeCopyOutputsImplement(std::ofstream &ofs, const std::unique_ptr<CoderCon
   for (size_t i = 0; i < outputs_size; ++i) {
     auto out_str = ctx->tensor_addr(outputs[i]);
     if (out_str.empty()) {
-      ofs << tensor_map[outputs[i]] << ", ";
+      ofs << "(unsigned char *)" << tensor_map[outputs[i]] << ", ";
     } else {
-      ofs << out_str << ", ";
+      ofs << "(unsigned char *)" << out_str << ", ";
     }
   }
   ofs << "};\n";

@@ -14,8 +14,10 @@
  * limitations under the License.
  */
 
+#include <limits.h>
 #include "litert/allocator_dispatch.h"
 #include "nnacl_c/kernel/reverse.h"
+#include "nnacl_c/kernel/default_kernel_base.h"
 #include "nnacl_c/tensor_c_utils.h"
 #include "nnacl_c/reverse_parameter.h"
 #include "nnacl_c/fp32/reverse_fp32.h"
@@ -39,11 +41,11 @@ int ReverseRun(void *cdata, int task_id, float l, float r) {
     return NNACL_OK;
   }
 
-  float *in_ptr = (float *)reverse->base_.in_[FIRST_INPUT]->data_;
+  const float *in_ptr = (const float *)reverse->base_.in_[FIRST_INPUT]->data_;
   NNACL_CHECK_NULL_RETURN_ERR(in_ptr);
   float *out_ptr = (float *)reverse->base_.out_[OUTPUT_INDEX]->data_;
   NNACL_CHECK_NULL_RETURN_ERR(out_ptr);
-  return Reverse(in_ptr + offset, out_ptr, reverse->thread_stride_, reverse->tmp_ + offset);
+  return Reverse(in_ptr + offset, out_ptr, count, reverse->tmp_ + offset);
 }
 
 int ReverseUpdateAxisInfo(ReverseStruct *reverse) {
@@ -65,11 +67,13 @@ int ReverseCompute(KernelBase *self) {
 }
 
 int ReversePrepare(KernelBase *self) {
-  NNACL_CHECK_FALSE(self->in_size_ < ONE_TENSOR, NNACL_ERR);
-  NNACL_CHECK_FALSE(self->out_size_ < ONE_TENSOR, NNACL_ERR);
-  ReverseStruct *reverse = (ReverseStruct *)self;
-  NNACL_CHECK_NULL_RETURN_ERR(reverse);
-  if (((ReverseParameter *)self->param_)->num_axis_ < Num1) {
+  int ret = DefaultPrepare1In1Out(self);
+  if (ret != NNACL_OK) {
+    return ret;
+  }
+  NNACL_CHECK_NULL_RETURN_ERR(self->param_);
+  const int axis_count = ((const ReverseParameter *)self->param_)->num_axis_;
+  if (axis_count < Num1 || axis_count > REVERSE_SHAPE_MAX_SIZE) {
     return NNACL_REVERSE_AXIS_INVALID;
   }
   return NNACL_OK;
@@ -91,7 +95,7 @@ int ReverseResize(KernelBase *self) {
 
   TensorC *input = self->in_[FIRST_INPUT];
   NNACL_CHECK_NULL_RETURN_ERR(input);
-  TensorC *output = self->out_[OUTPUT_INDEX];
+  const TensorC *output = self->out_[OUTPUT_INDEX];
   NNACL_CHECK_NULL_RETURN_ERR(output);
 
   // trans negative to positive axis
@@ -118,7 +122,7 @@ int ReverseResize(KernelBase *self) {
   }
 
   (void)self->Release(self);
-  NNACL_CHECK_INT_MUL_NOT_OVERFLOW(reverse->data_size_, sizeof(int), NNACL_ERR);
+  NNACL_CHECK_TRUE_RET(reverse->data_size_ > 0 && reverse->data_size_ <= INT_MAX / (int)sizeof(int), NNACL_ERR);
   reverse->tmp_ = (int *)self->env_->Alloc(self->env_->allocator_, reverse->data_size_ * sizeof(int));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(reverse->tmp_);
   memset(reverse->tmp_, 0, reverse->data_size_ * sizeof(int));
@@ -174,7 +178,7 @@ int Int8ReverseRun(void *cdata, int task_id, float l, float r) {
     return NNACL_OK;
   }
 
-  int8_t *in_ptr = (int8_t *)reverse->base_.in_[FIRST_INPUT]->data_;
+  const int8_t *in_ptr = (const int8_t *)reverse->base_.in_[FIRST_INPUT]->data_;
   NNACL_CHECK_NULL_RETURN_ERR(in_ptr);
   int8_t *out_ptr = (int8_t *)reverse->base_.out_[OUTPUT_INDEX]->data_;
   NNACL_CHECK_NULL_RETURN_ERR(out_ptr);

@@ -52,10 +52,10 @@ int LayerNormInt8Coder::SetQuantArgs() {
 int LayerNormInt8Coder::ReSize() {
   CHECK_NULL_RETURN(input);
   auto shape = input->shape();
-  compute_.begin_norm_axis_ = compute_.begin_norm_axis_ > 0
+  compute_.begin_norm_axis_ = compute_.begin_norm_axis_ >= 0
                                 ? compute_.begin_norm_axis_
                                 : compute_.begin_norm_axis_ + static_cast<int>(shape.size());
-  compute_.begin_params_axis_ = compute_.begin_params_axis_ > 0
+  compute_.begin_params_axis_ = compute_.begin_params_axis_ >= 0
                                   ? compute_.begin_params_axis_
                                   : compute_.begin_params_axis_ + static_cast<int>(shape.size());
 
@@ -123,7 +123,7 @@ int LayerNormInt8Coder::DoCode(CoderContext *context) {
     MS_CHECK_RET_CODE(
       memset_s(gamma_ptr_, gamma->ElementsNum() * sizeof(float), 0, gamma->ElementsNum() * sizeof(float)),
       "memset_s gamma_ptr_addr failed.");
-    int8_t *src_gamma = reinterpret_cast<int8_t *>(gamma->data());
+    const int8_t *src_gamma = reinterpret_cast<int8_t *>(gamma->data());
     for (int i = 0; i < gamma->ElementsNum(); i++) {
       gamma_ptr_[i] = (src_gamma[i] - quant_param_.gamma_zp_) * quant_param_.gamma_scale_;
     }
@@ -134,7 +134,7 @@ int LayerNormInt8Coder::DoCode(CoderContext *context) {
     CHECK_NULL_RETURN(beta_ptr_);
     MS_CHECK_RET_CODE(memset_s(beta_ptr_, beta->ElementsNum() * sizeof(float), 0, beta->ElementsNum() * sizeof(float)),
                       "memset_s gamma_ptr_addr failed.");
-    int32_t *src_beta = reinterpret_cast<int32_t *>(beta->data());
+    const int32_t *src_beta = reinterpret_cast<int32_t *>(beta->data());
     for (int i = 0; i < beta->ElementsNum(); i++) {
       beta_ptr_[i] = src_beta[i] * quant_param_.in_scale_ * quant_param_.gamma_scale_;
     }

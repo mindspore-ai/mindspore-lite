@@ -29,6 +29,8 @@ void CodeAllocatorIncludes(std::ofstream &ofs, bool isRiscv) {
       << "#include <stddef.h>\n";
   if (!isRiscv) {
     ofs << "#include \"stdatomic.h\"\n";
+  } else {
+    ofs << "#ifdef __clang__\n#include <stdatomic.h>\n#endif\n";
   }
   ofs << "#include \"stdbool.h\"\n";
 }
@@ -70,7 +72,7 @@ void CodeAllocatorHeaderContent(std::ofstream &ofs, bool isStaticAlloc, bool isR
 
 void CodeAllocatorFileHeader(std::ofstream &ofs) {
   ofs << g_hwLicense;
-  Configurator *config_ = Configurator::GetInstance();
+  const Configurator *config_ = Configurator::GetInstance();
   bool isStaticAlloc = (config_->allocate_memory_type() == AllocateMemoryType::kStatic);
   bool isRiscv = (config_->target() == kRiscV);
   CodeAllocatorHeaderContent(ofs, isStaticAlloc, isRiscv);
@@ -150,7 +152,7 @@ void CodeCalcRefCountContent(std::ofstream &ofs, bool isStaticAlloc, bool isRisc
 }
 
 void CodeCalcRefCount(std::ofstream &ofs) {
-  Configurator *config_ = Configurator::GetInstance();
+  const Configurator *config_ = Configurator::GetInstance();
   bool isStaticAlloc = (config_->allocate_memory_type() == AllocateMemoryType::kStatic);
   bool isRiscv = (config_->target() == kRiscV);
   CodeCalcRefCountContent(ofs, isStaticAlloc, isRiscv);
@@ -242,14 +244,14 @@ void CodeGlobalMemoryContent(std::ofstream &ofs, size_t size, bool isStaticAlloc
 }
 
 void CodeGlobalMemory(std::ofstream &ofs, size_t size) {
-  Configurator *config_ = Configurator::GetInstance();
+  const Configurator *config_ = Configurator::GetInstance();
   bool isStaticAlloc = (config_->allocate_memory_type() == AllocateMemoryType::kStatic);
   bool isRiscv = (config_->target() == kRiscV);
   CodeGlobalMemoryContent(ofs, size, isStaticAlloc, isRiscv);
 }
 
 void CodeMemoryOccupied(std::ofstream &ofs) {
-  Configurator *config_ = Configurator::GetInstance();
+  const Configurator *config_ = Configurator::GetInstance();
   bool isStaticAlloc = (config_->allocate_memory_type() == AllocateMemoryType::kStatic);
   if (!isStaticAlloc) {
     if (config_->target() != kRiscV) {
@@ -332,7 +334,7 @@ void CodeMemoryOccupied(std::ofstream &ofs) {
 }
 
 void CodeLockOccupied(std::ofstream &ofs, bool isStaticAlloc) {
-  Configurator *config_ = Configurator::GetInstance();
+  const Configurator *config_ = Configurator::GetInstance();
   if (config_->target() != kRiscV) {
     ofs << R"RAW(
   bool LockBuffer(void *block) {

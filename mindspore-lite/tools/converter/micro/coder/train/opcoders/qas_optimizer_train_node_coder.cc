@@ -4,6 +4,7 @@
  */
 #include "tools/converter/micro/coder/train/opcoders/qas_optimizer_train_node_coder.h"
 
+#include <limits>
 #include <vector>
 
 #include "include/errorcode.h"
@@ -66,6 +67,7 @@ int QasOptimizerTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, C
                     "QAS optimizer has an empty generated address.");
   Collect(coder_context, {"nnacl_c/int8_grad/sgd_int8.h"}, {"sgd_int8.c"});
   Serializer code;
+  code.precision(std::numeric_limits<float>::max_digits10);
   code << TrainNodeTag(context.node);
   const auto scale_name = "qas_inv_scale_square_" + std::to_string(context.node.id);
   code.CodeArray(scale_name, inv_scale_square.data(), channels);

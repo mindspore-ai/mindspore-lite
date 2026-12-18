@@ -29,12 +29,15 @@ namespace mindspore::lite::micro::nnacl {
 
 ResizeInt8Coder::~ResizeInt8Coder() { FreeArgs(); }
 
-void ResizeInt8Coder::FreeAxisArrays(int32_t **arr) {
+namespace {
+template <typename T>
+void FreeAxisArrays(T **arr) {
   if (*arr != nullptr) {
     free(*arr);
     *arr = nullptr;
   }
 }
+}  // namespace
 
 void ResizeInt8Coder::FreeArgs() {
   delete quant_out_;
@@ -55,10 +58,10 @@ void ResizeInt8Coder::FreeArgs() {
   FreeAxisArrays(&resize_quant_arg_.y_axis_index_);
   FreeAxisArrays(&resize_quant_arg_.y_axis_lower_);
   FreeAxisArrays(&resize_quant_arg_.y_axis_upper_);
-  FreeAxisArrays(reinterpret_cast<int32_t **>(&resize_float_quant_arg_.x_axis_index_));
+  FreeAxisArrays(&resize_float_quant_arg_.x_axis_index_);
   FreeAxisArrays(&resize_float_quant_arg_.x_axis_lower_);
   FreeAxisArrays(&resize_float_quant_arg_.x_axis_upper_);
-  FreeAxisArrays(reinterpret_cast<int32_t **>(&resize_float_quant_arg_.y_axis_index_));
+  FreeAxisArrays(&resize_float_quant_arg_.y_axis_index_);
   FreeAxisArrays(&resize_float_quant_arg_.y_axis_lower_);
   FreeAxisArrays(&resize_float_quant_arg_.y_axis_upper_);
 }
@@ -85,7 +88,7 @@ int ResizeInt8Coder::Prepare(CoderContext *const context) {
 
 int ResizeInt8Coder::ReSize() {
   if (method_ == static_cast<int>(schema::ResizeMethod_LINEAR)) {
-    if (quant_in_->zp_ == 0) {
+    if (UseFixedPointBilinear()) {
       return InitResizeBiLinear();
     } else {
       return InitFloatResizeBiLinear();
@@ -119,10 +122,10 @@ int ResizeInt8Coder::CalRatio() {
     MS_LOG(ERROR) << "input_tensors_ or output_tensors_ is null.";
     return RET_ERROR;
   }
-  auto in_tensor = input_tensors_.front();
+  const auto *in_tensor = input_tensors_.front();
   auto in_width = in_tensor->Width();
   auto in_height = in_tensor->Height();
-  auto out_tensor = output_tensors_.front();
+  const auto *out_tensor = output_tensors_.front();
   auto out_width = out_tensor->Width();
   auto out_height = out_tensor->Height();
   return CalRatioCommon(resize_quant_arg_.ratio_x_, resize_quant_arg_.ratio_y_, in_width, in_height, out_width,
@@ -130,8 +133,8 @@ int ResizeInt8Coder::CalRatio() {
 }
 
 int ResizeInt8Coder::CalInterpolationRange() {
-  auto in_tensor = input_tensors_.front();
-  auto out_tensor = output_tensors_.front();
+  const auto *in_tensor = input_tensors_.front();
+  const auto *out_tensor = output_tensors_.front();
   return CalInterpolationRangeCommon(resize_quant_arg_.x_axis_index_, resize_quant_arg_.x_axis_lower_,
                                      resize_quant_arg_.x_axis_upper_, resize_quant_arg_.y_axis_index_,
                                      resize_quant_arg_.y_axis_lower_, resize_quant_arg_.y_axis_upper_,
@@ -152,10 +155,10 @@ int ResizeInt8Coder::CalFloatRatio() {
     MS_LOG(ERROR) << "input_tensors_ or output_tensors_ is null.";
     return RET_ERROR;
   }
-  auto in_tensor = input_tensors_.front();
+  const auto *in_tensor = input_tensors_.front();
   auto in_width = in_tensor->Width();
   auto in_height = in_tensor->Height();
-  auto out_tensor = output_tensors_.front();
+  const auto *out_tensor = output_tensors_.front();
   auto out_width = out_tensor->Width();
   auto out_height = out_tensor->Height();
   return CalFloatRatioCommon(resize_float_quant_arg_.ratio_x_, resize_float_quant_arg_.ratio_y_, in_width, in_height,
@@ -165,8 +168,8 @@ int ResizeInt8Coder::CalFloatRatio() {
 
 int ResizeInt8Coder::CalFloatInterpolationRange() {
   MS_CHECK_TRUE_MSG(!output_tensors_.empty(), RET_ERROR, "Out tensors cannot be empty.");
-  auto in_tensor = input_tensors_.front();
-  auto out_tensor = output_tensors_.front();
+  const auto *in_tensor = input_tensors_.front();
+  const auto *out_tensor = output_tensors_.front();
   return CalFloatInterpolationRangeCommon(
     resize_float_quant_arg_.x_axis_index_, resize_float_quant_arg_.x_axis_lower_, resize_float_quant_arg_.x_axis_upper_,
     resize_float_quant_arg_.y_axis_index_, resize_float_quant_arg_.y_axis_lower_, resize_float_quant_arg_.y_axis_upper_,
@@ -227,10 +230,8 @@ int ResizeInt8Coder::DoCode(CoderContext *const context) {
   code.CodeArray("output_shape", output_tensor_->shape().data(), output_tensor_->shape().size(), true);
   switch (method_) {
     case static_cast<int>(schema::ResizeMethod_LINEAR): {
-      auto input = input_tensors_.at(0);
-      auto input_shape = input->shape();
-
-      auto out_tensor = output_tensors_.front();
+      const auto *input = input_tensors_.at(0);
+      const auto *out_tensor = output_tensors_.front();
       auto out_c = out_tensor->Channel();
       int plane = out_tensor->Height() * out_tensor->Width();
       // Bilinear Resize OpCoder only support thread=1
@@ -238,8 +239,7 @@ int ResizeInt8Coder::DoCode(CoderContext *const context) {
       int start_index = kDefaultTaskId * num;
       int count = plane - start_index;
       count = count > num ? num : count;
-      auto out_ptr = output_tensor_ + start_index * out_c;
-      if (quant_in_->zp_ != 0) {
+      if (!UseFixedPointBilinear()) {
         code.CodeArray("x_axis_index", resize_float_quant_arg_.x_axis_index_, out_tensor->Width(), false);
         code.CodeArray("x_axis_lower", resize_float_quant_arg_.x_axis_lower_, out_tensor->Width(), false);
         code.CodeArray("x_axis_upper", resize_float_quant_arg_.x_axis_upper_, out_tensor->Width(), false);
@@ -249,9 +249,22 @@ int ResizeInt8Coder::DoCode(CoderContext *const context) {
         code.CodeBaseStruct("ResizeFloatScaleQuantArg", "resize_float_quant", resize_float_quant_arg_.ratio_x_,
                             resize_float_quant_arg_.ratio_y_, "x_axis_index", "x_axis_lower", "x_axis_upper",
                             "y_axis_index", "y_axis_lower", "y_axis_upper");
-        code.CodeFunction("ResizeBilinearWithFloatScaleInt8", input_tensor_, out_ptr, out_tensor->Batch(),
+        code.CodeFunction("ResizeBilinearWithFloatScaleInt8", input_tensor_, output_tensor_, out_tensor->Batch(),
                           input->Height(), input->Width(), out_tensor->Height(), out_tensor->Width(), out_c,
                           start_index, count, "resize_float_quant");
+      } else {
+        code.CodeArray("x_axis_index", resize_quant_arg_.x_axis_index_, out_tensor->Width(), false);
+        code.CodeArray("x_axis_lower", resize_quant_arg_.x_axis_lower_, out_tensor->Width(), false);
+        code.CodeArray("x_axis_upper", resize_quant_arg_.x_axis_upper_, out_tensor->Width(), false);
+        code.CodeArray("y_axis_index", resize_quant_arg_.y_axis_index_, out_tensor->Height(), false);
+        code.CodeArray("y_axis_lower", resize_quant_arg_.y_axis_lower_, out_tensor->Height(), false);
+        code.CodeArray("y_axis_upper", resize_quant_arg_.y_axis_upper_, out_tensor->Height(), false);
+        code.CodeBaseStruct("ResizeQuantArg", "resize_quant", resize_quant_arg_.ratio_x_, resize_quant_arg_.ratio_y_,
+                            "x_axis_index", "x_axis_lower", "x_axis_upper", "y_axis_index", "y_axis_lower",
+                            "y_axis_upper");
+        code.CodeFunction("ResizeBilinearInt8", input_tensor_, output_tensor_, out_tensor->Batch(), input->Height(),
+                          input->Width(), out_tensor->Height(), out_tensor->Width(), out_c, start_index, count,
+                          "resize_quant");
       }
       break;
     }
