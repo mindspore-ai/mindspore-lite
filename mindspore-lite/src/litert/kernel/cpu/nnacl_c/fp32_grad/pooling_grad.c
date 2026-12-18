@@ -102,8 +102,38 @@ static int32x4_t MaxIndex(float32x4_t in, float32x4_t *max, int32x4_t index, int
 }
 #endif
 
-void MaxPoolingGrad(const float *input_ptr, const float *dy_ptr, float *output_ptr, int output_batch,
-                    const PoolingParameter *pooling_param, const PoolingComputeParam *pooling_args) {
+// Shared MaxPool backward implementation. y_ptr == NULL keeps the plain
+// contribution semantics; a non-NULL y_ptr (fused-ReLU forward output, same
+// layout as dy) zeroes the contributions of positions whose pooled value did
+// not survive ReLU (pool_max <= 0).
+#ifndef ENABLE_ARM
+static void UpdatePoolingMax(const float *values, float *max_val, int *max_idx, int offset) {
+  for (int i = 0; i < C4NUM; i++) {
+    if (values[i] > max_val[i]) {
+      max_val[i] = values[i];
+      max_idx[i] = offset + i;
+    }
+  }
+}
+
+static void MaskPoolingGrad(float *delta, const float *y, int offset) {
+  if (y == NULL) {
+    return;
+  }
+  for (int i = 0; i < C4NUM; ++i) {
+    if (!(y[offset + i] > 0.0f)) {
+      delta[i] = 0.0f;
+    }
+  }
+}
+#endif
+static float MaskPoolingValue(const float *y, float value, int index) {
+  return y == NULL || y[index] > 0.0f ? value : 0.0f;
+}
+
+static void MaxPoolingGradImpl(const float *input_ptr, const float *dy_ptr, const float *y_ptr, float *output_ptr,
+                               int output_batch, const PoolingParameter *pooling_param,
+                               const PoolingComputeParam *pooling_args) {
   int stride_w = pooling_param->stride_w_;
   int stride_h = pooling_param->stride_h_;
   int pad_w = pooling_param->pad_l_;
@@ -119,6 +149,7 @@ void MaxPoolingGrad(const float *input_ptr, const float *dy_ptr, float *output_p
     float *out = output_ptr + ib * in_h * in_w * channel;
     const float *inPtr = input_ptr + ib * in_h * in_w * channel;
     const float *dyPtr = dy_ptr + ib * output_h * output_w * channel;
+    const float *batch_y = y_ptr == NULL ? NULL : y_ptr + ib * output_h * output_w * channel;
     for (int yh = 0; yh < output_h; yh++) {
       int over_h = pad_h - yh * stride_h;
       int kh_s = MSMAX(0, over_h);
@@ -134,8 +165,13 @@ void MaxPoolingGrad(const float *input_ptr, const float *dy_ptr, float *output_p
           uint32x4_t max_idx = vdupq_n_u32(0);
           float32x4_t max_val = vdupq_n_f32(-FLT_MAX);
           float32x4_t delta = vld1q_f32(dyPtr + idx);
+          if (batch_y != NULL) {
+            uint32x4_t keep = vcgtq_f32(vld1q_f32(batch_y + idx), vdupq_n_f32(0.0f));
+            delta = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(delta), keep));
+          }
 #else
           float delta[C4NUM] = {dyPtr[idx], dyPtr[idx + C1NUM], dyPtr[idx + C2NUM], dyPtr[idx + C3NUM]};
+          MaskPoolingGrad(delta, batch_y, idx);
           float max_val[C4NUM] = {-FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX};
           int max_idx[C4NUM] = {0};
 #endif
@@ -150,26 +186,27 @@ void MaxPoolingGrad(const float *input_ptr, const float *dy_ptr, float *output_p
               max_idx = vreinterpretq_u32_s32(
                 MaxIndex(in, &max_val, vreinterpretq_s32_u32(index), vreinterpretq_s32_u32(max_idx)));
 #else
-              float val[C4NUM] = {inPtr[val_idx], inPtr[val_idx + C1NUM], inPtr[val_idx + C2NUM],
-                                  inPtr[val_idx + C3NUM]};
-              for (int i = 0; i < C4NUM; i++) {
-                if (val[i] > max_val[i]) {
-                  max_val[i] = val[i];
-                  max_idx[i] = val_idx + i;
-                }
-              }
+              const float val[C4NUM] = {inPtr[val_idx], inPtr[val_idx + C1NUM], inPtr[val_idx + C2NUM],
+                                        inPtr[val_idx + C3NUM]};
+              UpdatePoolingMax(val, max_val, max_idx, val_idx);
 #endif
             }
           }
+#ifdef ENABLE_ARM
           for (int i = 0; i < C4NUM; i++) {
             out[((int *)&max_idx)[i]] += ((float *)&delta)[i];
           }
+#else
+          for (int i = 0; i < C4NUM; ++i) {
+            out[max_idx[i]] += delta[i];
+          }
+#endif
         }
         for (; ic < channel; ic++) {
           float max_val = -FLT_MAX;
           int max_idx = 0;
           int idx = (yw + yh * output_w) * channel + ic;
-          float delta = dyPtr[idx];
+          float delta = MaskPoolingValue(batch_y, dyPtr[idx], idx);
           for (int kh = kh_s; kh < kh_e; kh++) {
             int xh = yh * stride_h + kh - pad_h;
             for (int kw = kw_s; kw < kw_e; kw++) {
@@ -187,4 +224,15 @@ void MaxPoolingGrad(const float *input_ptr, const float *dy_ptr, float *output_p
       }
     }
   }
+}
+
+void MaxPoolingGrad(const float *input_ptr, const float *dy_ptr, float *output_ptr, int output_batch,
+                    const PoolingParameter *pooling_param, const PoolingComputeParam *pooling_args) {
+  MaxPoolingGradImpl(input_ptr, dy_ptr, NULL, output_ptr, output_batch, pooling_param, pooling_args);
+}
+
+void MaxPoolingGradWithRelu(const float *input_ptr, const float *dy_ptr, const float *relu_out_ptr, float *output_ptr,
+                            int output_batch, const PoolingParameter *pooling_param,
+                            const PoolingComputeParam *pooling_args) {
+  MaxPoolingGradImpl(input_ptr, dy_ptr, relu_out_ptr, output_ptr, output_batch, pooling_param, pooling_args);
 }

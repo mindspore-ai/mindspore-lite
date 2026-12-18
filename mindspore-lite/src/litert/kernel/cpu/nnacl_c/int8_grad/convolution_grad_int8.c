@@ -29,8 +29,10 @@ void Conv2DGradInt8(const float *dy, const int8_t *input, const int8_t *weight_o
       dx[i] = 0.0f;
     }
   }
-  for (int i = 0; i < weight_elements; ++i) {
-    dw[i] = 0.0f;
+  if (dw != 0) {
+    for (int i = 0; i < weight_elements; ++i) {
+      dw[i] = 0.0f;
+    }
   }
   if (db != 0) {
     for (int i = 0; i < param->output_channel_; ++i) {
@@ -63,7 +65,9 @@ void Conv2DGradInt8(const float *dy, const int8_t *input, const int8_t *weight_o
                   ((batch * param->input_h_ + ih) * param->input_w_ + iw) * param->input_channel_ + in;
                 const int weight_index =
                   ((out * param->kernel_h_ + kh) * param->kernel_w_ + kw) * param->input_channel_ + in;
-                dw[weight_index] += dacc * (float)((int)input[input_index] - input_zero_point);
+                if (dw != 0) {
+                  dw[weight_index] += dacc * (float)((int)input[input_index] - input_zero_point);
+                }
                 if (dx != 0) {
                   dx[input_index] += dacc * (float)weight_ohwi[weight_index];
                 }

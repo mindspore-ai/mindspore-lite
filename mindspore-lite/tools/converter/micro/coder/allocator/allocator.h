@@ -167,7 +167,8 @@ class MemoryAllocator {
   std::map<Tensor *, std::pair<Tensor *, std::string>> auxiliary_weights() const { return auxiliary_weights_; }
 
  private:
-  int AssignTensors(const std::vector<std::unique_ptr<OperatorCoder>> &nodes, const std::vector<Tensor *> &outputs);
+  int AssignTensors(const std::vector<std::unique_ptr<OperatorCoder>> &nodes, const std::vector<Tensor *> &inputs,
+                    const std::vector<Tensor *> &outputs);
   void AssignGraphInputs(const std::vector<Tensor *> &inputs);
   void AssignWorkspaces(void *addr, size_t size);
   int RecordOriginWeightsAddr(const std::vector<Tensor *> &all_tensors,

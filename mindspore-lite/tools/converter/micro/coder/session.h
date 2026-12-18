@@ -26,6 +26,7 @@
 #include "tools/converter/micro/coder/config.h"
 #include "tools/converter/micro/coder/allocator/allocator.h"
 #include "tools/converter/micro/coder/opcoders/op_coder.h"
+#include "tools/converter/micro/coder/opcoders/op_coder_builder.h"
 
 namespace mindspore::lite::micro {
 class CoderSession {
@@ -49,8 +50,22 @@ class CoderSession {
   virtual int PassArgsToContext(const std::string &model_name);
 
  private:
+  // One node's lowering state: the coder's inputs/outputs plus, when the node
+  // cannot be lowered, the reason to report.
+  struct NodeLowering {
+    std::vector<uint32_t> input_indices;
+    std::vector<uint32_t> output_indices;
+    std::vector<lite::Tensor *> inputs;
+    std::vector<lite::Tensor *> outputs;
+    std::string reason;
+  };
   OpParameter *GenParameterAndInfer(const LiteGraph::Node *node, const std::vector<lite::Tensor *> &inputs,
-                                    std::vector<lite::Tensor *> *outputs) const;
+                                    const std::vector<lite::Tensor *> *outputs) const;
+  bool ResolveNodeTensors(const LiteGraph::Node *node, const std::vector<lite::Tensor *> &all_tensors,
+                          NodeLowering *lowering) const;
+  std::unique_ptr<OperatorCoder> BuildNodeCoder(const LiteGraph::Node *node, NodeLowering *lowering,
+                                                OpCoderBuilder *builder) const;
+  void ReportUnsupportedNodes(const std::vector<std::string> &unsupported) const;
   int InitOpcodersInputsAndOutputs();
   int InitTensorsRef();
   int CreateOpCoders();

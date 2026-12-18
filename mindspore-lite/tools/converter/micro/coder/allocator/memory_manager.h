@@ -48,15 +48,19 @@ class MemoryManager {
   MemoryManager() = default;
   ~MemoryManager() = default;
 
-  int AssignMemory(const std::vector<std::unique_ptr<OperatorCoder>> &nodes, const std::vector<Tensor *> &outputs);
+  int AssignMemory(const std::vector<std::unique_ptr<OperatorCoder>> &nodes, const std::vector<Tensor *> &inputs,
+                   const std::vector<Tensor *> &outputs);
   // Training entry based on explicit TrainingGraph lifetimes. It does not use or mutate Tensor::ref_count, so the
   // existing inference allocation path remains unchanged.
   int AssignMemory(std::vector<TrainingMemoryObject> *objects, size_t *reusable_bytes, size_t *persistent_bytes);
   size_t GetAllocatedSize() const;
   std::map<Tensor *, size_t> variables_offset() { return variables_offset_; }
+  // view-op outputs that alias a graph input (name-level, resolved by the allocator)
+  std::map<Tensor *, Tensor *> input_view_aliases() { return input_view_aliases_; }
 
  private:
-  void AssignOutputs(const std::unique_ptr<OperatorCoder> &node);
+  bool TryAssignView(const std::unique_ptr<OperatorCoder> &node, bool is_input);
+  void AssignOutputs(const std::unique_ptr<OperatorCoder> &node, bool is_input);
   void ReleaseInputs(const std::unique_ptr<OperatorCoder> &node, const std::vector<Tensor *> &outputs);
 
   void SplitMembuf(size_t index, size_t size);
@@ -73,6 +77,7 @@ class MemoryManager {
   std::vector<MembufPtr> membuf_list_;
   std::vector<std::pair<size_t, std::vector<MembufPtr>>> all_membuf_list_info_;
   std::map<Tensor *, size_t> variables_offset_;
+  std::map<Tensor *, Tensor *> input_view_aliases_;
 };
 }  // namespace mindspore::lite::micro
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_ALLOCATOR_MEMORY_MANAGER_H_

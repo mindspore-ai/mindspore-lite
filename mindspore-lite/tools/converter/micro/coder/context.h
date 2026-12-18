@@ -73,6 +73,10 @@ class CoderContext {
   std::map<Tensor *, std::string> tensors_map() const { return tensors_map_; }
   void set_saved_weights(const std::map<std::string, Tensor *> &saved_weights) { saved_weights_ = saved_weights; }
   std::map<std::string, Tensor *> saved_weights() const { return saved_weights_; }
+  void set_updatable_train_weights(const std::map<std::string, Tensor *> &updatable_train_weights) {
+    updatable_train_weights_ = updatable_train_weights;
+  }
+  std::map<std::string, Tensor *> updatable_train_weights() const { return updatable_train_weights_; }
 
   void set_origin_weights(const std::vector<Tensor *> &origin_weights) { origin_weights_ = origin_weights; }
   const std::vector<Tensor *> &origin_weights() const { return origin_weights_; }
@@ -197,6 +201,8 @@ class CoderContext {
   std::map<Tensor *, std::pair<Tensor *, std::string>> auxiliary_weights_;
   // primitive const tensors, parsed from model, with packed. Tensors are all real used.
   std::map<std::string, Tensor *> saved_weights_;
+  // Train-mode canonical weights that are updated by optimizer and copied into the weight update buffer.
+  std::map<std::string, Tensor *> updatable_train_weights_;
   // all tensors, include parsed from model and packed tensors.
   std::map<Tensor *, std::string> tensors_map_;
   // workspace's size.

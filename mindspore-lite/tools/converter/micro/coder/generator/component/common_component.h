@@ -35,7 +35,10 @@ void CodeCortexSetWorkspace(std::ofstream &ofs, const std::unique_ptr<CoderConte
 void CodeMSModelCreateDefault(std::ofstream &ofs, bool isStaticAlloc);
 void CodeMSModelCreate(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx, const Configurator &config);
 void CodeMSModelBuildState(std::ofstream &ofs);
-void CodeMSModelBuildCommon(std::ofstream &ofs, const Configurator &config);
+void CodeMSModelCreateDefaultMinimal(std::ofstream &ofs, size_t model_num);
+void CodeMSModelBuildCommon(std::ofstream &ofs, const Configurator &config, int workspace_size);
+void CodeMSModelPredictCommonMinimal(std::ofstream &ofs);
+void CodeExecuteStateMinimal(std::ofstream &ofs, const int model_index);
 void CodeMSModelBuild(std::ofstream &ofs, const int modelIndex, const size_t weightSize, const Configurator &config);
 void CodeMSModelDestory(std::ofstream &ofs, const Configurator *config);
 void CodeMSModelPredictState(std::ofstream &ofs);

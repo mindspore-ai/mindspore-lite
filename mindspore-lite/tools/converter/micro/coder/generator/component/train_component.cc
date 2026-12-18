@@ -352,14 +352,15 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
       << "  size_t offset;\n"
       << "};\n\n";
 
-  // Build the generated copy table. Each entry binds one mutable runtime pointer
+  // Build the generated copy table. Each entry binds one updatable runtime pointer
   // to a segment inside m*_weight and records the immutable *_const source data.
   auto tensors_map = ctx->tensors_map();
+  const auto updatable_train_weights = ctx->updatable_train_weights();
   size_t params_num = 0;
   size_t offset = 0;
   std::string origins;
   std::string export_items;
-  for (const auto &item : ctx->saved_weights()) {
+  for (const auto &item : updatable_train_weights) {
     std::string name = item.first;
     Tensor *tensor = item.second;
     if (!IsTrainWeightTensor(name, tensor, tensors_map)) {
@@ -383,7 +384,7 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
     offset += tensor->Size();
   }
   ofs << "struct ModelParameter model_params[] = {\n" << origins << "  };\n\n";
-  ofs << "static const size_t train_weight_size = " << TrainWeightBufferSize(ctx->saved_weights(), tensors_map)
+  ofs << "static const size_t train_weight_size = " << TrainWeightBufferSize(updatable_train_weights, tensors_map)
       << ";\n\n";
   ofs << "#ifdef MSLITE_TRAIN_BENCHMARK\n"
       << "static const TrainWeightExportItem train_weight_export_items[] = {\n"

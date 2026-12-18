@@ -38,7 +38,7 @@ void CodeCMakeNetLibrary(std::ofstream &ofs, const std::unique_ptr<CoderContext>
     ofs << "    model.c.o\n"
         << "    context.c.o\n"
         << "    tensor.c.o\n";
-    if (config->target() != kCortex_M && !config->dynamic_shape()) {
+    if (config->target() != kCortex_M && !config->dynamic_shape() && !config->micro_minimal()) {
       ofs << "    allocator.c.o\n";
     }
   }

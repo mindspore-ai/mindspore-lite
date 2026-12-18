@@ -20,6 +20,8 @@
 #include "coder/opcoders/file_collector.h"
 #include "coder/opcoders/parallel.h"
 #include "coder/utils/common.h"
+#include "coder/utils/coder_utils.h"
+#include "tools/converter/micro/coder/config.h"
 
 using mindspore::schema::PrimitiveType_Transpose;
 namespace mindspore::lite::micro::nnacl {
@@ -49,7 +51,7 @@ int TransposeFp32Coder::Resize() {
 int TransposeFp32Coder::ResetStatus() {
   MS_CHECK_TRUE_RET(input_tensors_.size() == DIMENSION_2D, RET_ERROR);
   auto perm_tensor = input_tensors_.at(1);
-  int *perm_data = reinterpret_cast<int *>(perm_tensor->data());
+  const int *perm_data = reinterpret_cast<int *>(perm_tensor->data());
   MS_CHECK_TRUE_RET(perm_data != nullptr, RET_ERROR);
   for (int i = 0; i < param_->num_axes_; ++i) {
     param_->perm_[i] = perm_data[i];
@@ -105,6 +107,19 @@ void TransposeFp32Coder::GetNHNCTransposeFunc() {
 }
 
 int TransposeFp32Coder::DoCode(CoderContext *const context) {
+  // A training plan or another consumer may require a separate output buffer.
+  if (!Configurator::GetInstance()->dynamic_shape() && CanSkipTranspose(input_tensors_, output_tensors_.front())) {
+    const auto src = allocator_->GetRuntimeAddr(input_tensors_.front());
+    const auto dst = allocator_->GetRuntimeAddr(output_tensors_.front());
+    MS_CHECK_TRUE_MSG(!src.empty() && !dst.empty(), RET_ERROR, "Missing transpose address.");
+    if (src == dst) {
+      context->AppendCode("");
+    } else {
+      context->AppendCode("memmove(" + dst + ", " + src + ", " + std::to_string(input_tensors_.front()->Size()) +
+                          ");\n");
+    }
+    return RET_OK;
+  }
   Collect(context,
           {
             "wrapper/fp32/transpose_fp32_wrapper.h",
@@ -129,7 +144,7 @@ int TransposeFp32Coder::DoCode(CoderContext *const context) {
     auto input_perm = input_tensors_.at(1);
     MS_CHECK_TRUE_RET(input_perm != nullptr, RET_ERROR);
     MS_CHECK_TRUE_RET(input_perm->data() != nullptr, RET_ERROR);
-    int *perm_data = reinterpret_cast<int *>(input_perm->data());
+    const int *perm_data = reinterpret_cast<int *>(input_perm->data());
     int perm_num = input_perm->ElementsNum();
     MS_CHECK_TRUE_RET(perm_num >= 0 && perm_num <= MAX_SHAPE_SIZE, RET_ERROR);
     for (int i = 0; i < perm_num; ++i) {

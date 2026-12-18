@@ -1,5 +1,5 @@
 /**
- * Copyright 2022 Huawei Technologies Co., Ltd
+ * Copyright 2022-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -41,12 +41,6 @@ void CodeFreeResourceBody(std::ofstream &ofs, const std::unique_ptr<CoderContext
   for (size_t i = 0; i < size; ++i) {
     ofs << prefix << ctx->input_name() + std::to_string(i) << " = NULL;\n";
   }
-  // In train mode m*_weight points into m*_buffer, which is owned by runtime_buffer.
-  if (mode == CodeMode::Train) {
-    ofs << indent << "/* m*_weight aliases m*_buffer in train mode; runtime_buffer owns the memory. */\n";
-    ofs << indent << ctx->weight_name() << " = NULL;\n";
-    return;
-  }
   ofs << prefix << "void **allocated[] = {\n";
   size_t num = 0;
   auto &w_auxiliary = ctx->auxiliary_weights();
@@ -62,12 +56,18 @@ void CodeFreeResourceBody(std::ofstream &ofs, const std::unique_ptr<CoderContext
 
   ofs << prefix << "\n" << indent << "};\n";
 
-  ofs << prefix << "for (int i = 0; i < " << num << "; ++i) {\n"
-      << indent << "*(allocated[i]) = NULL;\n"
-      << prefix << "}\n";
-  ofs << prefix << "if (" << ctx->weight_name() << " != NULL) {\n";
-  ofs << indent << "free(" << ctx->weight_name() << ");\n";
-  ofs << indent << ctx->weight_name() << " = NULL;\n" << prefix << "}\n";
+  // In train mode m*_weight points into m*_buffer, which is owned by runtime_buffer.
+  if (mode == CodeMode::Train) {
+    ofs << indent << "/* m*_weight aliases m*_buffer in train mode; runtime_buffer owns the memory. */\n";
+    ofs << indent << ctx->weight_name() << " = NULL;\n";
+  } else {
+    ofs << prefix << "for (int i = 0; i < " << num << "; ++i) {\n"
+        << indent << "*(allocated[i]) = NULL;\n"
+        << prefix << "}\n";
+    ofs << prefix << "if (" << ctx->weight_name() << " != NULL) {\n";
+    ofs << indent << "free(" << ctx->weight_name() << ");\n";
+    ofs << indent << ctx->weight_name() << " = NULL;\n" << prefix << "}\n";
+  }
 }
 void CodeMSModelResizeSymbolCheck(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
                                   const std::map<std::string, std::vector<int>> &symbol_to_indexes) {
@@ -206,6 +206,16 @@ MSStatus MSModelBuild(MSModelHandle model, const void *model_data,
   }
 )RAW";
 
+const char micro_model_build_implement_minimal[] = R"RAW(
+MSStatus MSModelBuild(MSModelHandle model, const void *model_data,
+                      size_t data_size, MSModelType model_type,
+                      const MSContextHandle model_context) {
+  (void)(model_data);
+  (void)(data_size);
+  (void)(model_type);
+  (void)(model_context);
+)RAW";
+
 const char micro_model_predict_state[] = R"RAW(
 typedef MSStatus (*ModelPredict)(MSModelHandle model,
                                  const MSTensorHandleArray inputs,
@@ -257,7 +267,7 @@ void CodeCortexCalcWorkspaceSize(std::ofstream &ofs, const std::unique_ptr<Coder
     ofs << "  shape_size += " << outputs[i]->shape().size() << " * sizeof(int64_t);\n";
   }
   ofs << "  return UP_ROUND(GetBufferSize" << ctx->GetCurModelIndex()
-      << "(),4) + UP_ROUND(WEIGHT_BUF_SIZE,4) + shape_size + "
+      << "(void),4) + UP_ROUND(WEIGHT_BUF_SIZE,4) + shape_size + "
       << "(UP_ROUND(sizeof(MicroTensor),4) + UP_ROUND(sizeof(MicroTensor *),4)) * "
       << (ctx->graph_inputs().size() + ctx->graph_outputs().size()) << ";\n}\n";
 }
@@ -338,7 +348,7 @@ void CodeCortexSetWorkspace(std::ofstream &ofs, const std::unique_ptr<CoderConte
       << "    SetBuffer" << ctx->GetCurModelIndex() << "(NULL);\n"
       << "    return;\n"
       << "  }\n";
-  auto array_tostring = [&ofs](Tensor *tensor, const std::string &prefix, size_t index) {
+  auto array_tostring = [&ofs](const Tensor *tensor, const std::string &prefix, size_t index) {
     ofs << kAlignedString << prefix << "_tensors[" << index << "]->type = " << EnumNameMSDataType(tensor->data_type())
         << ";\n";
     ofs << kAlignedString << prefix << "_tensors[" << index << "]->format = kMSFormatNHWC;\n";
@@ -368,6 +378,9 @@ void CodeMSModelCreateDefault(std::ofstream &ofs, bool isStaticAlloc) {
   }
 }
 
+// Scalars keep ndim == 0. Reserve one slot to avoid zero-length C arrays and malloc(0).
+static size_t ShapeStorageCount(size_t rank) { return rank == 0 ? 1 : rank; }
+
 static void CodeStaticAllocDeclarations(std::ofstream &ofs, const std::vector<Tensor *> &inputs,
                                         const std::vector<Tensor *> &outputs) {
   size_t inputs_size = inputs.size();
@@ -381,10 +394,10 @@ static void CodeStaticAllocDeclarations(std::ofstream &ofs, const std::vector<Te
   ofs << "static MicroTensor *g_input_ptrs[" << inputs_size << "];\n";
   ofs << "static MicroTensor *g_output_ptrs[" << outputs_size << "];\n";
   for (size_t i = 0; i < inputs_size; ++i) {
-    ofs << "static int64_t g_input" << i << "_shape[" << inputs[i]->shape().size() << "];\n";
+    ofs << "static int64_t g_input" << i << "_shape[" << ShapeStorageCount(inputs[i]->shape().size()) << "];\n";
   }
   for (size_t i = 0; i < outputs_size; ++i) {
-    ofs << "static int64_t g_output" << i << "_shape[" << outputs[i]->shape().size() << "];\n";
+    ofs << "static int64_t g_output" << i << "_shape[" << ShapeStorageCount(outputs[i]->shape().size()) << "];\n";
   }
   ofs << "\n";
 }
@@ -406,7 +419,7 @@ static void CodeRuntimeBufferInit(std::ofstream &ofs, const std::unique_ptr<Code
   }
 }
 
-static void CodeTensorDynamicInit(std::ofstream &ofs, Tensor *tensor, const std::string &prefix, size_t index) {
+static void CodeTensorDynamicInit(std::ofstream &ofs, const Tensor *tensor, const std::string &prefix, size_t index) {
   ofs << kAlignedString << prefix << "_tensors[" << index << "] = malloc(sizeof(MicroTensor));\n";
   ofs << "  if (" << prefix << "_tensors[" << index << "] == NULL) {\n"
       << "    return kMSStatusLiteMemoryFailed;\n"
@@ -419,7 +432,7 @@ static void CodeTensorDynamicInit(std::ofstream &ofs, Tensor *tensor, const std:
   ofs << kAlignedString << prefix << "_tensors[" << index << "]->owned = false;\n";
   size_t shape_size = tensor->shape().size();
   ofs << kAlignedString << prefix << "_tensors[" << index << "]->shape = "
-      << "malloc(" << shape_size << " * sizeof(int64_t));\n";
+      << "malloc(" << (shape_size == 0 ? 1 : shape_size) << " * sizeof(int64_t));\n";
   ofs << "  if (" << prefix << "_tensors[" << index << "]->shape == NULL) {\n"
       << "    return kMSStatusLiteMemoryFailed;\n"
       << "  }\n";
@@ -429,7 +442,7 @@ static void CodeTensorDynamicInit(std::ofstream &ofs, Tensor *tensor, const std:
   ofs << kAlignedString << prefix << "_tensors[" << index << "]->name = \"" << tensor->tensor_name() << "\";\n";
 }
 
-static void CodeTensorStaticInit(std::ofstream &ofs, Tensor *tensor, const std::string &prefix, size_t index) {
+static void CodeTensorStaticInit(std::ofstream &ofs, const Tensor *tensor, const std::string &prefix, size_t index) {
   ofs << kAlignedString << "g_" << prefix << "_ptrs[" << index << "] = &g_" << prefix << "_tensor" << index << ";\n";
   ofs << kAlignedString << "g_" << prefix << "_tensor" << index << ".type = " << EnumNameMSDataType(tensor->data_type())
       << ";\n";
@@ -513,9 +526,16 @@ void CodeMSModelCreate(std::ofstream &ofs, const std::unique_ptr<CoderContext> &
 
 void CodeMSModelBuildState(std::ofstream &ofs) { ofs << micro_model_build_state; }
 
-void CodeMSModelBuildCommon(std::ofstream &ofs, const Configurator &config) {
-  ofs << micro_model_build_implement;
-  ofs << R"RAW(
+void CodeMSModelBuildCommon(std::ofstream &ofs, const Configurator &config, int workspace_size) {
+  if (config.micro_minimal()) {
+    ofs << micro_model_build_implement_minimal;
+    // Generated models execute serially and share a statically allocated, aligned scratch buffer.
+    ofs << "  if (model == NULL) { return kMSStatusLiteNullptr; }\n"
+        << "  static union { double align; unsigned char data[" << std::max(1, workspace_size) << "]; } workspace;\n"
+        << "  MicroModel *micro_model = (MicroModel *)model;\n";
+  } else {
+    ofs << micro_model_build_implement;
+    ofs << R"RAW(
   MicroModel *micro_model = (MicroModel *)model;
   if (micro_model == NULL) {
     return kMSStatusLiteNullptr;
@@ -524,18 +544,25 @@ void CodeMSModelBuildCommon(std::ofstream &ofs, const Configurator &config) {
     return kMSStatusLiteNullptr;
   }
 )RAW";
-  if (config.target() != kCortex_M && config.target() != kRiscV && !config.dynamic_shape()) {
+  }
+  if (!config.micro_minimal() && config.target() != kCortex_M && config.target() != kRiscV && !config.dynamic_shape()) {
     ofs << "  IncRefCount();\n";
   }
-  ofs << R"RAW(
+  if (config.micro_minimal()) {
+    ofs << R"RAW(  micro_model->runtime_buffer = (void *)workspace.data;
+  return 0;
+}
+)RAW";
+  } else {
+    ofs << R"RAW(
   MSStatus ret =
     micro_model->build(model, model_data, data_size, model_context);
   if (ret != kMSStatusSuccess) {
     MSModelDestroy(&model);
   }
-  return ret;
-}
 )RAW";
+    ofs << "  return ret;\n}\n";
+  }
 }
 
 void CodeMSModelBuild(std::ofstream &ofs, const int modelIndex, const size_t weightSize, const Configurator &config) {
@@ -549,7 +576,7 @@ void CodeMSModelBuild(std::ofstream &ofs, const int modelIndex, const size_t wei
          "  if (model_data == NULL && data_size != 0) {\n"
          "    return kMSStatusLiteParamInvalid;\n"
          "  }\n";
-  if (config.changeable_weights_name().empty() && config.code_mode() != CodeMode::Train) {
+  if (config.changeable_weights_name().empty()) {
     ofs << "  if (data_size != " << weightSize
         << ") {\n"
            "    return kMSStatusLiteInputParamInvalid;\n"
@@ -637,17 +664,12 @@ void CodeRealDimImplement(std::ofstream &ofs, const Configurator &config,
     MS_LOG(ERROR) << "config.dynamic_symbols_map() is empty";
     return;
   }
-  for (auto &item : symbol_to_indexes) {
+  for (const auto &item : symbol_to_indexes) {
     ofs << "  int dim" << index << " = shape_infos[" << item.second[0] << "].shape[" << item.second[1] << "];\n";
     (*inner_to_outer)[item.first] = "dim" + std::to_string(index);
-    std::string cur_dim_symbol;
-    for (std::map<std::string, std::string>::const_iterator it = user_to_inner.begin(); it != user_to_inner.end();
-         ++it) {
-      if (it->second == item.first) {
-        cur_dim_symbol = it->first;
-        break;
-      }
-    }
+    const auto symbol_it = std::find_if(user_to_inner.begin(), user_to_inner.end(),
+                                        [&item](const auto &entry) { return entry.second == item.first; });
+    const std::string cur_dim_symbol = symbol_it == user_to_inner.end() ? "" : symbol_it->first;
     if (config.dynamic_symbols_map().find(cur_dim_symbol) == config.dynamic_symbols_map().end()) {
       MS_LOG(ERROR) << "cur_dim_symbol not found in config.dynamic_symbols_map";
       return;
@@ -666,7 +688,7 @@ void CodeMSModelResizeDynanmicSymbol(const Configurator &config, std::map<std::s
                                      std::map<std::string, std::string> *user_to_inner, std::ofstream &ofs) {
   const auto &dynamic_symbols = config.dynamic_symbols();
   int id = 0;
-  for (auto &symbol : dynamic_symbols) {
+  for (const auto &symbol : dynamic_symbols) {
     auto cur_dim = (*inner_to_outer)[(*user_to_inner)[symbol]];
     auto dim_list = cur_dim + "_range";
     ofs << "  int index" << id << " = 0;\n";
@@ -781,6 +803,25 @@ void CodeMSModelResize(std::ofstream &ofs, const std::unique_ptr<CoderContext> &
 }
 
 void CodeMSModelDestory(std::ofstream &ofs, const Configurator *config) {
+  if (config->micro_minimal()) {
+    // minimal ABI: models and handle arrays are static, caller owns the data pointers
+    ofs << "void MSModelDestroy(MSModelHandle *model) {\n"
+        << "  if (model == NULL || *model == NULL) {\n"
+        << "    return;\n"
+        << "  }\n"
+        << "  MicroModel *micro_model = (MicroModel *)*model;\n"
+        << "  for (size_t i = 0; i < micro_model->inputs.handle_num; ++i) { micro_model->inputs.handle_list[i] = NULL; "
+           "}\n"
+        << "  for (size_t i = 0; i < micro_model->outputs.handle_num; ++i) { micro_model->outputs.handle_list[i] = "
+           "NULL; }\n"
+        << "  for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); ++i) {\n"
+        << "    if (*models[i] == *model) { active[i] = false; }\n"
+        << "  }\n"
+        << "  micro_model->runtime_buffer = NULL;\n"
+        << "  *model = NULL;\n"
+        << "}\n";
+    return;
+  }
   if (config->target() != kCortex_M) {
     if (config->allocate_memory_type() == AllocateMemoryType::kStatic) {
       ofs << HANDLE_ARRAY_DESTROY_STATIC;
@@ -868,6 +909,40 @@ MSStatus MSModelResize(MSModelHandle model, const MSTensorHandleArray inputs, MS
 
 void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx, const Configurator &config) {
   auto predict_inputs = PredictGraphInputs(ctx->graph_inputs(), config);
+  if (config.micro_minimal()) {
+    // ultra-slim minimal ABI: handles are raw data pointers owned by the caller
+    auto idx = ctx->GetCurModelIndex();
+    auto inputs_num = predict_inputs.size();
+    auto outputs_num = ctx->graph_outputs().size();
+    auto tensor_map = ctx->tensors_map();
+    ofs << "MSStatus MSModelPredict" << idx
+        << "(MSModelHandle model, const MSTensorHandleArray inputs, MSTensorHandleArray *outputs,\n"
+        << "                         const MSKernelCallBackC before, const MSKernelCallBackC after) {\n"
+        << "  (void)before;\n  (void)after;\n"
+        << "  MicroModel *micro_model = (MicroModel *)model;\n"
+        << "  " << ctx->buffer_name() << " = (unsigned char *)micro_model->runtime_buffer;\n";
+    for (size_t i = 0; i < inputs_num; ++i) {
+      ofs << "  " << ctx->input_name() << i << " = (const unsigned char *)inputs.handle_list[" << i << "];\n";
+    }
+    ofs << "  Execute" << idx << "();\n";
+    ofs << "  const void *buffer[" << outputs_num << "] = {";
+    for (size_t i = 0; i < outputs_num; ++i) {
+      auto out_str = ctx->tensor_addr(ctx->graph_outputs()[i]);
+      if (out_str.empty()) {
+        ofs << tensor_map[ctx->graph_outputs()[i]] << ", ";
+      } else {
+        ofs << out_str << ", ";
+      }
+    }
+    ofs << "};\n";
+    for (size_t i = 0; i < outputs_num; ++i) {
+      ofs << "  memmove((void *)outputs->handle_list[" << i << "], buffer[" << i << "], "
+          << ctx->graph_outputs()[i]->Size() << ");\n";
+    }
+    ofs << "  return kMSStatusSuccess;\n"
+        << "}\n\n";
+    return;
+  }
   auto inputs_num = predict_inputs.size();
   auto outputs_num = ctx->graph_outputs().size();
   bool isStaticAlloc = (config.allocate_memory_type() == AllocateMemoryType::kStatic);
@@ -1100,14 +1175,14 @@ void CodeGraphQuantArgsImplement(std::ofstream &ofs, const std::unique_ptr<Coder
     MS_LOG(ERROR) << "graph input tensors' number is 0";
     return;
   }
-  Tensor *in_tensor = graph_inputs.at(kInputIndex);
+  const Tensor *in_tensor = graph_inputs.at(kInputIndex);
   MS_CHECK_PTR_IF_NULL(in_tensor);
   std::vector<Tensor *> graph_outputs = ctx->graph_outputs();
   if (graph_outputs.empty()) {
     MS_LOG(ERROR) << "graph output tensors' number is 0";
     return;
   }
-  Tensor *out_tensor = graph_outputs.at(kOutputIndex);
+  const Tensor *out_tensor = graph_outputs.at(kOutputIndex);
   MS_CHECK_PTR_IF_NULL(out_tensor);
   std::vector<LiteQuantParam> in_quant_args = in_tensor->quant_params();
   std::vector<LiteQuantParam> out_quant_args = out_tensor->quant_params();
@@ -1145,19 +1220,11 @@ void CodeManageResourceState(std::ofstream &ofs, const int model_index, const Co
       << "int "
       << "SetBuffer" << model_index << "(void *buffer);\n\n";
 
-  if (isStaticAlloc) {
-    ofs << "/**\n"
-        << "  * free the memory of packed weights, and set the membuf buffer and input address to NULL\n"
-        << "  **/\n"
-        << "void "
-        << "FreeResource" << model_index << "(void);\n";
-  } else {
-    ofs << "/**\n"
-        << "  * free the memory of packed weights, and set the membuf buffer and input address to NULL\n"
-        << "  **/\n"
-        << "void "
-        << "FreeResource" << model_index << "();\n";
-  }
+  ofs << "/**\n"
+      << "  * free the memory of packed weights, and set the membuf buffer and input address to NULL\n"
+      << "  **/\n"
+      << "void "
+      << "FreeResource" << model_index << "(void);\n";
 }
 
 void CodeInitResourceImplement(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
@@ -1227,4 +1294,56 @@ void CodeExecuteState(std::ofstream &ofs, const int model_index, const Configura
       << "  **/\n"
       << return_type << "Execute" << model_index << "(" << bool_type << execute_param_name << ");\n\n";
 }
+
+void CodeMSModelCreateDefaultMinimal(std::ofstream &ofs, size_t model_num) {
+  ofs << "static MSModelHandle *const models[] = {";
+  for (size_t i = 0; i <= model_num; ++i) {
+    ofs << "&model" << i << ", ";
+  }
+  ofs << "};\nstatic bool active[" << (model_num + 1) << "] = {false};\n";
+  ofs << R"RAW(
+MSModelHandle MSModelCreate(void) {
+  for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); ++i) {
+    if (!active[i]) {
+      active[i] = true;
+      return *models[i];
+    }
+  }
+  return NULL;
+}
+)RAW";
+}
+
+void CodeMSModelPredictCommonMinimal(std::ofstream &ofs) {
+  ofs << R"RAW(
+MSStatus MSModelPredict(MSModelHandle model, const MSTensorHandleArray inputs, MSTensorHandleArray *outputs,
+                        const MSKernelCallBackC before, const MSKernelCallBackC after) {
+  (void)(before);
+  (void)(after);
+  MicroModel *micro_model = (MicroModel *)model;
+  if (micro_model == NULL || micro_model->runtime_buffer == NULL || outputs == NULL ||
+      inputs.handle_list == NULL || outputs->handle_list == NULL ||
+      inputs.handle_num != micro_model->inputs.handle_num || outputs->handle_num != micro_model->outputs.handle_num) {
+    return kMSStatusLiteParamInvalid;
+  }
+  for (size_t i=0; i<inputs.handle_num; ++i) {
+    if (inputs.handle_list[i] == NULL) { return kMSStatusLiteNullptr; }
+  }
+  for (size_t i=0; i<outputs->handle_num; ++i) {
+    if (outputs->handle_list[i] == NULL) { return kMSStatusLiteNullptr; }
+  }
+  return micro_model->predict(model, inputs, outputs, before, after);
+}
+
+)RAW";
+}
+
+void CodeExecuteStateMinimal(std::ofstream &ofs, const int model_index) {
+  ofs << "/**\n"
+      << "  * net execute function\n"
+      << "  **/\n"
+      << "void "
+      << "Execute" << model_index << "(void);\n\n";
+}
+
 }  // namespace mindspore::lite::micro

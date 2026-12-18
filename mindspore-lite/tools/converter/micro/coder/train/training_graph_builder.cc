@@ -18,9 +18,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "include/errorcode.h"
 #include "tools/converter/micro/coder/config.h"
@@ -29,6 +31,7 @@
 #include "tools/converter/micro/coder/train/backward_reachability_analyzer.h"
 #include "tools/converter/micro/coder/train/grad_accum_builder.h"
 #include "tools/converter/micro/coder/train/grad_tensor_resolver.h"
+#include "tools/converter/micro/coder/train/node_weight_selection.h"
 #include "tools/converter/micro/coder/train/trainable_weight_resolver.h"
 #include "tools/converter/micro/coder/train/training_backend_registry.h"
 
@@ -57,6 +60,12 @@ std::string LossName(LossType loss_type) {
       return "SoftmaxCrossEntropy";
     case LossType::kMeanSquaredError:
       return "MeanSquaredError";
+    case LossType::kCrossEntropy:
+      return "CrossEntropy";
+    case LossType::kNLLLoss:
+      return "NLLLoss";
+    case LossType::kBCEWithLogits:
+      return "BCEWithLogits";
     case LossType::kNone:
       return "None";
     default:
@@ -96,6 +105,112 @@ bool SameGradRuleResult(const GradRuleResult &lhs, const GradRuleResult &rhs) {
          IndexSet(lhs.retained_input_indices) == IndexSet(rhs.retained_input_indices) &&
          IndexSet(lhs.retained_output_indices) == IndexSet(rhs.retained_output_indices);
 }
+
+struct InputGradPlan {
+  TrainTensorId tensor_id{0};
+  GradTensorRole role{GradTensorRole::kUnknown};
+};
+
+using InputGradPlansByNode = std::map<TrainNodeId, std::vector<InputGradPlan>>;
+
+// GradRule trainable inputs are parameter inputs (weight or bias),
+// whose gradients are consumed by optimizer nodes when not frozen.
+bool IsParameterInputIndex(const GradRuleResult &result, size_t input_index) {
+  return std::find(result.trainable_input_indices.begin(), result.trainable_input_indices.end(), input_index) !=
+         result.trainable_input_indices.end();
+}
+
+bool ShouldCreateInputGrad(const TrainingGraph &training_graph, const GradRuleResult &result, TrainTensorId tensor_id,
+                           size_t input_index) {
+  if (!IsParameterInputIndex(result, input_index)) {
+    return true;
+  }
+  if (tensor_id >= training_graph.forward_tensors.size()) {
+    return false;
+  }
+  return training_graph.forward_tensors.at(tensor_id).weight_frozen_policy != WeightFrozenPolicy::kFrozen;
+}
+
+int CollectInputGradPlans(const TrainingGraph &training_graph, const ForwardNode &forward_node,
+                          const GradRuleResult &result, std::vector<InputGradPlan> *plans) {
+  MS_CHECK_TRUE_MSG(plans != nullptr, RET_NULL_PTR, "input gradient plans is nullptr.");
+  plans->clear();
+  std::set<size_t> input_indices(result.differentiable_input_indices.begin(),
+                                 result.differentiable_input_indices.end());
+  input_indices.insert(result.trainable_input_indices.begin(), result.trainable_input_indices.end());
+  for (auto input_index : input_indices) {
+    if (!(input_index < forward_node.inputs.size())) {
+      MS_LOG(ERROR) << "gradient input index is out of range: node=" << forward_node.name << ", index=" << input_index;
+      return RET_ERROR;
+    }
+    const auto tensor_id = forward_node.inputs.at(input_index);
+    if (!ShouldCreateInputGrad(training_graph, result, tensor_id, input_index)) {
+      continue;
+    }
+    plans->push_back({tensor_id, IsParameterInputIndex(result, input_index) ? GradTensorRole::kParameterGrad
+                                                                            : GradTensorRole::kActivationGrad});
+  }
+  return RET_OK;
+}
+
+int InitializeGradSlots(const AnalyzedGradRules &analyzed_rules, TrainingGraph *training_graph,
+                        InputGradPlansByNode *input_grad_plans_by_node) {
+  MS_CHECK_TRUE_MSG(training_graph != nullptr, RET_NULL_PTR, "training graph is nullptr.");
+  MS_CHECK_TRUE_MSG(input_grad_plans_by_node != nullptr, RET_NULL_PTR, "input gradient plans map is nullptr.");
+  MS_CHECK_TRUE_MSG(training_graph->loss_nodes.size() == 1, RET_ERROR,
+                    "FP32 gradient slot initialization requires exactly one loss node.");
+  const auto &loss_node = training_graph->loss_nodes.front();
+  MS_CHECK_TRUE_MSG(loss_node.input_tensor_ids.size() == 1, RET_ERROR,
+                    "FP32 loss node must have exactly one forward tensor input.");
+  const auto loss_input_tensor_id = loss_node.input_tensor_ids.front();
+
+  training_graph->grad_slots.clear();
+  input_grad_plans_by_node->clear();
+  for (auto tensor_id : training_graph->active_forward_tensors) {
+    training_graph->grad_slots.emplace(tensor_id, GradSlot{tensor_id});
+  }
+  auto loss_slot_iter = training_graph->grad_slots.find(loss_input_tensor_id);
+  MS_CHECK_TRUE_MSG(loss_slot_iter != training_graph->grad_slots.end(), RET_ERROR,
+                    "loss input gradient slot does not exist.");
+  ++loss_slot_iter->second.expected_source_count;
+
+  TrainableWeightResolver weight_resolver;
+  for (auto node_id : training_graph->active_forward_nodes) {
+    MS_CHECK_TRUE_MSG(node_id < training_graph->forward_nodes.size(), RET_ERROR,
+                      "active forward node id is out of range.");
+    const auto &forward_node = training_graph->forward_nodes.at(node_id);
+    auto rule_iter = analyzed_rules.find(node_id);
+    if (!(rule_iter != analyzed_rules.end())) {
+      MS_LOG(ERROR) << "analyzed FP32 GradRule is missing for active node: " << forward_node.name;
+      return RET_ERROR;
+    }
+    const auto &result = rule_iter->second;
+    MS_CHECK_RET_CODE(weight_resolver.Resolve(forward_node, result.trainable_input_indices, training_graph),
+                      "resolve trainable weights failed: " << forward_node.name);
+    MS_CHECK_RET_CODE(
+      MarkTrainableWeightFrozenPolicy(forward_node, result.trainable_input_indices,
+                                      GetForwardNodeWeightFrozenPolicy(forward_node.name), training_graph),
+      "mark trainable weight frozen policy failed: " << forward_node.name);
+
+    std::vector<InputGradPlan> input_grad_plans;
+    MS_CHECK_RET_CODE(CollectInputGradPlans(*training_graph, forward_node, result, &input_grad_plans),
+                      "collect input gradient plans failed: " << forward_node.name);
+    for (const auto &plan : input_grad_plans) {
+      auto slot_iter = training_graph->grad_slots.find(plan.tensor_id);
+      if (!(slot_iter != training_graph->grad_slots.end())) {
+        MS_LOG(ERROR) << "active input gradient slot does not exist: tensor_id=" << plan.tensor_id;
+        return RET_ERROR;
+      }
+      ++slot_iter->second.expected_source_count;
+    }
+    auto emplace_result = input_grad_plans_by_node->emplace(node_id, std::move(input_grad_plans));
+    if (!(emplace_result.second)) {
+      MS_LOG(ERROR) << "duplicate input gradient plans for node: " << forward_node.name;
+      return RET_ERROR;
+    }
+  }
+  return RET_OK;
+}
 }  // namespace
 
 bool TrainingGraphBuilder::IsConstTensor(const Tensor *tensor) {
@@ -103,13 +218,6 @@ bool TrainingGraphBuilder::IsConstTensor(const Tensor *tensor) {
     return false;
   }
   return tensor->category() == Category::CONST_TENSOR || tensor->category() == Category::CONST_SCALAR;
-}
-
-bool TrainingGraphBuilder::IsTrainableWeight(const Tensor *tensor) {
-  // The forward DAG only knows whether a tensor is constant. Classifying a
-  // constant as a trainable weight also requires the owning operator type and
-  // input index, so a later trainable-weight resolver must make this decision.
-  return false;
 }
 
 int TrainingGraphBuilder::Build(const CoderGraph &coder_graph,
@@ -159,7 +267,6 @@ int TrainingGraphBuilder::BuildForwardDAG(const CoderGraph &coder_graph,
     forward_tensor.is_graph_input = ContainsTensorId(graph_inputs, tensor_id);
     forward_tensor.is_graph_output = ContainsTensorId(graph_outputs, tensor_id);
     forward_tensor.is_const = IsConstTensor(tensor);
-    forward_tensor.is_trainable_weight = IsTrainableWeight(tensor);
     training_graph->forward_tensors.emplace_back(std::move(forward_tensor));
   }
 
@@ -349,60 +456,6 @@ int TrainingGraphBuilder::EvaluateGradRuleForAnalysis(const ForwardNode &forward
   return RET_OK;
 }
 
-int TrainingGraphBuilder::InitializeGradSlots(const AnalyzedGradRules &analyzed_rules,
-                                              TrainingGraph *training_graph) const {
-  MS_CHECK_TRUE_MSG(training_graph != nullptr, RET_NULL_PTR, "training graph is nullptr.");
-  MS_CHECK_TRUE_MSG(training_graph->loss_nodes.size() == 1, RET_ERROR,
-                    "FP32 gradient slot initialization requires exactly one loss node.");
-  const auto &loss_node = training_graph->loss_nodes.front();
-  MS_CHECK_TRUE_MSG(loss_node.input_tensor_ids.size() == 1, RET_ERROR,
-                    "FP32 loss node must have exactly one forward tensor input.");
-  const auto loss_input_tensor_id = loss_node.input_tensor_ids.front();
-
-  training_graph->grad_slots.clear();
-  for (auto tensor_id : training_graph->active_forward_tensors) {
-    training_graph->grad_slots.emplace(tensor_id, GradSlot{tensor_id});
-  }
-  auto loss_slot_iter = training_graph->grad_slots.find(loss_input_tensor_id);
-  MS_CHECK_TRUE_MSG(loss_slot_iter != training_graph->grad_slots.end(), RET_ERROR,
-                    "loss input gradient slot does not exist.");
-  ++loss_slot_iter->second.expected_source_count;
-
-  TrainableWeightResolver weight_resolver;
-  for (auto node_id : training_graph->active_forward_nodes) {
-    MS_CHECK_TRUE_MSG(node_id < training_graph->forward_nodes.size(), RET_ERROR,
-                      "active forward node id is out of range.");
-    const auto &forward_node = training_graph->forward_nodes.at(node_id);
-    auto rule_iter = analyzed_rules.find(node_id);
-    if (!(rule_iter != analyzed_rules.end())) {
-      MS_LOG(ERROR) << "analyzed FP32 GradRule is missing for active node: " << forward_node.name;
-      return RET_ERROR;
-    }
-    const auto &result = rule_iter->second;
-    MS_CHECK_RET_CODE(weight_resolver.Resolve(forward_node, result.trainable_input_indices, training_graph),
-                      "resolve trainable weights failed: " << forward_node.name);
-
-    std::set<size_t> gradient_input_indices(result.differentiable_input_indices.begin(),
-                                            result.differentiable_input_indices.end());
-    gradient_input_indices.insert(result.trainable_input_indices.begin(), result.trainable_input_indices.end());
-    for (auto input_index : gradient_input_indices) {
-      if (!(input_index < forward_node.inputs.size())) {
-        MS_LOG(ERROR) << "gradient input index is out of range: node=" << forward_node.name
-                      << ", index=" << input_index;
-        return RET_ERROR;
-      }
-      auto tensor_id = forward_node.inputs.at(input_index);
-      auto slot_iter = training_graph->grad_slots.find(tensor_id);
-      if (!(slot_iter != training_graph->grad_slots.end())) {
-        MS_LOG(ERROR) << "active input gradient slot does not exist: tensor_id=" << tensor_id;
-        return RET_ERROR;
-      }
-      ++slot_iter->second.expected_source_count;
-    }
-  }
-  return RET_OK;
-}
-
 int TrainingGraphBuilder::BuildBackwardRegion(TrainingGraph *training_graph) const {
   MS_CHECK_TRUE_MSG(training_graph != nullptr, RET_NULL_PTR, "training graph is nullptr.");
   MS_CHECK_TRUE_MSG(training_graph->loss_nodes.size() == 1, RET_ERROR,
@@ -421,7 +474,11 @@ int TrainingGraphBuilder::BuildBackwardRegion(TrainingGraph *training_graph) con
   };
   MS_CHECK_RET_CODE(reachability_analyzer.Analyze(loss_input_tensor_id, evaluator, training_graph, &analyzed_rules),
                     "analyze backward reachability failed.");
-  MS_CHECK_RET_CODE(InitializeGradSlots(analyzed_rules, training_graph), "initialize FP32 gradient slots failed.");
+  InputGradPlansByNode input_grad_plans_by_node;
+  MS_CHECK_RET_CODE(InitializeGradSlots(analyzed_rules, training_graph, &input_grad_plans_by_node),
+                    "initialize FP32 gradient slots failed.");
+  MS_CHECK_RET_CODE(ValidateNodeWeightSelectionConfig(*training_graph, analyzed_rules),
+                    "validate node weight selection config failed.");
 
   GradTensorResolver grad_resolver;
   GradAccumBuilder grad_accum_builder;
@@ -465,8 +522,8 @@ int TrainingGraphBuilder::BuildBackwardRegion(TrainingGraph *training_graph) con
 
     auto grad_rule = CreateGradRuleForMode(mode, *iter->forward_node);
     if (grad_rule == nullptr) {
-      MS_LOG(ERROR) << mode_name << " training grad rule is not registered: node=" << iter->name
-                    << ", primitive_type=" << iter->forward_node->primitive_type;
+      MS_LOG(ERROR) << mode_name << " training grad rule is not registered: node=" << iter->name << ", "
+                    << NodeTypeIdentityOf(*iter->forward_node);
       return RET_NOT_SUPPORT;
     }
     GradRuleContext context{iter->forward_node, training_graph, output_grad_ids};
@@ -502,6 +559,9 @@ int TrainingGraphBuilder::BuildBackwardRegion(TrainingGraph *training_graph) con
     TrainableWeightResolver weight_resolver;
     MS_CHECK_RET_CODE(weight_resolver.Resolve(*iter->forward_node, result.trainable_input_indices, training_graph),
                       "resolve trainable weights failed: " << iter->name);
+    MS_CHECK_RET_CODE(MarkTrainableWeightFrozenPolicy(*iter->forward_node, result.trainable_input_indices,
+                                                      GetForwardNodeWeightFrozenPolicy(iter->name), training_graph),
+                      "mark trainable weight frozen policy failed: " << iter->name);
 
     for (auto input_index : result.retained_input_indices) {
       if (!(input_index < iter->input_tensor_ids.size())) {
@@ -522,30 +582,28 @@ int TrainingGraphBuilder::BuildBackwardRegion(TrainingGraph *training_graph) con
       training_graph->retain_forward_tensors.emplace(tensor_id);
     }
 
-    std::set<size_t> differentiable_indices(result.differentiable_input_indices.begin(),
-                                            result.differentiable_input_indices.end());
-    differentiable_indices.insert(result.trainable_input_indices.begin(), result.trainable_input_indices.end());
-    for (auto input_index : differentiable_indices) {
-      auto tensor_id = iter->input_tensor_ids.at(input_index);
-      const auto &forward_tensor = training_graph->forward_tensors.at(tensor_id);
+    const auto input_grad_plans_iter = input_grad_plans_by_node.find(iter->forward_node_id);
+    if (!(input_grad_plans_iter != input_grad_plans_by_node.end())) {
+      MS_LOG(ERROR) << "input gradient plans are missing for node: " << iter->name;
+      return RET_ERROR;
+    }
+    for (const auto &plan : input_grad_plans_iter->second) {
+      const auto &forward_tensor = training_graph->forward_tensors.at(plan.tensor_id);
       if (!(IsSupportedGradientForwardTensor(mode, forward_tensor))) {
         MS_LOG(ERROR) << mode_name
                       << " GradRule selected an unsupported forward tensor for "
                          "gradient: node="
-                      << iter->name << ", tensor=" << forward_tensor.name << ", id=" << tensor_id << ", dtype="
+                      << iter->name << ", tensor=" << forward_tensor.name << ", id=" << plan.tensor_id << ", dtype="
                       << (forward_tensor.tensor == nullptr ? kTypeUnknown : forward_tensor.tensor->data_type());
         return RET_NOT_SUPPORT;
       }
-      const bool is_parameter = std::find(result.trainable_input_indices.begin(), result.trainable_input_indices.end(),
-                                          input_index) != result.trainable_input_indices.end();
       GradTensorId produced_grad_id = kInvalidGradTensorId;
-      MS_CHECK_RET_CODE(grad_resolver.CreateContribution(
-                          tensor_id, is_parameter ? GradTensorRole::kParameterGrad : GradTensorRole::kActivationGrad,
-                          backward_node.id, training_graph, &produced_grad_id),
+      MS_CHECK_RET_CODE(grad_resolver.CreateContribution(plan.tensor_id, plan.role, backward_node.id, training_graph,
+                                                         &produced_grad_id),
                         "create backward gradient contribution failed: " << iter->name);
-      backward_node.output_tensor_ids.emplace_back(tensor_id);
+      backward_node.output_tensor_ids.emplace_back(plan.tensor_id);
       backward_node.output_grad_ids.emplace_back(produced_grad_id);
-      MS_CHECK_RET_CODE(grad_accum_builder.AddContribution(tensor_id, produced_grad_id, training_graph),
+      MS_CHECK_RET_CODE(grad_accum_builder.AddContribution(plan.tensor_id, produced_grad_id, training_graph),
                         "add backward gradient contribution failed: " << iter->name);
     }
     training_graph->backward_nodes.emplace_back(std::move(backward_node));
@@ -556,9 +614,9 @@ int TrainingGraphBuilder::BuildBackwardRegion(TrainingGraph *training_graph) con
 int TrainingGraphBuilder::BuildGradAccumRegion(TrainingGraph *training_graph) const {
   MS_CHECK_TRUE_MSG(training_graph != nullptr, RET_NULL_PTR, "training graph is nullptr.");
   GradAccumBuilder grad_accum_builder;
-  for (auto &item : training_graph->grad_slots) {
+  for (const auto &item : training_graph->grad_slots) {
     auto tensor_id = item.first;
-    auto &slot = item.second;
+    const auto &slot = item.second;
     if (slot.expected_source_count == 0) {
       continue;
     }
@@ -588,7 +646,11 @@ int TrainingGraphBuilder::BuildOptimizerRegion(TrainingGraph *training_graph) co
 
   std::vector<TrainNodeId> optimizer_node_ids;
   for (const auto &tensor : training_graph->forward_tensors) {
-    if (!tensor.is_trainable_weight) {
+    if (!tensor.is_active_train_weight) {
+      continue;
+    }
+    if (tensor.weight_frozen_policy == WeightFrozenPolicy::kFrozen) {
+      MS_LOG(INFO) << "skip frozen active train weight optimizer: " << tensor.name;
       continue;
     }
     auto grad_iter = training_graph->grad_map.find(tensor.id);

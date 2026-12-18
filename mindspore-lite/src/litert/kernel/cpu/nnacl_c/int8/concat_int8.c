@@ -19,6 +19,12 @@
 #include <math.h>
 #include <float.h>
 #include "nnacl_c/concat_parameter.h"
+#include "nnacl_c/int8/fixed_point.h"
+#ifdef __cplusplus
+#if __cplusplus
+extern "C" {
+#endif
+#endif
 
 void Int8Concat(int8_t **inputs, int8_t *output, const ConcatParameter *para, int axis, int64_t real_dst_count,
                 int task_id, int input_num, int64_t count_unit, int64_t after_axis_size, int **input_shapes,
@@ -52,6 +58,27 @@ void Int8Concat(int8_t **inputs, int8_t *output, const ConcatParameter *para, in
         }
       }
       output += in_copy_size;
+    }
+  }
+}
+#ifdef __cplusplus
+#if __cplusplus
+}
+#endif
+#endif
+
+void Int8ConcatLowMemory(const int8_t *const *inputs, int8_t *output, int32_t real_dst_count, int32_t input_num,
+                         const int32_t *axis_size, int32_t after_axis_size, const float *multiplier,
+                         const int32_t *zp_in, int32_t zp_out) {
+  for (int k = 0; k < real_dst_count; k++) {
+    for (int i = 0; i < input_num; i++) {
+      int32_t cpy_size = axis_size[i] * after_axis_size;
+      const int8_t *src = inputs[i] + k * cpy_size;
+      for (int j = 0; j < cpy_size; j++) {
+        int32_t tmp = Requant(src[j], zp_in[i], multiplier[i], zp_out);
+        output[j] = (int8_t)tmp;
+      }
+      output += cpy_size;
     }
   }
 }

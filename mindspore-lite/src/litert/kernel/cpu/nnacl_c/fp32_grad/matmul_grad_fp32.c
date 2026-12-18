@@ -35,15 +35,17 @@ void MatMulGradFp32(const float *input, const float *weight, const float *output
       }
     }
   }
-  for (int o = 0; o < output_size; ++o) {
-    for (int i = 0; i < input_size; ++i) {
-      float sum = 0.0f;
-      for (int b = 0; b < batch; ++b) {
-        const float grad = MatMulGradValue(output, dy, b * output_size + o, apply_relu);
-        sum += grad * input[b * input_size + i];
+  if (dw != NULL) {
+    for (int o = 0; o < output_size; ++o) {
+      for (int i = 0; i < input_size; ++i) {
+        float sum = 0.0f;
+        for (int b = 0; b < batch; ++b) {
+          const float grad = MatMulGradValue(output, dy, b * output_size + o, apply_relu);
+          sum += grad * input[b * input_size + i];
+        }
+        const int weight_index = weight_transposed ? o * input_size + i : i * output_size + o;
+        dw[weight_index] = sum;
       }
-      const int weight_index = weight_transposed ? o * input_size + i : i * output_size + o;
-      dw[weight_index] = sum;
     }
   }
   if (db != NULL) {

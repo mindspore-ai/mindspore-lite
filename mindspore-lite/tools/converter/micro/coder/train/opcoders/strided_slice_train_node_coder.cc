@@ -1,9 +1,21 @@
 /**
  * Copyright 2026 Huawei Technologies Co., Ltd
+ *
  * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  */
 #include "tools/converter/micro/coder/train/opcoders/strided_slice_train_node_coder.h"
 
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -18,6 +30,34 @@
 
 namespace mindspore::lite::micro {
 namespace {
+int32_t FoldSliceBegin(int32_t begin, int32_t extent) { return begin < 0 ? begin + extent : begin; }
+
+int CheckSliceAxis(const StridedSliceParameter &parameter, int axis, int output_size, const std::string &node_name) {
+  const int32_t extent = parameter.in_shape_[axis];
+  const int32_t begin = FoldSliceBegin(parameter.begins_[axis], extent);
+  const int32_t end = MSMIN(parameter.ends_[axis], extent);
+  const int64_t stride = parameter.strides_[axis];
+  if (begin < 0 || begin >= extent) {
+    MS_LOG(ERROR) << "FP32 StridedSlice backward begin is out of range: " << node_name << ", axis=" << axis;
+    return RET_ERROR;
+  }
+  if (stride == 0 || (stride > 0 ? begin >= end : begin <= end)) {
+    MS_LOG(ERROR) << "FP32 StridedSlice backward requires a non-empty slice and non-zero stride: " << node_name
+                  << ", axis=" << axis;
+    return RET_NOT_SUPPORT;
+  }
+  // The last selected index must be inside the slice, and the next step must reach or cross the exclusive end.
+  const int64_t last = begin + (output_size - 1) * stride;
+  const int64_t next = last + stride;
+  if (last < 0 || last >= extent || next > std::numeric_limits<int32_t>::max() ||
+      (stride > 0 ? (last >= end || next < end) : (last <= end || next > end))) {
+    MS_LOG(ERROR) << "FP32 StridedSlice backward output shape does not match the slice: " << node_name
+                  << ", axis=" << axis;
+    return RET_ERROR;
+  }
+  return RET_OK;
+}
+
 int ValidateStridedSliceParameter(const StridedSliceParameter &parameter, const Tensor &input, const Tensor &output,
                                   const std::string &node_name) {
   const auto &input_shape = input.shape();
@@ -45,28 +85,9 @@ int ValidateStridedSliceParameter(const StridedSliceParameter &parameter, const 
       MS_LOG(ERROR) << "FP32 StridedSlice backward requires positive static shapes: " << node_name;
       return RET_NOT_SUPPORT;
     }
-    if (!(parameter.strides_[axis] > 0)) {
-      MS_LOG(ERROR) << "FP32 StridedSlice backward requires positive strides: " << node_name << ", axis=" << axis
-                    << ", stride=" << parameter.strides_[axis];
-      return RET_NOT_SUPPORT;
-    }
-    if (!(parameter.begins_[axis] >= 0 && parameter.begins_[axis] < input_shape.at(axis))) {
-      MS_LOG(ERROR) << "FP32 StridedSlice backward begin is out of range: " << node_name << ", axis=" << axis;
-      return RET_ERROR;
-    }
-    const int clipped_end = MSMIN(parameter.ends_[axis], input_shape.at(axis));
-    if (!(clipped_end > parameter.begins_[axis])) {
-      MS_LOG(ERROR) << "FP32 StridedSlice backward does not support empty slices: " << node_name << ", axis=" << axis;
-      return RET_NOT_SUPPORT;
-    }
-    const int expected =
-      (clipped_end - parameter.begins_[axis] + parameter.strides_[axis] - 1) / parameter.strides_[axis];
-    if (!(expected == output_shape.at(axis))) {
-      MS_LOG(ERROR) << "FP32 StridedSlice backward output shape does not match "
-                       "normalized parameters: "
-                    << node_name << ", axis=" << axis << ", expected=" << expected
-                    << ", actual=" << output_shape.at(axis);
-      return RET_ERROR;
+    const auto ret = CheckSliceAxis(parameter, axis, output_shape.at(axis), node_name);
+    if (ret != RET_OK) {
+      return ret;
     }
     if (!(!SIZE_MUL_OVERFLOW(input_elements, static_cast<size_t>(input_shape.at(axis))) &&
           !SIZE_MUL_OVERFLOW(output_elements, static_cast<size_t>(output_shape.at(axis))))) {
@@ -134,7 +155,10 @@ int StridedSliceTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, C
   const int rank = static_cast<int>(input_tensor_shape.size());
   std::vector<int32_t> input_shape(input_tensor_shape.begin(), input_tensor_shape.end());
   std::vector<int32_t> output_shape(output_tensor_shape.begin(), output_tensor_shape.end());
-  std::vector<int32_t> begins(parameter->begins_, parameter->begins_ + rank);
+  std::vector<int32_t> begins(rank);
+  for (int axis = 0; axis < rank; ++axis) {
+    begins[axis] = FoldSliceBegin(parameter->begins_[axis], input_shape[axis]);
+  }
   std::vector<int32_t> strides(parameter->strides_, parameter->strides_ + rank);
   Collect(coder_context, {"nnacl_c/fp32_grad/strided_slice_grad_fp32.h"}, {"strided_slice_grad_fp32.c"});
   Serializer code;

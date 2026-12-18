@@ -59,6 +59,16 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const InstanceNorm
                  param.inner_size_);
 }
 
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const InstanceNormInferParameter &param) {
+  CodeBaseStruct<false>("InstanceNormInferParameter", name, param.epsilon_, param.batch_, param.channel_,
+                        param.inner_size_);
+}
+
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const InstanceNormInferParameter32 &param) {
+  CodeBaseStruct<false>("InstanceNormInferParameter32", name, param.epsilon_, param.batch_, param.channel_,
+                        param.inner_size_);
+}
+
 void NNaclFp32Serializer::CodeStruct(const std::string &name, const ArithmeticParameter &arithmetic_parameter) {
   CodeBaseStruct<false>("ArithmeticParameter", name, arithmetic_parameter.op_parameter_,
                         arithmetic_parameter.broadcasting_, arithmetic_parameter.ndim_,
@@ -296,7 +306,7 @@ void NNaclFp32Serializer::CodeStruct(const std::string &name, const SpliceWrappe
                  splice_param.src_to_dst_row_offset);
 }
 
-void NNaclFp32Serializer::CodeStruct(const std::string &name, const TransFuncStr trans_func_str) {
+void NNaclFp32Serializer::CodeStruct(const std::string &name, const TransFuncStr &trans_func_str) {
   CodeBaseStruct("TransFuncList", name, trans_func_str.in_func_, nullptr, nullptr, trans_func_str.out_func_);
 }
 

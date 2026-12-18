@@ -22,7 +22,9 @@
 
 namespace mindspore::lite::micro {
 void InferenceGenerator::CodeNetExecuteFunc(std::ofstream &ofs) {
-  if ((config_->allocate_memory_type() == AllocateMemoryType::kStatic)) {
+  if (config_->micro_minimal()) {
+    ofs << "void Execute" << ctx_->GetCurModelIndex() << "(void) {\n";
+  } else if ((config_->allocate_memory_type() == AllocateMemoryType::kStatic)) {
     ofs << "void Execute" << ctx_->GetCurModelIndex() << "(_Bool train_mode) {\n  (void)train_mode;\n";
   } else {
     ofs << "void Execute" << ctx_->GetCurModelIndex() << "(bool train_mode) {\n";
@@ -72,6 +74,7 @@ int InferenceGenerator::CodeNetCFile() {
   MS_LOG(INFO) << "write " << net_impl_file;
   CodeCommonNetC(ofs);
   CodeNetExecuteFunc(ofs);
+  ofs << kEndExternCpp;
   ofs.close();
   return RET_OK;
 }

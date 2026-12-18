@@ -22,6 +22,7 @@ set(CODER_SRC ${CODER_SRC}
         ${MICRO_DIR}/coder/train/opcoders/loss_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/matmul_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/conv2d_train_node_coder.cc
+        ${MICRO_DIR}/coder/train/opcoders/pooling_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/gather_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/conv3d_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/add_train_node_coder.cc
@@ -31,8 +32,10 @@ set(CODER_SRC ${CODER_SRC}
         ${MICRO_DIR}/coder/train/opcoders/mul_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/activation_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/reshape_train_node_coder.cc
+        ${MICRO_DIR}/coder/train/opcoders/slice_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/strided_slice_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/pad_train_node_coder.cc
+        ${MICRO_DIR}/coder/train/opcoders/pow_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/concat_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/transpose_train_node_coder.cc
         ${MICRO_DIR}/coder/train/opcoders/reduce_train_node_coder.cc
@@ -63,6 +66,7 @@ set(CODER_SRC ${CODER_SRC}
         ${MICRO_DIR}/coder/train/qas_grad_rule_registry.cc
         ${MICRO_DIR}/coder/train/grad_tensor_resolver.cc
         ${MICRO_DIR}/coder/train/trainable_weight_resolver.cc
+        ${MICRO_DIR}/coder/train/node_weight_selection.cc
         ${MICRO_DIR}/coder/train/backward_reachability_analyzer.cc
         ${MICRO_DIR}/coder/train/grad_accum_builder.cc
         ${MICRO_DIR}/coder/train/training_graph_scheduler.cc

@@ -37,12 +37,10 @@ class TrainingGraphBuilder {
   int EvaluateGradRuleForAnalysis(const ForwardNode &forward_node, const TrainingGraph &training_graph,
                                   GradRuleResult *result) const;
   int ValidateGradRuleResult(const ForwardNode &forward_node, const GradRuleResult &result) const;
-  int InitializeGradSlots(const AnalyzedGradRules &analyzed_rules, TrainingGraph *training_graph) const;
   int BuildBackwardRegion(TrainingGraph *training_graph) const;
   int BuildGradAccumRegion(TrainingGraph *training_graph) const;
   int BuildOptimizerRegion(TrainingGraph *training_graph) const;
   static bool IsConstTensor(const Tensor *tensor);
-  static bool IsTrainableWeight(const Tensor *tensor);
 };
 }  // namespace mindspore::lite::micro
 

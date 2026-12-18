@@ -37,6 +37,10 @@ extern "C" {
 
 int InstanceNorm(const float *src_data, float *dst_data, const float *gamma_data, const float *beta_data,
                  const InstanceNormParameter *param, size_t task_id);
+int InstanceNormLowMemory(const float *src_data, float *dst_data, const float *gamma_data, const float *beta_data,
+                          InstanceNormInferParameter param);
+int InstanceNormLowMemory32(const float *src_data, float *dst_data, const float *gamma_data, const float *beta_data,
+                            InstanceNormInferParameter32 param);
 int InstanceNormNC4HW4(const float *src_data, float *dst_data, const float *gamma_data, const float *beta_data,
                        const InstanceNormParameter *param, size_t task_id);
 #ifdef ENABLE_AVX

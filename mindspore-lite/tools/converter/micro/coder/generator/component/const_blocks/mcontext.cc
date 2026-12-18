@@ -108,7 +108,13 @@ const char context_source_cortex[] = R"RAW(
 #include <stdlib.h>
 #include <string.h>
 
-MSContextHandle MSContextCreate() {
+#ifdef __cplusplus
+#if __cplusplus
+extern "C" {
+#endif
+#endif
+
+MSContextHandle MSContextCreate(void) {
   return NULL;
 }
 
@@ -128,6 +134,12 @@ void MSContextSetThreadAffinityMode(MSContextHandle context, int mode) {
 int MSContextGetThreadAffinityMode(const MSContextHandle context) {
   return 0;
 }
+
+#ifdef __cplusplus
+#if __cplusplus
+}
+#endif
+#endif
 )RAW";
 
 const char context_source_no_parallel[] = R"RAW(
@@ -363,4 +375,78 @@ void MSContextDestroy(MSContextHandle *context) {
   *context = NULL;
 }
 )RAW";
+
+const char context_header_minimal[] = R"RAW(/**
+* Copyright 2022 Huawei Technologies Co., Ltd
+*
+* Licensed under the Apache License, Version 2.0 (the "License");
+* you may not use this file except in compliance with the License.
+* You may obtain a copy of the License at
+*
+* http://www.apache.org/licenses/LICENSE-2.0
+*
+* Unless required by applicable law or agreed to in writing, software
+* distributed under the License is distributed on an "AS IS" BASIS,
+* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+* See the License for the specific language governing permissions and
+* limitations under the License.
+*/
+
+#ifndef MINDSPORE_LITE_MICRO_LIBRARY_SOURCE_CONTEXT_H_
+#define MINDSPORE_LITE_MICRO_LIBRARY_SOURCE_CONTEXT_H_
+
+#ifdef __cplusplus
+#if __cplusplus
+extern "C" {
+#endif
+#endif
+
+#ifdef __cplusplus
+#if __cplusplus
+}
+#endif
+#endif
+
+#endif  // MINDSPORE_LITE_MICRO_LIBRARY_SOURCE_CONTEXT_H_
+)RAW";
+
+const char context_source_no_parallel_minimal[] = R"RAW(/**
+* Copyright 2022 Huawei Technologies Co., Ltd
+*
+* Licensed under the Apache License, Version 2.0 (the "License");
+* you may not use this file except in compliance with the License.
+* You may obtain a copy of the License at
+*
+* http://www.apache.org/licenses/LICENSE-2.0
+*
+* Unless required by applicable law or agreed to in writing, software
+* distributed under the License is distributed on an "AS IS" BASIS,
+* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+* See the License for the specific language governing permissions and
+* limitations under the License.
+*/
+
+#include "c_api/context_c.h"
+
+#ifdef __cplusplus
+#if __cplusplus
+extern "C" {
+#endif
+#endif
+
+MSContextHandle MSContextCreate(void) {
+  return NULL;
+}
+
+void MSContextDestroy(MSContextHandle *context) {
+  (void)(context);
+}
+
+#ifdef __cplusplus
+#if __cplusplus
+}
+#endif
+#endif
+)RAW";
+
 }  // namespace mindspore::lite::micro

@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "coder/config.h"
 #include "coder/opcoders/file_collector.h"
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_fp32_serializer.h"
 #include "nnacl_c/fp32/topk_fp32.h"
@@ -39,7 +40,7 @@ int TopKFP32Coder::Prepare(CoderContext *const context) {
   CHECK_NULL_RETURN(input_tensors_.at(SECOND_INPUT));
   CHECK_NULL_RETURN(output_tensors_.at(kValuesOutputIndex));
   CHECK_NULL_RETURN(output_tensors_.at(kIndicesOutputIndex));
-  auto *topk_param = reinterpret_cast<TopkParameter *>(OperatorCoder::parameter_);
+  const auto *topk_param = reinterpret_cast<const TopkParameter *>(OperatorCoder::parameter_);
   CHECK_NULL_RETURN(topk_param);
   return RET_OK;
 }
@@ -52,7 +53,7 @@ int TopKFP32Coder::DoCode(CoderContext *const context) {
   auto input_dtype = input->data_type();
   MS_CHECK_TRUE_MSG(input_dtype == kNumberTypeFloat32 || input_dtype == kNumberTypeInt32, RET_ERROR,
                     "TopK only supports float32 and int32 in the fp32 coder");
-  auto *topk_param = reinterpret_cast<TopkParameter *>(OperatorCoder::parameter_);
+  const auto *topk_param = reinterpret_cast<const TopkParameter *>(OperatorCoder::parameter_);
   CHECK_NULL_RETURN(topk_param);
 
   auto shape = input->shape();
@@ -72,6 +73,16 @@ int TopKFP32Coder::DoCode(CoderContext *const context) {
     inner_loop *= shape.at(i);
   }
 
+  MS_CHECK_TRUE_MSG(k_tensor->data_type() == kNumberTypeInt32 && k_tensor->ElementsNum() == 1, RET_ERROR,
+                    "TopK K must be an int32 scalar");
+  auto output_shape = values->shape();
+  MS_CHECK_TRUE_MSG(output_shape.size() == shape.size() && output_shape == indices->shape(), RET_ERROR,
+                    "TopK output shapes are inconsistent");
+  const int expected_k = output_shape.at(static_cast<size_t>(axis));
+  shape.at(static_cast<size_t>(axis)) = expected_k;
+  MS_CHECK_TRUE_MSG(expected_k >= 0 && expected_k <= dim_size && output_shape == shape, RET_ERROR,
+                    "TopK output shape is invalid");
+
   Collect(context, {"nnacl_c/fp32/topk_fp32.h"}, {"topk_fp32.c"});
 
   NNaclFp32Serializer code;
@@ -86,17 +97,20 @@ int TopKFP32Coder::DoCode(CoderContext *const context) {
   code << "  topk_param.dim_size_ = " << dim_size << ";\n";
   code << "  topk_param.outer_loop_num_ = " << outer_loop << ";\n";
   code << "  topk_param.inner_loop_num_ = " << inner_loop << ";\n";
+  const auto on_error = Configurator::GetInstance()->code_mode() == CodeMode::Train ? "return RET_ERROR;" : "return;";
   if (k_tensor->data() != nullptr) {
-    MS_CHECK_TRUE_MSG(k_tensor->data_type() == kNumberTypeInt32, RET_ERROR, "TopK K must be int32");
     int32_t k = static_cast<const int32_t *>(k_tensor->data())[0];
-    MS_CHECK_TRUE_MSG(k >= 0 && k <= dim_size, RET_ERROR, "TopK K is out of range");
+    MS_CHECK_TRUE_MSG(k == expected_k, RET_ERROR, "TopK K does not match the output shape");
     code << "  topk_param.k_ = " << k << ";\n";
   } else {
     auto k_addr = allocator_->GetRuntimeAddr(k_tensor);
     code << "  topk_param.k_ = ((int32_t *)(" << k_addr << "))[0];\n";
+    // Generated output buffers have a fixed shape even when K is a runtime input.
+    code << "  if (topk_param.k_ != " << expected_k << ") { " << on_error << " }\n";
   }
   const char *node_type = input_dtype == kNumberTypeInt32 ? "TopkNodeInt32" : "TopkNode";
   code << "  topk_param.topk_node_list_ = malloc(sizeof(" << node_type << ") * topk_param.dim_size_);\n";
+  code << "  if (topk_param.topk_node_list_ == NULL) { " << on_error << " }\n";
 
   if (input_dtype == kNumberTypeInt32) {
     code << "  TopkInt((void *)(" << input_addr << "), (void *)(" << values_addr << "), (int32_t *)(" << indices_addr

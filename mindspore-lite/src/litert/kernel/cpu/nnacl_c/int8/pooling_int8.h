@@ -1,5 +1,5 @@
 /**
- * Copyright 2020 Huawei Technologies Co., Ltd
+ * Copyright 2020-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -31,22 +31,23 @@ extern "C" {
 #define POOLING_STRIDE_TWO 2
 
 int AvgPoolingInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
-                   PoolingComputeParam *compute_args, QuantArg **quant_args);
+                   const PoolingComputeParam *compute_args, QuantArg **quant_args);
 
 int AvgPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
-                      PoolingComputeParam *compute_args, QuantArg **quant_args, int task_id, int thread_num);
+                      const PoolingComputeParam *compute_args, QuantArg **quant_args, int task_id, int thread_num);
 
 void MaxPoolingInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
-                    PoolingComputeParam *compute_args, QuantArg **quant_args);
+                    const PoolingComputeParam *compute_args, QuantArg **quant_args);
 
 void MaxPoolingInt8V1(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
-                      PoolingComputeParam *compute_args, QuantArg **quant_args);
+                      const PoolingComputeParam *compute_args, QuantArg **quant_args);
 
-void MaxPoolingWithQuantInt8(const int8_t *input_ptr, int8_t *output_ptr, PoolingParameter *pooling_param,
-                             PoolingComputeParam *compute_args, QuantArg **quant_args, int task_id, int thread_num);
+void MaxPoolingWithQuantInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
+                             const PoolingComputeParam *compute_args, QuantArg **quant_args, int task_id,
+                             int thread_num);
 
-void MaxPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, PoolingParameter *pooling_param,
-                       PoolingComputeParam *compute_args, int task_id, int thread_num);
+void MaxPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
+                       const PoolingComputeParam *compute_args, int task_id, int thread_num);
 
 void MaxPooling2X2Int8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
                        PoolingComputeParam *compute_args, QuantArg **quant_args);

@@ -171,7 +171,7 @@ int Coder::MicroSourceCodeGeneration(const std::string &model_file, const std::s
     MS_LOG(ERROR) << "Read model-file failed.";
     return RET_NULL_PTR;
   }
-  Model *model = lite::Model::Import(model_buf, buffer_size);
+  const Model *model = lite::Model::Import(model_buf, buffer_size);
   MS_CHECK_PTR(model);
   if (!param->dynamic_symbols.empty()) {
     MS_CHECK_TRUE_MSG(ParseMicroDynamicShape(*model, param) == RET_OK, RET_ERROR, "ParseMicroDynamicShape failed.");
@@ -218,12 +218,15 @@ void Coder::SetConfigFromParam(const MicroParam &param) const {
   Configurator *config = Configurator::GetInstance();
   config->set_support_parallel(param.support_parallel);
   config->set_debug_mode(param.debug_mode);
+  config->set_micro_minimal(param.enable_micro_minimal);
+  config->set_math_lib(param.math_lib);
   config->set_proj_dir(DirectoryGenerator::GetInstance()->project_name());
   config->set_code_path(DirectoryGenerator::GetInstance()->work_dir() +
                         DirectoryGenerator::GetInstance()->project_name());
   config->set_keep_original_weight(param.keep_original_weight);
   config->set_changeable_weights_name(param.changeable_weights_name);
   config->set_graph_inputs_shape_infos(param.graph_inputs_shape_infos);
+  config->set_target_name(param.target);
   config->set_dynamic_symbols(param.dynamic_symbols);
   config->set_dynamic_symbols_num(param.dynamic_symbols_num);
   config->set_dynamic_symbols_map(param.dynamic_symbols_map);
@@ -279,6 +282,12 @@ int Coder::Init(const MicroParam &param) const {
   }
 
   SetConfigFromParam(param);
+  if (config->micro_minimal() &&
+      (config->code_mode() == CodeMode::Train || config->dynamic_shape() || config->support_parallel() ||
+       config->target() == kCortex_M || config->allocate_memory_type() == AllocateMemoryType::kStatic)) {
+    MS_LOG(ERROR) << "Minimal mode requires serial static-shape inference with the default memory configuration.";
+    return RET_NOT_SUPPORT;
+  }
   return RET_OK;
 }
 }  // namespace mindspore::lite::micro

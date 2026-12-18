@@ -59,13 +59,13 @@ int AddInt8Run(void *cdata, int task_id, float lhs_scale, float rhs_scale) {
     NNACL_CHECK_NULL_RETURN_ERR(args->para_);
     const int8_t *ptr_in = args->arith_para_->in_elements_num0_ == 1 ? cur_in1 : cur_in0;
     int8_t element_in = args->arith_para_->in_elements_num0_ == 1 ? args->input0_data_[0] : args->input1_data_[0];
-    AddQuantQrgs *ptr_args =
+    const AddQuantQrgs *ptr_args =
       args->arith_para_->in_elements_num0_ == 1 ? &args->para_->in1_args_ : &args->para_->in0_args_;
-    AddQuantQrgs *ele_args =
+    const AddQuantQrgs *ele_args =
       args->arith_para_->in_elements_num0_ == 1 ? &args->para_->in0_args_ : &args->para_->in1_args_;
-    AddOptInt8(ptr_in, element_in, cur_out, rest_count, args->para_, ptr_args, ele_args);
+    AddOptInt8(ptr_in, element_in, cur_out, real_count, args->para_, ptr_args, ele_args);
   } else {
-    AddInt8(cur_in0, cur_in1, cur_out, rest_count, args->para_);
+    AddInt8(cur_in0, cur_in1, cur_out, real_count, args->para_);
   }
   return NNACL_OK;
 }

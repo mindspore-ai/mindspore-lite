@@ -28,6 +28,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+void MulSingleRepeatIn0LowMemory(const int8_t *input0, const int8_t *input1, int8_t *output, const int repeat_time,
+                                 const int out_num, const int inner_num, int out_zp, float multiplier, int32_t in0_zp,
+                                 int32_t in1_zp);
+void MulSingleRepeatIn1LowMemory(const int8_t *input0, const int8_t *input1, int8_t *output, const int repeat_time,
+                                 const int out_num, const int inner_num, int out_zp, float multiplier, int32_t in0_zp,
+                                 int32_t in1_zp);
 void Mul(const int8_t *input0_data, const int8_t *input1_data, int8_t *output_data, int64_t real_dst_count,
          const MulQuantArg *quant_arg);
 void FastMulNHWC(const int8_t *input0_data, const int8_t *input1_data, int8_t *output_data, int depth,

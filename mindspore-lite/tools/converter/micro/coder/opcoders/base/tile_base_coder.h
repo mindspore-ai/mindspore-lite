@@ -33,7 +33,7 @@ class TileBaseCoder : public OperatorCoder {
   void ComputeStrides(const int *shape, int *strides, int ndim) const;
   int TileDoubleInputScenes(TileStruct *tile);
   int Resize();
-  TileStruct tile_struct_;
+  TileStruct tile_struct_{};
 };
 }  // namespace mindspore::lite::micro
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_NNACL_BASE_TILE_BASE_CODER_H_

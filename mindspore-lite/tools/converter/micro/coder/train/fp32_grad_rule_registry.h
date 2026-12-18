@@ -20,6 +20,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <string>
+#include <utility>
 #include "tools/converter/micro/coder/train/grad_rule.h"
 
 namespace mindspore::lite::micro {
@@ -28,11 +30,16 @@ using GradRuleCreator = std::function<std::unique_ptr<GradRule>()>;
 class Fp32GradRuleRegistry {
  public:
   static Fp32GradRuleRegistry *GetInstance();
-  int Register(int primitive_type, GradRuleCreator creator);
-  std::unique_ptr<GradRule> Create(int primitive_type) const;
+  // builtin_custom_type is non-empty only for built-in custom operators (node_type_ ==
+  // schema::PrimitiveType_Custom, e.g. the "Conv3D" type name); every other operator passes
+  // "", keeping register/lookup behavior identical to before this dimension existed. It
+  // mirrors CoderKey::builtin_custom_type_ of the forward OpCoderFactory: the integer
+  // primitive_type alone cannot distinguish custom operators sharing PrimitiveType_Custom.
+  int Register(int primitive_type, GradRuleCreator creator, const std::string &builtin_custom_type = "");
+  std::unique_ptr<GradRule> Create(int primitive_type, const std::string &builtin_custom_type = "") const;
 
  private:
-  std::map<int, GradRuleCreator> creators_;
+  std::map<std::pair<int, std::string>, GradRuleCreator> creators_;
 };
 
 int RegisterBuiltinFp32GradRules();

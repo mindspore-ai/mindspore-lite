@@ -51,7 +51,8 @@ std::string GenerateArrayContent(const std::vector<size_t> &contents, const std:
 // Emit a writable weight pointer: the declaration goes to weight0.h and a
 // NULL-initialized definition to weight0.c. Shared by VAR tensors and
 // auxiliary weights, which are rebound at runtime.
-void CodeWritableWeightPointer(std::ofstream &hofs, std::ofstream &cofs, const std::string &name, Tensor *tensor) {
+void CodeWritableWeightPointer(std::ofstream &hofs, std::ofstream &cofs, const std::string &name,
+                               const Tensor *tensor) {
   hofs << "extern " << GetTensorDataType(tensor->data_type()) << "*" << name << ";  // " << tensor->tensor_name()
        << std::endl;
   cofs << GetTensorDataType(tensor->data_type()) << "*" << name << " = NULL;\n";
@@ -63,7 +64,7 @@ void CodeWritableWeightPointer(std::ofstream &hofs, std::ofstream &cofs, const s
 // On hosted targets the model_params copy table in weight0.c references the
 // *_const default data, and the runtime name must stay a writable pointer so
 // PackTrainWeight can rebind it into m*_weight.
-void CodeTrainWeightSymbols(std::ofstream &hofs, std::ofstream &cofs, const std::string &name, Tensor *tensor) {
+void CodeTrainWeightSymbols(std::ofstream &hofs, std::ofstream &cofs, const std::string &name, const Tensor *tensor) {
   auto data_type = GetTensorDataType(tensor->data_type());
   hofs << "extern const " << data_type << name << kWeightSuffixName << "[];  // " << tensor->tensor_name() << std::endl
        << "extern " << data_type << "*" << name << ";  // " << tensor->tensor_name() << std::endl;
@@ -73,7 +74,7 @@ void CodeTrainWeightSymbols(std::ofstream &hofs, std::ofstream &cofs, const std:
 // Hosted targets (x86 etc.), non-auxiliary constant weight: train mode emits
 // two symbols; inference mode declares a plain extern array sized by
 // ElementsNum.
-void CodeHostedConstantWeight(std::ofstream &hofs, std::ofstream &cofs, const std::string &name, Tensor *tensor,
+void CodeHostedConstantWeight(std::ofstream &hofs, std::ofstream &cofs, const std::string &name, const Tensor *tensor,
                               const Configurator &config) {
   if (config.code_mode() == CodeMode::Train) {
     CodeTrainWeightSymbols(hofs, cofs, name, tensor);
@@ -86,7 +87,7 @@ void CodeHostedConstantWeight(std::ofstream &hofs, std::ofstream &cofs, const st
 
 // Embedded targets (Cortex-M / RISC-V / ARM32): const data is compiled into
 // weight0.c, so inference mode only emits the extern declaration.
-void CodeEmbeddedConstantWeight(std::ofstream &hofs, std::ofstream &cofs, const std::string &name, Tensor *tensor,
+void CodeEmbeddedConstantWeight(std::ofstream &hofs, std::ofstream &cofs, const std::string &name, const Tensor *tensor,
                                 const Configurator &config) {
   if (config.code_mode() == CodeMode::Train) {
     CodeTrainWeightSymbols(hofs, cofs, name, tensor);
@@ -117,6 +118,9 @@ void CodeWeightFileHeader(std::ofstream &ofs, const std::unique_ptr<CoderContext
       << "};\n\n";
   // set a global var for thread_pool
   ofs << "extern int " << gThreadNum << ";\n";
+  for (size_t i = 0; i < ctx->graph_inputs().size(); ++i) {
+    ofs << "extern const unsigned char *" << (ctx->input_name() + std::to_string(i)) << ";\n";
+  }
 }
 
 void CodeModelParamsState(std::ofstream &ofs, const std::map<std::string, Tensor *> &weights) {
@@ -153,7 +157,7 @@ void CodeModelParamsForNet(std::ofstream &hofs, std::ofstream &cofs, const std::
   for (const auto &item : ctx->tensors_map()) {
     address_map.insert(std::make_pair(item.second, item.first));
   }
-  const bool embedded_target = (config.target() == kCortex_M || config.target() == kRiscV);
+  const bool embedded_target = (config.target() == kCortex_M || config.target() == kRiscV || config.micro_minimal());
   // Embedded inference emits constant definitions from saved_weights(). Some
   // coder-created constants do not belong to tensors_map(), so merge them here
   // to keep weight0.h declarations consistent with weight0.c definitions.
@@ -161,6 +165,8 @@ void CodeModelParamsForNet(std::ofstream &hofs, std::ofstream &cofs, const std::
     const auto saved_weights = ctx->saved_weights();
     address_map.insert(saved_weights.begin(), saved_weights.end());
   }
+  const auto train_weights = ctx->updatable_train_weights();
+  const auto &saved = ctx->saved_weights();
   auto &w_auxiliary = ctx->auxiliary_weights();
   for (auto &item : address_map) {
     const std::string &name = item.first;
@@ -172,6 +178,15 @@ void CodeModelParamsForNet(std::ofstream &hofs, std::ofstream &cofs, const std::
       if (tensor->category() == lite::Category::VAR) {
         CodeWritableWeightPointer(hofs, cofs, name, tensor);
       }
+      continue;
+    }
+    // Frozen weights have no LoadWeight entry. Reference their default data directly.
+    const auto default_name = name + kWeightSuffixName;
+    if (config.code_mode() == CodeMode::Train && saved.count(default_name) != 0 &&
+        train_weights.count(default_name) == 0) {
+      hofs << "extern const " << GetTensorDataType(tensor->data_type()) << default_name << "[];\n";
+      hofs << "extern const " << GetTensorDataType(tensor->data_type()) << "*const " << name << ";\n";
+      cofs << "const " << GetTensorDataType(tensor->data_type()) << "*const " << name << " = " << default_name << ";\n";
       continue;
     }
     if (embedded_target) {

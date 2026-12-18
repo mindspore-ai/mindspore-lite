@@ -18,22 +18,35 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <set>
 #include <vector>
 #include "nnacl_c/op_base.h"
 #include "tools/converter/micro/coder/opcoders/op_coder.h"
+#include "tools/converter/micro/coder/utils/coder_utils.h"
+#include "schema/inner/model_generated.h"
 
 namespace mindspore::lite::micro {
 constexpr auto kDefaultMemAlignSize = 8;
 constexpr auto kDefaultMemRemainder = 32;
+constexpr auto kNum2 = 2;
+
+static const std::set<int> kViewOpTypes = {
+  schema::PrimitiveType_Reshape,    schema::PrimitiveType_Squeeze, schema::PrimitiveType_Unsqueeze,
+  schema::PrimitiveType_ExpandDims, schema::PrimitiveType_Flatten,
+};
 
 static size_t AlignMemorySize(size_t size) {
   return ((size + kDefaultMemAlignSize - 1) / kDefaultMemAlignSize) * kDefaultMemAlignSize;
 }
 
 int MemoryManager::AssignMemory(const std::vector<std::unique_ptr<OperatorCoder>> &nodes,
-                                const std::vector<Tensor *> &outputs) {
+                                const std::vector<Tensor *> &inputs, const std::vector<Tensor *> &outputs) {
   for (const auto &node : nodes) {
-    AssignOutputs(node);
+    const auto &operands = node->input_tensors();
+    // Only the data operand can back a view. A graph input used as axes does not own the data.
+    const bool is_input =
+      !operands.empty() && std::find(inputs.begin(), inputs.end(), operands.front()) != inputs.end();
+    AssignOutputs(node, is_input);
     StoreMembufListInfo(node);
     // Training backward code needs forward activations, so do not reuse their buffers.
     if (Configurator::GetInstance()->code_mode() == CodeMode::Train) {
@@ -65,8 +78,8 @@ int MemoryManager::AssignMemory(std::vector<TrainingMemoryObject> *objects, size
       reusable_object_ids.emplace_back(object.id);
     } else if (object.lifetime == TrainingMemoryLifetimeKind::kModelPersistent) {
       *persistent_bytes = AlignMemorySize(*persistent_bytes);
-      MS_CHECK_TRUE_MSG(object.bytes <= std::numeric_limits<size_t>::max() - *persistent_bytes, RET_ERROR,
-                        "persistent training memory size overflows.");
+      MS_CHECK_TRUE_MSG(AlignMemorySize(object.bytes) <= std::numeric_limits<size_t>::max() - *persistent_bytes,
+                        RET_ERROR, "persistent training memory size overflows.");
       *persistent_bytes += AlignMemorySize(object.bytes);
     }
   }
@@ -140,7 +153,45 @@ size_t MemoryManager::GetAllocatedSize() const {
   return membuf_list_.back()->offset_ + membuf_list_.back()->size_;
 }
 
-void MemoryManager::AssignOutputs(const std::unique_ptr<OperatorCoder> &node) {
+static bool IsNoopTranspose(const std::unique_ptr<OperatorCoder> &node) {
+  if (node->type() != schema::PrimitiveType_Transpose) {
+    return false;
+  }
+  const auto &outputs = node->output_tensors();
+  return !outputs.empty() && CanSkipTranspose(node->input_tensors(), outputs.front());
+}
+
+bool MemoryManager::TryAssignView(const std::unique_ptr<OperatorCoder> &node, bool is_input) {
+  if (Configurator::GetInstance()->dynamic_shape() || node->input_tensors().empty() ||
+      node->output_tensors().size() != 1 || (kViewOpTypes.count(node->type()) == 0 && !IsNoopTranspose(node))) {
+    return false;
+  }
+  auto *input = node->input_tensors().front();
+  auto *output = node->output_tensors().front();
+  if (input == nullptr || output == nullptr || input->ref_count() != 1 || input->Size() != output->Size()) {
+    return false;
+  }
+  auto alias = input_view_aliases_.find(input);
+  if (is_input || alias != input_view_aliases_.end()) {
+    input_view_aliases_[output] = is_input ? input : alias->second;
+    return true;
+  }
+  auto offset = variables_offset_.find(input);
+  auto block = std::find_if(membuf_list_.begin(), membuf_list_.end(),
+                            [input](const MembufPtr &item) { return item->key_ == input; });
+  if (offset == variables_offset_.end() || block == membuf_list_.end()) {
+    return false;
+  }
+  variables_offset_[output] = offset->second;
+  (*block)->key_ = output;
+  return true;
+}
+
+void MemoryManager::AssignOutputs(const std::unique_ptr<OperatorCoder> &node, bool is_input) {
+  CHECK_NULL_RETURN_VOID(node);
+  if (TryAssignView(node, is_input)) {
+    return;
+  }
   for (const auto &output : node->output_tensors()) {
     if (output == nullptr) {
       MS_LOG(ERROR) << "output tensor is nullptr";
@@ -167,7 +218,8 @@ void MemoryManager::ReleaseInputs(const std::unique_ptr<OperatorCoder> &node, co
     if (input->category() != Category::VAR && input->data() != nullptr) {
       continue;
     }
-    bool is_output = std::any_of(outputs.begin(), outputs.end(), [&input](Tensor *tensor) { return tensor == input; });
+    bool is_output =
+      std::any_of(outputs.begin(), outputs.end(), [&input](const Tensor *tensor) { return tensor == input; });
     if (is_output) {
       continue;
     }
@@ -251,9 +303,8 @@ std::map<size_t, size_t> MemoryManager::GetReusableMembufMap(size_t size) {
   std::map<size_t, size_t> size_map;
   for (size_t i = 0; i < membuf_list_.size(); ++i) {
     auto membuf = membuf_list_[i];
-    auto index = i;
     if (membuf->status_ == kUnused && membuf->size_ >= size) {
-      (void)size_map.insert(std::make_pair(membuf->size_, index));
+      (void)size_map.insert(std::make_pair(membuf->size_, i));
     }
   }
   return size_map;

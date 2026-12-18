@@ -110,17 +110,15 @@ int QasConv2DTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, Code
   const auto dx_id = OutputGradForTensor(context.node, input_id);
   const auto dw_id = OutputGradForTensor(context.node, weight_id);
   const auto db_id = OutputGradForTensor(context.node, bias_id);
-  MS_CHECK_TRUE_MSG(dw_id != kInvalidGradTensorId && db_id != kInvalidGradTensorId, RET_ERROR,
-                    "QAS Conv2D trainable parameter gradient is missing.");
-  const std::string dx_addr = dx_id == kInvalidGradTensorId ? "NULL" : context.addresses.GradAddr(dx_id);
-  const auto dw_addr = context.addresses.GradAddr(dw_id);
-  const auto db_addr = context.addresses.GradAddr(db_id);
+  const auto dx_addr = OptionalGradAddr(context.addresses, dx_id);
+  const auto dw_addr = OptionalGradAddr(context.addresses, dw_id);
+  const auto db_addr = OptionalGradAddr(context.addresses, db_id);
   const auto dy_addr = context.addresses.GradAddr(context.node.input_grad_ids.front());
   const auto input_addr = context.addresses.ForwardAddr(input_id);
   const auto weight_addr = context.addresses.ForwardAddr(weight_id);
   const auto output_addr = context.addresses.ForwardAddr(output_id);
-  MS_CHECK_TRUE_MSG(!dw_addr.empty() && !db_addr.empty() && !dy_addr.empty() && !input_addr.empty() &&
-                      !weight_addr.empty() && !output_addr.empty(),
+  MS_CHECK_TRUE_MSG(!dx_addr.empty() && !dw_addr.empty() && !db_addr.empty() && !dy_addr.empty() &&
+                      !input_addr.empty() && !weight_addr.empty() && !output_addr.empty(),
                     RET_ERROR, "QAS Conv2D backward has an empty generated address.");
   Collect(coder_context, {"nnacl_c/int8_grad/convolution_grad_int8.h", "nnacl_c/conv_parameter.h"},
           {"convolution_grad_int8.c"});

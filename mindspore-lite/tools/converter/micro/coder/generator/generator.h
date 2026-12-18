@@ -73,7 +73,11 @@ class Generator {
   int CodeStaticContent();
   int CodeBenchmarkHFile(const std::string &file);
   int CodeModelHandleHFile();
+  int CodeAIHeaderFile();
   int CodeLogRegFile();
+  int CodeMicroModelStruct(std::ofstream &ofs);
+  int CodeCommonModelFileHeader();
+  int CodeCommonModelFileSource();
   int CodeCommonModelFile();
   int CodeMSModelImplement();
   void CodeMSModelDeclarations(std::ofstream &ofs, bool isStaticAlloc);

@@ -46,7 +46,7 @@ class CoderKey {
     return key;
   }
 
-  bool operator<(CoderKey rhs) const;
+  bool operator<(const CoderKey &rhs) const;
   std::string ToString() const;
 
   ~CoderKey() = default;
@@ -79,6 +79,19 @@ class OpCoderFactory {
   std::map<CoderKey, CoderCreatorFunc> static_opcoder_sets_;
   std::map<CoderKey, CoderCreatorFunc> dynamic_opcoder_sets_;
 };
+
+// A node's opcoder is keyed on the target, a data type and the fused primitive
+// type (see CoderKey). These two rules are subtle enough to keep in one place
+// rather than re-derived per caller.
+
+// True for a Custom op that carries a "builtin" attribute: those are looked up by
+// their custom type name instead of their primitive type.
+bool IsBuiltInCustomNode(const void *primitive, int schema_version);
+
+// dtype the registry is keyed on: the first input's, except ConstantOfShape whose
+// coder is registered on the output dtype.
+TypeId NodeInputDataType(const LiteGraph::Node *node, const std::vector<Tensor *> &inputs,
+                         const std::vector<Tensor *> &outputs, int schema_version);
 
 class OpCoderRegister {
  public:

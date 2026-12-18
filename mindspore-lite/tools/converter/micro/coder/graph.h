@@ -80,7 +80,14 @@ class CoderGraph {
   const std::map<std::string, std::vector<Tensor *>> &GetEvalOutputsMap() const;
   const Model *model() const { return this->model_; }
 
-  void DumpUnSupportLayer(Target target);
+  // Rejects tensors micro cannot work with, reporting every offending tensor at once.
+  int CheckTensorsSupported() const;
+
+ protected:
+  // The offending tensors, one human-readable line each; empty when the graph is
+  // usable. Kept separate from the logging gate so the "report every problem"
+  // contract can be driven directly.
+  std::vector<std::string> CollectUnsupportedTensors() const;
 
  private:
   // graph_inputs && weight && bias is value_node

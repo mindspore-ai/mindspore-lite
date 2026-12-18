@@ -16,6 +16,7 @@
 
 #include "tools/converter/micro/coder/train/training_memory_analyzer.h"
 
+#include <numeric>
 #include <algorithm>
 #include <limits>
 #include <set>
@@ -150,7 +151,7 @@ int TrainingMemoryAnalyzer::Analyze(const TrainingGraph &training_graph, const T
   }
 
   for (const auto &tensor : training_graph.forward_tensors) {
-    if (tensor.is_const && !tensor.is_trainable_weight) {
+    if (tensor.is_const && !tensor.is_active_train_weight) {
       continue;
     }
     TrainingMemoryObject object;
@@ -166,10 +167,12 @@ int TrainingMemoryAnalyzer::Analyze(const TrainingGraph &training_graph, const T
     if (tensor.is_graph_input) {
       object.kind = TrainingMemoryObjectKind::kForwardActivation;
       object.lifetime = TrainingMemoryLifetimeKind::kExternal;
-    } else if (tensor.is_trainable_weight) {
+    } else if (tensor.is_active_train_weight) {
       object.kind = TrainingMemoryObjectKind::kTrainWeight;
       object.lifetime = TrainingMemoryLifetimeKind::kModelPersistent;
       object.alignment = kFp32Alignment;
+      object.needs_weight_update_buffer = tensor.weight_frozen_policy != WeightFrozenPolicy::kFrozen;
+      object.needs_optimizer_state = object.needs_weight_update_buffer;
     } else {
       object.kind = TrainingMemoryObjectKind::kForwardActivation;
       object.lifetime = TrainingMemoryLifetimeKind::kTemporary;
@@ -251,12 +254,10 @@ int TrainingMemoryAnalyzer::Analyze(const TrainingGraph &training_graph, const T
     memory_plan->objects.emplace_back(std::move(object));
   }
 
-  size_t backward_end = 0;
-  for (const auto &step : schedule.steps) {
-    if (step.phase == TrainExecutionPhase::kBackward) {
-      backward_end = std::max(backward_end, step.index);
-    }
-  }
+  const size_t backward_end =
+    std::accumulate(schedule.steps.begin(), schedule.steps.end(), size_t{0}, [](size_t end, const auto &step) {
+      return step.phase == TrainExecutionPhase::kBackward ? std::max(end, step.index) : end;
+    });
   for (const auto &grad : training_graph.grad_tensors) {
     if (!(grad.data_type == kNumberTypeFloat32 || grad.data_type == kNumberTypeFloat)) {
       MS_LOG(ERROR) << "training gradient has unsupported dtype: " << grad.name;
@@ -353,7 +354,7 @@ int TrainingMemoryAnalyzer::Analyze(const TrainingGraph &training_graph, const T
     optimizer_objects.emplace_back(std::move(state));
   };
   for (const auto &object : memory_plan->objects) {
-    if (object.kind != TrainingMemoryObjectKind::kTrainWeight) {
+    if (object.kind != TrainingMemoryObjectKind::kTrainWeight || !object.needs_optimizer_state) {
       continue;
     }
     const auto *weight = object.forward_tensor;

@@ -31,6 +31,8 @@ class ConcatFP32Coder : public OperatorCoder {
 
   int Prepare(CoderContext *const context) override;
   int DoCode(CoderContext *const context) override;
+  bool judgeMemcpyMode();
+  int CodeMemcpyMode(CoderContext *const context);
 
  private:
   int ReSize();

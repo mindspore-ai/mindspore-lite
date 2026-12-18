@@ -16,6 +16,7 @@
 
 #include "coder/session.h"
 #include <set>
+#include <sstream>
 #include <vector>
 #include <utility>
 #include "coder/context.h"
@@ -23,8 +24,10 @@
 #include "coder/generator/inference/inference_generator.h"
 #include "coder/generator/component/component.h"
 #include "coder/opcoders/op_coder_builder.h"
+#include "coder/opcoders/op_coder_register.h"
 #include "coder/opcoders/kernel_registry.h"
 #include "coder/utils/coder_utils.h"
+#include "coder/utils/type_cast.h"
 #include "coder/log.h"
 #include "src/common/ops/populate/populate_register.h"
 #include "src/litert/infer_manager.h"
@@ -39,29 +42,6 @@
 
 namespace mindspore::lite::micro {
 namespace {
-bool IsBuiltInCustomNode(const void *primitive, int schema_version) {
-  if (!IsCustomNode(primitive, schema_version)) {
-    return false;
-  }
-  const auto &custom = reinterpret_cast<const schema::Primitive *>(primitive)->value_as_Custom();
-  if (custom == nullptr) {
-    return false;
-  }
-  const auto &attrs = custom->attr();
-  if (attrs == nullptr) {
-    return false;
-  }
-  for (size_t i = 0; i < attrs->size(); ++i) {
-    if (attrs->Get(i) == nullptr || attrs->Get(i)->name() == nullptr) {
-      continue;
-    }
-    if (attrs->Get(i)->name()->str() == "builtin") {
-      return true;
-    }
-  }
-  return false;
-}
-
 void FreeOpParameter(OpParameter *parameter) {
   if (parameter == nullptr) {
     return;
@@ -89,7 +69,7 @@ int CoderSession::PassArgsToContext(const std::string &model_name) {
   context_->set_graph_outputs(coder_graph_->output_tensors());
   context_->set_shape_info_container(&shape_info_container_);
   context_->set_dynamic_mem_manager(&dynamic_mem_manager_);
-  Configurator *config = Configurator::GetInstance();
+  const Configurator *config = Configurator::GetInstance();
   if (config->target() != kRiscV && config->debug_mode()) {
     std::vector<std::string> blocks;
     blocks = AddDumpDataInfo(context_->code_blocks(), op_coders_);
@@ -119,7 +99,7 @@ int CoderSession::Preprocess() {
     inputs.insert(inputs.end(), labels.begin(), labels.end());
   }
   if (dynamic_) {
-    auto config = Configurator::GetInstance();
+    const auto *config = Configurator::GetInstance();
     MS_CHECK_TRUE_MSG(config != nullptr, RET_NULL_PTR, "Config is a nullptr.");
     ret = shape_info_container_.Init(op_coders_, graph_inputs_shape_infos_);
     MS_CHECK_TRUE_MSG(ret == RET_OK, ret, "Init ShapeInfoContainer failed.");
@@ -273,7 +253,7 @@ int CoderSession::InitTensorsRef() {
 }
 
 OpParameter *CoderSession::GenParameterAndInfer(const LiteGraph::Node *node, const std::vector<lite::Tensor *> &inputs,
-                                                std::vector<lite::Tensor *> *outputs) const {
+                                                const std::vector<lite::Tensor *> *outputs) const {
   auto primitive = node->primitive_;
   MS_CHECK_PTR_RET_NULL(primitive);
   auto parame_gen =
@@ -294,6 +274,89 @@ OpParameter *CoderSession::GenParameterAndInfer(const LiteGraph::Node *node, con
   return parameter;
 }
 
+bool CoderSession::ResolveNodeTensors(const LiteGraph::Node *node, const std::vector<lite::Tensor *> &all_tensors,
+                                      NodeLowering *lowering) const {
+  lowering->input_indices = node->input_indices_;
+  lowering->output_indices = node->output_indices_;
+  // The indices come from a flatbuffer the user may have produced elsewhere, so
+  // every one of them is checked before it is used.
+  for (auto index : lowering->input_indices) {
+    if (index >= all_tensors.size()) {
+      lowering->reason = "input tensor index out of range";
+      return false;
+    }
+    lowering->inputs.push_back(all_tensors.at(index));
+  }
+  for (auto index : lowering->output_indices) {
+    if (index >= all_tensors.size()) {
+      lowering->reason = "output tensor index out of range";
+      return false;
+    }
+    lowering->outputs.push_back(all_tensors.at(index));
+  }
+  if (lowering->inputs.empty()) {
+    lowering->reason = "node has no input tensor";
+    return false;
+  }
+  if (lowering->outputs.empty()) {
+    lowering->reason = "node has no output tensor";
+    return false;
+  }
+  return true;
+}
+
+std::unique_ptr<OperatorCoder> CoderSession::BuildNodeCoder(const LiteGraph::Node *node, NodeLowering *lowering,
+                                                            OpCoderBuilder *builder) const {
+  OpParameter *parameter = nullptr;
+  const bool is_custom_op = IsCustomNode(node->primitive_, schema_version_);
+  const bool is_built_in_custom_op = IsBuiltInCustomNode(node->primitive_, schema_version_);
+  if (is_custom_op && !is_built_in_custom_op) {
+    KernelRegistry::GetInstance()->RegisterKernel(schema::PrimitiveType_Custom);
+  } else {
+    parameter = GenParameterAndInfer(node, lowering->inputs, &lowering->outputs);  // built-in ops infer
+    if (parameter == nullptr) {
+      lowering->reason = "no parameter creator, or InferShape failed for this op";
+      return nullptr;
+    }
+  }
+  const Configurator *config = Configurator::GetInstance();
+  if (config == nullptr) {
+    lowering->reason = "micro configurator is unavailable";
+    return nullptr;
+  }
+  const TypeId tensor_data_type = NodeInputDataType(node, lowering->inputs, lowering->outputs, schema_version_);
+  auto op_coder = builder->inputs(lowering->inputs)
+                    .outputs(lowering->outputs)
+                    .node(node)
+                    .parameter(parameter)
+                    .target(config->target())
+                    .support_parallel(config->support_parallel())
+                    .data_type(tensor_data_type)
+                    .mode(config->code_mode())
+                    .input_indices(lowering->input_indices)
+                    .output_indices(lowering->output_indices)
+                    .is_builtin_custom(is_built_in_custom_op)
+                    .is_dynamic(dynamic_)
+                    .build(schema_version_);
+  if (op_coder == nullptr) {
+    lowering->reason = "no opcoder registered for (target=" + config->target_name() +
+                       ", data_type=" + EnumNameDataType(tensor_data_type) + ")";
+  }
+  return op_coder;
+}
+
+void CoderSession::ReportUnsupportedNodes(const std::vector<std::string> &unsupported) const {
+  std::ostringstream oss;
+  oss << "==========micro codegen cannot lower " << unsupported.size() << " node(s) for target "
+      << Configurator::GetInstance()->target_name() << "==========\n";
+  for (const auto &item : unsupported) {
+    oss << "  " << item << "\n";
+  }
+  oss << "No source code was generated. An opcoder must be registered for the exact"
+      << " (target, data_type, op) triple; see OpCoderFactory's registry.";
+  MS_LOG(ERROR) << oss.str();
+}
+
 int CoderSession::CreateOpCoders() {
   const Model *model = coder_graph_->model();
   if (model == nullptr) {
@@ -301,86 +364,36 @@ int CoderSession::CreateOpCoders() {
     return RET_ERROR;
   }
   schema_version_ = reinterpret_cast<const lite::LiteModel *>(model)->GetSchemaVersion();
-  Configurator *config = Configurator::GetInstance();
-  Target code_target = config->target();
-  CodeMode code_mode = config->code_mode();
-  bool support_parallel = config->support_parallel();
-  uint32_t nodes_size = model->graph_.all_nodes_.size();
   std::vector<lite::Tensor *> all_tensors = coder_graph_->all_tensors();
   MS_CHECK_TRUE_MSG(!all_tensors.empty(), RET_ERROR, "coder_graph has no any tensors");
   OpCoderBuilder builder;
-  for (uint32_t i = 0; i < nodes_size; ++i) {
-    const auto *node = model->graph_.all_nodes_.at(i);
+  // Collect every node that cannot be lowered instead of failing on the first one:
+  // the user is fixing a graph they cannot see (a .ms), so one complete list is far
+  // more useful than a single node plus a full-graph dump.
+  std::vector<std::string> unsupported;
+  for (const auto *node : model->graph_.all_nodes_) {
     if (node == nullptr) {
       MS_LOG(ERROR) << "node is nullptr";
       return RET_ERROR;
     }
-    // set op_coder's inputs && outputs info
-    std::vector<uint32_t> input_indices(node->input_indices_);
-    std::vector<uint32_t> output_indices(node->output_indices_);
-    std::vector<lite::Tensor *> inputs;
-    std::vector<lite::Tensor *> outputs;
-    for (auto in_index : input_indices) {
-      in_index = static_cast<size_t>(in_index);
-      if (in_index > all_tensors.size()) {
-        MS_LOG(ERROR) << "in_index is invalid";
-        return RET_ERROR;
-      }
-      inputs.push_back(all_tensors.at(in_index));
+    NodeLowering lowering;
+    std::unique_ptr<OperatorCoder> op_coder;
+    if (ResolveNodeTensors(node, all_tensors, &lowering)) {
+      op_coder = BuildNodeCoder(node, &lowering, &builder);
+      builder.Reset();
     }
-    for (auto out_index : output_indices) {
-      out_index = static_cast<size_t>(out_index);
-      if (out_index > all_tensors.size()) {
-        MS_LOG(ERROR) << "out_index is invalid";
-        return RET_ERROR;
-      }
-      outputs.push_back(all_tensors.at(out_index));
-    }
-    if (inputs.empty()) {
-      MS_LOG(ERROR) << "node: " << node->name_ << "has no inputs tensor";
-      return RET_ERROR;
-    }
-    if (outputs.empty()) {
-      MS_LOG(ERROR) << "node: " << node->name_ << "has no outputs tensor";
-      return RET_ERROR;
-    }
-
-    OpParameter *parameter = nullptr;
-    bool is_custom_op = IsCustomNode(node->primitive_, schema_version_);
-    bool is_built_in_custom_op = IsBuiltInCustomNode(node->primitive_, schema_version_);
-    if (is_custom_op && !is_built_in_custom_op) {
-      KernelRegistry::GetInstance()->RegisterKernel(schema::PrimitiveType_Custom);
-    } else {
-      parameter = GenParameterAndInfer(node, inputs, &outputs);  // built-in ops infer
-      MS_CHECK_PTR(parameter);
-    }
-
-    TypeId tensor_data_type = inputs.at(0)->data_type();
-    // ConstantOfShape's input is the int shape tensor while its output is the filled value
-    // tensor (float/bool/...). The coder is registered by the output dtype, so use it here.
-    if (GetPrimitiveType(node->primitive_, schema_version_) == schema::PrimitiveType_ConstantOfShape) {
-      tensor_data_type = outputs.at(0)->data_type();
-    }
-    std::unique_ptr<OperatorCoder> op_coder = builder.inputs(inputs)
-                                                .outputs(outputs)
-                                                .node(node)
-                                                .parameter(parameter)
-                                                .target(code_target)
-                                                .support_parallel(support_parallel)
-                                                .data_type(tensor_data_type)
-                                                .mode(code_mode)
-                                                .input_indices(input_indices)
-                                                .output_indices(output_indices)
-                                                .is_builtin_custom(is_built_in_custom_op)
-                                                .is_dynamic(dynamic_)
-                                                .build(schema_version_);
-    if (op_coder == nullptr) {
-      coder_graph_->DumpUnSupportLayer(code_target);
-      FreeOpParameter(parameter);
-      return RET_ERROR;
+    if (!lowering.reason.empty()) {
+      std::ostringstream oss;
+      oss << node->name_ << " (op: " << GetPrimitiveTypeName(node->primitive_, schema_version_)
+          << ") : " << lowering.reason;
+      unsupported.emplace_back(oss.str());
+      continue;
     }
     op_coders_.push_back(std::move(op_coder));
-    builder.Reset();
+  }
+  if (!unsupported.empty()) {
+    ReportUnsupportedNodes(unsupported);
+    return RET_ERROR;
   }
   (void)InitOpcodersInputsAndOutputs();
   return RET_OK;

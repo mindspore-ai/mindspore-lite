@@ -1,5 +1,5 @@
 /**
- * Copyright 2021 Huawei Technologies Co., Ltd
+ * Copyright 2021-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -36,7 +36,13 @@ using mindspore::schema::PrimitiveType_Concat;
 
 namespace mindspore::lite::micro::nnacl {
 int ConcatInt8Coder::Prepare(CoderContext *const context) {
-  this->concat_param_ = reinterpret_cast<ConcatParameter *>(parameter_);
+  MS_CHECK_PTR(parameter_);
+  const int rank = static_cast<int>(input_tensor_->shape().size());
+  const int axis = reinterpret_cast<ConcatParameter *>(parameter_)->axis_;
+  MS_CHECK_TRUE_MSG(axis >= -rank && axis < rank, RET_ERROR, "Invalid INT8 Concat axis");
+  MS_CHECK_TRUE_MSG(output_tensor_->shape().size() == static_cast<size_t>(rank), RET_ERROR, "Invalid output rank");
+  micro_concat_.axis_ = axis < 0 ? axis + rank : axis;
+  concat_param_ = reinterpret_cast<ConcatParameter *>(parameter_);
   micro_concat_.para_ = concat_param_;
 
   micro_concat_.input_shapes_ = nullptr;
@@ -45,24 +51,28 @@ int ConcatInt8Coder::Prepare(CoderContext *const context) {
                     "Null pointer reference: quant_concat_parm_->in_quant_args_.");
   for (int i = 0; i < static_cast<int>(input_num); i++) {
     auto *input_tensor = input_tensors().at(i);
+    MS_CHECK_TRUE_MSG(input_tensor->shape().size() == static_cast<size_t>(rank), RET_ERROR, "Invalid input rank");
     auto in_quant_args = input_tensor->quant_params();
+    MS_CHECK_TRUE_MSG(!in_quant_args.empty(), RET_ERROR, "Missing INT8 Concat input quantization");
     concat_param_->quant_arg_.in_args_[i].scale_ = in_quant_args.at(0).scale;
     concat_param_->quant_arg_.in_args_[i].zp_ = in_quant_args.at(0).zeroPoint;
   }
 
   auto out_quant_args = output_tensor_->quant_params();
+  MS_CHECK_TRUE_MSG(!out_quant_args.empty() && out_quant_args.front().scale > 0, RET_ERROR,
+                    "Invalid INT8 Concat output quantization");
   concat_param_->quant_arg_.out_args_.scale_ = out_quant_args.at(0).scale;
   concat_param_->quant_arg_.out_args_.zp_ = out_quant_args.at(0).zeroPoint;
 
   concat_param_->quant_arg_.output_activation_min_ = std::numeric_limits<int8_t>::min();
   concat_param_->quant_arg_.output_activation_max_ = std::numeric_limits<int8_t>::max();
-  // concat base resize
-  micro_concat_.axis_ =
-    concat_param_->axis_ >= 0 ? concat_param_->axis_ : input_tensor_->shape().size() + concat_param_->axis_;
-  // concat int8 resize
+  return InitShapes(input_num);
+}
+
+int ConcatInt8Coder::InitShapes(size_t input_num) {
   micro_concat_.input_num_ = input_num;
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, sizeof(int *) * input_num);
-  micro_concat_.input_shapes_ = reinterpret_cast<int **>(malloc(sizeof(int *) * input_num));
+  micro_concat_.input_shapes_ = reinterpret_cast<int **>(calloc(input_num, sizeof(int *)));
   MS_CHECK_PTR(micro_concat_.input_shapes_);
   for (int i = 0; i < static_cast<int>(input_num); i++) {
     auto in_shape = input_tensors_.at(i)->shape();
@@ -106,31 +116,54 @@ int ConcatInt8Coder::DoCode(CoderContext *const context) {
           {
             "concat_int8.c",
             "concat_int8_wrapper.c",
+            "fixed_point.c",
           });
   NNaclInt8Serializer code;
 
-  int in_tensor_count = input_tensors().size();
-  code << "int8_t *input_data[" << in_tensor_count << "];\n";
-  // input data
-  for (int i = 0; i < static_cast<int>(input_tensors().size()); ++i) {
-    MS_CHECK_PTR(input_tensors().at(i));
-    if (input_tensors().at(i)->IsConst()) {
-      code << "input_data[" << i << "] = " << allocator_->GetRuntimeAddr(input_tensors().at(i), true) << ";\n";
+  size_t in_tensor_count = input_tensors_.size();
+  code << (support_parallel_ ? "    int8_t *input_data[] = {" : "    const int8_t *input_data[] = {");
+  for (size_t i = 0; i < in_tensor_count; ++i) {
+    if (input_tensors_.at(i)->IsConst()) {
+      code << allocator_->GetRuntimeAddr(input_tensors_.at(i), true) << ", ";
     } else {
-      code << "input_data[" << i << "] = " << allocator_->GetRuntimeAddr(input_tensors().at(i)) << ";\n";
+      code << allocator_->GetRuntimeAddr(input_tensors_.at(i)) << ", ";
     }
   }
-
-  code << "int8_t *output_data;\n";
-  code << "output_data = " << allocator_->GetRuntimeAddr(output_tensors().at(0)) << ";\n";
-
-  code.CodeStruct("concat", micro_concat_, in_tensor_count, input_tensor_->shape().size(),
-                  output_tensor_->shape().size());
+  code << "};\n";
+  code << "    int8_t *output_data = " << allocator_->GetRuntimeAddr(output_tensors().at(0)) << ";\n";
 
   if (support_parallel_) {
+    code.CodeStruct("concat", micro_concat_, in_tensor_count, input_tensor_->shape().size(),
+                    output_tensor_->shape().size());
     code.CodeFunction(kParallelLaunch, "ConcatInt8Run", kRunArgsAddr, gThreadNum);
   } else {
-    code.CodeFunction("ConcatInt8Run", kRunArgsAddr, kDefaultTaskId, kLhsScale, kRhsScale);
+    // LowMemory path: per-input axis sizes / requant multipliers / zp baked as
+    // static arrays. zp_in is passed to the kernel separately (not folded into
+    // an integer zp offset): folding truncates the fractional part of
+    // zp_in * s_in/s_out outside Requant's round(), which collapses degenerate
+    // inputs (0/1 tensors with zp_in = -128, ratio << 1) to a single output.
+    // Read each input width using the same normalized axis as the parallel path.
+    code << "    static int32_t axis_size[" << in_tensor_count << "] = {";
+    for (size_t i = 0; i < static_cast<size_t>(in_tensor_count); i++) {
+      code << micro_concat_.input_shapes_[i][micro_concat_.axis_] << ", ";
+    }
+    code << "};\n";
+    code << "    static float multiplier[" << in_tensor_count << "] = {";
+    for (size_t i = 0; i < static_cast<size_t>(in_tensor_count); i++) {
+      float multiplier = concat_param_->quant_arg_.in_args_[i].scale_ / concat_param_->quant_arg_.out_args_.scale_;
+      code << multiplier << ", ";
+    }
+    code << "};\n";
+    code << "    static int32_t zp_in[" << in_tensor_count << "] = {";
+    for (size_t i = 0; i < static_cast<size_t>(in_tensor_count); i++) {
+      code << concat_param_->quant_arg_.in_args_[i].zp_ << ", ";
+    }
+    code << "};\n";
+    code << "    int32_t zp_out = " << concat_param_->quant_arg_.out_args_.zp_ << ";\n";
+    code.CodeFunction("Int8ConcatLowMemory", "input_data", "output_data",
+                      static_cast<int32_t>(micro_concat_.before_axis_size_), static_cast<int32_t>(in_tensor_count),
+                      "axis_size", static_cast<int32_t>(micro_concat_.after_axis_size), "multiplier", "zp_in",
+                      "zp_out");
   }
   context->AppendCode(code.str());
   return RET_OK;

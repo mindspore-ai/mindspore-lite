@@ -1,5 +1,5 @@
 /**
- * Copyright 2022 Huawei Technologies Co., Ltd
+ * Copyright 2022-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,6 +16,7 @@
 
 #include "coder/opcoders/nnacl/int8/leaky_relu_int8_coder.h"
 #include "include/errorcode.h"
+#include "coder/config.h"
 #include "coder/log.h"
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_int8_serializer.h"
 #include "coder/opcoders/file_collector.h"
@@ -27,13 +28,13 @@ int LeakyReluInt8Coder::Prepare(CoderContext *context) {
   quant_prelu_parm_.thread_num_ = parameter_->thread_num_;
   quant_prelu_parm_.slope_ = reinterpret_cast<ActivationParameter *>(parameter_)->alpha_;
 
-  auto *input_tensor = input_tensors_.at(kInputIndex);
+  const auto *input_tensor = input_tensors_.at(kInputIndex);
   auto in_quant_args = input_tensor->quant_params();
   MS_CHECK_TRUE_MSG(!in_quant_args.empty(), RET_ERROR, "Input quant param cannot be empty.");
   quant_prelu_parm_.in_args_.scale_ = static_cast<float>(in_quant_args.front().scale);
   quant_prelu_parm_.in_args_.zp_ = in_quant_args.front().zeroPoint;
 
-  auto *out_tensor = output_tensors_.at(kOutputIndex);
+  const auto *out_tensor = output_tensors_.at(kOutputIndex);
   auto out_quant_args = out_tensor->quant_params();
   MS_CHECK_TRUE_MSG(!out_quant_args.empty(), RET_ERROR, "Output quant param cannot be empty.");
   quant_prelu_parm_.out_args_.scale_ = static_cast<float>(out_quant_args.front().scale);
@@ -58,7 +59,9 @@ int LeakyReluInt8Coder::DoCode(CoderContext *const context) {
   NNaclInt8Serializer code;
   quant_prelu_parm_.thread_num_ = 1;
   code.CodeStruct("param", quant_prelu_parm_);
-  code.CodeFunction("DoLeakReluInt8", input_tensor_, output_tensor_, "&param", 0);
+  const bool qas = Configurator::GetInstance()->train_param().train_mode == TrainMode::kQasInt8;
+  code.CodeFunction(qas ? "DoLeakyReluInt8WithZeroPoint" : "DoLeakReluInt8", input_tensor_, output_tensor_, "&param",
+                    0);
 
   context->AppendCode(code.str());
   return RET_OK;

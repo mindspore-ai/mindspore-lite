@@ -21,7 +21,10 @@
 #include "include/errorcode.h"
 #include "schema/inner/model_generated.h"
 #include "tools/converter/micro/coder/config.h"
+#include "tools/converter/micro/coder/opcoders/synthetic/bce_with_logits_synthetic_loss_coder.h"
+#include "tools/converter/micro/coder/opcoders/synthetic/cross_entropy_synthetic_loss_coder.h"
 #include "tools/converter/micro/coder/opcoders/synthetic/mean_squared_error_synthetic_loss_coder.h"
+#include "tools/converter/micro/coder/opcoders/synthetic/nll_loss_synthetic_loss_coder.h"
 #include "tools/converter/micro/coder/opcoders/synthetic/softmax_cross_entropy_synthetic_loss_coder.h"
 
 namespace mindspore::lite::micro {
@@ -59,10 +62,13 @@ Tensor *CreateLabelInput(CoderGraph *coder_graph, const MicroTrainParam &train_p
   std::vector<int> label_shape;
   switch (train_param.loss) {
     case LossType::kSoftmaxCrossEntropy:
+    case LossType::kNLLLoss:
       label_type = kNumberTypeInt32;
       label_shape = {train_param.batch_size};
       break;
     case LossType::kMeanSquaredError:
+    case LossType::kCrossEntropy:
+    case LossType::kBCEWithLogits:
       label_type = kNumberTypeFloat32;
       label_shape = loss_input->shape();
       break;
@@ -97,6 +103,12 @@ std::string LossTypeName(LossType loss) {
       return "SoftmaxCrossEntropy";
     case LossType::kMeanSquaredError:
       return "MeanSquaredError";
+    case LossType::kCrossEntropy:
+      return "CrossEntropy";
+    case LossType::kNLLLoss:
+      return "NLLLoss";
+    case LossType::kBCEWithLogits:
+      return "BCEWithLogits";
     default:
       return "Unknown";
   }
@@ -112,6 +124,12 @@ std::unique_ptr<OperatorCoder> CreateSyntheticLossCoder(const MicroTrainParam &t
                                                                      target);
     case LossType::kMeanSquaredError:
       return std::make_unique<MeanSquaredErrorSyntheticLossCoder>(inputs, outputs, node, kSyntheticNodeIndex, target);
+    case LossType::kCrossEntropy:
+      return std::make_unique<CrossEntropySyntheticLossCoder>(inputs, outputs, node, kSyntheticNodeIndex, target);
+    case LossType::kNLLLoss:
+      return std::make_unique<NllLossSyntheticLossCoder>(inputs, outputs, node, kSyntheticNodeIndex, target);
+    case LossType::kBCEWithLogits:
+      return std::make_unique<BceWithLogitsSyntheticLossCoder>(inputs, outputs, node, kSyntheticNodeIndex, target);
     default:
       MS_LOG(ERROR) << "unsupported train loss: " << static_cast<int>(train_param.loss);
       return nullptr;
@@ -175,6 +193,73 @@ int SyntheticLossBaseCoder::PrepareSoftmaxLossCodegenInfo(const MicroTrainParam 
 
   for (size_t i = 0; i < loss_input_shape.size(); ++i) {
     info->input_shape[i] = loss_input_shape[i];
+  }
+  return RET_OK;
+}
+
+int SyntheticLossBaseCoder::PrepareCrossEntropyLossCodegenInfo(const MicroTrainParam &train_param,
+                                                               LossCodegenInfo *info) const {
+  MS_CHECK_RET_CODE(PrepareCommonLossCodegenInfo(train_param, info), "prepare common loss codegen info failed.");
+  MS_CHECK_TRUE_MSG(info->label->data_type() == kNumberTypeFloat32, RET_NOT_SUPPORT,
+                    "CrossEntropy requires an FP32 dense label.");
+  auto loss_input_shape = info->loss_input->shape();
+  MS_CHECK_TRUE_MSG(!loss_input_shape.empty() && loss_input_shape.size() <= kInputShapeSize, RET_NOT_SUPPORT,
+                    "CrossEntropy expects prediction rank in [1, 5].");
+  MS_CHECK_TRUE_MSG(info->label->shape() == loss_input_shape, RET_NOT_SUPPORT,
+                    "CrossEntropy requires prediction and label with the same shape.");
+  info->n_dim = static_cast<int>(loss_input_shape.size());
+  info->axis = info->n_dim - 1;
+  info->class_num = loss_input_shape.back();
+  MS_CHECK_TRUE_MSG(info->class_num > 0 && info->element_num > 0 && info->element_num % info->class_num == 0, RET_ERROR,
+                    "invalid CrossEntropy prediction shape.");
+  info->batch_size = info->element_num / info->class_num;
+  MS_CHECK_TRUE_MSG(info->batch_size == train_param.batch_size, RET_ERROR,
+                    "batch_size does not match CrossEntropy prediction shape.");
+  MS_CHECK_TRUE_MSG(info->label->ElementsNum() == info->element_num, RET_ERROR,
+                    "CrossEntropy label size does not match prediction size.");
+
+  for (size_t i = 0; i < loss_input_shape.size(); ++i) {
+    info->input_shape[i] = loss_input_shape[i];
+  }
+  return RET_OK;
+}
+
+int SyntheticLossBaseCoder::PrepareNllLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const {
+  MS_CHECK_RET_CODE(PrepareCommonLossCodegenInfo(train_param, info), "prepare common loss codegen info failed.");
+  MS_CHECK_TRUE_MSG(info->label->data_type() == kNumberTypeInt32, RET_NOT_SUPPORT,
+                    "NLLLoss requires an INT32 sparse label.");
+  auto loss_input_shape = info->loss_input->shape();
+  MS_CHECK_TRUE_MSG(!loss_input_shape.empty() && loss_input_shape.size() <= kInputShapeSize, RET_NOT_SUPPORT,
+                    "NLLLoss expects prediction rank in [1, 5].");
+  info->n_dim = static_cast<int>(loss_input_shape.size());
+  info->axis = info->n_dim - 1;
+  info->class_num = loss_input_shape.back();
+  MS_CHECK_TRUE_MSG(info->class_num > 0 && info->element_num > 0 && info->element_num % info->class_num == 0, RET_ERROR,
+                    "invalid NLLLoss prediction shape.");
+  info->batch_size = info->element_num / info->class_num;
+  MS_CHECK_TRUE_MSG(info->batch_size == train_param.batch_size, RET_ERROR,
+                    "batch_size does not match NLLLoss prediction shape.");
+  MS_CHECK_TRUE_MSG(info->label->ElementsNum() == info->batch_size, RET_ERROR,
+                    "NLLLoss label size does not match batch size.");
+
+  for (size_t i = 0; i < loss_input_shape.size(); ++i) {
+    info->input_shape[i] = loss_input_shape[i];
+  }
+  return RET_OK;
+}
+
+int SyntheticLossBaseCoder::PrepareBceWithLogitsCodegenInfo(const MicroTrainParam &train_param,
+                                                            LossCodegenInfo *info) const {
+  MS_CHECK_RET_CODE(PrepareCommonLossCodegenInfo(train_param, info), "prepare common loss codegen info failed.");
+  MS_CHECK_TRUE_MSG(info->label->data_type() == kNumberTypeFloat32, RET_NOT_SUPPORT,
+                    "BCEWithLogits requires an FP32 target.");
+  const auto &prediction_shape = info->loss_input->shape();
+  MS_CHECK_TRUE_MSG(!prediction_shape.empty() && prediction_shape.size() <= kInputShapeSize, RET_NOT_SUPPORT,
+                    "BCEWithLogits expects prediction rank in [1, 5].");
+  MS_CHECK_TRUE_MSG(prediction_shape == info->label->shape(), RET_NOT_SUPPORT,
+                    "BCEWithLogits requires prediction and target with the same shape.");
+  for (auto dimension : prediction_shape) {
+    MS_CHECK_TRUE_MSG(dimension > 0, RET_NOT_SUPPORT, "BCEWithLogits requires a static non-empty prediction shape.");
   }
   return RET_OK;
 }

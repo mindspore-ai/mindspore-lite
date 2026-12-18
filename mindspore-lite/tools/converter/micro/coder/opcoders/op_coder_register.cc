@@ -16,16 +16,59 @@
 #include "tools/converter/micro/coder/opcoders/op_coder_register.h"
 #include <utility>
 #include <string>
+#include "src/common/prim_util.h"
+#include "src/litert/lite_model.h"
 #include "tools/converter/micro/coder/utils/type_cast.h"
 namespace mindspore::lite::micro {
-bool CoderKey::operator<(const CoderKey rhs) const {
+namespace {
+constexpr auto kBuiltinCustomAttrName = "builtin";
+}  // namespace
+
+bool IsBuiltInCustomNode(const void *primitive, int schema_version) {
+  if (!IsCustomNode(primitive, schema_version)) {
+    return false;
+  }
+  const auto &custom = reinterpret_cast<const schema::Primitive *>(primitive)->value_as_Custom();
+  if (custom == nullptr) {
+    return false;
+  }
+  const auto &attrs = custom->attr();
+  if (attrs == nullptr) {
+    return false;
+  }
+  for (size_t i = 0; i < attrs->size(); ++i) {
+    if (attrs->Get(i) == nullptr || attrs->Get(i)->name() == nullptr) {
+      continue;
+    }
+    if (attrs->Get(i)->name()->str() == kBuiltinCustomAttrName) {
+      return true;
+    }
+  }
+  return false;
+}
+
+TypeId NodeInputDataType(const LiteGraph::Node *node, const std::vector<Tensor *> &inputs,
+                         const std::vector<Tensor *> &outputs, int schema_version) {
+  MS_ASSERT(node != nullptr);
+  MS_ASSERT(!inputs.empty());
+  TypeId tensor_data_type = inputs.at(0)->data_type();
+  // ConstantOfShape's input is the int shape tensor while its output is the filled value
+  // tensor (float/bool/...). The coder is registered by the output dtype, so use it here.
+  if (GetPrimitiveType(node->primitive_, schema_version) == schema::PrimitiveType_ConstantOfShape) {
+    MS_ASSERT(!outputs.empty());
+    tensor_data_type = outputs.at(0)->data_type();
+  }
+  return tensor_data_type;
+}
+
+bool CoderKey::operator<(const CoderKey &rhs) const {
   return std::tie(this->target_, this->data_type_, this->op_type_) <
          std::tie(rhs.target_, rhs.data_type_, rhs.op_type_);
 }
 
 std::string CoderKey::ToString() const {
   std::ostringstream code;
-  code << "target: " << EnumNameTarget(target_) << "\t"
+  code << "target: " << EnumNameTarget(target_) << "\t" << "data_type_: " << data_type_ << "\t"
        << "data_type_: " << data_type_ << "\t"
        << "op_type: " << schema::EnumNamePrimitiveType(static_cast<schema::PrimitiveType>(op_type_));
   return code.str();

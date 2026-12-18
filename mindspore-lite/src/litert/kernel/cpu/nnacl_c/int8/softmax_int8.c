@@ -1,5 +1,5 @@
 /**
- * Copyright 2020 Huawei Technologies Co., Ltd
+ * Copyright 2020-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -44,6 +44,9 @@ static void SoftmaxInt8BuildExpLut(int32_t *exp_lut, int32_t *rescaled_lut, int3
 
 int SoftmaxInt8(const int8_t *input_ptr, int8_t *output_ptr, int count, int32_t *exp_data, int32_t *sum_data,
                 const int32_t *input_shape, int n_dim, int32_t axis, const SoftmaxQuantArg *quant_param) {
+  if (!(quant_param->out_quant_arg_.scale_ > 0.0f)) {
+    return NNACL_PARAM_INVALID;
+  }
   int32_t exp_lut[UINT8_MAX + 1];
   int32_t rescaled_lut[UINT8_MAX + 1];
   int axis_shape_size = input_shape[axis];

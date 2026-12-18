@@ -25,6 +25,9 @@ extern "C" {
 #endif
 void Concat(void **input, int input_num, int axis, int **inputs_output_shape, size_t shape_size, void *output,
             int task_id, int thread_num, int data_size);
+
+void ConcatLowMemory(void **input, int input_num, int axis, int **inputs_output_shape, void *output,
+                     int before_axis_size, int after_axis_size);
 #ifdef __cplusplus
 }
 #endif

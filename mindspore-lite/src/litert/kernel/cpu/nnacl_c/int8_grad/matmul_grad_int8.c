@@ -12,8 +12,10 @@ void MatMulGradInt8(const int8_t *x, const int8_t *weight, const float *dy, floa
       dx[i] = 0.0f;
     }
   }
-  for (int i = 0; i < input_size * output_size; ++i) {
-    dw[i] = 0.0f;
+  if (dw != 0) {
+    for (int i = 0; i < input_size * output_size; ++i) {
+      dw[i] = 0.0f;
+    }
   }
   if (db != 0) {
     for (int i = 0; i < output_size; ++i) {
@@ -32,7 +34,9 @@ void MatMulGradInt8(const int8_t *x, const int8_t *weight, const float *dy, floa
         if (dx != 0) {
           dx[x_index] += dacc * (float)weight[weight_index];
         }
-        dw[weight_index] += dacc * (float)((int)x[x_index] - input_zp);
+        if (dw != 0) {
+          dw[weight_index] += dacc * (float)((int)x[x_index] - input_zp);
+        }
       }
     }
   }

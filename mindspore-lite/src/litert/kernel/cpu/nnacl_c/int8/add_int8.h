@@ -52,6 +52,13 @@ void AddOptInt8(const int8_t *ptr_in, const int8_t element_in, int8_t *output, i
                 const AddQuantParameter *params, const AddQuantQrgs *ptr_args, const AddQuantQrgs *ele_args);
 
 int ElementAddInt8(const int8_t *in0, const int8_t *in1, int8_t *out, int size);
+void AddInt8LowMemory(const int8_t *input0, const int8_t *input1, int8_t *output, int size, int out_zp,
+                      float in0_multiplier, float in1_multiplier, int32_t in0_zp, int32_t in1_zp, int32_t min_value,
+                      int32_t max_value);
+
+void AddScalarInt8LowMemory(const int8_t *tensor_in, const int8_t *element_ptr, int8_t *output, int size, int out_zp,
+                            float tensor_multiplier, float element_multiplier, int32_t tensor_zp, int32_t element_zp,
+                            int32_t min_value, int32_t max_value);
 
 int BroadcastAddInt8(const int8_t *in0, const int8_t *in1, int8_t *tile_in0, int8_t *tile_in1, int8_t *out, int size,
                      ArithmeticParameter *param);

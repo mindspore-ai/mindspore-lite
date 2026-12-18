@@ -34,7 +34,14 @@ enum class Target {
 enum CodeMode { Inference = 0, Train = 1, Code_Unknown = 99 };
 enum class AllocateMemoryType { kDynamic = 0, kStatic = 1, kAllocUnknown = 99 };
 enum class TrainMode { kNone = 0, kFp32 = 1, kQasInt8 = 2 };
-enum class LossType { kNone = 0, kSoftmaxCrossEntropy = 1, kMeanSquaredError = 2 };
+enum class LossType {
+  kNone = 0,
+  kSoftmaxCrossEntropy = 1,
+  kMeanSquaredError = 2,
+  kCrossEntropy = 3,
+  kNLLLoss = 4,
+  kBCEWithLogits = 5
+};
 enum class OptimizerType { kSgdWithMomentum = 0, kAdam = 1 };
 
 constexpr float kDefaultAdamBeta1 = 0.9f;
@@ -54,6 +61,7 @@ struct MicroTrainParam {
   float beta2 = kDefaultAdamBeta2;
   float epsilon = kDefaultAdamEpsilon;
   int batch_size = kDefaultTrainBatchSize;
+  std::vector<std::string> frozen_node;
 };
 
 struct MicroParam {
@@ -61,6 +69,8 @@ struct MicroParam {
   std::string target;
   std::string changeable_weights_name;
   bool enable_micro{false};
+  bool enable_micro_minimal{false};
+  std::string math_lib{"expf"};
   bool support_parallel{false};
   bool debug_mode{false};
   std::string save_path;
@@ -92,16 +102,38 @@ class Configurator {
   void set_target(Target target) { target_ = target; }
   Target target() const { return target_; }
 
+  // The name the user wrote in the config (e.g. "x86" instead of Target::kX86);
+  // diagnostics should speak the user's vocabulary.
+  void set_target_name(const std::string &target_name) { target_name_ = target_name; }
+  const std::string &target_name() const { return target_name_; }
+
   void set_code_mode(CodeMode code_mode) { code_mode_ = code_mode; }
   CodeMode code_mode() const { return code_mode_; }
 
   void set_debug_mode(bool debug) { debug_mode_ = debug; }
   bool debug_mode() const { return debug_mode_; }
 
+  void set_micro_minimal(bool minimal) { micro_minimal_ = minimal; }
+  bool micro_minimal() const { return micro_minimal_; }
+
+  // C symbol substituted for libm expf in generated sigmoid code; the value
+  // must have the expf signature. The default uses the original Sigmoid kernel.
+  void set_math_lib(const std::string &math_lib) { math_lib_ = math_lib.empty() ? "expf" : math_lib; }
+  const std::string &math_lib() const { return math_lib_; }
+  // math_lib accepts "header.h:symbol" - the header is included at the call
+  // site instead of an extern prototype; without a header the extern is emitted
+  std::string math_lib_header() const {
+    auto pos = math_lib_.find(':');
+    return pos == std::string::npos ? "" : math_lib_.substr(0, pos);
+  }
+  std::string math_lib_symbol() const {
+    auto pos = math_lib_.find(':');
+    return pos == std::string::npos ? math_lib_ : math_lib_.substr(pos + 1);
+  }
   void set_support_parallel(bool parallel) { support_parallel_ = parallel; }
   bool support_parallel() const { return support_parallel_; }
 
-  void set_proj_dir(std::string dir) { proj_dir_ = dir; }
+  void set_proj_dir(const std::string &dir) { proj_dir_ = dir; }
   std::string proj_dir() const { return proj_dir_; }
 
   void set_keep_original_weight(bool keep_weight) { keep_original_weight_ = keep_weight; }
@@ -154,8 +186,11 @@ class Configurator {
   ~Configurator() = default;
   std::string code_path_;
   Target target_{Target::kTargetUnknown};
+  std::string target_name_;
   CodeMode code_mode_{Code_Unknown};
   bool support_parallel_{false};
+  bool micro_minimal_{false};
+  std::string math_lib_{"expf"};
   bool debug_mode_{false};
   bool keep_original_weight_{false};
   bool dynamic_shape_{false};

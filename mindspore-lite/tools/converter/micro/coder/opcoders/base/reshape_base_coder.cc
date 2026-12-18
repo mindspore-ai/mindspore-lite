@@ -41,6 +41,9 @@ bool IsSupportedTrainingFlatten(const Tensor *input_tensor, const Tensor *output
 int ReshapeBaseCoder::Prepare(CoderContext *const context) { return RET_OK; }
 
 int ReshapeBaseCoder::DoCode(CoderContext *const context) {
+  if (allocator_->GetRuntimeAddr(input_tensor_) == allocator_->GetRuntimeAddr(output_tensor_)) {
+    return RET_OK;
+  }
   Serializer coder;
 
   size_t size = input_tensor_->Size();

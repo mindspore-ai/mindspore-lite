@@ -15,7 +15,9 @@ int LossTrainNodeCoder::Prepare(const TrainNodeCodegenContext &context) const {
                     "loss node must produce exactly one loss-seed gradient.");
   MS_CHECK_TRUE_MSG(context.node.op_coder != nullptr, RET_NULL_PTR, "synthetic loss coder is nullptr.");
   const auto loss_type = context.train_param.loss;
-  MS_CHECK_TRUE_MSG(loss_type == LossType::kSoftmaxCrossEntropy || loss_type == LossType::kMeanSquaredError,
+  MS_CHECK_TRUE_MSG(loss_type == LossType::kSoftmaxCrossEntropy || loss_type == LossType::kMeanSquaredError ||
+                      loss_type == LossType::kCrossEntropy || loss_type == LossType::kNLLLoss ||
+                      loss_type == LossType::kBCEWithLogits,
                     RET_NOT_SUPPORT, "unsupported FP32 synthetic loss.");
   return RET_OK;
 }

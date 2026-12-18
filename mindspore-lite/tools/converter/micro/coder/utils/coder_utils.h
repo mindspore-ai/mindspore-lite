@@ -44,6 +44,57 @@ std::string ArrayToString(std::vector<T> array) {
 
 std::string AccumulateShape(const std::vector<std::string> &shape_template, size_t start_index, size_t end_index);
 
+inline bool IsNoopTransposePerm(const std::vector<int> &shape, const int *perm_data, int perm_size) {
+  if (perm_data == nullptr || perm_size != static_cast<int>(shape.size())) {
+    return false;
+  }
+  std::vector<bool> visited(shape.size(), false);
+  int last = -1;
+  for (int i = 0; i < perm_size; ++i) {
+    const int axis = perm_data[i];
+    if (axis < 0 || axis >= perm_size || visited[axis] || shape[axis] <= 0) {
+      return false;
+    }
+    visited[axis] = true;
+    if (shape[axis] == 1) {
+      continue;
+    }
+    if (axis < last) {
+      return false;
+    }
+    last = axis;
+  }
+  return true;
+}
+
+inline bool QuantParamsCompatible(const Tensor *input, const Tensor *output) {
+  if (input == nullptr || output == nullptr || input->data_type() != output->data_type()) {
+    return false;
+  }
+  const auto &in = input->quant_params();
+  const auto &out = output->quant_params();
+  if (in.size() != out.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < in.size(); ++i) {
+    if (in[i].scale != out[i].scale || in[i].zeroPoint != out[i].zeroPoint) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline bool CanSkipTranspose(const std::vector<Tensor *> &inputs, const Tensor *output) {
+  constexpr size_t kTransposeInputs = 2;
+  if (inputs.size() != kTransposeInputs || inputs.front() == nullptr || inputs.at(1) == nullptr ||
+      inputs.at(1)->data() == nullptr || inputs.at(1)->data_type() != kNumberTypeInt32 || output == nullptr) {
+    return false;
+  }
+  return IsNoopTransposePerm(inputs.front()->shape(), static_cast<const int *>(inputs.at(1)->data()),
+                             inputs.at(1)->ElementsNum()) &&
+         QuantParamsCompatible(inputs.front(), output);
+}
+
 std::string GetTensorAddr(lite::Tensor *tensor, bool is_const, DynamicMemManager *dynamic_mem_manager,
                           MemoryAllocator *allocator);
 }  // namespace mindspore::lite::micro

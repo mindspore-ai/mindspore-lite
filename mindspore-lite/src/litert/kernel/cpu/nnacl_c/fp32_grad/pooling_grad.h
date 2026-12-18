@@ -27,6 +27,12 @@ void AvgPoolingGrad(const float *input_ptr, float *output_ptr, int count, const 
                     const PoolingComputeParam *pooling_args);
 void MaxPoolingGrad(const float *input_ptr, const float *dy_ptr, float *output_ptr, int output_batch,
                     const PoolingParameter *pooling_param, const PoolingComputeParam *pooling_args);
+// Fused-ReLU variant: relu_out_ptr is the forward output (same layout as dy);
+// contributions are kept only where relu_out_ptr > 0, i.e. the pooled max was
+// positive. output_ptr must still be zero-initialized by the caller.
+void MaxPoolingGradWithRelu(const float *input_ptr, const float *dy_ptr, const float *relu_out_ptr, float *output_ptr,
+                            int output_batch, const PoolingParameter *pooling_param,
+                            const PoolingComputeParam *pooling_args);
 #ifdef __cplusplus
 }
 #endif

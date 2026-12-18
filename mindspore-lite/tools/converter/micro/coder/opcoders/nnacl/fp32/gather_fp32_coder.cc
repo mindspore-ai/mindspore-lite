@@ -20,18 +20,18 @@
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_fp32_serializer.h"
 #include "coder/opcoders/parallel.h"
 #include "coder/opcoders/file_collector.h"
+#include "coder/config.h"
 
 using mindspore::schema::PrimitiveType_Gather;
 
 namespace mindspore::lite::micro::nnacl {
 int GatherFP32Coder::Prepare(CoderContext *const context) { return RET_OK; }
 
-void GatherFP32Coder::InitCodeInChange(CoderContext *const context, std::string *auxiliary_variable) {
+std::string GatherFP32Coder::InitCodeInChange(CoderContext *const context) {
   auto input0_shape_str = allocator_->GetAuxiliaryWeight(input_tensor_);
   if (input0_shape_str.empty()) {
-    return;
+    return "";
   }
-  *auxiliary_variable = input0_shape_str;
   NNaclFp32Serializer init_code;
   auto in_shape = input_tensor_->shape();
   int in_rank = static_cast<int>(in_shape.size());
@@ -42,6 +42,7 @@ void GatherFP32Coder::InitCodeInChange(CoderContext *const context, std::string 
   init_code << "    }\n";
   init_code << "  }\n";
   context->AppendInitCode(init_code.str());
+  return input0_shape_str;
 }
 
 int GatherFP32Coder::DoCode(CoderContext *context) {
@@ -78,7 +79,7 @@ int GatherFP32Coder::DoCode(CoderContext *context) {
     inner_size *= in_shape.at(i);
   }
   auto data_size = static_cast<int>(lite::DataTypeSize(input0->data_type()));
-  int64_t byte_inner_size = inner_size * data_size;
+  int64_t byte_inner_size = static_cast<int64_t>(inner_size) * data_size;
   int indices_element_size = input1->ElementsNum();
   int64_t byte_out_stride = indices_element_size * byte_inner_size;
   MS_CHECK_TRUE(thread_num_ > 0, "thread_num_ <= 0");
@@ -94,8 +95,7 @@ int GatherFP32Coder::DoCode(CoderContext *context) {
 
   std::string limit = std::to_string(in_shape[axis_]);
   std::string in_offset = std::to_string(start * in_shape[axis_] * byte_inner_size);
-  std::string auxiliary_variable;
-  InitCodeInChange(context, &auxiliary_variable);
+  const auto auxiliary_variable = InitCodeInChange(context);
   if (!auxiliary_variable.empty()) {
     limit = auxiliary_variable + "[" + std::to_string(axis_) + "]";
     in_offset = std::to_string(start) + " * " + limit + " * " + std::to_string(byte_inner_size);

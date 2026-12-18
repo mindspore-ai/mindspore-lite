@@ -1659,6 +1659,32 @@ void PackDepthwiseIndirectWeightC8Fp32(const void *src, void *dst, int height, i
   }
 }
 
+void PackNHWCToNCHWFp32LowMemory(const void *src, void *dst, int batches, int plane, int channel, int task_id,
+                                 int thread_count) {
+  const float *src_p = (const float *)src;
+  float *dst_p = (float *)dst;
+  for (int n = 0; n < batches; n++) {
+    for (int p = 0; p < plane; p++) {
+      for (int c = 0; c < channel; c++) {
+        dst_p[n * plane * channel + c * plane + p] = src_p[n * plane * channel + p * channel + c];
+      }
+    }
+  }
+}
+
+void PackNCHWToNHWCFp32LowMemory(const void *src, void *dst, int batches, int plane, int channel, int task_id,
+                                 int thread_count) {
+  const float *src_p = (const float *)src;
+  float *dst_p = (float *)dst;
+  for (int n = 0; n < batches; n++) {
+    for (int p = 0; p < plane; p++) {
+      for (int c = 0; c < channel; c++) {
+        dst_p[n * plane * channel + p * channel + c] = src_p[n * plane * channel + c * plane + p];
+      }
+    }
+  }
+}
+
 void PackNHWCToNCHWFp32(const void *src, void *dst, int batches, int plane, int channel, int task_id,
                         int thread_count) {
 #ifdef ENABLE_ARM64

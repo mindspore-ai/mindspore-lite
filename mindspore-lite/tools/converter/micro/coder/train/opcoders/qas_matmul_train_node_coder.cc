@@ -106,21 +106,19 @@ int QasMatMulTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, Code
   }
   const auto dx_id = OutputGradForTensor(context.node, x_id);
   const auto dw_id = OutputGradForTensor(context.node, weight_id);
-  MS_CHECK_TRUE_MSG(dw_id != kInvalidGradTensorId, RET_ERROR, "QAS MatMul trainable weight has no dW.");
-  const std::string dx_addr = dx_id == kInvalidGradTensorId ? "NULL" : context.addresses.GradAddr(dx_id);
-  const auto dw_addr = context.addresses.GradAddr(dw_id);
+  const auto dx_addr = OptionalGradAddr(context.addresses, dx_id);
+  const auto dw_addr = OptionalGradAddr(context.addresses, dw_id);
   std::string db_addr = "NULL";
   if (forward.inputs.size() == kInputCountWithBias) {
     const auto db_id = OutputGradForTensor(context.node, forward.inputs.at(kBiasInputIndex));
-    if (db_id != kInvalidGradTensorId) {
-      db_addr = context.addresses.GradAddr(db_id);
-    }
+    db_addr = OptionalGradAddr(context.addresses, db_id);
   }
   const auto dy_addr = context.addresses.GradAddr(context.node.input_grad_ids.front());
   const auto x_addr = context.addresses.ForwardAddr(x_id);
   const auto weight_addr = context.addresses.ForwardAddr(weight_id);
-  MS_CHECK_TRUE_MSG(!dy_addr.empty() && !dw_addr.empty() && !x_addr.empty() && !weight_addr.empty(), RET_ERROR,
-                    "QAS MatMul backward has an empty generated address.");
+  MS_CHECK_TRUE_MSG(!dy_addr.empty() && !dx_addr.empty() && !dw_addr.empty() && !db_addr.empty() && !x_addr.empty() &&
+                      !weight_addr.empty(),
+                    RET_ERROR, "QAS MatMul backward has an empty generated address.");
   Collect(coder_context, {"nnacl_c/int8_grad/matmul_grad_int8.h"}, {"matmul_grad_int8.c"});
   Serializer code;
   code << TrainNodeTag(context.node);

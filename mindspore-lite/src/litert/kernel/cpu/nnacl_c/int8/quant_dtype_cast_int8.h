@@ -29,7 +29,9 @@ typedef struct QuantDTypeCastParameter {
 #ifdef __cplusplus
 extern "C" {
 #endif
+int DoDequantizeInt8ToFp32LowMemory(const int8_t *quant_values, float *real_values, float scale, int32_t zp, int size);
 int DoDequantizeInt8ToFp32(const int8_t *quant_values, float *real_values, float scale, int32_t zp, int size);
+int DoQuantizeFp32ToInt8LowMemory(const float *real_values, int8_t *quant_values, float scale, int32_t zp, int size);
 int DoQuantizeFp32ToInt8(const float *real_values, int8_t *quant_values, float scale, int32_t zp, int size,
                          int32_t min_value, int32_t max_value);
 int DoChannelRowFp32ToInt8(const float *real_values, int8_t *quant_values, float *scale, int32_t *zp, int size,

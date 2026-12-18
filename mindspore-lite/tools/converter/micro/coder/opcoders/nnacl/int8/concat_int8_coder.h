@@ -1,5 +1,5 @@
 /**
- * Copyright 2021 Huawei Technologies Co., Ltd
+ * Copyright 2021-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,7 +21,7 @@
 #include <vector>
 #include "coder/opcoders/op_coder.h"
 #include "nnacl_c/int8/concat_int8.h"
-#include "wrapper/int8/concat_int8_wrapper.h"
+#include "coder/wrapper/int8/concat_int8_wrapper.h"
 
 namespace mindspore::lite::micro::nnacl {
 class ConcatInt8Coder final : public OperatorCoder {
@@ -58,8 +58,9 @@ class ConcatInt8Coder final : public OperatorCoder {
   int DoCode(CoderContext *const context) override;
 
  private:
+  int InitShapes(size_t input_num);
   ConcatParameter *concat_param_{nullptr};
-  ConcatInt8Args micro_concat_;
+  ConcatInt8Args micro_concat_{};
 };
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_NNACL_INT8_CONCAT_INT8_CODER_H_

@@ -28,6 +28,12 @@
 using mindspore::schema::PrimitiveType_MatMulFusion;
 
 namespace mindspore::lite::micro::nnacl {
+namespace {
+bool UseUnpackedMatmul(Target target) {
+  return target == kRiscV || target == kARM32 || Configurator::GetInstance()->micro_minimal();
+}
+}  // namespace
+
 int MatMulFP32BaseCoder::ReSize() {
   if (support_parallel_) {
     thread_num_ = 1;
@@ -38,10 +44,10 @@ int MatMulFP32BaseCoder::ReSize() {
   MS_CHECK_TRUE(thread_count_ != 0, "thread_count_ = 0");
   thread_stride_ = UP_DIV(UP_DIV(params_.col_align_, col_tile_), thread_count_);
   // can not call Malloc in DoCode,so move this runtime init to final resize
-  if (!params_.a_const_ && target_ != kRiscV && target_ != kARM32) {
+  if (!params_.a_const_ && !UseUnpackedMatmul(target_)) {
     MS_CHECK_RET_CODE(InitBufferA(), "InitBufferA failed");
   }
-  if (!params_.b_const_ && target_ != kRiscV && target_ != kARM32) {
+  if (!params_.b_const_ && !UseUnpackedMatmul(target_)) {
     MS_CHECK_RET_CODE(InitBufferB(), "InitBufferB failed");
   }
   return RET_OK;
@@ -157,11 +163,13 @@ int MatMulFP32BaseCoder::InitMatrixB(const float *src_ptr) {
 int MatMulFP32BaseCoder::Init() {
   thread_count_ = thread_num_;
   ResizeParameter();
-  MS_CHECK_RET_CODE(InitBufferForBias(), "InitBufferForBias failed");
-  if (params_.a_const_ && target_ != kRiscV && target_ != kARM32) {
+  if (target_ != kRiscV && !Configurator::GetInstance()->micro_minimal()) {
+    MS_CHECK_RET_CODE(InitBufferForBias(), "InitBufferForBias failed");
+  }
+  if (params_.a_const_ && !UseUnpackedMatmul(target_)) {
     MS_CHECK_RET_CODE(InitBufferA(), "InitBufferA failed");
   }
-  if (params_.b_const_ && target_ != kRiscV && target_ != kARM32) {
+  if (params_.b_const_ && !UseUnpackedMatmul(target_)) {
     MS_CHECK_RET_CODE(InitBufferB(), "InitBufferB failed");
   }
   return RET_OK;
@@ -210,6 +218,17 @@ void MatMulFP32BaseCoder::GenerateMatrixCalculationLowMemory(NNaclFp32Serializer
                                                              const std::string *a_str, const std::string *b_str) {
   bool transA = params_.a_transpose_;
   bool transB = params_.b_transpose_;
+  if (params_.batch == 1) {
+    // single batch: all offsets are zero, emit the kernel call directly
+    if (!transA) {
+      code->CodeFunction("MatmulLowMemoryTransB", *a_str, *b_str, *c_str, bias_tensor_, params_.act_type_,
+                         params_.deep_, params_.row_, params_.col_, transB);
+    } else {
+      code->CodeFunction("MatmulLowMemory", *a_str, *b_str, *c_str, bias_tensor_, params_.act_type_, params_.deep_,
+                         params_.row_, params_.col_, transA, transB);
+    }
+    return;
+  }
   *code << "    for (int i = 0; i < " << params_.batch << "; ++i) {\n";
   *code << "      const float *batch_a_ptr = " << *a_str << " + i * " << params_.row_ * params_.deep_ << ";\n";
   if (params_.b_batch_ != 1) {
@@ -218,8 +237,13 @@ void MatMulFP32BaseCoder::GenerateMatrixCalculationLowMemory(NNaclFp32Serializer
     *code << "      const float *batch_b_ptr = " << *b_str << ";\n";
   }
   *code << "      float *batch_c_ptr = " << *c_str << " + i * " << params_.row_ * params_.col_ << ";\n  ";
-  code->CodeFunction("MatmulLowMemory", "batch_a_ptr", "batch_b_ptr", "batch_c_ptr", bias_ptr_, params_.act_type_,
-                     params_.deep_, params_.row_, params_.col_, transA, transB);
+  if (!transA) {
+    code->CodeFunction("MatmulLowMemoryTransB", "batch_a_ptr", "batch_b_ptr", "batch_c_ptr", bias_tensor_,
+                       params_.act_type_, params_.deep_, params_.row_, params_.col_, transB);
+  } else {
+    code->CodeFunction("MatmulLowMemory", "batch_a_ptr", "batch_b_ptr", "batch_c_ptr", bias_tensor_, params_.act_type_,
+                       params_.deep_, params_.row_, params_.col_, transA, transB);
+  }
   *code << "    }\n";
 }
 
@@ -254,23 +278,22 @@ void MatMulFP32BaseCoder::GenerateMatrixCalculation(NNaclFp32Serializer *const c
 }
 
 int MatMulFP32BaseCoder::DoCode(CoderContext *const context) {
-  Configurator *config_ = Configurator::GetInstance();
   CollectFilesForTarget(context);
   NNaclFp32Serializer code, init_code;
   size_t w_buf_size = 0;
-  std::string param_name = "mat_mul_parameter";
-  if (config_->target() != kRiscV && config_->target() != kARM32) {
+  if (!UseUnpackedMatmul(target_)) {
+    const std::string param_name = "mat_mul_parameter";
     code.CodeStruct(param_name, params_);
     if (support_parallel_) {
       code << "    " << param_name << ".thread_num_ = 1;\n";
     }
   }
   // do bias packing to init
-  if (input_tensors_.size() == kInputSize2) {
+  if (input_tensors_.size() == kInputSize2 && target_ != kRiscV && !Configurator::GetInstance()->micro_minimal()) {
     init_code.CodeBufferOffsetExpression(bias_ptr_, context->weight_name(), context->weight_offset_name(),
                                          context->weight_size_name(), bias_pack_ptr_size_);
     w_buf_size += bias_pack_ptr_size_;
-    int max_bias_data = (target_ == kRiscV || target_ == kARM32) ? params_.col_ : params_.col_align_;
+    int max_bias_data = (target_ == kARM32) ? params_.col_ : params_.col_align_;
     if (is_bias_broadcast_) {
       float broad_cast_data = (reinterpret_cast<float *>(bias_tensor_->data()))[0];
       std::string bias_ptr_str = allocator_->GetRuntimeAddr(bias_ptr_);
@@ -286,7 +309,7 @@ int MatMulFP32BaseCoder::DoCode(CoderContext *const context) {
   std::string a_str = allocator_->GetRuntimeAddr(input_tensor_);
   std::string b_str = allocator_->GetRuntimeAddr(filter_tensor_, true);
   std::string c_str = allocator_->GetRuntimeAddr(output_tensor_);
-  if (config_->target() != kRiscV && config_->target() != kARM32) {
+  if (!UseUnpackedMatmul(target_)) {
     std::string a_pack_str = allocator_->GetRuntimeAddr(static_cast<float *>(a_pack_ptr_));
     std::string b_pack_str = allocator_->GetRuntimeAddr(static_cast<float *>(b_pack_ptr_));
     // do const value packing to init

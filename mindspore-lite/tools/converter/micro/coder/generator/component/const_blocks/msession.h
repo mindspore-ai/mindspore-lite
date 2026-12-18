@@ -19,5 +19,6 @@
 
 namespace mindspore::lite::micro {
 extern const char model_runtime_other_source[];
+extern const char model_runtime_other_source_minimal[];
 }  // namespace mindspore::lite::micro
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_GENERATOR_COMPONENT_CONST_BLOCKS_MSESSION_H_

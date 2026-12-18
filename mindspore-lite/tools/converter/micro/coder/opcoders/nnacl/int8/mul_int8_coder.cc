@@ -64,6 +64,40 @@ int MulInt8Coder::Prepare(CoderContext *const context) {
   return RET_OK;
 }
 
+static bool judgeSingleBroadcast(ArithmeticParameter *arithmetic_parameter, int &repeat_num, bool &broadcastIn0,
+                                 int &out_num, int &inner_num) {
+  int broadcast_count = 0;
+  int broadcast_axis = -1;
+  for (size_t i = 0; i < arithmetic_parameter->ndim_; i++) {
+    if (arithmetic_parameter->in_shape0_[i] == arithmetic_parameter->in_shape1_[i]) {
+      continue;
+    }
+    broadcast_count++;
+    broadcast_axis = i;
+  }
+  if (broadcast_count != 1) {
+    return false;
+  }
+  out_num = 1;
+  inner_num = 1;
+  for (int i = 0; i < broadcast_axis; i++) {
+    out_num *= arithmetic_parameter->in_shape0_[i];
+  }
+  if (arithmetic_parameter->in_shape0_[broadcast_axis] > arithmetic_parameter->in_shape1_[broadcast_axis]) {
+    broadcastIn0 = false;
+    repeat_num = arithmetic_parameter->in_shape0_[broadcast_axis] / arithmetic_parameter->in_shape1_[broadcast_axis];
+    inner_num *= arithmetic_parameter->in_shape1_[broadcast_axis];
+  } else {
+    broadcastIn0 = true;
+    repeat_num = arithmetic_parameter->in_shape1_[broadcast_axis] / arithmetic_parameter->in_shape0_[broadcast_axis];
+    inner_num *= arithmetic_parameter->in_shape0_[broadcast_axis];
+  }
+  for (size_t i = broadcast_axis + 1; i < arithmetic_parameter->ndim_; i++) {
+    inner_num *= arithmetic_parameter->in_shape0_[i];
+  }
+  return true;
+}
+
 int MulInt8Coder::DoCode(CoderContext *const context) {
   NNaclInt8Serializer code;
   code.precision(kPrecision);
@@ -93,7 +127,6 @@ int MulInt8Coder::DoCode(CoderContext *const context) {
   quant_arg.shift_left_ = right_shift < 0 ? -right_shift : 0;
   quant_arg.shift_right_ = right_shift > 0 ? right_shift : 0;
 
-  code.CodeStruct("quant", quant_arg);
   if (need_broadcast_) {
     ArithmeticParameter tile_para;
     auto out_shape = output_tensor_->shape();
@@ -119,6 +152,28 @@ int MulInt8Coder::DoCode(CoderContext *const context) {
     for (size_t i = 0; i < out_shape.size(); ++i) {
       tile_para.out_shape_[i] = output_tensor_->DimensionSize(i);
     }
+    int repeat_num = 1;
+    bool broadcastIn0 = false;
+    int out_num = 1;
+    int inner_num = 1;
+    if (judgeSingleBroadcast(&tile_para, repeat_num, broadcastIn0, out_num, inner_num)) {
+      // single-broadcast fast path consumes scalars only; skip the MulQuantArg struct
+      float multipilier =
+        quant_arg.in0_quant_args_.scale_ * quant_arg.in1_quant_args_.scale_ / quant_arg.out_quant_arg_.scale_;
+      Collect(context, {"nnacl_c/int8/fixed_point.h"}, {"fixed_point.c"});
+      if (broadcastIn0) {
+        code.CodeFunction("MulSingleRepeatIn0LowMemory", input1_, input2_, output_tensor_, repeat_num, out_num,
+                          inner_num, quant_arg.out_quant_arg_.zp_, multipilier, input1_quant_args.at(0).zeroPoint,
+                          input2_quant_args.at(0).zeroPoint);
+      } else {
+        code.CodeFunction("MulSingleRepeatIn1LowMemory", input1_, input2_, output_tensor_, repeat_num, out_num,
+                          inner_num, quant_arg.out_quant_arg_.zp_, multipilier, input1_quant_args.at(0).zeroPoint,
+                          input2_quant_args.at(0).zeroPoint);
+      }
+      context->AppendCode(code.str());
+      return RET_OK;
+    }
+    code.CodeStruct("quant", quant_arg);
     tile0_data_ = static_cast<int8_t *>(allocator_->Malloc(kNumberTypeInt8, output_tensor_->Size(), kWorkspace));
     MS_CHECK_PTR(tile0_data_);
     tile1_data_ = static_cast<int8_t *>(allocator_->Malloc(kNumberTypeInt8, output_tensor_->Size(), kWorkspace));
@@ -129,6 +184,7 @@ int MulInt8Coder::DoCode(CoderContext *const context) {
     code.CodeFunction("TileDimensionsInt8", input1_, input2_, tile0_data_, tile1_data_, "&tile_para");
     code.CodeFunction("Mul", tile0_data_, tile1_data_, output_tensor_, element_num, "&quant");
   } else {
+    code.CodeStruct("quant", quant_arg);
     code.CodeFunction("Mul", input1_, input2_, output_tensor_, block_size_, "&quant");
   }
 

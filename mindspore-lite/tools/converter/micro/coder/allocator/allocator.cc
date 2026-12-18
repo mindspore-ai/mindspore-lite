@@ -101,7 +101,7 @@ void MemoryAllocator::Free() {
     free(item);
     item = nullptr;
   }
-  for (auto &item : auxiliary_weights_) {
+  for (const auto &item : auxiliary_weights_) {
     delete item.second.first;
   }
   workspaces_addr_.clear();
@@ -146,7 +146,7 @@ void MemoryAllocator::AssignWorkspaces(void *addr, size_t size) {
 }
 
 void MemoryAllocator::RecordTensorsAddr(const std::map<Tensor *, size_t> &offsets) {
-  for (auto &item : offsets) {
+  for (const auto &item : offsets) {
     auto tensor = item.first;
     auto offset = item.second;
     tensors_addr_.insert(std::make_pair(tensor, kBufferPrefixNameAdd + std::to_string(offset)));
@@ -183,17 +183,24 @@ int MemoryAllocator::RecordOriginWeightsAddr(const std::vector<Tensor *> &all_te
 }
 
 int MemoryAllocator::AssignTensors(const std::vector<std::unique_ptr<OperatorCoder>> &nodes,
-                                   const std::vector<Tensor *> &outputs) {
+                                   const std::vector<Tensor *> &inputs, const std::vector<Tensor *> &outputs) {
   // intend to support multi memory assign algorithm
   auto manager = std::make_unique<MemoryManager>();
-  int ret = manager->AssignMemory(nodes, outputs);
+  int ret = manager->AssignMemory(nodes, inputs, outputs);
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "assign memory failed";
     return RET_ERROR;
   }
   std::map<Tensor *, size_t> offsets = manager->variables_offset();
   RecordTensorsAddr(offsets);
-
+  for (const auto &item : manager->input_view_aliases()) {
+    auto it = tensors_addr_.find(item.second);
+    if (it == tensors_addr_.end()) {
+      MS_LOG(ERROR) << "view alias input tensor has no runtime address";
+      return RET_ERROR;
+    }
+    tensors_addr_[item.first] = it->second;
+  }
   tensors_size_ = manager->GetAllocatedSize();
   return RET_OK;
 }
@@ -206,7 +213,7 @@ int MemoryAllocator::Assign(const std::vector<Tensor *> &inputs, const std::vect
     MS_LOG(ERROR) << "RecordOriginWeightsAddr failed.";
     return RET_ERROR;
   }
-  return AssignTensors(nodes, outputs);
+  return AssignTensors(nodes, inputs, outputs);
 }
 
 int MemoryAllocator::AssignTraining(const std::vector<Tensor *> &inputs, const std::vector<Tensor *> &all_tensors,

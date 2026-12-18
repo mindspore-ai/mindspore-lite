@@ -39,6 +39,7 @@ class ActivationFP32Coder : public OperatorCoder {
 
   void HardTanhCode(NNaclFp32Serializer *code, ActivationParameter *activation_parameter);
 
+  void CodeSigmoid(NNaclFp32Serializer *code, int count);
   int AllocationOperator(NNaclFp32Serializer *code, ActivationParameter *activation_parameter);
 };
 }  // namespace mindspore::lite::micro::nnacl

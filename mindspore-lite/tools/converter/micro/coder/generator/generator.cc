@@ -15,9 +15,11 @@
  */
 #include "coder/generator/generator.h"
 #include <sys/stat.h>
+#include <dirent.h>
 #include <set>
 #include <fstream>
 #include "coder/generator/component/component.h"
+#include "coder/config.h"
 #include "coder/generator/component/cmake_component.h"
 #include "coder/generator/component/weight_component.h"
 #include "coder/generator/component/allocator_component.h"
@@ -30,6 +32,7 @@
 #include "coder/generator/component/const_blocks/mtensor.h"
 #include "coder/generator/component/const_blocks/mlog.h"
 #include "coder/generator/component/const_blocks/mcontext.h"
+#include "coder/generator/component/const_blocks/ai_mcu_header.h"
 #include "coder/generator/component/const_blocks/benchmark.h"
 #include "coder/generator/component/const_blocks/benchmark_train.h"
 #include "coder/generator/component/const_blocks/license.h"
@@ -44,6 +47,13 @@ const char micro_model_define_source[] = R"RAW(
 typedef struct {
   void *runtime_buffer;
   bool train_mode;  // true: train mode, false: eval mode
+  MSTensorHandleArray inputs;
+  MSTensorHandleArray outputs;
+)RAW";
+
+const char micro_model_define_source_minimal[] = R"RAW(
+typedef struct {
+  void *runtime_buffer;
   MSTensorHandleArray inputs;
   MSTensorHandleArray outputs;
 )RAW";
@@ -71,20 +81,40 @@ typedef MSStatus (*ModelResize)(MSModelHandle model,
                                 size_t shape_info_num);
 )RAW";
 
+const int kNum2 = 2;
+
 int WriteContentToFile(const std::string &file, const std::string &content) {
+  std::string final_content = content;
+  // wrap every generated .c in extern "C" so a C++ build of the sources (or
+  // mixed linkage) keeps the symbols unmangled; harmless under a C compiler
+  if (file.size() > kNum2 && file.substr(file.size() - kNum2) == ".c" &&
+      content.find("extern \"C\"") == std::string::npos) {
+    size_t pos = 0;
+    size_t last = std::string::npos;
+    while ((pos = final_content.find("#include", pos)) != std::string::npos) {
+      size_t eol = final_content.find('\n', pos);
+      if (eol == std::string::npos) {
+        break;
+      }
+      last = eol + 1;
+      pos = eol + 1;
+    }
+    std::string open = kExternCpp;
+    std::string close = "\n" + std::string(kEndExternCpp);
+    final_content = (last == std::string::npos ? open + final_content : final_content.insert(last, open)) + close;
+  }
   std::ofstream of(file);
   if (of.bad()) {
     MS_LOG(ERROR) << "open file error " << file;
     return RET_ERROR;
   }
   MS_LOG(INFO) << "write " << file;
-  of << content;
+  of << final_content;
   of.close();
   return RET_OK;
 }
 
-Generator::Generator(std::unique_ptr<CoderContext> ctx) {
-  ctx_ = std::move(ctx);
+Generator::Generator(std::unique_ptr<CoderContext> ctx) : ctx_(std::move(ctx)) {
   this->config_ = Configurator::GetInstance();
   this->net_include_file_path_ = config_->code_path() + std::string(kSlash) + kIncludePath + std::string(kSlash);
   this->net_src_file_path_ = config_->code_path() + std::string(kSlash) + kSourcePath + std::string(kSlash);
@@ -133,7 +163,7 @@ int Generator::CodeDataCFile() {
   std::stringstream calib_input_tensors_def;
   std::stringstream calib_output_tensors_def;
   for (size_t i = 0; i < inputs_num; i++) {
-    Tensor *tensor = ctx_->graph_inputs()[i];
+    const Tensor *tensor = ctx_->graph_inputs()[i];
     cofs << "#define NET_INPUT" << i << "_SIZE " << tensor->ElementsNum() << "\n";
     data_def << "float input" << i << "_data[NET_INPUT" << i << "_SIZE];\n";
     calib_data_def << "float calib_input" << i << "_data[NET_INPUT" << i << "_SIZE] = {};\n";
@@ -151,7 +181,7 @@ int Generator::CodeDataCFile() {
                             << "  },\n";
   }
   for (size_t i = 0; i < outputs_num; i++) {
-    Tensor *tensor = ctx_->graph_outputs()[i];
+    const Tensor *tensor = ctx_->graph_outputs()[i];
     cofs << "#define NET_OUTPUT" << i << "_SIZE " << tensor->ElementsNum() << "\n";
     data_def << "float output" << i << "_data[NET_OUTPUT" << i << "_SIZE];\n";
     calib_data_def << "float calib_output" << i << "_data[NET_OUTPUT" << i << "_SIZE] = {};\n";
@@ -258,6 +288,10 @@ void Generator::SelectCMakeListsContent(bool isStaticAlloc, std::string *bench_c
     }
     *src_cmake_lists_txt = src_cmake_lists_riscv;
   }
+  if (config_->micro_minimal() && config_->target() != kRiscV) {
+    // Minimal models expose caller-provided raw buffers, not the generic benchmark tensor API.
+    *bench_cmake_lists_txt = "cmake_minimum_required(VERSION 3.14)\nproject(micro_minimal C)\nadd_subdirectory(src)\n";
+  }
   if (config_->code_mode() == CodeMode::Train && config_->target() != kRiscV && config_->target() != kARM32 &&
       config_->target() != kCortex_M) {
     // Native-benchmark targets must compile the weight-export path; force the cache
@@ -277,6 +311,11 @@ void Generator::SelectContextAndTensorContent(bool isStaticAlloc, std::string *c
     *context_source_txt = CONTEXT_SOURCE_STATIC;
     *tensor_header_txt = TENSOR_HEADER_STATIC;
     *tensor_source_txt = TENSOR_SOURCE_STATIC;
+  } else if (config_->micro_minimal()) {
+    *context_header_txt = context_header_minimal;
+    *context_source_txt = context_source;
+    *tensor_header_txt = tensor_header_minimal;
+    *tensor_source_txt = tensor_source_minimal;
   } else {
     *context_header_txt = context_header;
     *context_source_txt = context_source;
@@ -298,14 +337,14 @@ void Generator::ApplyStaticAllocPlaceholders(std::string *tensor_source_txt) {
   size_t max_tensor_data_size = 0;
   size_t max_name_len = 0;
   size_t max_shape_dim = 0;
-  for (auto *tensor : ctx_->graph_inputs()) {
+  for (const auto *tensor : ctx_->graph_inputs()) {
     if (tensor != nullptr) {
       max_tensor_data_size = std::max(max_tensor_data_size, tensor->Size());
       max_name_len = std::max(max_name_len, tensor->tensor_name().length());
       max_shape_dim = std::max(max_shape_dim, tensor->shape().size());
     }
   }
-  for (auto *tensor : ctx_->graph_outputs()) {
+  for (const auto *tensor : ctx_->graph_outputs()) {
     if (tensor != nullptr) {
       max_tensor_data_size = std::max(max_tensor_data_size, tensor->Size());
       max_name_len = std::max(max_name_len, tensor->tensor_name().length());
@@ -347,7 +386,13 @@ void Generator::SelectTargetSpecificContent(bool isStaticAlloc, std::string *ben
     *benchmark_source_txt = GetBenchmarkSourceCortex();
     *context_source_txt = context_source_cortex;
   } else if (!config_->support_parallel()) {
-    *context_source_txt = isStaticAlloc ? CONTEXT_SOURCE_NO_PARALLEL_STATIC : context_source_no_parallel;
+    if (isStaticAlloc) {
+      *context_source_txt = CONTEXT_SOURCE_NO_PARALLEL_STATIC;
+    } else if (config_->micro_minimal()) {
+      *context_source_txt = context_source_no_parallel_minimal;
+    } else {
+      *context_source_txt = context_source_no_parallel;
+    }
   }
 }
 
@@ -387,7 +432,22 @@ int Generator::CollectAndWriteConstBlocks(bool isStaticAlloc, const std::string 
     const_blocks.emplace_back(std::make_pair(config_->code_path() + "/" + "build.sh", cortex_build_sh));
     MS_CHECK_RET_CODE(CodeDataCFile(), "code data c file failed.");
   }
-  for (const auto &static_block : const_blocks) {
+  for (auto &static_block : const_blocks) {
+    // minimal does not generate allocator.c: strip it from the top-level CMakeLists
+    if (Configurator::GetInstance()->micro_minimal() &&
+        static_block.first.find("CMakeLists.txt") != std::string::npos) {
+      std::string stripped;
+      size_t pos = 0;
+      const std::string marker = "    src/allocator.c\n";
+      while (pos < static_block.second.size()) {
+        size_t hit = static_block.second.find(marker, pos);
+        if (hit == std::string::npos) break;
+        stripped += static_block.second.substr(pos, hit - pos);
+        pos = hit + marker.size();
+      }
+      stripped += static_block.second.substr(pos);
+      static_block.second = stripped;
+    }
     MS_CHECK_RET_CODE(WriteContentToFile(static_block.first, static_block.second), "write file failed");
   }
   return RET_OK;
@@ -442,6 +502,34 @@ int Generator::CodeCommonModelFile() {
     hofs << "#include \"ai_mcu.h\"\n";
   } else {
     hofs << "#include \"c_api/model_c.h\"\n";
+  }
+  if (config_->micro_minimal()) {
+    hofs << kExternCpp << "\n";
+    CodeMSModelPredictState(hofs);
+    hofs << micro_model_define_source_minimal;
+    hofs << "  ModelPredict predict;\n";
+    hofs << "} MicroModel;\n";
+    hofs << kEndExternCpp;
+    hofs << "#endif // MINDSPORE_LITE_MICRO_LIBRARY_SOURCE_MODEL_H_\n\n";
+
+    // model source file (minimal)
+    std::string cfile = net_src_file_path_ + "model.c";
+    std::ofstream cofs(cfile);
+    MS_CHECK_TRUE(!cofs.bad(), "filed to open file");
+    MS_LOG(INFO) << "write " << cfile;
+    cofs << g_hwLicense;
+    cofs << "#include \"src/model.h\"\n"
+         << "#include \"c_api/model_c.h\"\n"
+         << "#include \"include/model_handle.h\"\n"
+         << "#include <string.h>\n";
+    cofs << kExternCpp << "\n";
+    CodeMSModelCreateDefaultMinimal(cofs, ctx_->GetCurModelIndex());
+    CodeMSModelBuildCommon(cofs, *config_, static_cast<int>(ctx_->max_buffer_size()));
+    cofs << model_runtime_other_source_minimal;
+    CodeMSModelPredictCommonMinimal(cofs);
+    CodeMSModelDestory(cofs, config_);
+    cofs << kEndExternCpp;
+    return RET_OK;
   }
   CodeMSModelBuildState(hofs);
   MS_CHECK_PTR(config_);
@@ -528,7 +616,17 @@ int Generator::CodeCommonModelFile() {
   CodeMSModelSetWorkspace(cofs, ctx_, *config_);
   CodeMSModelResizeCommon(cofs);
   CodeMSModelCreateDefault(cofs, isStaticAlloc);
-  CodeMSModelBuildCommon(cofs, *config_);
+  {
+    constexpr int kMicroTensorSizeMin = 36;
+    size_t shape_size_min = 0;
+    auto inputs_min = ctx_->graph_inputs();
+    auto outputs_min = ctx_->graph_outputs();
+    for (size_t i = 0; i < inputs_min.size(); i++) shape_size_min += inputs_min[i]->shape().size();
+    for (size_t i = 0; i < outputs_min.size(); i++) shape_size_min += outputs_min[i]->shape().size();
+    size_t ws_min = UP_ROUND(ctx_->total_buffer_size(), C4NUM) + UP_ROUND(ctx_->weight_buffer_size(), C4NUM) +
+                    shape_size_min * sizeof(int64_t) + kMicroTensorSizeMin * (inputs_min.size() + outputs_min.size());
+    CodeMSModelBuildCommon(cofs, *config_, static_cast<int>(ws_min));
+  }
   cofs << model_runtime_other_source;
   CodeMSModelGetLabelsCommon(cofs);
   CodeMSModelGetTrainModeCommon(cofs);
@@ -538,6 +636,15 @@ int Generator::CodeCommonModelFile() {
   CodeMSModelExportWeightCommon(cofs);
   CodeMSModelLoadWeightCommon(cofs);
   CodeMSModelDestory(cofs, config_);
+  return RET_OK;
+}
+
+int Generator::CodeAIHeaderFile() {
+  std::string header_file = net_include_file_path_ + "ai_mcu.h";
+  std::ofstream ofs(header_file);
+  MS_CHECK_TRUE(!ofs.bad(), "failed to open file");
+  MS_LOG(INFO) << "write " << header_file;
+  ofs << ai_mcu_header;
   return RET_OK;
 }
 
@@ -553,10 +660,11 @@ int Generator::CodeModelHandleHFile() {
   if (!isStaticAlloc) {
     ofs << "#include \"c_api/model_c.h\"\n\n";
   }
+  ofs << kExternCpp << "\n";
   for (int i = 0; i <= ctx_->GetCurModelIndex(); ++i) {
     ofs << "extern MSModelHandle model" << std::to_string(i) << "; // " << ctx_->model_name() << "\n";
   }
-  ofs << "\n#endif  // MINDSPORE_LITE_MICRO_LIBRARY_INCLUDE_MODEL_HANDLE_H_\n";
+  ofs << kEndExternCpp << "#endif  // MINDSPORE_LITE_MICRO_LIBRARY_INCLUDE_MODEL_HANDLE_H_\n";
   return RET_OK;
 }
 
@@ -567,10 +675,11 @@ int Generator::CodeLogRegFile() {
   MS_LOG(INFO) << "write " << handle_file;
   ofs << g_hwLicense;
   ofs << "#ifndef MINDSPORE_LITE_MICRO_LIBRARY_INCLUDE_LOG_REG_H_\n"
-         "#define MINDSPORE_LITE_MICRO_LIBRARY_INCLUDE_LOG_REG_H_\n\n"
+         "#define MINDSPORE_LITE_MICRO_LIBRARY_INCLUDE_LOG_REG_H_\n\n";
+  ofs << kExternCpp << "\n"
       << "typedef void (*MSLogPrintFunc)(const char *);\n\n"
       << "void MSRegisterLogFunc(MSLogPrintFunc func);\n\n";
-  ofs << "\n#endif  // MINDSPORE_LITE_MICRO_LIBRARY_INCLUDE_LOG_REG_H_\n";
+  ofs << kEndExternCpp << "#endif  // MINDSPORE_LITE_MICRO_LIBRARY_INCLUDE_LOG_REG_H_\n";
   return RET_OK;
 }
 
@@ -628,7 +737,7 @@ int Generator::CodeMSModelImplement() {
     ofs << "#include \"context.h\"\n";
     ofs << "#include \"model.h\"\n";
     ofs << "#include \"" << net_inc_hfile_ << "\"\n";
-    if (config_->target() != kCortex_M && !config_->dynamic_shape()) {
+    if (config_->target() != kCortex_M && !config_->dynamic_shape() && !config_->micro_minimal()) {
       ofs << "#include \"allocator.h\"\n";
     }
     ofs << "#include \"" << net_weight_hfile_ << "\"\n\n";
@@ -638,7 +747,7 @@ int Generator::CodeMSModelImplement() {
     ofs << "#include \"c_api/model_c.h\"\n";
     ofs << "#include \"src/model.h\"\n";
     ofs << "#include \"src/model" << ctx_->GetCurModelIndex() << "/" << net_inc_hfile_ << "\"\n";
-    if (config_->target() != kCortex_M && !config_->dynamic_shape()) {
+    if (config_->target() != kCortex_M && !config_->dynamic_shape() && !config_->micro_minimal()) {
       ofs << "#include \"src/allocator.h\"\n";
     }
     if (config_->support_parallel()) {
@@ -646,11 +755,32 @@ int Generator::CodeMSModelImplement() {
     }
     ofs << "#include \"src/model" << ctx_->GetCurModelIndex() << "/" << net_weight_hfile_ << "\"\n\n";
   }
+  ofs << kExternCpp << "\n";
 
   if (config_->target() == kCortex_M) {
     ofs << "#define GRAPH_INPUTS_SIZE " << ctx_->graph_inputs().size() << "\n";
     ofs << "#define GRAPH_OUTPUTS_SIZE " << ctx_->graph_outputs().size() << "\n";
     ofs << "#define WEIGHT_BUF_SIZE " << ctx_->weight_buffer_size() << "\n";
+  }
+  if (config_->micro_minimal()) {
+    ofs << "MSStatus MSModelPredict" << ctx_->GetCurModelIndex()
+        << "(MSModelHandle model, const MSTensorHandleArray inputs,\n"
+        << "                         MSTensorHandleArray *output,\n"
+        << "                         const MSKernelCallBackC before,\n"
+        << "                         const MSKernelCallBackC after);\n";
+    ofs << "static void *m" << ctx_->GetCurModelIndex() << "_inputs[" << ctx_->graph_inputs().size() << "] = { 0 };\n";
+    ofs << "static void *m" << ctx_->GetCurModelIndex() << "_outputs[" << ctx_->graph_outputs().size()
+        << "] = { 0 };\n";
+    ofs << "static MicroModel gModel" << ctx_->GetCurModelIndex() << " = {.runtime_buffer = NULL,\n"
+        << "                             .inputs = {" << ctx_->graph_inputs().size() << ", (MSTensorHandle *)m"
+        << ctx_->GetCurModelIndex() << "_inputs},\n"
+        << "                             .outputs = {" << ctx_->graph_outputs().size() << ", (MSTensorHandle *)m"
+        << ctx_->GetCurModelIndex() << "_outputs},\n"
+        << "                             .predict = MSModelPredict" << ctx_->GetCurModelIndex() << "};\n";
+    ofs << "MSModelHandle model" << ctx_->GetCurModelIndex() << " = &gModel" << ctx_->GetCurModelIndex() << ";\n\n";
+    CodeMSModelPredict(ofs, ctx_, *config_);
+    ofs << kEndExternCpp;
+    return RET_OK;
   }
   CodeMSModelDeclarations(ofs, isStaticAlloc);
   ofs << "static MicroModel gModel" << ctx_->GetCurModelIndex() << " = {.runtime_buffer = NULL,\n"
@@ -708,6 +838,7 @@ int Generator::CodeMSModelImplement() {
     CodeMSModelExportWeightUnsupported(ofs, ctx_->GetCurModelIndex());
     CodeMSModelLoadWeightUnsupported(ofs, ctx_->GetCurModelIndex());
   }
+  ofs << kEndExternCpp;
   return RET_OK;
 }
 
@@ -739,6 +870,17 @@ int Generator::CodeWeightFile() {
   for (size_t i = 0; i < inputs.size(); ++i) {
     cofs << "extern const unsigned char *" << ctx_->input_name() + std::to_string(i) << ";\n";
   }
+  cofs << kExternCpp << "\n";
+  if (config_->micro_minimal()) {
+    // minimal weight file: only thread num + baked weight arrays; buffer lives in net{n}.c
+    CodeModelParamsData(cofs, ctx_->saved_weights());
+    CodeModelParamsForNet(hofs, cofs, ctx_, *config_);
+    hofs << kEndExternCpp;
+    cofs << kEndExternCpp;
+    hofs.close();
+    cofs.close();
+    return RET_OK;
+  }
   if ((config_->target() != kCortex_M) && (config_->target() != kRiscV)) {
     cofs << "unsigned char *" << ctx_->buffer_name() << " = 0; \n";
     cofs << "unsigned char *" << ctx_->weight_name() << " = 0; \n";
@@ -746,11 +888,6 @@ int Generator::CodeWeightFile() {
     cofs << "int *" << kOffsetPrefixName << " = 0; \n";
     std::string net_file = model_dir_ + "net" + std::to_string(ctx_->GetCurModelIndex()) + ".bin";
     SaveDataToNet(ctx_, net_file, config_->keep_original_weight(), &weight_size_);
-    if (config_->code_mode() == CodeMode::Train) {
-      // Train mode compiles the immutable *_const default weights into weight0.c;
-      // LoadWeight* copies them (or external data) into the RAM weight area.
-      CodeModelParamsData(cofs, ctx_->saved_weights());
-    }
   } else {
     if (!ctx_->weight_buffer_size_code_blocks().empty()) {
       MS_LOG(ERROR) << "Weight init code generation error ";
@@ -771,6 +908,8 @@ int Generator::CodeWeightFile() {
   } else {
     CodeWeightInitFunc(cofs, ctx_, *config_);
   }
+  hofs << kEndExternCpp;
+  cofs << kEndExternCpp;
   hofs.close();
   cofs.close();
   return RET_OK;
@@ -782,6 +921,15 @@ void Generator::CodeCommonNetH(std::ofstream &ofs, const std::string &execute_pa
   // header that pulls stdbool in, so include it explicitly.
   ofs << "#include <stdbool.h>\n\n";
   ofs << kExternCpp;
+  if (config_->micro_minimal()) {
+    ofs << "extern unsigned char *" << ctx_->buffer_name() << ";\n";
+    auto inputs = ctx_->graph_inputs();
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      ofs << "extern const unsigned char *" << ctx_->input_name() << i << ";\n";
+    }
+    CodeExecuteStateMinimal(ofs, ctx_->GetCurModelIndex());
+    return;
+  }
   CodeInputState(ofs, ctx_->GetCurModelIndex());
   if (is_get_quant_args_) {
     CodeGraphQuantArgsState(ofs, ctx_->GetCurModelIndex());
@@ -799,6 +947,20 @@ void Generator::CodeCommonNetC(std::ofstream &ofs) {
     ofs << "#include \"src/model" << ctx_->GetCurModelIndex() << "/" << net_weight_hfile_ << "\"\n"
         << "#include \"src/model" << ctx_->GetCurModelIndex() << "/" << net_inc_hfile_ << "\"\n\n";
   }
+  if (config_->micro_minimal()) {
+    // minimal net file: only buffer/input globals, buffer size getter and op globals
+    ofs << kExternCpp << "\n";
+    ofs << "unsigned char *" << ctx_->buffer_name() << " = 0;\n";
+    auto inputs = ctx_->graph_inputs();
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      ofs << "const unsigned char *" << ctx_->input_name() << i << " = 0;\n";
+    }
+    ofs << "int GetBufferSize" << ctx_->GetCurModelIndex() << "(void) {\n"
+        << "  return " << ctx_->total_buffer_size() << ";\n"
+        << "}\n";
+    CodeGlobalCodeBlocks(ofs, ctx_);
+    return;
+  }
   if ((config_->target() == kRiscV) && config_->debug_mode()) {
     ofs << "#include \"src/log.h"
         << "\"\n\n";
@@ -809,6 +971,7 @@ void Generator::CodeCommonNetC(std::ofstream &ofs) {
   if (config_->target() != kRiscV && config_->debug_mode()) {
     ofs << "#include \"src/" << kDebugUtils << "\"\n";
   }
+  ofs << kExternCpp << "\n";
   CodeGlobalCodeBlocks(ofs, ctx_);
   CodeInputImplement(ofs, ctx_);
   CodeInitResourceImplement(ofs, ctx_, *config_);
@@ -886,7 +1049,7 @@ void Generator::CodeAllocatorSourceContent(std::ofstream &cofs, bool isStaticAll
 }
 
 int Generator::CodeAllocatorFile() {
-  if (config_->target() == kCortex_M || config_->dynamic_shape()) {
+  if (config_->target() == kCortex_M || config_->dynamic_shape() || config_->micro_minimal()) {
     return RET_OK;
   }
   bool isStaticAlloc = (config_->allocate_memory_type() == AllocateMemoryType::kStatic);
@@ -915,6 +1078,7 @@ int Generator::CodeAllocatorFile() {
 int Generator::CreateCommonFiles() {
   MS_CHECK_RET_CODE(CodeStaticContent(), "code static content failed.");
   MS_CHECK_RET_CODE(CodeModelHandleHFile(), "code model_handle h file failed.");
+  MS_CHECK_RET_CODE(CodeAIHeaderFile(), "code ai_mcu h file failed.");
   if (config_->target() == kRiscV) {
     MS_CHECK_RET_CODE(CodeLogRegFile(), "code log_reg h file failed.");
   }
@@ -936,6 +1100,10 @@ int Generator::CreateModelFiles() {
 }
 
 int Generator::GenerateCode() {
+  if (config_->micro_minimal() && ctx_->weight_buffer_size() != 0) {
+    MS_LOG(ERROR) << "Minimal models cannot initialize packed weights at runtime.";
+    return RET_NOT_SUPPORT;
+  }
   auto ret = CreateModelFiles();
   MS_CHECK_RET_CODE(ret, "Create model files failed.");
   MS_CHECK_PTR(ctx_);
@@ -946,4 +1114,5 @@ int Generator::GenerateCode() {
   }
   return RET_OK;
 }
+
 }  // namespace mindspore::lite::micro

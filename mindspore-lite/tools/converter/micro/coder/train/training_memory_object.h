@@ -73,6 +73,10 @@ struct TrainingMemoryObject {
   size_t last_use{0};
   bool has_forward_tensor_id{false};
   TrainTensorId forward_tensor_id{0};
+  // Only kTrainWeight objects with this flag allocate optimizer state.
+  bool needs_optimizer_state{false};
+  // Only kTrainWeight objects with this flag occupy the canonical weight update buffer.
+  bool needs_weight_update_buffer{false};
   bool has_grad_tensor_id{false};
   GradTensorId grad_tensor_id{kInvalidGradTensorId};
   Tensor *forward_tensor{nullptr};

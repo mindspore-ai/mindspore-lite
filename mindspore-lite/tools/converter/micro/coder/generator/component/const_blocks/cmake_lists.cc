@@ -87,8 +87,6 @@ const char *bench_cmake_lists = R"RAW(
 cmake_minimum_required(VERSION 3.14)
 project(benchmark)
 
-option(MSLITE_TRAIN_BENCHMARK "build the native Micro training benchmark with weight export" OFF)
-
 if(NOT DEFINED PKG_PATH)
     message(FATAL_ERROR "PKG_PATH not set")
 endif()

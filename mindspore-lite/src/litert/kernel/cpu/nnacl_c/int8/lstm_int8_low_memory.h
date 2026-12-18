@@ -23,27 +23,13 @@
 extern "C" {
 #endif
 
-// Full INT8 LSTM (single batch, low-memory: no weight packing).
-// Hybrid design: the two gate matmuls run in INT8 (cheap) but emit their INT32
-// accumulators directly. The accumulators are dequantized to FP32 with the
-// exact accumulator scale (act_scale * weight_scale), so sigmoid/tanh/cell
-// updates run in FP32 with NO requantize-to-int8 step in between. This avoids
-// the gate-pre-activation saturation that an int8-output matmul would suffer
-// (the gate range is not known at conversion time, so any int8 output scale is
-// a guess).
-// All arguments are bundled into LstmLowMemoryArgs to keep the call site small —
-// the function previously took 18 parameters, which inflated the per-call
-// instruction sequence on RISC-V (each argument beyond a0-a7 is spilled to the
-// stack). The generated C code from the micro coder also shrinks substantially.
-
-// Workspace layout (buffer[0..4], all distinct, allocated by the coder; the zp
-// compensation is folded into the per-element dot product, so no a_sums/b_sums
-// buffers are needed):
-//   buffer[0] int32 [seq * 4*hidden]   input × weight_i accumulator (one-shot)
-//   buffer[1] int32 [4*hidden]         hidden × weight_h accumulator (per timestep)
-//   buffer[2] float [4*hidden]         gate pre-activation (sum of both matmuls + biases), fp32
-//   buffer[3] float [8*hidden]         gate outputs IOFC [0..4h) + addend temp [4h..8h)
-//   buffer[4] float [hidden]           tanh(c) staging
+// Single-batch INT8 LSTM. Each step reuses the same five distinct buffers, independent of sequence length.
+// For H = hidden_size_, the caller supplies 68 * H bytes of scratch space, excluding the cell state.
+//   buffer[0] int32 [4 * H]  input gate accumulators
+//   buffer[1] int32 [4 * H]  recurrent gate accumulators
+//   buffer[2] float [4 * H]  gate pre-activations, then the hidden state before quantization
+//   buffer[3] float [4 * H]  activated IOFC gates
+//   buffer[4] float [H]      tanh of the cell state
 void LstmLowMemorySingleBatchInt8(const int8_t *input, int8_t *output, float **buffer, const int8_t *weight_i,
                                   const int8_t *weight_h, const float *input_bias, const float *state_bias,
                                   int8_t *hidden_state, float *cell_state, const LstmInferParameter *infer_param);

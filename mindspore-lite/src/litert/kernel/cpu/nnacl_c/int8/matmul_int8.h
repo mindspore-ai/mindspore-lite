@@ -24,6 +24,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+void MatmulInt8LowMemoryTransB(const int8_t *a, const int8_t *b, int8_t *dst, int row, int col, int deep,
+                               const int32_t *a_sums, const int32_t *bias, int out_zp, const int32_t *multiplier,
+                               const int32_t *left_shift, const int32_t *right_shift, const int32_t *filter_zp,
+                               bool transB);
+void MatmulInt8LowMemoryOnlyAccTransB(const int8_t *a, const int8_t *b, int8_t *dst, int row, int col, int deep,
+                                      int32_t in_zp, int32_t filter_zp);
 /* 4x16 16x4 -> 4x4 */
 /* sdot 4x4 4x16 -> 4x16 */
 /* matmul */

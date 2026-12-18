@@ -79,10 +79,10 @@ std::string NodeTypeIdentityOf(const ForwardNode &forward_node) {
 
 std::unique_ptr<GradRule> CreateGradRuleForMode(TrainMode mode, const ForwardNode &forward_node) {
   if (mode == TrainMode::kFp32) {
-    return Fp32GradRuleRegistry::GetInstance()->Create(forward_node.primitive_type);
+    return Fp32GradRuleRegistry::GetInstance()->Create(forward_node.primitive_type, BuiltinCustomTypeOf(forward_node));
   }
   if (mode == TrainMode::kQasInt8) {
-    return QasGradRuleRegistry::GetInstance()->Create(forward_node.primitive_type, BuiltinCustomTypeOf(forward_node));
+    return QasGradRuleRegistry::GetInstance()->Create(forward_node.primitive_type);
   }
   return nullptr;
 }
