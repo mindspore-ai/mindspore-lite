@@ -27,6 +27,7 @@
 #include "nnacl_c/gather_parameter.h"
 
 #ifdef SUPPORT_FT04
+#include "src/litert/kernel/dsp/kernel/gather_d.h"
 
 namespace mindspore::lite::dsp::test {
 
@@ -239,6 +240,53 @@ TEST_F(TestDSP_GatherD, IndexOutOfRange_FallsBackToCpu) {
   for (auto *t : outputs) {
     delete t;
   }
+  delete ctx;
+  UninitDSPRuntime();
+}
+
+namespace {
+Tensor *Issue43807MakeTensor(TypeId dtype, const std::vector<int> &shape) {
+  return new Tensor(dtype, shape, NHWC, lite::Category::VAR);
+}
+
+template <class T>
+T *Issue43807MakeParam(schema::PrimitiveType type) {
+  auto *param = reinterpret_cast<T *>(calloc(1, sizeof(T)));
+  if (param != nullptr) {
+    param->op_parameter_.type_ = type;
+  }
+  return param;
+}
+
+OpParameter *Issue43807MakeBaseParam(schema::PrimitiveType type) {
+  auto *param = reinterpret_cast<OpParameter *>(calloc(1, sizeof(OpParameter)));
+  if (param != nullptr) {
+    param->type_ = type;
+  }
+  return param;
+}
+}  // namespace
+
+TEST_F(TestDSP_GatherD, ZJ7616_GatherDRejectsBadIndicesAtRun) {
+  InitDSPRuntime();
+  auto *x = Issue43807MakeTensor(kNumberTypeFloat32, {2, 3});
+  auto *axis = Issue43807MakeTensor(kNumberTypeInt32, {1});
+  auto *indices = Issue43807MakeTensor(kNumberTypeFloat32, {2, 3});
+  auto *out = Issue43807MakeTensor(kNumberTypeFloat32, {2, 3});
+  ASSERT_EQ(lite::RET_OK, x->MallocData(allocator_));
+  ASSERT_EQ(lite::RET_OK, axis->MallocData(allocator_));
+  ASSERT_EQ(lite::RET_OK, indices->MallocData(allocator_));
+  ASSERT_EQ(lite::RET_OK, out->MallocData(allocator_));
+  *reinterpret_cast<int32_t *>(axis->MutableData()) = 0;
+  auto *ctx = new lite::InnerContext;
+  auto *kernel = new kernel::GatherDDSPKernel(Issue43807MakeBaseParam(schema::PrimitiveType_GatherD),
+                                              {x, axis, indices}, {out}, ctx);
+  EXPECT_EQ(lite::RET_ERROR, kernel->Run());
+  delete kernel;
+  delete x;
+  delete axis;
+  delete indices;
+  delete out;
   delete ctx;
   UninitDSPRuntime();
 }

@@ -17,6 +17,7 @@
 #include "src/litert/kernel/dsp/kernel/conv2d_backprop_filter.h"
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include "src/litert/kernel_registry.h"
 #include "src/litert/kernel/cpu/nnacl_c/conv_parameter.h"
 #include "armc/include/operator.h"
@@ -168,6 +169,23 @@ int Conv2DBackpropFilterDSPKernel::ResolveGeometry() {
   const auto bad_pad = std::find_if(pads.begin(), pads.end(), [](int pad) { return pad < 0; });
   if (bad_pad != pads.end()) {
     MS_LOG(ERROR) << "Conv2DBackpropFilter pads with " << *bad_pad << ".";
+    return RET_ERROR;
+  }
+  const int64_t kernel_h_effective = (static_cast<int64_t>(param->kernel_h_) - 1) * param->dilation_h_ + 1;
+  const int64_t kernel_w_effective = (static_cast<int64_t>(param->kernel_w_) - 1) * param->dilation_w_ + 1;
+  const int64_t output_h_numerator =
+    static_cast<int64_t>(input_h_) + param->pad_u_ + param->pad_d_ - kernel_h_effective;
+  const int64_t output_w_numerator =
+    static_cast<int64_t>(input_w_) + param->pad_l_ + param->pad_r_ - kernel_w_effective;
+  if (output_h_numerator < 0 || output_w_numerator < 0) {
+    MS_LOG(ERROR) << "Conv2DBackpropFilter cannot derive a positive output extent.";
+    return RET_ERROR;
+  }
+  const int64_t expected_output_h = output_h_numerator / param->stride_h_ + 1;
+  const int64_t expected_output_w = output_w_numerator / param->stride_w_ + 1;
+  if (output_h_ != expected_output_h || output_w_ != expected_output_w) {
+    MS_LOG(ERROR) << "Conv2DBackpropFilter gradient spatial shape [" << output_h_ << ", " << output_w_
+                  << "] mismatches the convolution output [" << expected_output_h << ", " << expected_output_w << "].";
     return RET_ERROR;
   }
   return CheckWeightShape();

@@ -16,6 +16,7 @@
 
 #include "src/litert/kernel/dsp/kernel/crop_and_resize.h"
 #include <algorithm>
+#include <cstdint>
 #include <vector>
 #include "src/litert/kernel_registry.h"
 #include "nnacl_c/resize_parameter.h"
@@ -98,6 +99,10 @@ int CropAndResizeDSPKernel::CheckTensorContracts() {
     MS_LOG(ERROR) << "CropAndResize image/output shape or channel mismatch.";
     return RET_ERROR;
   }
+  if (box_index->ElementsNum() <= 0 || box_index->ElementsNum() != static_cast<int64_t>(output->shape()[0])) {
+    MS_LOG(ERROR) << "CropAndResize box_index count must match the output batch.";
+    return RET_ERROR;
+  }
   if (boxes->ElementsNum() % static_cast<int64_t>(kBoxCoords) != 0 ||
       box_index->ElementsNum() * static_cast<int64_t>(kBoxCoords) != boxes->ElementsNum()) {
     MS_LOG(ERROR) << "CropAndResize boxes/box_index element num mismatch.";
@@ -123,6 +128,9 @@ int CropAndResizeDSPKernel::CheckSpecs() {
 }
 
 int CropAndResizeDSPKernel::CheckRunPreconditions() {
+  if (CheckSpecs() != RET_OK) {
+    return RET_ERROR;
+  }
   if (in_tensors_.size() != INPUT_TENSOR_SIZE_4 || out_tensors_.size() != OUTPUT_TENSOR_SIZE_1) {
     MS_LOG(ERROR) << "CropAndResizeDSPKernel input/output tensor count invalid.";
     return RET_ERROR;
@@ -144,6 +152,26 @@ int CropAndResizeDSPKernel::CheckRunPreconditions() {
   if (!IsValidShape(image->shape()) || !IsValidShape(output->shape())) {
     MS_LOG(ERROR) << "CropAndResizeDSPKernel image/output shape is not 4D with positive dims.";
     return RET_ERROR;
+  }
+  const auto &image_shape = image->shape();
+  const auto &output_shape = output->shape();
+  const auto *box_index = in_tensors_[kBoxIndexIdx];
+  const auto *crop_size = in_tensors_[kCropSizeIdx];
+  const auto *crop_size_data = reinterpret_cast<const int32_t *>(crop_size->data());
+  if (crop_size_data[0] != output_shape[1] || crop_size_data[1] != output_shape[2]) {
+    MS_LOG(ERROR) << "CropAndResize crop_size [" << crop_size_data[0] << ", " << crop_size_data[1]
+                  << "] does not match output spatial shape [" << output_shape[1] << ", " << output_shape[2] << "].";
+    return RET_ERROR;
+  }
+  // UpdateWeights can replace constant indices in place, and a resize can change the valid batch range.
+  const auto *box_index_data = reinterpret_cast<const int32_t *>(box_index->data());
+  const int64_t box_count = box_index->ElementsNum();
+  for (int64_t i = 0; i < box_count; ++i) {
+    if (box_index_data[i] < 0 || box_index_data[i] >= image_shape[0]) {
+      MS_LOG(ERROR) << "CropAndResize box_index[" << i << "]=" << box_index_data[i] << " out of range [0, "
+                    << image_shape[0] << ").";
+      return RET_ERROR;
+    }
   }
   return RET_OK;
 }

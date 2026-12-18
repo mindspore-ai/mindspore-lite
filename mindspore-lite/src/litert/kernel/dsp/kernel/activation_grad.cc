@@ -80,6 +80,10 @@ int ActivationGradDSPKernel::CheckSpecs() {
                   << ", out size: " << out_tensors_.size();
     return RET_ERROR;
   }
+  if (in_tensors_[kGradIdx] == nullptr || in_tensors_[kInputIdx] == nullptr || out_tensors_[kOutIdx] == nullptr) {
+    MS_LOG(ERROR) << "ActivationGradDSPKernel has null tensor.";
+    return RET_ERROR;
+  }
   if (!IsSupportedActivationType(param_->type_)) {
     MS_LOG(ERROR) << "ActivationGradDSPKernel unsupported activation type: " << param_->type_;
     return RET_ERROR;
@@ -93,6 +97,12 @@ int ActivationGradDSPKernel::CheckSpecs() {
   if (grad_num != input_num || input_num != out_num) {
     MS_LOG(ERROR) << "ActivationGradDSPKernel element count mismatch, grad: " << grad_num << ", input: " << input_num
                   << ", out: " << out_num;
+    return RET_ERROR;
+  }
+  const auto dtype = in_tensors_[kInputIdx]->data_type();
+  if ((dtype != kNumberTypeFloat32 && dtype != kNumberTypeFloat16) || in_tensors_[kGradIdx]->data_type() != dtype ||
+      out_tensors_[kOutIdx]->data_type() != dtype) {
+    MS_LOG(ERROR) << "ActivationGradDSPKernel requires matching float32/float16 tensors.";
     return RET_ERROR;
   }
   return RET_OK;
@@ -153,8 +163,12 @@ int ActivationGradDSPKernel::DispatchActivationGrad(uint64_t grad_device_ptr, ui
 }
 
 int ActivationGradDSPKernel::Run() {
-  if (param_ == nullptr) {
-    MS_LOG(ERROR) << "ActivationGradDSPKernel param is null.";
+  if (CheckSpecs() != RET_OK) {
+    return RET_ERROR;
+  }
+  auto allocator = dsp_runtime_ == nullptr ? nullptr : dsp_runtime_->GetAllocator();
+  if (allocator == nullptr) {
+    MS_LOG(ERROR) << "ActivationGradDSPKernel allocator is null.";
     return RET_ERROR;
   }
   auto *grad_tensor = in_tensors_[kGradIdx];
@@ -162,7 +176,6 @@ int ActivationGradDSPKernel::Run() {
   auto *output = out_tensors_[kOutIdx];
   auto data_type = input_tensor->data_type();
   auto mem_type = GetMemType();
-  auto allocator = dsp_runtime_->GetAllocator();
   uint64_t grad_device_ptr = allocator->GetDeviceMemPtr(grad_tensor->data());
   if (grad_device_ptr == 0) {
     MS_LOG(ERROR) << "ActivationGradDSPKernel grad device ptr is null.";

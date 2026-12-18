@@ -848,5 +848,44 @@ TEST_F(TestDSP_ActivationGrad, ActivationGrad_Relu_Fp16) {
   }
   delete kernel;
 }
+
+namespace {
+Tensor *Issue43807MakeTensor(TypeId dtype, const std::vector<int> &shape) {
+  return new Tensor(dtype, shape, NHWC, lite::Category::VAR);
+}
+
+template <class T>
+T *Issue43807MakeParam(schema::PrimitiveType type) {
+  auto *param = reinterpret_cast<T *>(calloc(1, sizeof(T)));
+  if (param != nullptr) {
+    param->op_parameter_.type_ = type;
+  }
+  return param;
+}
+
+}  // namespace
+
+TEST_F(TestDSP_ActivationGrad, ZJ7614_ActivationGradRejectsDtypeMismatch) {
+  InitDSPRuntime();
+  auto *grad = Issue43807MakeTensor(kNumberTypeFloat32, {2, 3});
+  auto *input = Issue43807MakeTensor(kNumberTypeFloat16, {2, 3});
+  auto *output = Issue43807MakeTensor(kNumberTypeFloat32, {2, 3});
+  auto *ctx = new lite::InnerContext;
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+  kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_ActivationGrad};
+  auto *param = reinterpret_cast<ActivationGradParameter *>(calloc(1, sizeof(ActivationGradParameter)));
+  ASSERT_NE(param, nullptr);
+  param->op_parameter.type_ = schema::PrimitiveType_ActivationGrad;
+  param->type_ = schema::ActivationType_RELU;
+  auto *kernel = KernelRegistry::GetInstance()->GetCreator(key)({grad, input}, {output},
+                                                                reinterpret_cast<OpParameter *>(param), ctx, key);
+  EXPECT_EQ(kernel, nullptr);
+  delete grad;
+  delete input;
+  delete output;
+  delete ctx;
+  UninitDSPRuntime();
+}
+
 }  // namespace mindspore::lite::dsp::test
 #endif

@@ -15,6 +15,9 @@
  */
 
 #include "src/litert/kernel/dsp/kernel/conv2d.h"
+#include <algorithm>
+#include <cstdint>
+#include <vector>
 #include "src/litert/kernel_registry.h"
 #include "armc/include/operator.h"
 
@@ -33,74 +36,108 @@ constexpr int kOutIdx = 0;
 constexpr int kConvWeightDim = 4;
 constexpr int kWeightChannelIdx = 3;
 
-int Conv2dDSPKernel::CheckSpecs() {
-  if (param_ == nullptr) {
-    MS_LOG(ERROR) << "conv2d kernel parameter is null.";
+namespace {
+int CheckConv2dTensors(const std::vector<lite::Tensor *> &in, const std::vector<lite::Tensor *> &out) {
+  if (in.size() != INPUT_TENSOR_SIZE_2 && in.size() != INPUT_TENSOR_SIZE_3) {
+    MS_LOG(ERROR) << "conv2d kernel input size invalid: in=" << in.size();
     return RET_ERROR;
   }
-  if (in_tensors_.size() != INPUT_TENSOR_SIZE_2 && in_tensors_.size() != INPUT_TENSOR_SIZE_3) {
-    MS_LOG(ERROR) << "conv2d kernel input size invalid: in=" << in_tensors_.size();
+  if (out.size() != OUTPUT_TENSOR_SIZE_1) {
+    MS_LOG(ERROR) << "conv2d kernel output size invalid: out=" << out.size();
     return RET_ERROR;
   }
-  if (out_tensors_.size() != OUTPUT_TENSOR_SIZE_1) {
-    MS_LOG(ERROR) << "conv2d kernel output size invalid: out=" << out_tensors_.size();
+  if (in[kInputIdx] == nullptr || in[kWeightIdx] == nullptr || out[kOutIdx] == nullptr ||
+      (in.size() == INPUT_TENSOR_SIZE_3 && in[kBiasIdx] == nullptr)) {
+    MS_LOG(ERROR) << "conv2d input/weight/output/bias tensor is null.";
     return RET_ERROR;
   }
-  if (in_tensors_[kWeightIdx]->shape().size() != kConvWeightDim) {
-    MS_LOG(ERROR) << "conv2d weight must be 4D.";
+  const auto valid_shape = [](const std::vector<int> &shape) {
+    return shape.size() == kConvWeightDim && std::all_of(shape.begin(), shape.end(), [](int dim) { return dim > 0; });
+  };
+  if (!valid_shape(in[kInputIdx]->shape()) || !valid_shape(in[kWeightIdx]->shape()) ||
+      !valid_shape(out[kOutIdx]->shape())) {
+    MS_LOG(ERROR) << "conv2d input, weight and output must be 4D with positive dimensions.";
     return RET_ERROR;
   }
+  return RET_OK;
+}
+
+int CheckConv2dDtypes(const std::vector<lite::Tensor *> &in, const std::vector<lite::Tensor *> &out) {
   // conv2d_func builds one kernel name from a single dtype, so all data tensors
   // must share the input dtype. Reject mixed-dtype cases here to let the
   // scheduler fall back to CPU instead of launching a wrong DSP kernel.
-  const auto dtype = in_tensors_[kInputIdx]->data_type();
+  const auto dtype = in[kInputIdx]->data_type();
   if (dtype != kNumberTypeFloat32 && dtype != kNumberTypeFloat16) {
     MS_LOG(ERROR) << "conv2d unsupported input dtype: " << static_cast<int>(dtype);
     return RET_ERROR;
   }
-  if (in_tensors_[kWeightIdx]->data_type() != dtype || out_tensors_[kOutIdx]->data_type() != dtype) {
+  if (in[kWeightIdx]->data_type() != dtype || out[kOutIdx]->data_type() != dtype) {
     MS_LOG(ERROR) << "conv2d weight/output dtype mismatch with input.";
     return RET_ERROR;
   }
-  if (in_tensors_.size() == INPUT_TENSOR_SIZE_3 && in_tensors_[kBiasIdx]->data_type() != dtype) {
+  if (in.size() == INPUT_TENSOR_SIZE_3 && in[kBiasIdx]->data_type() != dtype) {
     MS_LOG(ERROR) << "conv2d bias dtype mismatch with input.";
     return RET_ERROR;
   }
+  return RET_OK;
+}
+
+int CheckConv2dAttributes(const std::vector<lite::Tensor *> &in, const std::vector<lite::Tensor *> &out,
+                          const ConvParameter *param) {
   // conv2d_func takes one pad per dimension and computes output size with
   // symmetric padding (pad*2). Asymmetric or runtime-derived (SAME) padding
   // would be computed incorrectly and may overflow the output buffer, so
   // reject these cases and let the scheduler fall back to CPU.
-  if (param_->pad_u_ != param_->pad_d_ || param_->pad_l_ != param_->pad_r_) {
+  if (param->pad_u_ != param->pad_d_ || param->pad_l_ != param->pad_r_) {
     MS_LOG(ERROR) << "conv2d only supports symmetric padding.";
     return RET_ERROR;
   }
-  if (param_->pad_mode_ == Pad_same) {
+  if (param->pad_mode_ == Pad_same) {
     MS_LOG(ERROR) << "conv2d does not support Pad_same mode (padding derived at runtime).";
     return RET_ERROR;
   }
   // conv2d_func reads in_channel/group and expects weight[3] == in_channel/group.
   // Reject inconsistent group shapes here so the scheduler falls back to CPU
   // instead of launching a DSP kernel with wrong shapes.
-  const int group = param_->group_;
-  const int in_channel = in_tensors_[kInputIdx]->Channel();
-  const int out_channel = out_tensors_[kOutIdx]->Channel();
-  const auto &weight_shape = in_tensors_[kWeightIdx]->shape();
-  if (group <= 0 || in_channel % group != 0 || out_channel % group != 0 ||
+  const int group = param->group_;
+  const int in_channel = in[kInputIdx]->Channel();
+  const int out_channel = out[kOutIdx]->Channel();
+  const auto &weight_shape = in[kWeightIdx]->shape();
+  if (group <= 0 || in_channel <= 0 || out_channel <= 0 || in_channel % group != 0 || out_channel % group != 0 ||
       weight_shape[kWeightChannelIdx] != in_channel / group) {
     MS_LOG(ERROR) << "conv2d invalid group=" << group << " in_channel=" << in_channel << " out_channel=" << out_channel;
     return RET_ERROR;
   }
+  if (in.size() == INPUT_TENSOR_SIZE_3 && in[kBiasIdx]->ElementsNum() != static_cast<int64_t>(out_channel)) {
+    MS_LOG(ERROR) << "conv2d bias has " << in[kBiasIdx]->ElementsNum() << " elements while the output needs "
+                  << out_channel << ".";
+    return RET_ERROR;
+  }
   return RET_OK;
+}
+}  // namespace
+
+int Conv2dDSPKernel::CheckSpecs() {
+  if (param_ == nullptr) {
+    MS_LOG(ERROR) << "conv2d kernel parameter is null.";
+    return RET_ERROR;
+  }
+  if (CheckConv2dTensors(in_tensors_, out_tensors_) != RET_OK) {
+    return RET_ERROR;
+  }
+  if (CheckConv2dDtypes(in_tensors_, out_tensors_) != RET_OK) {
+    return RET_ERROR;
+  }
+  return CheckConv2dAttributes(in_tensors_, out_tensors_, param_);
 }
 
 int Conv2dDSPKernel::Prepare() {
   param_ = reinterpret_cast<ConvParameter *>(op_parameter_);
-  return RET_OK;
+  return CheckSpecs();
 }
 
 int Conv2dDSPKernel::Run() {
-  if (param_ == nullptr) {
-    MS_LOG(ERROR) << "conv2d kernel parameter is null.";
+  if (CheckSpecs() != RET_OK) {
     return RET_ERROR;
   }
   auto *input = in_tensors_[kInputIdx];

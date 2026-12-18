@@ -137,6 +137,10 @@ int Conv2dTransposeDSPKernel::CheckTensors() const {
     MS_LOG(ERROR) << "Conv2dTranspose bias type differs from the input type.";
     return RET_ERROR;
   }
+  if (bias != nullptr && (bias->shape().size() != 1 || bias->ElementsNum() != Output()->Channel())) {
+    MS_LOG(ERROR) << "Conv2dTranspose bias must have one element per output channel.";
+    return RET_ERROR;
+  }
   return RET_OK;
 }
 

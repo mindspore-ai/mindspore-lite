@@ -354,5 +354,60 @@ TEST_F(TestDSP_AssignAdd, AssignAdd_ValueElementsMismatchRejected) {
   delete output;
   UninitDSPRuntime();
 }
+
+// A consumer of AssignAdd's output must not observe uninitialized memory. If the
+// kernel accepts the separate output tensor and reports success, it has to fill it.
+TEST_F(TestDSP_AssignAdd, AssignAdd_SuccessfulRunMustWriteOutput) {
+  InitDSPRuntime();
+  const std::vector<int> shape = {kAssignAddLength};
+  std::vector<lite::Tensor *> inputs;
+  std::vector<lite::Tensor *> outputs;
+  auto *variable = new lite::Tensor(kNumberTypeFloat32, shape, NHWC, lite::Category::VAR);
+  ASSERT_EQ(variable->MallocData(allocator_), lite::RET_OK);
+  auto *value = new lite::Tensor(kNumberTypeFloat32, shape, NHWC, lite::Category::CONST_TENSOR);
+  ASSERT_EQ(value->MallocData(allocator_), lite::RET_OK);
+  auto *output = new lite::Tensor(kNumberTypeFloat32, shape, NHWC, lite::Category::VAR);
+  ASSERT_EQ(output->MallocData(allocator_), lite::RET_OK);
+  inputs.push_back(variable);
+  inputs.push_back(value);
+  outputs.push_back(output);
+
+  auto *variable_data = reinterpret_cast<float *>(variable->MutableData());
+  auto *value_data = reinterpret_cast<float *>(value->MutableData());
+  auto *output_data = reinterpret_cast<float *>(output->MutableData());
+  std::vector<float> expected(kAssignAddLength);
+  constexpr float kSentinel = -12345.0f;
+  for (int i = 0; i < kAssignAddLength; ++i) {
+    variable_data[i] = 1.0f;
+    value_data[i] = static_cast<float>(i);
+    expected[i] = variable_data[i] + value_data[i];
+    output_data[i] = kSentinel;
+  }
+
+  auto *param = static_cast<OpParameter *>(malloc(sizeof(OpParameter)));
+  ASSERT_NE(param, nullptr);
+  (void)memset(param, 0, sizeof(OpParameter));
+  param->type_ = static_cast<int>(schema::PrimitiveType_AssignAdd);
+  auto *ctx = new lite::InnerContext;
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+  kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_AssignAdd};
+  auto creator = KernelRegistry::GetInstance()->GetCreator(key);
+  ASSERT_NE(creator, nullptr);
+  auto *kernel = creator(inputs, outputs, param, ctx, key);
+  ASSERT_NE(kernel, nullptr);
+  ASSERT_EQ(lite::RET_OK, kernel->Prepare());
+  ASSERT_EQ(lite::RET_OK, kernel->Run());
+  for (int i = 0; i < kAssignAddLength; ++i) {
+    EXPECT_NEAR(variable_data[i], expected[i], kFp32ErrBound);
+    EXPECT_NEAR(output_data[i], expected[i], kFp32ErrBound);
+  }
+
+  delete kernel;
+  delete ctx;
+  delete variable;
+  delete value;
+  delete output;
+  UninitDSPRuntime();
+}
 }  // namespace mindspore::lite::dsp::test
 #endif  // SUPPORT_FT04

@@ -639,5 +639,30 @@ TEST_F(TestDSP_Conv2DBackpropFilter, Conv2DBackpropFilter_ResizeShrinksTheWeight
   delete weight;
   UninitDSPRuntime();
 }
+
+// The gradient's spatial extents must match the output geometry implied by the
+// input shape and the convolution parameters. A model can otherwise declare a
+// gradient buffer whose shape does not agree with the geometry sent to the DSP.
+TEST_F(TestDSP_Conv2DBackpropFilter, RejectsGradientGeometryMismatch) {
+  InitDSPRuntime();
+  auto *dy = new lite::Tensor(kNumberTypeFloat32, std::vector<int>{1, 1, 1, 1}, NHWC, lite::Category::CONST_TENSOR);
+  auto *x = new lite::Tensor(kNumberTypeFloat32, std::vector<int>{1, 4, 4, 1}, NHWC, lite::Category::CONST_TENSOR);
+  auto *shape_tensor = new lite::Tensor(kNumberTypeInt32, std::vector<int>{4}, NHWC, lite::Category::CONST_TENSOR);
+  auto *weight = new lite::Tensor(kNumberTypeFloat32, std::vector<int>{1, 3, 3, 1}, NHWC, lite::Category::CONST_TENSOR);
+  auto *ctx = new lite::InnerContext;
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+  auto *param = MakeConvParameter(3, 3, 1, 0, 0, 0, 0, 1, 1, 1);
+  ASSERT_NE(param, nullptr);
+  auto *kernel = CreateKernel({dy, x, shape_tensor}, {weight}, kNumberTypeFloat32, param, ctx);
+  EXPECT_EQ(kernel, nullptr);
+
+  delete kernel;
+  delete ctx;
+  delete dy;
+  delete x;
+  delete shape_tensor;
+  delete weight;
+  UninitDSPRuntime();
+}
 }  // namespace mindspore::lite::dsp::test
 #endif  // SUPPORT_FT04

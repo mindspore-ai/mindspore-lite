@@ -27,6 +27,7 @@
 #include "nnacl_c/split_parameter.h"
 
 #ifdef SUPPORT_FT04
+#include "src/litert/kernel/dsp/kernel/split_with_overlap.h"
 
 namespace mindspore::lite::dsp::test {
 
@@ -203,6 +204,48 @@ TEST_F(TestDSP_SplitWithOverlap, SplitWithOverlap_Int16) { RunCase(kNumberTypeIn
 TEST_F(TestDSP_SplitWithOverlap, SplitWithOverlap_Int32) { RunCase(kNumberTypeInt32); }
 TEST_F(TestDSP_SplitWithOverlap, SplitWithOverlap_C64) { RunCase(kNumberTypeComplex64); }
 TEST_F(TestDSP_SplitWithOverlap, SplitWithOverlap_InvalidNumSplit_CreatorRejected) { ExpectRejected(1, 1, false); }
+
+namespace {
+Tensor *Issue43807MakeTensor(TypeId dtype, const std::vector<int> &shape) {
+  return new Tensor(dtype, shape, NHWC, lite::Category::VAR);
+}
+
+template <class T>
+T *Issue43807MakeParam(schema::PrimitiveType type) {
+  auto *param = reinterpret_cast<T *>(calloc(1, sizeof(T)));
+  if (param != nullptr) {
+    param->op_parameter_.type_ = type;
+  }
+  return param;
+}
+
+}  // namespace
+
+TEST_F(TestDSP_SplitWithOverlap, ZJ7602_SplitWithOverlapRejectsNegativeExtend) {
+  InitDSPRuntime();
+  auto *input = Issue43807MakeTensor(kNumberTypeFloat32, {1, 8});
+  auto *o1 = Issue43807MakeTensor(kNumberTypeFloat32, {1, 4});
+  auto *o2 = Issue43807MakeTensor(kNumberTypeFloat32, {1, 4});
+  ASSERT_EQ(lite::RET_OK, input->MallocData(allocator_));
+  ASSERT_EQ(lite::RET_OK, o1->MallocData(allocator_));
+  ASSERT_EQ(lite::RET_OK, o2->MallocData(allocator_));
+  auto *param = Issue43807MakeParam<SplitWithOverlapParameter>(schema::PrimitiveType_SplitWithOverlap);
+  ASSERT_NE(param, nullptr);
+  param->num_split_ = 2;
+  param->split_dim_ = 1;
+  param->ratio_[0] = 1;
+  param->ratio_[1] = 1;
+  param->extend_top_[0] = -1;
+  auto *ctx = new lite::InnerContext;
+  auto *kernel = new kernel::SplitWithOverlapDSPKernel(reinterpret_cast<OpParameter *>(param), {input}, {o1, o2}, ctx);
+  EXPECT_EQ(lite::RET_ERROR, kernel->Run());
+  delete kernel;
+  delete input;
+  delete o1;
+  delete o2;
+  delete ctx;
+  UninitDSPRuntime();
+}
 
 }  // namespace mindspore::lite::dsp::test
 

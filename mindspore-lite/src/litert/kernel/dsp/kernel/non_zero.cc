@@ -91,6 +91,18 @@ int NonZeroDSPKernel::CheckSpecs() {
     MS_LOG(ERROR) << "non_zero output must be 2D with second dim equal to input rank.";
     return RET_ERROR;
   }
+  int64_t input_elements = 1;
+  for (int dim : shape) {
+    if (input_elements > INT32_MAX / dim) {
+      MS_LOG(ERROR) << "non_zero input element count overflows.";
+      return RET_ERROR;
+    }
+    input_elements *= dim;
+  }
+  if (output->shape()[0] < input_elements) {
+    MS_LOG(ERROR) << "non_zero output capacity is smaller than the worst-case nonzero count.";
+    return RET_ERROR;
+  }
   return RET_OK;
 }
 

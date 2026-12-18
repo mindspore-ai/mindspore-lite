@@ -130,11 +130,48 @@ class TestDSP_InvertPermutation : public DSPCommonTest {
     delete ctx;
     UninitDSPRuntime();
   }
+
+  // A permutation entry outside [0, length) would drive the device scatter out
+  // of the output buffer; the kernel must reject it instead of succeeding.
+  void RunOutOfRangeValueRejected() {
+    InitDSPRuntime();
+    const std::vector<int> shape = {kLength};
+    auto *input = new lite::Tensor(kNumberTypeInt32, shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+    auto *output = new lite::Tensor(kNumberTypeInt32, shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+    ASSERT_EQ(lite::RET_OK, input->MallocData(allocator_));
+    ASSERT_EQ(lite::RET_OK, output->MallocData(allocator_));
+    for (int i = 0; i < kLength; ++i) {
+      WriteValue(kNumberTypeInt32, input->MutableData(), i, i);
+    }
+    std::memset(output->MutableData(), 0, static_cast<size_t>(kLength) * sizeof(int32_t));
+
+    auto *param = CreateParam();
+    ASSERT_NE(param, nullptr);
+    auto *ctx = new lite::InnerContext;
+    ASSERT_EQ(lite::RET_OK, ctx->Init());
+    kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeInt32, NHWC,
+                             schema::PrimitiveType_InvertPermutation};
+    auto creator = KernelRegistry::GetInstance()->GetCreator(key);
+    ASSERT_NE(creator, nullptr);
+    auto *kernel = creator({input}, {output}, param, ctx, key);
+    ASSERT_NE(kernel, nullptr);
+    ASSERT_EQ(kernel->Prepare(), lite::RET_OK);
+    ASSERT_EQ(kernel->Run(), lite::RET_OK);
+    WriteValue(kNumberTypeInt32, input->data(), 0, kLength);
+    EXPECT_EQ(kernel->Run(), lite::RET_ERROR);
+
+    delete kernel;
+    delete input;
+    delete output;
+    delete ctx;
+    UninitDSPRuntime();
+  }
 };
 
 TEST_F(TestDSP_InvertPermutation, InvertPermutation_Int32) { RunCase(kNumberTypeInt32); }
 TEST_F(TestDSP_InvertPermutation, InvertPermutation_Int16) { RunCase(kNumberTypeInt16); }
 TEST_F(TestDSP_InvertPermutation, InvertPermutation_NullDataRejected) { RunNullDataRejected(); }
+TEST_F(TestDSP_InvertPermutation, InvertPermutation_OutOfRangeValueRejected) { RunOutOfRangeValueRejected(); }
 
 }  // namespace mindspore::lite::dsp::test
 

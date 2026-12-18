@@ -244,6 +244,83 @@ TEST_F(TestDSP_TriuTril, Triu_InvalidKElems_FallsBackToCpu) {
   ExpectRejected(false, {kBatch, kHeight, kWidth}, kNumberTypeInt32, 2);
 }
 
+// A resized output that no longer matches the input must be rejected before launch;
+// Run currently trusts input->shape() while the device writes based on that shape.
+TEST_F(TestDSP_TriuTril, Triu_Fp32_RuntimeShapeMismatchRejected) {
+  InitDSPRuntime();
+  const std::vector<int> shape = {kBatch, kHeight, kWidth};
+  const size_t cells = static_cast<size_t>(kBatch * kHeight * kWidth);
+  auto *param = CreateParam(false);
+  ASSERT_NE(param, nullptr);
+  auto *input = new lite::Tensor(kNumberTypeFloat32, shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  auto *k_tensor = new lite::Tensor(kNumberTypeInt32, {1}, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  auto *output = new lite::Tensor(kNumberTypeFloat32, shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  ASSERT_EQ(lite::RET_OK, input->MallocData(allocator_));
+  ASSERT_EQ(lite::RET_OK, k_tensor->MallocData(allocator_));
+  ASSERT_EQ(lite::RET_OK, output->MallocData(allocator_));
+  *reinterpret_cast<int32_t *>(k_tensor->MutableData()) = 0;
+  std::memset(input->MutableData(), 0, cells * sizeof(float));
+  std::memset(output->MutableData(), 0, cells * sizeof(float));
+
+  auto *ctx = new lite::InnerContext;
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+  kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_Triu};
+  auto creator = KernelRegistry::GetInstance()->GetCreator(key);
+  ASSERT_NE(creator, nullptr);
+  auto *kernel = creator({input, k_tensor}, {output}, reinterpret_cast<OpParameter *>(param), ctx, key);
+  ASSERT_NE(kernel, nullptr);
+  ASSERT_EQ(lite::RET_OK, kernel->Prepare());
+  output->set_shape({kHeight, kWidth});
+  EXPECT_NE(kernel->Run(), lite::RET_OK);
+
+  delete kernel;
+  delete input;
+  delete k_tensor;
+  delete output;
+  delete ctx;
+  UninitDSPRuntime();
+}
+
+// The k tensor may change dtype or element count after creation. Run must re-check
+// both, otherwise it reads 4/8 bytes from a buffer that no longer promises them.
+TEST_F(TestDSP_TriuTril, Triu_Fp32_RuntimeKContractRejected) {
+  InitDSPRuntime();
+  const std::vector<int> shape = {kBatch, kHeight, kWidth};
+  const size_t cells = static_cast<size_t>(kBatch * kHeight * kWidth);
+  auto *param = CreateParam(false);
+  ASSERT_NE(param, nullptr);
+  auto *input = new lite::Tensor(kNumberTypeFloat32, shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  auto *k_tensor = new lite::Tensor(kNumberTypeInt32, {1}, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  auto *output = new lite::Tensor(kNumberTypeFloat32, shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  ASSERT_EQ(lite::RET_OK, input->MallocData(allocator_));
+  ASSERT_EQ(lite::RET_OK, k_tensor->MallocData(allocator_));
+  ASSERT_EQ(lite::RET_OK, output->MallocData(allocator_));
+  *reinterpret_cast<int32_t *>(k_tensor->MutableData()) = 0;
+  std::memset(input->MutableData(), 0, cells * sizeof(float));
+  std::memset(output->MutableData(), 0, cells * sizeof(float));
+
+  auto *ctx = new lite::InnerContext;
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+  kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_Triu};
+  auto creator = KernelRegistry::GetInstance()->GetCreator(key);
+  ASSERT_NE(creator, nullptr);
+  auto *kernel = creator({input, k_tensor}, {output}, reinterpret_cast<OpParameter *>(param), ctx, key);
+  ASSERT_NE(kernel, nullptr);
+  ASSERT_EQ(lite::RET_OK, kernel->Prepare());
+  k_tensor->set_data_type(kNumberTypeFloat32);
+  EXPECT_NE(kernel->Run(), lite::RET_OK);
+  k_tensor->set_data_type(kNumberTypeInt32);
+  k_tensor->set_shape({0});
+  EXPECT_NE(kernel->Run(), lite::RET_OK);
+
+  delete kernel;
+  delete input;
+  delete k_tensor;
+  delete output;
+  delete ctx;
+  UninitDSPRuntime();
+}
+
 }  // namespace mindspore::lite::dsp::test
 
 #endif  // SUPPORT_FT04

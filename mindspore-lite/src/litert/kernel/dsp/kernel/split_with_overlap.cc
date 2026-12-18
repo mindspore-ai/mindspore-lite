@@ -111,33 +111,51 @@ int SplitWithOverlapDSPKernel::CheckRunPreconditions() {
       MS_LOG(ERROR) << "SplitWithOverlapDSPKernel output tensor/data is null.";
       return RET_ERROR;
     }
+    if (output->shape().size() != shape.size()) {
+      MS_LOG(ERROR) << "SplitWithOverlapDSPKernel output rank mismatch.";
+      return RET_ERROR;
+    }
+  }
+  for (int i = 0; i < param_->num_split_; ++i) {
+    if (param_->ratio_[i] < 0 || param_->extend_top_[i] < 0 || param_->extend_bottom_[i] < 0) {
+      MS_LOG(ERROR) << "SplitWithOverlapDSPKernel ratio/extend values must be non-negative.";
+      return RET_ERROR;
+    }
   }
   return RET_OK;
 }
 
 int SplitWithOverlapDSPKernel::CalculateIndices(const std::vector<int> &shape, std::vector<int> *start,
                                                 std::vector<int> *end) {
-  int total_blocks = 0;
+  int64_t total_blocks = 0;
   for (int i = 0; i < param_->num_split_; ++i) {
     total_blocks += param_->ratio_[i];
   }
-  if (total_blocks <= 0) {
+  if (total_blocks <= 0 || total_blocks > INT32_MAX) {
     MS_LOG(ERROR) << "SplitWithOverlapDSPKernel total ratio is not positive.";
     return RET_ERROR;
   }
   const int split_dim_size = shape[param_->split_dim_];
   std::vector<int> borders;
   borders.emplace_back(0);
-  int visited = 0;
+  int64_t visited = 0;
   for (int i = 0; i < param_->num_split_ - 1; ++i) {
     visited += param_->ratio_[i];
+    if (split_dim_size < 0 || visited > INT32_MAX || param_->ratio_[i] < 0) {
+      return RET_ERROR;
+    }
     const int64_t product = static_cast<int64_t>(split_dim_size) * visited;
     borders.push_back(static_cast<int>((product + total_blocks - 1) / total_blocks));
   }
   borders.emplace_back(split_dim_size);
   for (int i = 0; i < param_->num_split_; ++i) {
-    start->push_back(borders[i] - param_->extend_top_[i]);
-    end->push_back(borders[i + 1] + param_->extend_bottom_[i]);
+    const int64_t start_idx = static_cast<int64_t>(borders[i]) - param_->extend_top_[i];
+    const int64_t end_idx = static_cast<int64_t>(borders[i + 1]) + param_->extend_bottom_[i];
+    if (start_idx < 0 || end_idx > split_dim_size || end_idx <= start_idx) {
+      return RET_ERROR;
+    }
+    start->push_back(static_cast<int>(start_idx));
+    end->push_back(static_cast<int>(end_idx));
   }
   return RET_OK;
 }
@@ -154,6 +172,14 @@ int SplitWithOverlapDSPKernel::Run() {
   std::vector<int> end_indices;
   if (CalculateIndices(shape, &start_indices, &end_indices) != RET_OK) {
     return RET_ERROR;
+  }
+  for (int i = 0; i < param_->num_split_; ++i) {
+    std::vector<int> expected(shape.begin(), shape.end());
+    expected[param_->split_dim_] = end_indices[i] - start_indices[i];
+    if (out_tensors_[i]->shape() != expected) {
+      MS_LOG(ERROR) << "SplitWithOverlapDSPKernel output shape mismatch.";
+      return RET_ERROR;
+    }
   }
   auto allocator = dsp_runtime_->GetAllocator();
   if (allocator == nullptr || input->data() == nullptr) {

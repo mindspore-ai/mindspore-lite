@@ -156,6 +156,45 @@ TEST_F(TestDSP_NonZero, NonZero_Int16) { RunCase(kNumberTypeInt16); }
 TEST_F(TestDSP_NonZero, NonZero_C64) { RunCase(kNumberTypeComplex64); }
 TEST_F(TestDSP_NonZero, NonZero_NullDataRejected) { RunNullDataRejected(); }
 
+namespace {
+Tensor *Issue43807MakeTensor(TypeId dtype, const std::vector<int> &shape) {
+  return new Tensor(dtype, shape, NHWC, lite::Category::VAR);
+}
+
+template <class T>
+T *Issue43807MakeParam(schema::PrimitiveType type) {
+  auto *param = reinterpret_cast<T *>(calloc(1, sizeof(T)));
+  if (param != nullptr) {
+    param->op_parameter_.type_ = type;
+  }
+  return param;
+}
+
+OpParameter *Issue43807MakeBaseParam(schema::PrimitiveType type) {
+  auto *param = reinterpret_cast<OpParameter *>(calloc(1, sizeof(OpParameter)));
+  if (param != nullptr) {
+    param->type_ = type;
+  }
+  return param;
+}
+}  // namespace
+
+TEST_F(TestDSP_NonZero, ZJ7593_NonZeroRejectsInsufficientOutputRows) {
+  InitDSPRuntime();
+  auto *input = Issue43807MakeTensor(kNumberTypeFloat32, {2, 2, 2});
+  auto *output = Issue43807MakeTensor(kNumberTypeInt32, {7, 3});
+  auto *ctx = new lite::InnerContext;
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+  kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_NonZero};
+  auto *kernel = KernelRegistry::GetInstance()->GetCreator(key)(
+    {input}, {output}, Issue43807MakeBaseParam(schema::PrimitiveType_NonZero), ctx, key);
+  EXPECT_EQ(kernel, nullptr);
+  delete input;
+  delete output;
+  delete ctx;
+  UninitDSPRuntime();
+}
+
 }  // namespace mindspore::lite::dsp::test
 
 #endif  // SUPPORT_FT04
