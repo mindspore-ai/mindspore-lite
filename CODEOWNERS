@@ -11,7 +11,7 @@
 
 # The maintainers of mindspore-lite/.
 /mindspore-lite/  @jjfeing
-/mindspore-lite/lite_boost/ @YeFeng_24 @jjfeing @liuf9
+/mindspore-lite/lite_boost/ @YeFeng_24 @liuf9
 /mindspore-lite/lite_boost/docs/ @YeFeng_24 @liuf9 @Hanshize
 /mindspore-lite/lite_llm/ @jjfeing @fatmouse007fatmouse007 @wilfchen
 /mindspore-lite/examples/  @YeFeng_24 @liuf9
