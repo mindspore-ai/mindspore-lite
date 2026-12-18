@@ -16,6 +16,11 @@
 
 #ifndef NNACL_INSTANCE_NORM_PARAMETER_H_
 #define NNACL_INSTANCE_NORM_PARAMETER_H_
+#ifdef __cplusplus
+#if __cplusplus
+extern "C" {
+#endif
+#endif
 
 #include "nnacl_c/op_base.h"
 
@@ -29,4 +34,24 @@ typedef struct InstanceNormParameter {
   int inner_size_;
 } InstanceNormParameter;
 
+typedef struct InstanceNormInferParameter {
+  float epsilon_;
+  uint8_t batch_;
+  uint8_t channel_;
+  uint8_t inner_size_;
+} InstanceNormInferParameter;
+
+// 32-bit variant for dims beyond the uint8 range.
+typedef struct InstanceNormInferParameter32 {
+  float epsilon_;
+  int32_t batch_;
+  int32_t channel_;
+  int32_t inner_size_;
+} InstanceNormInferParameter32;
+
+#ifdef __cplusplus
+#if __cplusplus
+}
+#endif
+#endif
 #endif  // NNACL_INSTANCE_NORM_PARAMETER_H_

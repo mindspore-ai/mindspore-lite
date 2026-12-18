@@ -21,6 +21,7 @@
 #include "coder/opcoders/parallel.h"
 #include "coder/log.h"
 #include "nnacl_c/fp32/arithmetic_compare_fp32.h"
+#include "coder/config.h"
 
 namespace mindspore::lite::micro::nnacl {
 namespace {
@@ -218,7 +219,7 @@ int ArithmeticFP32Coder::ConstTensorBroadCast(CoderContext *const context) {
   if (!arithmetic_parameter_->broadcasting_) {
     return RET_OK;
   }
-  if (output_tensor_->Size() < 0) {
+  if (output_tensor_->Size() == 0) {
     return RET_OK;
   }
   // need broadcast both input
@@ -514,7 +515,8 @@ int ArithmeticFP32Coder::BatchScalarCalc(int task_id, CoderContext *const contex
 }
 
 int ArithmeticFP32Coder::BiasCalc(int task_id, CoderContext *const context, NNaclFp32Serializer *const code) {
-  MS_CHECK_TRUE_RET(arithmetic_parameter_->ndim_ - 1 >= 0 && arithmetic_parameter_->ndim_ - 1 < 10, RET_ERROR);
+  MS_CHECK_TRUE_RET(arithmetic_parameter_->ndim_ > 0 && arithmetic_parameter_->ndim_ <= ARITHMETIC_SUPPORT_DIMS_NUM,
+                    RET_ERROR);
   if (support_parallel_) {
     thread_num_ = 1;
   }
@@ -563,6 +565,69 @@ int ArithmeticFP32Coder::BroadcastRun(const std::string &input0, const std::stri
   return RET_OK;
 }
 
+static bool judgeSingleBroadcast(ArithmeticParameter *arithmetic_parameter, int &repeat_num, bool &broadcastIn0,
+                                 int &out_num, int &inner_num) {
+  int broadcast_count = 0;
+  int broadcast_axis = -1;
+  for (size_t i = 0; i < arithmetic_parameter->ndim_; i++) {
+    if (arithmetic_parameter->in_shape0_[i] == arithmetic_parameter->in_shape1_[i]) {
+      continue;
+    }
+    broadcast_count++;
+    broadcast_axis = i;
+  }
+  if (broadcast_count != 1) {
+    return false;
+  }
+  out_num = 1;
+  inner_num = 1;
+  for (int i = 0; i < broadcast_axis; i++) {
+    out_num *= arithmetic_parameter->in_shape0_[i];
+  }
+  if (arithmetic_parameter->in_shape0_[broadcast_axis] > arithmetic_parameter->in_shape1_[broadcast_axis]) {
+    broadcastIn0 = false;
+    repeat_num = arithmetic_parameter->in_shape0_[broadcast_axis] / arithmetic_parameter->in_shape1_[broadcast_axis];
+    inner_num *= arithmetic_parameter->in_shape1_[broadcast_axis];
+  } else {
+    broadcastIn0 = true;
+    repeat_num = arithmetic_parameter->in_shape1_[broadcast_axis] / arithmetic_parameter->in_shape0_[broadcast_axis];
+    inner_num *= arithmetic_parameter->in_shape0_[broadcast_axis];
+  }
+  for (size_t i = broadcast_axis + 1; i < arithmetic_parameter->ndim_; i++) {
+    inner_num *= arithmetic_parameter->in_shape0_[i];
+  }
+  return true;
+}
+
+bool ArithmeticFP32Coder::CodeMinimalMode(NNaclFp32Serializer &code, CoderContext *const context) {
+  int repeat_num = 1;
+  bool broadcastIn0 = false;
+  int out_num = 1;
+  int inner_num = 1;
+  // no broadcast: identical element counts - call the elementwise op directly,
+  // no ArithmeticParameter struct and no ArithmeticExecute dispatch
+  if (!arithmetic_parameter_->broadcasting_ && !arithmetic_run_.empty() &&
+      arithmetic_parameter_->in_elements_num0_ == arithmetic_parameter_->out_elements_num_ &&
+      arithmetic_parameter_->in_elements_num1_ == arithmetic_parameter_->out_elements_num_) {
+    code.CodeFunction(arithmetic_run_, input0_ptr_str_, input1_ptr_str_, output_ptr_str_,
+                      arithmetic_parameter_->out_elements_num_);
+    context->AppendCode(code.str());
+    return true;
+  }
+  if (judgeSingleBroadcast(arithmetic_parameter_, repeat_num, broadcastIn0, out_num, inner_num)) {
+    if (broadcastIn0) {
+      code.CodeFunction("BroadcastRunSingleRepeatIn0", input0_ptr_str_, input1_ptr_str_, output_ptr_str_,
+                        arithmetic_func_str_, repeat_num, out_num, inner_num);
+    } else {
+      code.CodeFunction("BroadcastRunSingleRepeatIn1", input0_ptr_str_, input1_ptr_str_, output_ptr_str_,
+                        arithmetic_func_str_, repeat_num, out_num, inner_num);
+    }
+    context->AppendCode(code.str());
+    return true;
+  }
+  return false;
+}
+
 int ArithmeticFP32Coder::DoCode(CoderContext *const context) {
   int element_num = output_tensor_->ElementsNum();
   int stride = UP_DIV(element_num, thread_num_);
@@ -597,6 +662,15 @@ int ArithmeticFP32Coder::DoCode(CoderContext *const context) {
 
   // run opt function, every batch one of input is scalar
   if (IsBatchScalarCalc()) {
+    // a per-batch scalar input is a single-broadcast-axis shape: the minimal
+    // repeat walker replaces the opt-fn + wrapper-info dispatch. Needs the plain
+    // elementwise fn (4 args), so choose with opt=false here.
+    if (Configurator::GetInstance()->micro_minimal()) {
+      ChooseArithmeticFunc(false);
+      if (CodeMinimalMode(code, context)) {
+        return RET_OK;
+      }
+    }
     ChooseArithmeticFunc(true);
     return BatchScalarCalc(kDefaultTaskId, context, &code);
   }
@@ -615,11 +689,17 @@ int ArithmeticFP32Coder::DoCode(CoderContext *const context) {
     if (out_count <= 0) {
       return RET_OK;
     }
+    if (Configurator::GetInstance()->micro_minimal() && CodeMinimalMode(code, context)) {
+      return RET_OK;
+    }
     return BroadcastRun(input0_ptr_str_, input1_ptr_str_, output_ptr_str_, 0, out_count, stride * kDefaultTaskId,
                         context, &code);
   }
   // all elements eltwise calculation
   ChooseArithmeticFunc(false);
+  if (Configurator::GetInstance()->micro_minimal() && CodeMinimalMode(code, context)) {
+    return RET_OK;
+  }
   return ExecuteCode(wrap_offset(wrap_uint8(input0_ptr_str_), offset), wrap_offset(wrap_uint8(input1_ptr_str_), offset),
                      wrap_offset(wrap_uint8(output_ptr_str_), offset), count, false, context, &code);
 }

@@ -15,6 +15,11 @@
  */
 
 #include "nnacl_c/int8/mul_int8.h"
+#ifdef __cplusplus
+#if __cplusplus
+extern "C" {
+#endif
+#endif
 
 #ifdef ENABLE_NEON
 int16x4_t ClacSumHalfWordMul(int16x4_t scaled_input0, int16x4_t scaled_input1, int32x4_t left_shift_out_vec,
@@ -262,4 +267,37 @@ void Mul(const int8_t *input0_data, const int8_t *input1_data, int8_t *output_da
     output_data[index] = (int8_t)mul_result;
   }
   return;
+}
+#ifdef __cplusplus
+#if __cplusplus
+}
+#endif
+#endif
+
+void MulSingleRepeatIn0LowMemory(const int8_t *input0, const int8_t *input1, int8_t *output, const int repeat_time,
+                                 const int out_num, const int inner_num, int out_zp, float multiplier, int32_t in0_zp,
+                                 int32_t in1_zp) {
+  const int8_t *short_in = input0;
+  const int8_t *long_in = input1;
+  const int32_t short_zp = in0_zp;
+  const int32_t long_zp = in1_zp;
+  for (int i = 0; i < out_num; i++) {
+    for (int j = 0; j < repeat_time; j++) {
+      const int base = i * repeat_time * inner_num + j * inner_num;
+      for (int k = 0; k < inner_num; k++) {
+        float sv = (float)(short_in[i * inner_num + k]) - short_zp;
+        float lv = (float)(long_in[base + k]) - long_zp;
+        int32_t out = (int32_t)roundf(multiplier * (sv * lv)) + out_zp;
+        out = out > 127 ? 127 : (out < -128 ? -128 : out);
+        output[base + k] = (int8_t)out;
+      }
+    }
+  }
+}
+
+void MulSingleRepeatIn1LowMemory(const int8_t *input0, const int8_t *input1, int8_t *output, const int repeat_time,
+                                 const int out_num, const int inner_num, int out_zp, float multiplier, int32_t in0_zp,
+                                 int32_t in1_zp) {
+  MulSingleRepeatIn0LowMemory(input1, input0, output, repeat_time, out_num, inner_num, out_zp, multiplier, in1_zp,
+                              in0_zp);
 }

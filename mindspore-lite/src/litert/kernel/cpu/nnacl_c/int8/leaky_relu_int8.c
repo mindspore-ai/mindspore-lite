@@ -1,5 +1,5 @@
 /**
- * Copyright 2020 Huawei Technologies Co., Ltd
+ * Copyright 2020-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,39 +14,48 @@
  * limitations under the License.
  */
 
+#include <math.h>
 #include "nnacl_c/int8/leaky_relu_int8.h"
 #include "nnacl_c/errorcode.h"
 
-int DoLeakReluInt8(const int8_t *inputs, int8_t *output_ptr, const LeakyReluQuantArg *quant_prelu_parm, int task_id) {
-  if (quant_prelu_parm == NULL) {
+static int LeakyReluInt8Impl(const int8_t *inputs, int8_t *output_ptr, const LeakyReluQuantArg *quant_prelu_parm,
+                             int task_id, bool center_input) {
+  if (inputs == NULL || output_ptr == NULL || quant_prelu_parm == NULL) {
     return NNACL_NULL_PTR;
   }
-  float output_scale = quant_prelu_parm->out_args_.scale_;
-  int output_zp = quant_prelu_parm->out_args_.zp_;
-  const float output_inverse_scale = 1.f / output_scale;
-
-  float scale = quant_prelu_parm->in_args_.scale_ * output_inverse_scale;
-  float bias = -quant_prelu_parm->in_args_.zp_ * scale;
-  for (int j = task_id; j < quant_prelu_parm->element_num; j += quant_prelu_parm->thread_num_) {
-    if (inputs[j] <= 0) {
-      int32_t output_tmp = round(inputs[j] * quant_prelu_parm->slope_ * scale + bias) + output_zp;
-      if (output_tmp > 127) {
-        output_ptr[j] = 127;
-      } else if (output_tmp < -128) {
-        output_ptr[j] = -128;
-      } else {
-        output_ptr[j] = (int8_t)output_tmp;
-      }
+  const int input_zp = quant_prelu_parm->in_args_.zp_;
+  const int output_zp = quant_prelu_parm->out_args_.zp_;
+  const int threads = quant_prelu_parm->thread_num_;
+  if (task_id < 0 || task_id >= threads || input_zp < INT8_MIN || input_zp > INT8_MAX || output_zp < INT8_MIN ||
+      output_zp > INT8_MAX || quant_prelu_parm->out_args_.scale_ <= 0.0f) {
+    return NNACL_PARAM_INVALID;
+  }
+  const float scale = quant_prelu_parm->in_args_.scale_ * (1.0f / quant_prelu_parm->out_args_.scale_);
+  if (!isfinite(scale) || scale <= 0.0f || !isfinite(quant_prelu_parm->slope_)) {
+    return NNACL_PARAM_INVALID;
+  }
+  for (int64_t j = task_id; j < quant_prelu_parm->element_num; j += threads) {
+    float value;
+    if (center_input) {
+      const int centered = inputs[j] - input_zp;
+      const float activated = centered < 0 ? centered * quant_prelu_parm->slope_ : (float)centered;
+      value = activated * scale;
     } else {
-      int32_t output_tmp = round(inputs[j] * scale + bias) + output_zp;
-      if (output_tmp > 127) {
-        output_ptr[j] = 127;
-      } else if (output_tmp < -128) {
-        output_ptr[j] = -128;
-      } else {
-        output_ptr[j] = (int8_t)output_tmp;
-      }
+      // Existing inference models apply the slope to the stored code before subtracting the scaled zero point.
+      const float activated = inputs[j] < 0 ? inputs[j] * quant_prelu_parm->slope_ : (float)inputs[j];
+      value = activated * scale - input_zp * scale;
     }
+    const float quantized = roundf(value) + output_zp;
+    output_ptr[j] = (int8_t)MSMAX(MSMIN(quantized, INT8_MAX), INT8_MIN);
   }
   return NNACL_OK;
+}
+
+int DoLeakReluInt8(const int8_t *inputs, int8_t *output_ptr, const LeakyReluQuantArg *param, int task_id) {
+  return LeakyReluInt8Impl(inputs, output_ptr, param, task_id, false);
+}
+
+int DoLeakyReluInt8WithZeroPoint(const int8_t *inputs, int8_t *output_ptr, const LeakyReluQuantArg *param,
+                                 int task_id) {
+  return LeakyReluInt8Impl(inputs, output_ptr, param, task_id, true);
 }

@@ -42,20 +42,21 @@ int DynamicMemManager::AllocDynamicMem(const std::vector<std::unique_ptr<Operato
       const_cast<Tensor *>(item.first)->ResetRefCount();
       const_cast<Tensor *>(item.first)->set_shape(item.second[i]);
     }
-    auto ret = AllocDynamicMemCore(nodes, graph_outputs, i);
+    auto ret = AllocDynamicMemCore(nodes, graph_inputs, graph_outputs, i);
     MS_CHECK_TRUE_MSG(ret == RET_OK, ret, "Alloc dynamic memory failed.");
   }
   return RET_OK;
 }
 
 int DynamicMemManager::AllocDynamicMemCore(const std::vector<std::unique_ptr<OperatorCoder>> &nodes,
+                                           const std::vector<Tensor *> &graph_inputs,
                                            const std::vector<Tensor *> &graph_outputs, int scene_index) {
   if (offsets_all_scenes_.find(scene_index) != offsets_all_scenes_.end()) {
     MS_LOG(ERROR) << "Current scene has been processed.";
     return RET_ERROR;
   }
   auto manager = std::make_unique<MemoryManager>();
-  int ret = manager->AssignMemory(nodes, graph_outputs);
+  int ret = manager->AssignMemory(nodes, graph_inputs, graph_outputs);
   if (ret != RET_OK) {
     MS_LOG(ERROR) << "assign memory failed";
     return RET_ERROR;

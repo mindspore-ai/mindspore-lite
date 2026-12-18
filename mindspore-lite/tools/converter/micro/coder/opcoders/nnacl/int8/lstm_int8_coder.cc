@@ -16,6 +16,7 @@
 
 #include "coder/opcoders/nnacl/int8/lstm_int8_coder.h"
 #include <algorithm>
+#include <climits>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -39,41 +40,46 @@ constexpr int64_t kNum5 = 5;
 
 int LstmInt8Coder::Prepare(CoderContext *const context) {
   lstm_param_ = reinterpret_cast<LstmParameter *>(parameter_);
+  MS_CHECK_PTR(lstm_param_);
+  MS_CHECK_TRUE_MSG(input_tensors_.size() >= C6NUM && output_tensors_.size() >= C2NUM, RET_ERROR,
+                    "Missing INT8 LSTM inputs or outputs.");
+  MS_CHECK_PTR(input_tensor_);
+  MS_CHECK_PTR(input_tensors_.at(kNum1));
+  MS_CHECK_PTR(input_tensors_.at(kNum2));
+  const auto &shape = input_tensor_->shape();
+  const auto &weights = input_tensors_.at(kNum1)->shape();
+  const auto &recurrent = input_tensors_.at(kNum2)->shape();
+  MS_CHECK_TRUE_MSG(shape.size() == C3NUM && shape[0] > 0 && shape[0] <= INT_MAX - row_tile_ && shape[1] == 1 &&
+                      shape[kNum2] > 0 && !lstm_param_->bidirectional_,
+                    RET_ERROR, "Expected a single-batch INT8 LSTM.");
+  MS_CHECK_TRUE_MSG(weights.size() == C3NUM && weights[1] > 0 && weights[1] % C4NUM == 0 &&
+                      weights[kNum2] == shape[kNum2] && recurrent.size() == C3NUM && recurrent[1] == weights[1] &&
+                      recurrent[kNum2] == weights[1] / C4NUM,
+                    RET_ERROR, "Invalid INT8 LSTM gate dimensions.");
+  const int hidden = weights[1] / C4NUM;
+  const int64_t gate_size = weights[1];
+  const int64_t steps = shape[0];
+  // The matmul kernel indexes both weight matrices with int. The bias stores two consecutive gate vectors.
+  MS_CHECK_FALSE_MSG(gate_size * shape[kNum2] > INT_MAX || gate_size * hidden > INT_MAX ||
+                       gate_size * C2NUM > INT_MAX || steps * shape[kNum2] > INT_MAX || steps * hidden > INT_MAX,
+                     RET_ERROR, "INT8 LSTM tensor size overflow.");
   MS_CHECK_RET_CODE(InitParam(), "init params of lstm coder failed");
 
-  int hidden = lstm_param_->hidden_size_;
-  int seq_len_val = lstm_param_->seq_len_;
-  int gate_size = 4 * hidden;
-
-  // Workspace layout, must match LstmLowMemorySingleBatchInt8 (see lstm_int8_low_memory.c):
-  //   buffer[0] int8  [seq * gate]       gate_input_int8   (input × weight_i, all timesteps)
-  //   buffer[1] int8  [gate]             gate_hidden_int8  (hidden × weight_h, per timestep)
-  //   buffer[2] float [gate]             gate_fp32         (dequantized gate pre-activation)
-  //   buffer[3] float [2 * gate]         gates [0..gate) IOFC + gate_h_fp32 temp [gate..2*gate)
-  //   buffer[4] float [hidden]           tanh_c_buf
-  //   buffer[5] int32 [seq]              input_sums   (row sums of input)
-  //   buffer[6] int32 [1]                hidden_sums  (row sums of hidden_state)
-  // All allocations happen in Prepare so the memory planner assigns them distinct, non-aliasing
-  // offsets (a Malloc in DoCode would hit the offset reset between ops and overlap buffer[0]).
-  buffer_[kNum0] = reinterpret_cast<float *>(
-    allocator_->Malloc(kNumberTypeInt32, seq_len_val * gate_size * sizeof(int32_t), kWorkspace));
-  MS_CHECK_PTR(buffer_[kNum0]);
-  buffer_[kNum1] =
-    reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeInt32, gate_size * sizeof(int32_t), kWorkspace));
-  MS_CHECK_PTR(buffer_[kNum1]);
-  buffer_[kNum2] =
-    reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, gate_size * sizeof(float), kWorkspace));
-  MS_CHECK_PTR(buffer_[kNum2]);
-  buffer_[kNum3] =
-    reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, kNum2 * gate_size * sizeof(float), kWorkspace));
-  MS_CHECK_PTR(buffer_[kNum3]);
-  buffer_[kNum4] =
-    reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, hidden * sizeof(float), kWorkspace));
+  // Allocate all buffers in Prepare so the planner gives them distinct addresses for each time step.
+  const size_t gate_elements = static_cast<size_t>(gate_size);
+  for (size_t i = 0; i < C2NUM; ++i) {
+    buffer_[i] =
+      static_cast<float *>(allocator_->Malloc(kNumberTypeInt32, gate_elements * sizeof(int32_t), kWorkspace));
+    MS_CHECK_PTR(buffer_[i]);
+  }
+  for (size_t i = C2NUM; i < C4NUM; ++i) {
+    buffer_[i] =
+      static_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, gate_elements * sizeof(float), kWorkspace));
+    MS_CHECK_PTR(buffer_[i]);
+  }
+  buffer_[kNum4] = static_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, hidden * sizeof(float), kWorkspace));
   MS_CHECK_PTR(buffer_[kNum4]);
-  // buffer[5..6] (a_sums) are no longer needed: zp compensation is folded into the per-element
-  // dot product inside MatmulInt8Acc32LowMemory (see lstm_int8_low_memory.c).
-  // fp32 cell-state workspace (cell init is int8 → dequant to fp32; cell output fp32 → requant int8).
-  cell_state_ = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, hidden * sizeof(float), kWorkspace));
+  cell_state_ = static_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, hidden * sizeof(float), kWorkspace));
   MS_CHECK_PTR(cell_state_);
   return RET_OK;
 }
@@ -106,7 +112,7 @@ int LstmInt8Coder::DoCode(CoderContext *context) {
   Tensor *output_tensor = output_tensors_.at(kNum0);
   Tensor *output_hidden_state_t = output_tensors_.at(kNum1);
 
-  auto get_qp = [](Tensor *t, float *scale, int *zp) {
+  auto get_qp = [](const Tensor *t, float *scale, int *zp) {
     auto qp = t->quant_params();
     *scale = qp.empty() ? 1.0f : static_cast<float>(qp.front().scale);
     *zp = qp.empty() ? 0 : qp.front().zeroPoint;
@@ -156,7 +162,7 @@ int LstmInt8Coder::DoCode(CoderContext *context) {
   std::vector<std::string> buffers_addr;
   for (const auto &buf : buffer_) {
     if (buf != nullptr) {
-      buffers_addr.push_back(buf == nullptr ? "NULL" : allocator_->GetRuntimeAddr(buf));
+      buffers_addr.push_back(allocator_->GetRuntimeAddr(buf));
     }
   }
   code.CodeArray("buffer", buffers_addr.data(), buffers_addr.size(), false);
@@ -165,23 +171,22 @@ int LstmInt8Coder::DoCode(CoderContext *context) {
   // 3.9e-13 with zp -128 for a zero tensor). The LSTM reads hidden_state in the hidden_out domain,
   // so a raw memcpy would misinterpret the bytes — e.g. initial_h=0 stored as -128 would read as
   // (-128-zp)*hidden_out_scale ≈ -0.83, corrupting t=0. Re-quantize across domains:
-  // dequant initial_h → fp32 → quant to hidden_out domain. (buffer_[4] is tanh_c, free before the
-  // LSTM loop, reused here as a scratch.)
+  // dequant initial_h → fp32 → quant to hidden_out domain.
   float h_init_scale;
   int h_init_zp;
   get_qp(hidden_init_tensor, &h_init_scale, &h_init_zp);
   std::string hidden_state_addr = allocator_->GetRuntimeAddr(output_hidden_state_t, true);
 
-  int8_t *packed_h_init = (int8_t *)(allocator_->Malloc(kNumberTypeInt8, hidden, kOfflinePackWeight));
+  auto *packed_h_init = static_cast<int8_t *>(allocator_->Malloc(kNumberTypeInt8, hidden, kOfflinePackWeight));
   MS_CHECK_TRUE_MSG(packed_h_init != nullptr, RET_ERROR, "Malloc packed_h_init failed.");
-  int8_t *h_init_addr = (int8_t *)(hidden_init_tensor->MutableData());
+  const auto *h_init_addr = static_cast<const int8_t *>(hidden_init_tensor->MutableData());
   MS_CHECK_TRUE_MSG(h_init_addr != nullptr, RET_ERROR, "hidden_init_tensor data is nullptr.");
   for (int i = 0; i < hidden; i++) {
-    float tmp = ((float)h_init_addr[i] - h_init_zp) * h_init_scale;
+    float tmp = (static_cast<float>(h_init_addr[i]) - h_init_zp) * h_init_scale;
     int32_t tmp_fp32 = (tmp / hidden_out_scale) + hidden_out_zp;
     tmp_fp32 = (tmp_fp32 < INT8_MAX) ? tmp_fp32 : INT8_MAX;
     tmp_fp32 = (tmp_fp32 > INT8_MIN) ? tmp_fp32 : INT8_MIN;
-    packed_h_init[i] = (int8_t)(tmp_fp32);
+    packed_h_init[i] = static_cast<int8_t>(tmp_fp32);
   }
   code.CodeFunction("memcpy", hidden_state_addr, packed_h_init, hidden);
 
@@ -189,12 +194,14 @@ int LstmInt8Coder::DoCode(CoderContext *context) {
   int cell_init_zp;
   get_qp(cell_init_tensor, &cell_init_scale, &cell_init_zp);
   // cell_state: fp32 buffer allocated in Prepare (cell_state_); dequantize int8 init into it.
-  float *packed_c_init = (float *)(allocator_->Malloc(kNumberTypeFloat32, hidden * sizeof(float), kOfflinePackWeight));
+  auto *packed_c_init =
+    static_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, hidden * sizeof(float), kOfflinePackWeight));
   MS_CHECK_TRUE_MSG(packed_c_init != nullptr, RET_ERROR, "Malloc packed_c_init failed.");
   std::string cell_fp32 = allocator_->GetRuntimeAddr(cell_state_);
-  int8_t *c_init_addr = (int8_t *)(cell_init_tensor->MutableData());
+  const auto *c_init_addr = static_cast<const int8_t *>(cell_init_tensor->MutableData());
+  MS_CHECK_PTR(c_init_addr);
   for (int i = 0; i < hidden; i++) {
-    float tmp = ((float)c_init_addr[i] - cell_init_zp) * cell_init_scale;
+    float tmp = (static_cast<float>(c_init_addr[i]) - cell_init_zp) * cell_init_scale;
     packed_c_init[i] = tmp;
   }
   code.CodeFunction("memcpy", cell_fp32, packed_c_init, hidden * sizeof(float));
@@ -205,6 +212,7 @@ int LstmInt8Coder::DoCode(CoderContext *context) {
   int bias_zp;
   get_qp(bias_tensor, &bias_scale_f, &bias_zp);
   const auto *bias_data = static_cast<const int8_t *>(bias_tensor->data());
+  MS_CHECK_PTR(bias_data);
   // Format a float as a valid C literal (always has a decimal point so 0.0 -> "0.0" not "0",
   // which would make "0f" an invalid integer-with-f-suffix).
   auto fmt_f = [](double v) {

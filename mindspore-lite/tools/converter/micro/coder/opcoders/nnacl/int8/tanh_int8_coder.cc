@@ -31,7 +31,10 @@ int TanhInt8Coder::DoCode(CoderContext *const context) {
           {
             "nnacl_c/int8/tanh_int8.h",
           },
-          {"tanh_int8.c", "activation_fp32.c"});
+          {
+            "tanh_int8.c",
+            "activation_fp32.c",
+          });
 
   NNaclInt8Serializer code;
   const float input_scale = input_tensor_->quant_params().at(0).scale;

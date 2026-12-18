@@ -140,6 +140,8 @@ class ArithmeticFP32Coder : public OperatorCoder {
 
   void CollectFilesForFunc(CoderContext *const context);
 
+  bool CodeMinimalMode(NNaclFp32Serializer &code, CoderContext *const context);
+
   void CollectCommonWrapperFiles(CoderContext *const context);
 
   void CollectSubFiles(CoderContext *const context);

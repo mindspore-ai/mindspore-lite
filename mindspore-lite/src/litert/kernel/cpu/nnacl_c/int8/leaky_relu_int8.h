@@ -1,5 +1,5 @@
 /**
- * Copyright 2020 Huawei Technologies Co., Ltd
+ * Copyright 2020-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -24,6 +24,8 @@
 extern "C" {
 #endif
 int DoLeakReluInt8(const int8_t *inputs, int8_t *output_ptr, const LeakyReluQuantArg *quant_Prelu_parm, int task_id);
+// QAS applies the slope to the real value represented by the quantized input.
+int DoLeakyReluInt8WithZeroPoint(const int8_t *inputs, int8_t *output_ptr, const LeakyReluQuantArg *param, int task_id);
 #ifdef __cplusplus
 }
 #endif

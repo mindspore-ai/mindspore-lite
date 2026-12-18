@@ -23,7 +23,7 @@
 #include "src/common/utils.h"
 
 namespace mindspore::lite::micro::nnacl {
-int CheckDepthwiseValid(ConvParameter *conv_param) {
+int CheckDepthwiseValid(const ConvParameter *conv_param) {
   int group = conv_param->group_;
   int input_channel = conv_param->input_channel_;
   int output_channel = conv_param->output_channel_;
@@ -62,7 +62,7 @@ int ConvolutionDepthwiseFP32Coder::InitParameter() {
 }
 
 int ConvolutionDepthwiseFP32Coder::InitWeightBiasOffline() {
-  auto *origin_weight = reinterpret_cast<float *>(filter_tensor_->data());
+  const auto *origin_weight = reinterpret_cast<float *>(filter_tensor_->data());
   MS_CHECK_PTR(origin_weight);
   int channel = filter_tensor_->Batch();
   packed_weight_ = allocator_->Malloc(data_type_, packed_weight_size_, kOfflinePackWeight);
@@ -77,7 +77,7 @@ int ConvolutionDepthwiseFP32Coder::InitWeightBiasOffline() {
   MS_CHECK_RET_CODE(memset_s(bias_, packed_bias_size_, 0, packed_bias_size_), "memset bias failed!");
   // init bias
   if (input_tensors_.size() == kInputSize2) {
-    auto *ori_bias = reinterpret_cast<float *>(bias_tensor_->data());
+    const auto *ori_bias = reinterpret_cast<float *>(bias_tensor_->data());
     MS_CHECK_TRUE(bias_tensor_->ElementsNum() > 0, "invalid bias length");
     MS_CHECK_RET_CODE(memcpy_s(bias_, packed_bias_size_, ori_bias, bias_tensor_->Size()), "memcpy_s bias failed!");
   }

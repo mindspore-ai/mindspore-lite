@@ -41,7 +41,8 @@ class DynamicMemManager {
 
  private:
   int AllocDynamicMemCore(const std::vector<std::unique_ptr<OperatorCoder>> &nodes,
-                          const std::vector<Tensor *> &graph_outputs, int scene_index);
+                          const std::vector<Tensor *> &graph_inputs, const std::vector<Tensor *> &graph_outputs,
+                          int scene_index);
   std::map<int, std::vector<size_t>> offsets_all_scenes_;
   std::map<const Tensor *, int> offset_index_;
   std::map<const Tensor *, std::string> graph_inputs_;

@@ -1,5 +1,5 @@
 /**
- * Copyright 2020 Huawei Technologies Co., Ltd
+ * Copyright 2020-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -400,6 +400,30 @@ static inline void AccumulateRowColTranAB(const float *a, const float *b, float 
   }
 }
 
+void MatmulLowMemoryTransB(const float *a, const float *b, float *dst, const float *bias, ActType act_type, int deep,
+                           int row, int col, bool transB) {
+  // bi = c * b_col_stride + d * b_deep_stride covers both B layouts
+  const int b_col_stride = transB ? deep : 1;
+  const int b_deep_stride = transB ? 1 : col;
+  for (int r = 0; r < row; r++) {
+    const float *a_row = a + r * deep;
+    for (int cc = 0; cc < col; cc++) {
+      const float *b_col = b + cc * b_col_stride;
+      float value = 0;
+      for (int d = 0; d < deep; d++) {
+        value += a_row[d] * b_col[d * b_deep_stride];
+      }
+      if (bias != NULL) {
+        value += bias[cc];
+      }
+      if (act_type == ActType_Relu && value < 0) {
+        value = 0;
+      }
+      dst[r * col + cc] = value;
+    }
+  }
+}
+
 void MatmulLowMemory(const float *a, const float *b, float *dst, const float *bias, ActType act_type, int deep, int row,
                      int col, bool transA, bool transB) {
   if (!transA && !transB) {
@@ -521,7 +545,7 @@ void MatVecMulNoPackFp32(const float *a, const float *b, float *c, const float *
     SIMD_RUN_NO_SCALAR(MatVecMulNoPackCore, oc_index, a, b, c, bias, act_type, C1500NUM, cur_col, col, inc_flag);
     for (; oc_index < cur_col; ++oc_index) {
       float dst = (inc_flag & 1) == 0 ? c[oc_index] : (bias == NULL ? 0 : bias[oc_index]);
-      for (int64_t k_index = 0; k_index < k; ++k_index) {
+      for (int64_t k_index = 0; k_index < C1500NUM; ++k_index) {
         dst += a[k_index] * b[oc_index + k_index * col];
       }
       if ((inc_flag & 0x2) != 0) {
@@ -540,7 +564,7 @@ void MatVecMulNoPackFp32(const float *a, const float *b, float *c, const float *
   SIMD_RUN_NO_SCALAR(MatVecMulNoPackCore, oc_index, a, b, c, bias, act_type, depth - k, cur_col, col, inc_flag);
   for (; oc_index < cur_col; ++oc_index) {
     float dst = (inc_flag & 1) == 0 ? c[oc_index] : (bias == NULL ? 0 : bias[oc_index]);
-    for (int64_t k_index = 0; k_index < depth; ++k_index) {
+    for (int64_t k_index = 0; k_index < depth - k; ++k_index) {
       dst += a[k_index] * b[oc_index + k_index * col];
     }
     ActCompute(act_type, 32, 0, C6NUM);

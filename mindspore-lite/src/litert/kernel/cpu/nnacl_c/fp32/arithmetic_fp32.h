@@ -31,6 +31,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+typedef int (*ArithmeticRunFunc)(const float *input0, const float *input1, float *output, const int element_size);
+typedef int (*ArithmeticOptRunFunc)(const float *input0, const float *input1, float *output, const int element_size,
+                                    bool first_scalar);
+typedef int (*ArithmeticIntRunFunc)(const int *input0, const int *input1, int *output, const int element_size);
+typedef int (*ArithmeticOptIntRunFunc)(const int *input0, const int *input1, int *output, const int element_size,
+                                       bool first_scalar);
+typedef int (*ArithmeticBoolRunFunc)(const bool *input0, const bool *input1, bool *output, const int element_size);
+
 void TileOneDimensionFp32(const void *inData, void *outData, int dim, size_t ndim, const int32_t *inShape,
                           const int32_t *inStrides, const int32_t *outStrides, const int32_t *multiple);
 int TileDimensionsFp32(const float *data0, const float *data1, float *tile_data0, float *tile_data1,
@@ -84,6 +92,13 @@ int ElementModInt0(const int32_t *in0, const int32_t *in1, int32_t *out, int siz
 int ElementOptModInt0(const int32_t *in0, const int32_t *in1, int32_t *out, int size, bool first_scalar);
 
 void AssignSubOpt(float *in0, const float *in1, size_t size);
+
+void BroadcastRunSingleRepeatIn0(const void *input0, const void *input1, void *output,
+                                 ArithmeticRunFunc arithmetic_func, const int repeat_time, const int out_num,
+                                 const int inner_num);
+void BroadcastRunSingleRepeatIn1(const void *input0, const void *input1, void *output,
+                                 ArithmeticRunFunc arithmetic_func, const int repeat_time, const int out_num,
+                                 const int inner_num);
 
 #ifdef __cplusplus
 }

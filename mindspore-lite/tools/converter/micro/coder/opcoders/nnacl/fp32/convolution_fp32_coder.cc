@@ -20,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "coder/config.h"
 #include "coder/opcoders/nnacl/fp32/convolution_winograd_fp32_coder.h"
 #include "nnacl_c/fp32/winograd_utils.h"
 #include "coder/opcoders/file_collector.h"
@@ -46,7 +47,7 @@ void CodeStaticArray(NNaclFp32Serializer *code, const std::string &type, const s
 
 bool ConvolutionFP32Coder::UseLowMemoryConv() const {
   // A weight-quantized model needs the init-time dequantization, which is tied to the packed kernels.
-  return (target_ == kRiscV || target_ == kARM32) && !de_quant_flag_;
+  return (target_ == kRiscV || target_ == kARM32 || Configurator::GetInstance()->micro_minimal()) && !de_quant_flag_;
 }
 
 bool ConvolutionFP32Coder::IsConv1dGeom() const {

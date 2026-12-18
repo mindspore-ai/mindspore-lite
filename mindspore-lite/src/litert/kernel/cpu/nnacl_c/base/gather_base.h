@@ -23,8 +23,17 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+typedef struct GatherInferParameter {
+  int outer_size;
+  int byte_inner_size;
+  int limit;
+  int index_num;
+  int byte_out_stride;
+} GatherInferParameter;
+
 int Gather(const void *input, int64_t outer_size, int64_t byte_inner_size, int64_t limit, const int *indices,
            int64_t index_num, void *output, int64_t byte_out_stride, int *error_index);
+int GatherLowMemory(const void *input, void *output, const int *indices, const GatherInferParameter *param);
 #ifdef __cplusplus
 }
 #endif

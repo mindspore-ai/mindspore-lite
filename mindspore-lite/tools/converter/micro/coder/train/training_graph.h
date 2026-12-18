@@ -40,6 +40,12 @@ enum class GradTensorRole {
   kUnknown = 99,
 };
 
+enum class WeightFrozenPolicy {
+  kUnset = 0,
+  kTrainable = 1,
+  kFrozen = 2,
+};
+
 struct ForwardNode {
   TrainNodeId id{kInvalidTrainNodeId};
   std::string name;
@@ -57,7 +63,11 @@ struct ForwardTensor {
   bool is_graph_input{false};
   bool is_graph_output{false};
   bool is_const{false};
-  bool is_trainable_weight{false};
+  // Set by GradRule-selected trainable_input_indices for the current backward graph.
+  // This means the weight is active in optimizer/parameter-gradient planning,
+  // not merely present in saved_weights/model_params[] or the RAM weight layout.
+  bool is_active_train_weight{false};
+  WeightFrozenPolicy weight_frozen_policy{WeightFrozenPolicy::kUnset};
   TrainNodeId producer{kInvalidTrainNodeId};
   std::vector<TrainNodeId> consumers;
 };

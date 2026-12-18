@@ -16,6 +16,7 @@
 #include "nnacl_c/fp32/activation_fp32.h"
 #include "coder/opcoders/file_collector.h"
 #include "coder/opcoders/parallel.h"
+#include "coder/config.h"
 #include "coder/opcoders/nnacl/fp32/activation_fp32_coder.h"
 
 using mindspore::schema::PrimitiveType_Activation;
@@ -26,8 +27,14 @@ constexpr size_t kClipInputSizeOne = 1;
 constexpr size_t kClipInputSizeTwo = 2;
 }  // namespace
 int ActivationFP32Coder::CollectFiles(CoderContext *const context) {
-  auto *activation_parameter = reinterpret_cast<ActivationParameter *>(parameter_);
+  const auto *activation_parameter = reinterpret_cast<ActivationParameter *>(parameter_);
   MS_CHECK_PTR(activation_parameter);
+  // Custom math lib: sigmoid is emitted as an inline loop with the configured
+  // symbol, so this node pulls no kernel sources at all.
+  if (activation_parameter->type_ == schema::ActivationType_SIGMOID && !support_parallel_ &&
+      Configurator::GetInstance()->micro_minimal() && Configurator::GetInstance()->math_lib_symbol() != "expf") {
+    return RET_OK;
+  }
   Collect(context,
           {
             "wrapper/fp32/activation_fp32_wrapper.h",
@@ -68,6 +75,25 @@ void ActivationFP32Coder::HardTanhCode(NNaclFp32Serializer *code, ActivationPara
   }
 }
 
+void ActivationFP32Coder::CodeSigmoid(NNaclFp32Serializer *code, int count) {
+  const std::string math_fn = Configurator::GetInstance()->math_lib_symbol();
+  const std::string &math_header = Configurator::GetInstance()->math_lib_header();
+  if (Configurator::GetInstance()->micro_minimal() && math_fn != "expf") {
+    std::string output_str = allocator_->GetRuntimeAddr(output_tensor_);
+    std::string input_str = allocator_->GetRuntimeAddr(input_tensor_);
+    // Emit the prototype (expf signature) right next to the call:
+    // without it the C compiler assumes implicit int and the float
+    // return is reinterpreted - one line, zero runtime cost.
+    *code << (math_header.empty() ? "    extern float " + math_fn + "(float);\n"
+                                  : "    #include \"" + math_header + "\"\n")
+          << "    for (int i = 0; i < " << count << "; i++) {\n"
+          << "      (" << output_str << ")[i] = 1.0f / (1.0f + " << math_fn << "(-(" << input_str << ")[i]));\n"
+          << "    }\n";
+  } else {
+    code->CodeFunction("Sigmoid", input_tensor_, count, output_tensor_);
+  }
+}
+
 int ActivationFP32Coder::AllocationOperator(NNaclFp32Serializer *code, ActivationParameter *activation_parameter) {
   int count = input_tensor_->ElementsNum();
   switch (activation_parameter->type_) {
@@ -82,7 +108,7 @@ int ActivationFP32Coder::AllocationOperator(NNaclFp32Serializer *code, Activatio
       break;
     case schema::ActivationType_SIGMOID:
       if (!support_parallel_) {
-        code->CodeFunction("Sigmoid", input_tensor_, count, output_tensor_);
+        CodeSigmoid(code, count);
       } else {
         code->CodeStruct("activation_param", *activation_parameter);
         code->CodeBaseStruct("ActivationFp32Args", kRunArgs, input_tensor_, count, output_tensor_, 0.0f,
@@ -127,7 +153,6 @@ int ActivationFP32Coder::AllocationOperator(NNaclFp32Serializer *code, Activatio
 }
 
 int ActivationFP32Coder::DoCode(CoderContext *const context) {
-  // attribute
   auto *activation_parameter = reinterpret_cast<ActivationParameter *>(parameter_);
   MS_CHECK_PTR(activation_parameter);
   if (CollectFiles(context) != RET_OK) {

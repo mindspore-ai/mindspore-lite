@@ -36,7 +36,7 @@ class GatherFP32Coder final : public OperatorCoder {
   int DoCode(CoderContext *const context) override;
 
  private:
-  void InitCodeInChange(CoderContext *const context, std::string *auxiliary_variable);
+  std::string InitCodeInChange(CoderContext *const context);
   int32_t *indices_{nullptr};
   int axis_{0};
 };

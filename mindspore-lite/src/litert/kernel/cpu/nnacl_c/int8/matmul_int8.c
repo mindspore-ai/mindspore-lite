@@ -16,6 +16,11 @@
 
 #include "nnacl_c/int8/matmul_int8.h"
 #include "nnacl_c/int8/fixed_point.h"
+#ifdef __cplusplus
+#if __cplusplus
+extern "C" {
+#endif
+#endif
 
 void RowMajor2Row2x16MajorInt8(const int8_t *src_ptr, int8_t *dst_ptr, int row, int col) {
   int col16 = UP_ROUND(col, C16NUM);
@@ -168,7 +173,7 @@ void RowMajor2Row16x4MajorInt8(const int8_t *src_ptr, int8_t *dst_ptr, int row, 
   for (int ri = 0; ri < row_4div; ri += C4NUM) {
     for (int ci = 0; ci < col_16div; ci += C16NUM) {
       size_t col_offset = (size_t)col;
-      int8_t *src_c = src_r + ci;
+      const int8_t *src_c = src_r + ci;
       int8_t *dst_c = dst_r + ci * C4NUM;
 #ifdef ENABLE_ARM64
       asm volatile(
@@ -446,6 +451,48 @@ void MatmulInt8LowMemoryInlineRequant(const int8_t *a, const int8_t *b, int8_t *
 }
 
 #undef MATMUL_LOW_MEMORY_INLINE_REQUANT
+
+void MatmulInt8LowMemoryTransB(const int8_t *a, const int8_t *b, int8_t *dst, int row, int col, int deep,
+                               const int32_t *a_sums, const int32_t *bias, int out_zp, const int32_t *multiplier,
+                               const int32_t *left_shift, const int32_t *right_shift, const int32_t *filter_zp,
+                               bool transB) {
+  for (int r = 0; r < row; r++) {
+    for (int c = 0; c < col; c++) {
+      int32_t value = 0;
+      int ci = r * col + c;
+      for (int d = 0; d < deep; d++) {
+        int ai = r * deep + d;
+        int bi = transB ? (c * deep + d) : (d * col + c);
+        value += a[ai] * b[bi];
+      }
+      int32_t cur_input_sum = a_sums[r] * filter_zp[c];
+      value -= cur_input_sum;
+      if (bias) {
+        value += bias[c];
+      }
+      value = MultiplyByQuantizedMultiplier(value, multiplier[c], left_shift[c], right_shift[c]) + out_zp;
+      value = MSMIN(127, value);
+      value = MSMAX(-128, value);
+      dst[ci] = (int8_t)value;
+    }
+  }
+}
+
+void MatmulInt8LowMemoryOnlyAccTransB(const int8_t *a, const int8_t *b, int8_t *dst, int row, int col, int deep,
+                                      int32_t in_zp, int32_t filter_zp) {
+  for (int r = 0; r < row; r++) {
+    size_t row_base = (size_t)r * col;
+    for (int c = 0; c < col; c++) {
+      int32_t value = 0;
+      for (int d = 0; d < deep; d++) {
+        int32_t ai = (r * deep + d);
+        int32_t bi = (c * deep + d);
+        value += (a[ai] - in_zp) * (b[bi] - filter_zp);
+      }
+      ((int32_t *)dst)[row_base + (size_t)c] = value;
+    }
+  }
+}
 
 void MatmulInt8LowMemoryScaleOffset(const int8_t *a, const int8_t *b, int8_t *dst, int row, int col, int deep,
                                     const int32_t *bias, int out_zp, const float *real_multipiler, int32_t in_zp,
@@ -770,12 +817,10 @@ void PackInput4x4AndInputSumPert(const int8_t *src_input, int8_t *packed_input, 
 void PackInput2Col4x4AndInputSumPert_arm64(const int8_t *src_ic, int8_t *packed_ic, int32_t *input_sum, int row,
                                            size_t row_stride, int32_t filter_zp) {
   asm volatile(
-    "ld1 {v12.s}[0], [%[input_sum]]\n"
+    "ld1 {v12.4s}, [%[input_sum]]\n"
     "mov w10, %w[row]\n"
     "mov x11, %[src_ic]\n"
     "mov x12, %[packed_ic]\n"
-    "sxtl v6.8h, v12.8b\n"
-    "sxtl v12.4s, v6.4h\n"
     "cmp w10, wzr\n"
     "beq 1f\n"
     "2:\n"
@@ -790,23 +835,18 @@ void PackInput2Col4x4AndInputSumPert_arm64(const int8_t *src_ic, int8_t *packed_
     "zip2 v5.4h, v2.4h, v3.4h\n"
     "st1 {v4.4h, v5.4h}, [x12], #16\n"
 
-    "sxtl v6.8h, v0.8b\n"
-    "sxtl v7.4s, v6.4h\n"
-    "sxtl2 v8.4s, v6.8h\n"
-    "sxtl v9.8h, v1.8b\n"
-    "sxtl v10.4s, v9.4h\n"
-    "sxtl2 v11.4s, v9.8h\n"
-    "add v10.4s, v10.4s, v7.4s\n"
-    "add v10.4s, v10.4s, v8.4s\n"
-    "add v10.4s, v10.4s, v10.4s\n"
-    "add v10.4s, v10.4s, v11.4s\n"
+    // The low and high halves contain rows 0/1 and 2/3 respectively. Keep all four column sums across tiles.
+    "saddl v6.8h, v0.8b, v1.8b\n"
+    "saddw v12.4s, v12.4s, v6.4h\n"
+    "saddw2 v12.4s, v12.4s, v6.8h\n"
     "bgt 2b\n"
     "1:\n"
+    "st1 {v12.4s}, [%[input_sum]]\n"
 
     :
     : [src_ic] "r"(src_ic), [packed_ic] "r"(packed_ic), [input_sum] "r"(input_sum), [row] "r"(row),
       [row_stride] "r"(row_stride), [filter_zp] "r"(filter_zp)
-    : "memory", "w10", "x11", "x12", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12");
+    : "memory", "w10", "x11", "x12", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v12");
 
   return;
 }
@@ -1028,3 +1068,9 @@ void RepackWeight(const int8_t *src_weight, int8_t *dst_weight, int batch, int d
     }
   }
 }
+
+#ifdef __cplusplus
+#if __cplusplus
+}
+#endif
+#endif

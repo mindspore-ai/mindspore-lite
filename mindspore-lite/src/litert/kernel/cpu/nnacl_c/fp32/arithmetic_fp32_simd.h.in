@@ -1,5 +1,5 @@
 /**
- * Copyright 2022-2023 Huawei Technologies Co., Ltd
+ * Copyright 2022-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -90,10 +90,30 @@ static inline int ElementOptFloorDivNum1@SIMD_INSTRUCTION@(int index, const floa
 }
 #endif
 
+// Leave a block with a zero divisor to the checked scalar loop.
+static inline bool HasZeroDivisor@SIMD_INSTRUCTION@(SIMD_EPI32 divisor) {
+#if defined(MS_SIMD_AVX512)
+  return _mm512_cmpeq_epi32_mask(divisor, _mm512_setzero_si512()) != 0;
+#elif defined(MS_SIMD_AVX)
+  SIMD_EPI32 zero = _mm256_cmpeq_epi32(divisor, _mm256_setzero_si256());
+  return _mm256_movemask_epi8(zero) != 0;
+#elif defined(MS_SIMD_SSE)
+  SIMD_EPI32 zero = _mm_cmpeq_epi32(divisor, _mm_setzero_si128());
+  return _mm_movemask_epi8(zero) != 0;
+#else
+  uint32x4_t zero = vceqq_s32(divisor, vdupq_n_s32(0));
+  uint32x2_t either = vorr_u32(vget_low_u32(zero), vget_high_u32(zero));
+  return vget_lane_u64(vreinterpret_u64_u32(either), 0) != 0;
+#endif
+}
+
 static inline int ElementFloorDivInt@SIMD_INSTRUCTION@(int index, const int32_t *in0, const int32_t *in1, int32_t *out, int size) {
   for (int block_max_size = size - BLOCK_NUM + 1; index < block_max_size; index += BLOCK_NUM) {
     SIMD_EPI32 in0_tmp = SIMD_LD_EPI32(in0 + index);
     SIMD_EPI32 in1_tmp = SIMD_LD_EPI32(in1 + index);
+    if (HasZeroDivisor@SIMD_INSTRUCTION@(in1_tmp)) {
+      break;
+    }
     SIMD_EPI32 out_tmp = SIMD_DIV_EPI32(in0_tmp, in1_tmp);
     SIMD_ST_EPI32(out + index, out_tmp);
   }
@@ -104,6 +124,9 @@ static inline int ElementOptFloorDivIntNum0@SIMD_INSTRUCTION@(int index, const i
   SIMD_EPI32 in0_tmp = SIMD_MOV_EPI32(in0[0]);
   for (int block_max_size = size - BLOCK_NUM + 1; index < block_max_size; index += BLOCK_NUM) {
     SIMD_EPI32 in1_tmp = SIMD_LD_EPI32(in1 + index);
+    if (HasZeroDivisor@SIMD_INSTRUCTION@(in1_tmp)) {
+      break;
+    }
     SIMD_EPI32 out_tmp = SIMD_DIV_EPI32(in0_tmp, in1_tmp);
     SIMD_ST_EPI32(out + index, out_tmp);
   }
@@ -250,11 +273,32 @@ static inline size_t AssignSubOpt@SIMD_INSTRUCTION@(int index, float *in0, const
   return index;
 }
 
+// Drop the sign bit and test the remaining bits so both signed zeros are
+// false, even when the floating-point unit flushes subnormal inputs to zero.
+static inline SIMD_MASK IsLogicalZero@SIMD_INSTRUCTION@(SIMD_F32 value) {
+#if defined(MS_SIMD_AVX512)
+  return _mm512_cmpeq_epi32_mask(_mm512_slli_epi32(_mm512_castps_si512(value), 1), _mm512_setzero_si512());
+#elif defined(MS_SIMD_AVX)
+  SIMD_EPI32 bits = _mm256_slli_epi32(_mm256_castps_si256(value), 1);
+  return _mm256_castsi256_ps(_mm256_cmpeq_epi32(bits, _mm256_setzero_si256()));
+#elif defined(MS_SIMD_SSE)
+  SIMD_EPI32 bits = _mm_slli_epi32(_mm_castps_si128(value), 1);
+  return _mm_castsi128_ps(_mm_cmpeq_epi32(bits, _mm_setzero_si128()));
+#else
+  return vceqq_u32(vshlq_n_u32(vreinterpretq_u32_f32(value), 1), vdupq_n_u32(0));
+#endif
+}
+
+static inline SIMD_F32 LogicalAnd@SIMD_INSTRUCTION@(SIMD_F32 lhs, SIMD_F32 rhs) {
+  SIMD_F32 value = SIMD_BLEND_F32(SIMD_MOV_F32(1.0f), SIMD_SET0_F32, IsLogicalZero@SIMD_INSTRUCTION@(lhs));
+  return SIMD_BLEND_F32(value, SIMD_SET0_F32, IsLogicalZero@SIMD_INSTRUCTION@(rhs));
+}
+
 int ElementLogicalAnd@SIMD_INSTRUCTION@(int index, const float *in0, const float *in1, float *out, int size) {
   for (int block_max_size = size - BLOCK_NUM + 1; index < block_max_size; index += BLOCK_NUM) {
     SIMD_F32 in0_tmp = SIMD_LD_F32(in0 + index);
     SIMD_F32 in1_tmp = SIMD_LD_F32(in1 + index);
-    SIMD_F32 out_tmp = SIMD_AND_F32(SIMD_GETSIGN_F32(in0_tmp), SIMD_GETSIGN_F32(in1_tmp));
+    SIMD_F32 out_tmp = LogicalAnd@SIMD_INSTRUCTION@(in0_tmp, in1_tmp);
     SIMD_ST_F32(out + index, out_tmp);
   }
   return index;
@@ -265,14 +309,14 @@ int ElementOptLogicalAnd@SIMD_INSTRUCTION@(int index, const float *in0, const fl
     SIMD_F32 in0_tmp = SIMD_MOV_F32(*in0);
     for (int block_max_size = size - BLOCK_NUM + 1; index < block_max_size; index += BLOCK_NUM) {
       SIMD_F32 in1_tmp = SIMD_LD_F32(in1 + index);
-      SIMD_F32 out_tmp = SIMD_AND_F32(SIMD_GETSIGN_F32(in0_tmp), SIMD_GETSIGN_F32(in1_tmp));
+      SIMD_F32 out_tmp = LogicalAnd@SIMD_INSTRUCTION@(in0_tmp, in1_tmp);
       SIMD_ST_F32(out + index, out_tmp);
     }
   } else {
     SIMD_F32 in1_tmp = SIMD_MOV_F32(*in1);
     for (int block_max_size = size - BLOCK_NUM + 1; index < block_max_size; index += BLOCK_NUM) {
       SIMD_F32 in0_tmp = SIMD_LD_F32(in0 + index);
-      SIMD_F32 out_tmp = SIMD_AND_F32(SIMD_GETSIGN_F32(in0_tmp), SIMD_GETSIGN_F32(in1_tmp));
+      SIMD_F32 out_tmp = LogicalAnd@SIMD_INSTRUCTION@(in0_tmp, in1_tmp);
       SIMD_ST_F32(out + index, out_tmp);
     }
   }

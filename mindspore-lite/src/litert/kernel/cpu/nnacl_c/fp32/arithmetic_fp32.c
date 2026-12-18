@@ -525,3 +525,31 @@ void AssignSubOpt(float *in0, const float *in1, size_t size) {
   }
   return;
 }
+
+void BroadcastRunSingleRepeatIn0(const void *input0, const void *input1, void *output,
+                                 ArithmeticRunFunc arithmetic_func, const int repeat_time, const int out_num,
+                                 const int inner_num) {
+  for (int i = 0; i < out_num; i++) {
+    const float *src_0 = (const float *)input0 + i * inner_num;
+    for (int j = 0; j < repeat_time; j++) {
+      const int offset = i * repeat_time * inner_num + j * inner_num;
+      float *dst = (float *)output + offset;
+      const float *src_1 = (const float *)input1 + offset;
+      arithmetic_func(src_0, src_1, dst, inner_num);
+    }
+  }
+}
+
+void BroadcastRunSingleRepeatIn1(const void *input0, const void *input1, void *output,
+                                 ArithmeticRunFunc arithmetic_func, const int repeat_time, const int out_num,
+                                 const int inner_num) {
+  for (int i = 0; i < out_num; i++) {
+    const float *src_1 = (const float *)input1 + i * inner_num;
+    for (int j = 0; j < repeat_time; j++) {
+      const int offset = i * repeat_time * inner_num + j * inner_num;
+      float *dst = (float *)output + offset;
+      const float *src_0 = (const float *)input0 + offset;
+      arithmetic_func(src_0, src_1, dst, inner_num);
+    }
+  }
+}

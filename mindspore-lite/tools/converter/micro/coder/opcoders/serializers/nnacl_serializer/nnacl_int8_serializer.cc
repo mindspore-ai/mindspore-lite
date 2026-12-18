@@ -41,12 +41,7 @@ void FloatToInt32(const float *input, int32_t *output, size_t size) {
 void NNaclInt8Serializer::CodeStruct(const std::string &name, const ::ConvQuantArg &conv_quant_arg) {
   size_t filter_arg_num = conv_quant_arg.filter_arg_num_;
   QuantArg *filter_quant_args = conv_quant_arg.filter_quant_args_;
-  float *scale_ratio_fp = nullptr;
-  scale_ratio_fp = (float *)malloc(filter_arg_num * sizeof(float));
-  if (scale_ratio_fp == nullptr) {
-    MS_LOG(ERROR) << "Failed to allocate memory for scale_ratio_fp";
-    return;
-  }
+  std::vector<float> scale_ratio_fp(filter_arg_num);
   float input_scale[1];
   input_scale[0] = conv_quant_arg.input_quant_args_[0].scale_;
   float output_scale[1];
@@ -54,12 +49,9 @@ void NNaclInt8Serializer::CodeStruct(const std::string &name, const ::ConvQuantA
   for (size_t i = 0; i < filter_arg_num; i++) {
     scale_ratio_fp[i] = output_scale[0] / (input_scale[0] * filter_quant_args[i].scale_);
   }
-  int32_t *scale_ratio_int32 = nullptr;
-  scale_ratio_int32 = (int32_t *)malloc(filter_arg_num * sizeof(int32_t));
-  FloatToInt32(scale_ratio_fp, scale_ratio_int32, filter_arg_num);
-  CodeArray(name, scale_ratio_int32, filter_arg_num, true);
-  free(scale_ratio_fp);
-  free(scale_ratio_int32);
+  std::vector<int32_t> scale_ratio_int32(filter_arg_num);
+  FloatToInt32(scale_ratio_fp.data(), scale_ratio_int32.data(), filter_arg_num);
+  CodeArray(name, scale_ratio_int32.data(), filter_arg_num, true);
 }
 
 void NNaclInt8Serializer::CodeStruct(const std::string &name, const ConvParameter &conv_parameter) {
@@ -92,15 +84,16 @@ void NNaclInt8Serializer::CodeStruct(const std::string &name, const ConvParamete
                         quant_multiplier, out_act_min, out_act_max, quant_arg.input_arg_num_, quant_arg.filter_arg_num_,
                         quant_arg.output_arg_num_, quant_arg.per_channel_);
   code << "    int thread_num = MSMIN(" << gThreadNum << ", " << conv_parameter.output_h_ << ");\n";
-  CodeBaseStruct<false>(
-    "ConvParameter", name, conv_parameter.op_parameter_, conv_quant_arg, conv_parameter.kernel_h_,
-    conv_parameter.kernel_w_, conv_parameter.stride_h_, conv_parameter.stride_w_, conv_parameter.dilation_h_,
-    conv_parameter.dilation_w_, conv_parameter.pad_u_, conv_parameter.pad_d_, conv_parameter.pad_l_,
-    conv_parameter.pad_r_, conv_parameter.group_, conv_parameter.tile_num_, conv_parameter.input_batch_,
-    conv_parameter.input_h_, conv_parameter.input_w_, conv_parameter.input_channel_, conv_parameter.output_batch_,
-    conv_parameter.output_h_, conv_parameter.output_w_, conv_parameter.output_channel_, "thread_num",
-    conv_parameter.input_unit_, conv_parameter.output_unit_, conv_parameter.pad_mode_, conv_parameter.act_type_,
-    conv_parameter.channel_multiplie_, conv_parameter.output_padding_w_, conv_parameter.output_padding_h_);
+  CodeBaseStruct<false>("ConvParameter", name, conv_parameter.op_parameter_, conv_quant_arg, conv_parameter.kernel_h_,
+                        conv_parameter.kernel_w_, conv_parameter.stride_h_, conv_parameter.stride_w_,
+                        conv_parameter.dilation_h_, conv_parameter.dilation_w_, conv_parameter.pad_u_,
+                        conv_parameter.pad_d_, conv_parameter.pad_l_, conv_parameter.pad_r_, conv_parameter.group_,
+                        conv_parameter.tile_num_, conv_parameter.input_batch_, conv_parameter.input_h_,
+                        conv_parameter.input_w_, conv_parameter.input_channel_, conv_parameter.output_batch_,
+                        conv_parameter.output_h_, conv_parameter.output_w_, conv_parameter.output_channel_,
+                        "thread_num", conv_parameter.input_unit_, conv_parameter.output_unit_, conv_parameter.pad_mode_,
+                        conv_parameter.act_type_, conv_parameter.leaky_alpha_, conv_parameter.channel_multiplie_,
+                        conv_parameter.output_padding_w_, conv_parameter.output_padding_h_);
 }
 
 void NNaclInt8Serializer::CodeStruct(const std::string &name, const MicroMatmulParameter &micro_matmul_parameter) {

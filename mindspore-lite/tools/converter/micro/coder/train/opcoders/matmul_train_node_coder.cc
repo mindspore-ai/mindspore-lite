@@ -112,16 +112,13 @@ int MatMulTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, CoderCo
     MS_CHECK_TRUE_MSG(!dx_addr.empty(), RET_ERROR, "MatMul dX address is empty.");
   }
   const auto dw_id = OutputGradForTensor(context.node, weight_id);
-  MS_CHECK_TRUE_MSG(dw_id != kInvalidGradTensorId, RET_ERROR, "MatMul trainable weight has no dW output.");
-  const auto dw_addr = context.addresses.GradAddr(dw_id);
+  const auto dw_addr = OptionalGradAddr(context.addresses, dw_id);
   MS_CHECK_TRUE_MSG(!dw_addr.empty(), RET_ERROR, "MatMul dW address is empty.");
   std::string db_addr = "NULL";
   if (forward.inputs.size() > kBiasInputIndex) {
     const auto db_id = OutputGradForTensor(context.node, forward.inputs.at(kBiasInputIndex));
-    if (db_id != kInvalidGradTensorId) {
-      db_addr = context.addresses.GradAddr(db_id);
-      MS_CHECK_TRUE_MSG(!db_addr.empty(), RET_ERROR, "MatMul dB address is empty.");
-    }
+    db_addr = OptionalGradAddr(context.addresses, db_id);
+    MS_CHECK_TRUE_MSG(!db_addr.empty(), RET_ERROR, "MatMul dB address is empty.");
   }
   Collect(coder_context, {"nnacl_c/fp32_grad/matmul_grad_fp32.h"}, {"matmul_grad_fp32.c"});
   Serializer code;

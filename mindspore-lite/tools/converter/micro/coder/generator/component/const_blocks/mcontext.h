@@ -19,6 +19,8 @@
 
 namespace mindspore::lite::micro {
 extern const char context_header[];
+extern const char context_header_minimal[];
+extern const char context_source_no_parallel_minimal[];
 extern const char CONTEXT_HEADER_STATIC[];
 extern const char context_source[];
 extern const char CONTEXT_SOURCE_STATIC[];

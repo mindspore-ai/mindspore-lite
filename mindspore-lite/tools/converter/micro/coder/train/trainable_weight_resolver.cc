@@ -37,7 +37,7 @@ int TrainableWeightResolver::Resolve(const ForwardNode &forward_node,
       MS_LOG(ERROR) << "trainable parameter must be constant: node=" << forward_node.name << ", tensor=" << tensor.name;
       return RET_NOT_SUPPORT;
     }
-    tensor.is_trainable_weight = true;
+    tensor.is_active_train_weight = true;
     training_graph->retain_forward_tensors.emplace(tensor_id);
   }
   return RET_OK;

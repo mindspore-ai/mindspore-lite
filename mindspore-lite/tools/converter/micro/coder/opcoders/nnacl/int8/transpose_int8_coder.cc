@@ -20,26 +20,48 @@
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_int8_serializer.h"
 #include "coder/opcoders/file_collector.h"
 #include "coder/utils/common.h"
+#include "coder/utils/coder_utils.h"
+#include "tools/converter/micro/coder/config.h"
 
 using mindspore::schema::PrimitiveType_Transpose;
 
 namespace mindspore::lite::micro::nnacl {
 int TransposeInt8Coder::Prepare(CoderContext *const context) {
-  auto in_tensor = input_tensors_.front();
-  auto out_tensor = output_tensors_.front();
+  MS_CHECK_TRUE_MSG(input_tensors_.size() == DIMENSION_2D && output_tensors_.size() == 1, RET_ERROR,
+                    "TransposeInt8Coder requires data, perm and one output.");
+  const auto *in_tensor = input_tensors_.front();
+  const auto *out_tensor = output_tensors_.front();
+  MS_CHECK_TRUE_MSG(in_tensor != nullptr && out_tensor != nullptr && in_tensor->data_type() == kNumberTypeInt8 &&
+                      out_tensor->data_type() == kNumberTypeInt8,
+                    RET_NOT_SUPPORT, "TransposeInt8Coder requires INT8 input and output.");
+  // Transpose only reorders INT8 bytes and does not apply a quantization transform.
+  // Format-adapter nodes may not carry finalized quantization metadata yet; the
+  // quantization contract is validated by the producer/consumer quantized ops.
   auto in_shape = in_tensor->shape();
   auto out_shape = out_tensor->shape();
+  MS_CHECK_TRUE_MSG(!in_shape.empty() && in_shape.size() <= MAX_SHAPE_SIZE && in_shape.size() == out_shape.size(),
+                    RET_NOT_SUPPORT, "TransposeInt8Coder requires equal ranks within MAX_SHAPE_SIZE.");
   param_ = reinterpret_cast<TransposeParameter *>(parameter_);
+  MS_CHECK_TRUE_MSG(param_ != nullptr, RET_NULL_PTR, "TransposeInt8Coder parameter is nullptr.");
   param_->data_num_ = in_tensor->ElementsNum();
 
   auto perm_tensor = input_tensors_.at(1);
-  int *perm_data = reinterpret_cast<int *>(perm_tensor->data());
-  MS_CHECK_TRUE_RET(perm_data != nullptr, RET_ERROR);
+  MS_CHECK_TRUE_MSG(perm_tensor != nullptr && perm_tensor->data_type() == kNumberTypeInt32 &&
+                      perm_tensor->data() != nullptr && perm_tensor->ElementsNum() == static_cast<int>(in_shape.size()),
+                    RET_NOT_SUPPORT, "TransposeInt8Coder requires a constant full-rank INT32 permutation.");
+  const int *perm_data = reinterpret_cast<const int *>(perm_tensor->data());
   param_->num_axes_ = perm_tensor->ElementsNum();
   MS_CHECK_TRUE_MSG(param_->num_axes_ > 0 && param_->num_axes_ <= MAX_TRANSPOSE_DIM_SIZE, RET_ERROR,
                     "perm elements num is invalid.");
+  std::vector<bool> visited(static_cast<size_t>(param_->num_axes_), false);
   for (int i = 0; i < param_->num_axes_; ++i) {
-    param_->perm_[i] = perm_data[i];
+    const int axis = perm_data[i];
+    MS_CHECK_TRUE_MSG(axis >= 0 && axis < param_->num_axes_ && !visited.at(static_cast<size_t>(axis)), RET_ERROR,
+                      "TransposeInt8Coder permutation is invalid.");
+    visited.at(static_cast<size_t>(axis)) = true;
+    MS_CHECK_TRUE_MSG(out_shape.at(static_cast<size_t>(i)) == in_shape.at(static_cast<size_t>(axis)), RET_ERROR,
+                      "TransposeInt8Coder output shape does not match permutation.");
+    param_->perm_[i] = axis;
   }
   param_->strides_[param_->num_axes_ - 1] = 1;
   param_->out_strides_[param_->num_axes_ - 1] = 1;
@@ -51,6 +73,19 @@ int TransposeInt8Coder::Prepare(CoderContext *const context) {
 }
 
 int TransposeInt8Coder::DoCode(CoderContext *const context) {
+  // A training plan or another consumer may require a separate output buffer.
+  if (!Configurator::GetInstance()->dynamic_shape() && CanSkipTranspose(input_tensors_, output_tensors_.front())) {
+    const auto src = allocator_->GetRuntimeAddr(input_tensors_.front());
+    const auto dst = allocator_->GetRuntimeAddr(output_tensors_.front());
+    MS_CHECK_TRUE_MSG(!src.empty() && !dst.empty(), RET_ERROR, "Missing transpose address.");
+    if (src == dst) {
+      context->AppendCode("");
+    } else {
+      context->AppendCode("memmove(" + dst + ", " + src + ", " + std::to_string(input_tensors_.front()->Size()) +
+                          ");\n");
+    }
+    return RET_OK;
+  }
   Collect(context, {"nnacl_c/int8/pack_int8.h", "nnacl_c/int8/transpose_int8.h"}, {"pack_int8.c", "transpose_int8.c"});
 
   NNaclInt8Serializer code;

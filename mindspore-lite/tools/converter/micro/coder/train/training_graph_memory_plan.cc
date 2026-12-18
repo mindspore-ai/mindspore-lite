@@ -28,6 +28,10 @@ constexpr size_t kTrainingMemoryAlignment = 8;
 size_t AlignTrainingMemory(size_t size) {
   return (size + kTrainingMemoryAlignment - 1) / kTrainingMemoryAlignment * kTrainingMemoryAlignment;
 }
+
+bool UsesTrainingMemory(const TrainingMemoryObject &object) {
+  return !(object.kind == TrainingMemoryObjectKind::kTrainWeight && !object.needs_weight_update_buffer);
+}
 }  // namespace
 
 void TrainingGraphMemoryPlan::Clear() {
@@ -90,7 +94,8 @@ int TrainingGraphMemoryPlan::FinalizeLayout(size_t workspace_bytes, size_t weigh
                     "train-weight layout size overflows.");
   cursor = train_weight_offset + train_weight_bytes;
 
-  persistent_bytes = cursor - persistent_base;
+  // The allocator appends this span to the unaligned workspace, so include the padding before optimizer state.
+  persistent_bytes = cursor - reusable_graph_arena_bytes - workspace_peak_bytes;
   total_bytes = cursor;
   return RET_OK;
 }
@@ -98,7 +103,7 @@ int TrainingGraphMemoryPlan::FinalizeLayout(size_t workspace_bytes, size_t weigh
 int TrainingGraphMemoryPlan::BindTrainWeightOffsets(const std::map<Tensor *, size_t> &relative_offsets) {
   size_t bound_count = 0;
   for (auto &object : objects) {
-    if (object.kind != TrainingMemoryObjectKind::kTrainWeight) {
+    if (object.kind != TrainingMemoryObjectKind::kTrainWeight || !object.needs_weight_update_buffer) {
       continue;
     }
     if (!(object.forward_tensor != nullptr)) {
@@ -137,7 +142,7 @@ int TrainingGraphMemoryPlan::Validate() const {
     }
   }
   for (const auto &object : objects) {
-    if (object.lifetime == TrainingMemoryLifetimeKind::kExternal || object.bytes == 0) {
+    if (object.lifetime == TrainingMemoryLifetimeKind::kExternal || object.bytes == 0 || !UsesTrainingMemory(object)) {
       continue;
     }
     if (!(object.offset != kInvalidTrainingMemoryOffset)) {
@@ -155,12 +160,12 @@ int TrainingGraphMemoryPlan::Validate() const {
   }
   for (size_t lhs_index = 0; lhs_index < objects.size(); ++lhs_index) {
     const auto &lhs = objects.at(lhs_index);
-    if (lhs.lifetime == TrainingMemoryLifetimeKind::kExternal || lhs.bytes == 0) {
+    if (lhs.lifetime == TrainingMemoryLifetimeKind::kExternal || lhs.bytes == 0 || !UsesTrainingMemory(lhs)) {
       continue;
     }
     for (size_t rhs_index = lhs_index + 1; rhs_index < objects.size(); ++rhs_index) {
       const auto &rhs = objects.at(rhs_index);
-      if (rhs.lifetime == TrainingMemoryLifetimeKind::kExternal || rhs.bytes == 0) {
+      if (rhs.lifetime == TrainingMemoryLifetimeKind::kExternal || rhs.bytes == 0 || !UsesTrainingMemory(rhs)) {
         continue;
       }
       const bool lifetime_overlaps = lhs.first_use <= rhs.last_use && rhs.first_use <= lhs.last_use;

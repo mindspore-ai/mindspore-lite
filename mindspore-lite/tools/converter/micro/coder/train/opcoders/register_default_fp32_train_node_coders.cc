@@ -16,14 +16,20 @@
 #include "tools/converter/micro/coder/train/opcoders/concat_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/div_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/conv2d_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/gather_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/conv3d_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/grad_accum_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/loss_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/matmul_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/mul_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/optimizer_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/pad_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/pooling_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/pow_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/reduce_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/resize_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/reshape_train_node_coder.h"
+#include "tools/converter/micro/coder/train/opcoders/slice_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/strided_slice_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/sub_train_node_coder.h"
 #include "tools/converter/micro/coder/train/opcoders/topk_train_node_coder.h"
@@ -60,6 +66,12 @@ int RegisterDefaultFp32TrainNodeCoders(Fp32TrainNodeCoderRegistry *registry) {
   MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_Conv2DFusion,
                                        []() { return std::make_unique<Conv2DTrainNodeCoder>(); }),
                     "register FP32 Conv2DFusion backward coder failed.");
+  // Conv3D is a built-in custom operator (node_type_ == PrimitiveType_Custom), so the type
+  // name "Conv3D" is required to distinguish it from other custom operators.
+  MS_CHECK_RET_CODE(registry->Register(
+                      TrainNodeKind::kBackward, schema::PrimitiveType_Custom,
+                      []() { return std::make_unique<Conv3DTrainNodeCoder>(); }, "Conv3D"),
+                    "register FP32 Conv3D backward coder failed.");
   MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_AddFusion,
                                        []() { return std::make_unique<AddTrainNodeCoder>(); }),
                     "register FP32 Add backward coder failed.");
@@ -93,6 +105,9 @@ int RegisterDefaultFp32TrainNodeCoders(Fp32TrainNodeCoderRegistry *registry) {
   MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_StridedSlice,
                                        []() { return std::make_unique<StridedSliceTrainNodeCoder>(); }),
                     "register FP32 StridedSlice backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_SliceFusion,
+                                       []() { return std::make_unique<SliceTrainNodeCoder>(); }),
+                    "register FP32 Slice backward coder failed.");
   MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_PadFusion,
                                        []() { return std::make_unique<PadTrainNodeCoder>(); }),
                     "register FP32 Pad backward coder failed.");
@@ -102,12 +117,24 @@ int RegisterDefaultFp32TrainNodeCoders(Fp32TrainNodeCoderRegistry *registry) {
   MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_Transpose,
                                        []() { return std::make_unique<TransposeTrainNodeCoder>(); }),
                     "register FP32 Transpose backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_Gather,
+                                       []() { return std::make_unique<GatherTrainNodeCoder>(); }),
+                    "register FP32 Gather backward coder failed.");
   MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_ReduceFusion,
                                        []() { return std::make_unique<ReduceTrainNodeCoder>(); }),
                     "register FP32 Reduce backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_Resize,
+                                       []() { return std::make_unique<ResizeTrainNodeCoder>(); }),
+                    "register FP32 Resize backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_PowFusion,
+                                       []() { return std::make_unique<PowTrainNodeCoder>(); }),
+                    "register FP32 Pow backward coder failed.");
   MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_TopKFusion,
                                        []() { return std::make_unique<TopKTrainNodeCoder>(); }),
                     "register FP32 TopK backward coder failed.");
+  MS_CHECK_RET_CODE(registry->Register(TrainNodeKind::kBackward, schema::PrimitiveType_MaxPoolFusion,
+                                       []() { return std::make_unique<PoolingTrainNodeCoder>(); }),
+                    "register FP32 MaxPool backward coder failed.");
   return RET_OK;
 }
 }  // namespace mindspore::lite::micro

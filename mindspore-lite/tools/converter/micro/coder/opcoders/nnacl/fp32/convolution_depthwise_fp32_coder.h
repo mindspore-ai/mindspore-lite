@@ -49,6 +49,6 @@ class ConvolutionDepthwiseFP32Coder : public Conv2DBaseCoder {
 };
 
 // Depthwise conv requires group == input_channel and output_channel == n * input_channel.
-int CheckDepthwiseValid(ConvParameter *conv_param);
+int CheckDepthwiseValid(const ConvParameter *conv_param);
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_NNACL_FP32_CONVOLUTION_DEPTHWISE_FP32_CODER_H_

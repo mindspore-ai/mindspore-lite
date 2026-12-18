@@ -36,14 +36,15 @@ lite::LiteQuantParam QuantArgForCast(const Tensor *input_tensor, const Tensor *o
 
 int QuantDTypeCastCoder::Prepare(CoderContext *const context) {
   auto *param = reinterpret_cast<QuantDTypeCastParameter *>(parameter_);
-  if (input_tensor_->data_type() != static_cast<TypeId>(param->srcT) ||
-      output_tensor_->data_type() != static_cast<TypeId>(param->dstT)) {
-    MS_LOG(ERROR) << "param data type not supported:"
-                  << " src: " << param->srcT << " dst: " << param->dstT;
-    return RET_ERROR;
+  // tensor dtypes are authoritative for codegen: some graph passes rewrite tensor types
+  // (e.g. uint8->int8 normalization) without syncing every producer/consumer primitive
+  // attr, so a stale src_t/dst_t must not fail codegen
+  src_dtype = input_tensor_->data_type();
+  dst_dtype = output_tensor_->data_type();
+  if (src_dtype != static_cast<TypeId>(param->srcT) || dst_dtype != static_cast<TypeId>(param->dstT)) {
+    MS_LOG(WARNING) << "QuantDTypeCast param src/dst (" << param->srcT << "/" << param->dstT
+                    << ") differ from tensor dtypes (" << src_dtype << "/" << dst_dtype << "), using tensor dtypes";
   }
-  src_dtype = static_cast<TypeId>(param->srcT);
-  dst_dtype = static_cast<TypeId>(param->dstT);
   return RET_OK;
 }
 
@@ -61,15 +62,22 @@ int QuantDTypeCastCoder::DoCode(CoderContext *const context) {
           },
           {
             "quant_dtype_cast_int8.c",
+            "quant_low_memory.c",
           });
   Serializer code;
   code.precision(kPrecision);
   if (src_dtype == TypeId::kNumberTypeInt8 && dst_dtype == TypeId::kNumberTypeFloat32) {
-    code.CodeFunction("DoDequantizeInt8ToFp32", input_tensor_, output_tensor_, quant_arg.scale, quant_arg.zeroPoint,
-                      num_unit_thread);
+    code.CodeFunction(
+      Configurator::GetInstance()->target() == kRiscV ? "DoDequantizeInt8ToFp32LowMemory" : "DoDequantizeInt8ToFp32",
+      input_tensor_, output_tensor_, quant_arg.scale, quant_arg.zeroPoint, num_unit_thread);
   } else if (src_dtype == TypeId::kNumberTypeFloat32 && dst_dtype == TypeId::kNumberTypeInt8) {
-    code.CodeFunction("DoQuantizeFp32ToInt8", input_tensor_, output_tensor_, quant_arg.scale, quant_arg.zeroPoint,
-                      num_unit_thread, static_cast<int32_t>(INT8_MIN), static_cast<int32_t>(INT8_MAX));
+    if (Configurator::GetInstance()->micro_minimal()) {
+      code.CodeFunction("DoQuantizeFp32ToInt8LowMemory", input_tensor_, output_tensor_, quant_arg.scale,
+                        quant_arg.zeroPoint, num_unit_thread);
+    } else {
+      code.CodeFunction("DoQuantizeFp32ToInt8", input_tensor_, output_tensor_, quant_arg.scale, quant_arg.zeroPoint,
+                        num_unit_thread, static_cast<int32_t>(INT8_MIN), static_cast<int32_t>(INT8_MAX));
+    }
   } else if (src_dtype == TypeId::kNumberTypeInt8 && dst_dtype == TypeId::kNumberTypeUInt8) {
     code.CodeFunction("Int8ToUInt8", input_tensor_, output_tensor_, num_unit_thread);
   } else if (src_dtype == TypeId::kNumberTypeUInt8 && dst_dtype == TypeId::kNumberTypeFloat32) {

@@ -19,6 +19,7 @@
 #include "include/errorcode.h"
 #include "nnacl_c/arithmetic_parameter.h"
 #include "nnacl_c/matmul_parameter.h"
+#include "nnacl_c/pooling_parameter.h"
 #include "nnacl_c/reduce_parameter.h"
 #include "schema/inner/ops_generated.h"
 #include "tools/converter/micro/coder/log.h"
@@ -27,8 +28,16 @@
 namespace mindspore::lite::micro {
 namespace {
 constexpr size_t kBinaryInputCount = 2;
+constexpr size_t kSingleOutputCount = 1;
 constexpr size_t kLinearMaximumInputCount = 3;
 constexpr size_t kBiasInputIndex = 2;
+
+// Conv3D input layout: (x, w) or (x, w, b).
+constexpr size_t kConv3DMinimumInputCount = 2;
+constexpr size_t kConv3DMaximumInputCount = 3;
+constexpr size_t kConv3DDataInputIndex = 0;
+constexpr size_t kConv3DWeightInputIndex = 1;
+constexpr size_t kConv3DBiasInputIndex = 2;
 
 class IndexedGradRule final : public GradRule {
  public:
@@ -75,9 +84,28 @@ class LinearGradRule final : public GradRule {
       MS_LOG(ERROR) << "linear parameter is nullptr: node=" << node.name;
       return RET_NULL_PTR;
     }
+    const auto &forward_tensors = context.training_graph->forward_tensors;
+    if (!(node.inputs.at(0) < forward_tensors.size() && node.inputs.at(1) < forward_tensors.size())) {
+      MS_LOG(ERROR) << "linear input tensor id is out of range: node=" << node.name;
+      return RET_ERROR;
+    }
+    if (!(!forward_tensors.at(node.inputs.at(0)).is_const && forward_tensors.at(node.inputs.at(1)).is_const)) {
+      MS_LOG(ERROR) << "FP32 linear backward currently supports only data input 0 and const weight input 1"
+                       ": node="
+                    << node.name;
+      return RET_NOT_SUPPORT;
+    }
     result->differentiable_input_indices = {0};
     result->trainable_input_indices = {1};
     if (node.inputs.size() == kLinearMaximumInputCount) {
+      if (!(node.inputs.at(kBiasInputIndex) < forward_tensors.size())) {
+        MS_LOG(ERROR) << "linear bias tensor id is out of range: node=" << node.name;
+        return RET_ERROR;
+      }
+      if (!(forward_tensors.at(node.inputs.at(kBiasInputIndex)).is_const)) {
+        MS_LOG(ERROR) << "FP32 linear backward currently requires const bias input 2: node=" << node.name;
+        return RET_NOT_SUPPORT;
+      }
       result->trainable_input_indices.emplace_back(kBiasInputIndex);
     }
     result->retained_input_indices = {0, 1};
@@ -149,6 +177,112 @@ class ReduceGradRule final : public GradRule {
     result->differentiable_input_indices = {0};
     result->trainable_input_indices.clear();
     result->retained_input_indices.clear();
+    return RET_OK;
+  }
+};
+
+class ResizeGradRule final : public GradRule {
+ public:
+  int Build(const GradRuleContext &context, GradRuleResult *result) const override {
+    MS_CHECK_TRUE_MSG(context.forward_node != nullptr && result != nullptr, RET_NULL_PTR,
+                      "Resize forward node or result is nullptr.");
+    const auto &node = *context.forward_node;
+    if (!(!node.inputs.empty() && node.outputs.size() == 1)) {
+      MS_LOG(ERROR) << "FP32 Resize requires a data input and one output: " << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    result->differentiable_input_indices = {0};
+    result->trainable_input_indices.clear();
+    result->retained_input_indices.clear();
+    result->retained_output_indices.clear();
+    return RET_OK;
+  }
+};
+
+class PowGradRule final : public GradRule {
+ public:
+  int Build(const GradRuleContext &context, GradRuleResult *result) const override {
+    MS_CHECK_TRUE_MSG(context.forward_node != nullptr && context.training_graph != nullptr && result != nullptr,
+                      RET_NULL_PTR, "Pow forward node, graph, or result is nullptr.");
+    const auto &node = *context.forward_node;
+    if (!(node.inputs.size() == kBinaryInputCount && node.outputs.size() == kSingleOutputCount)) {
+      MS_LOG(ERROR) << "FP32 Pow requires two inputs and one output: " << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    const auto &tensors = context.training_graph->forward_tensors;
+    if (!(node.inputs[0] < tensors.size() && node.inputs[1] < tensors.size())) {
+      MS_LOG(ERROR) << "Pow input tensor id is out of range: " << node.name;
+      return RET_ERROR;
+    }
+    result->differentiable_input_indices = {0};
+    if (!tensors.at(node.inputs[1]).is_const) {
+      result->differentiable_input_indices.emplace_back(1);
+    }
+    result->trainable_input_indices.clear();
+    result->retained_input_indices = {0, 1};
+    result->retained_output_indices = {0};
+    return RET_OK;
+  }
+};
+
+// MaxPool backward: dX routes dy to the argmax of each window, so the forward
+// input must stay alive; a fused ReLU additionally needs the forward output to
+// mask contributions of non-positive pooled values.
+class PoolingGradRule final : public GradRule {
+ public:
+  int Build(const GradRuleContext &context, GradRuleResult *result) const override {
+    MS_CHECK_TRUE_MSG(context.forward_node != nullptr && context.forward_node->op_coder != nullptr, RET_NULL_PTR,
+                      "MaxPool forward node or coder is nullptr.");
+    MS_CHECK_TRUE_MSG(context.training_graph != nullptr, RET_NULL_PTR, "MaxPool training graph is nullptr.");
+    MS_CHECK_TRUE_MSG(result != nullptr, RET_NULL_PTR, "MaxPool GradRule result is nullptr.");
+    const auto &node = *context.forward_node;
+    if (!(node.inputs.size() == 1 && node.outputs.size() == 1)) {
+      MS_LOG(ERROR) << "FP32 MaxPool backward requires one input and one output: node=" << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    const auto *parameter = reinterpret_cast<const PoolingParameter *>(node.op_coder->get_parameter());
+    if (!(parameter != nullptr)) {
+      MS_LOG(ERROR) << "MaxPool parameter is nullptr: node=" << node.name;
+      return RET_NULL_PTR;
+    }
+    if (!(parameter->pool_mode_ == PoolMode_MaxPool)) {
+      MS_LOG(ERROR) << "FP32 MaxPool backward supports only MaxPool mode: node=" << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    if (!(parameter->act_type_ == ActType_No || parameter->act_type_ == ActType_Relu)) {
+      MS_LOG(ERROR) << "FP32 MaxPool backward only supports no activation or ReLU: node=" << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    const auto &tensors = context.training_graph->forward_tensors;
+    if (!(node.inputs.front() < tensors.size())) {
+      MS_LOG(ERROR) << "MaxPool input tensor id is out of range: node=" << node.name;
+      return RET_ERROR;
+    }
+    const auto *input = tensors.at(node.inputs.front()).tensor;
+    if (!(input != nullptr)) {
+      MS_LOG(ERROR) << "MaxPool input tensor is nullptr: node=" << node.name;
+      return RET_NULL_PTR;
+    }
+    if (!(input->data_type() == kNumberTypeFloat32)) {
+      MS_LOG(ERROR) << "FP32 MaxPool backward requires float32 input: node=" << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    if (!(input->shape().size() == DIMENSION_4D)) {
+      MS_LOG(ERROR) << "FP32 MaxPool backward requires rank-4 NHWC input: node=" << node.name
+                    << ", rank=" << input->shape().size();
+      return RET_NOT_SUPPORT;
+    }
+    if (!(!tensors.at(node.inputs.front()).is_const)) {
+      MS_LOG(ERROR) << "FP32 MaxPool backward requires a non-const input: node=" << node.name;
+      return RET_NOT_SUPPORT;
+    }
+    result->differentiable_input_indices = {0};
+    result->trainable_input_indices.clear();
+    result->retained_input_indices = {0};
+    result->retained_output_indices.clear();
+    if (parameter->act_type_ == ActType_Relu) {
+      result->retained_output_indices.emplace_back(0);
+    }
     return RET_OK;
   }
 };
@@ -247,6 +381,52 @@ class CastGradRule final : public GradRule {
     return RET_OK;
   }
 };
+
+// FP32 GradRule for Conv3D.
+//
+// Index sets:
+//   differentiable_input_indices = {0}    x receives the upstream activation gradient
+//   trainable_input_indices      = {1}    weight w, plus input 2 (bias) when present
+//   retained_input_indices       = {0,1}  dX needs w, dW needs x
+//   retained_output_indices      = {}     backward needs no forward output
+//
+// Conv3D is identified on the lite graph by PrimitiveType_Custom plus the type name "Conv3D"
+// (see enum 191 and the MSOp2SchemaOp overload in src/common/ops/ops_utils.cc), so it is
+// registered under the composite (primitive_type, builtin_custom_type) key to avoid
+// displacing other custom operators.
+//
+// Structural tensors: stride/pad/format are node attributes, not input tensors, and are
+// naturally out of differentiation. dtype/rank/attribute validity and output-shape
+// consistency are checked by Conv3DTrainNodeCoder::Prepare() instead: a GradRule may lack
+// full gradient information during analysis, and the framework requires analysis calls
+// (without output_grad_ids) and construction calls to return identical index sets
+// (enforced by SameGradRuleResult in training_graph_builder.cc).
+class Conv3DGradRule final : public GradRule {
+ public:
+  int Build(const GradRuleContext &context, GradRuleResult *result) const override {
+    MS_CHECK_TRUE_MSG(context.forward_node != nullptr, RET_NULL_PTR, "Conv3D forward node is nullptr.");
+    MS_CHECK_TRUE_MSG(result != nullptr, RET_NULL_PTR, "Conv3D GradRule result is nullptr.");
+    const auto &node = *context.forward_node;
+    if (!(kConv3DMinimumInputCount <= node.inputs.size() && node.inputs.size() <= kConv3DMaximumInputCount)) {
+      MS_LOG(ERROR) << "FP32 Conv3D backward requires data, weight and an optional bias input: node=" << node.name
+                    << ", inputs=" << node.inputs.size();
+      return RET_NOT_SUPPORT;
+    }
+    if (!(node.outputs.size() == 1)) {
+      MS_LOG(ERROR) << "FP32 Conv3D backward requires exactly one output: node=" << node.name
+                    << ", outputs=" << node.outputs.size();
+      return RET_NOT_SUPPORT;
+    }
+    result->differentiable_input_indices = {kConv3DDataInputIndex};
+    result->trainable_input_indices = {kConv3DWeightInputIndex};
+    if (node.inputs.size() == kConv3DMaximumInputCount) {
+      result->trainable_input_indices.emplace_back(kConv3DBiasInputIndex);
+    }
+    result->retained_input_indices = {kConv3DDataInputIndex, kConv3DWeightInputIndex};
+    result->retained_output_indices.clear();
+    return RET_OK;
+  }
+};
 }  // namespace
 
 Fp32GradRuleRegistry *Fp32GradRuleRegistry::GetInstance() {
@@ -254,18 +434,21 @@ Fp32GradRuleRegistry *Fp32GradRuleRegistry::GetInstance() {
   return &registry;
 }
 
-int Fp32GradRuleRegistry::Register(int primitive_type, GradRuleCreator creator) {
+int Fp32GradRuleRegistry::Register(int primitive_type, GradRuleCreator creator,
+                                   const std::string &builtin_custom_type) {
   MS_CHECK_TRUE_MSG(creator != nullptr, RET_NULL_PTR, "grad rule creator is nullptr.");
-  auto result = creators_.emplace(primitive_type, std::move(creator));
+  auto result = creators_.emplace(std::make_pair(primitive_type, builtin_custom_type), std::move(creator));
   if (!result.second) {
-    MS_LOG(ERROR) << "duplicate FP32 grad rule registration: " << primitive_type;
+    MS_LOG(ERROR) << "duplicate FP32 grad rule registration: " << primitive_type
+                  << " custom_type=" << builtin_custom_type;
     return RET_ERROR;
   }
   return RET_OK;
 }
 
-std::unique_ptr<GradRule> Fp32GradRuleRegistry::Create(int primitive_type) const {
-  auto iter = creators_.find(primitive_type);
+std::unique_ptr<GradRule> Fp32GradRuleRegistry::Create(int primitive_type,
+                                                       const std::string &builtin_custom_type) const {
+  auto iter = creators_.find(std::make_pair(primitive_type, builtin_custom_type));
   return iter == creators_.end() ? nullptr : iter->second();
 }
 
@@ -284,6 +467,9 @@ int RegisterBuiltinFp32GradRules() {
   MS_CHECK_RET_CODE(
     registry->Register(schema::PrimitiveType_Conv2DFusion, []() { return std::make_unique<Conv2DGradRule>(); }),
     "register Conv2DFusion FP32 grad rule failed.");
+  MS_CHECK_RET_CODE(registry->Register(
+                      schema::PrimitiveType_Custom, []() { return std::make_unique<Conv3DGradRule>(); }, "Conv3D"),
+                    "register Conv3D FP32 grad rule failed.");
   MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_Activation,
                                        []() {
                                          return std::make_unique<IndexedGradRule>(
@@ -320,6 +506,12 @@ int RegisterBuiltinFp32GradRules() {
                                            std::vector<size_t>{0}, std::vector<size_t>{}, std::vector<size_t>{});
                                        }),
                     "register StridedSlice FP32 grad rule failed.");
+  MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_SliceFusion,
+                                       []() {
+                                         return std::make_unique<IndexedGradRule>(
+                                           std::vector<size_t>{0}, std::vector<size_t>{}, std::vector<size_t>{});
+                                       }),
+                    "register SliceFusion FP32 grad rule failed.");
   MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_PadFusion,
                                        []() {
                                          return std::make_unique<IndexedGradRule>(
@@ -372,6 +564,15 @@ int RegisterBuiltinFp32GradRules() {
   MS_CHECK_RET_CODE(
     registry->Register(schema::PrimitiveType_ReduceFusion, []() { return std::make_unique<ReduceGradRule>(); }),
     "register ReduceFusion FP32 grad rule failed.");
+  MS_CHECK_RET_CODE(
+    registry->Register(schema::PrimitiveType_Resize, []() { return std::make_unique<ResizeGradRule>(); }),
+    "register Resize FP32 grad rule failed.");
+  MS_CHECK_RET_CODE(
+    registry->Register(schema::PrimitiveType_PowFusion, []() { return std::make_unique<PowGradRule>(); }),
+    "register PowFusion FP32 grad rule failed.");
+  MS_CHECK_RET_CODE(
+    registry->Register(schema::PrimitiveType_MaxPoolFusion, []() { return std::make_unique<PoolingGradRule>(); }),
+    "register MaxPoolFusion FP32 grad rule failed.");
   MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_TopKFusion,
                                        []() {
                                          return std::make_unique<IndexedGradRule>(
@@ -379,6 +580,13 @@ int RegisterBuiltinFp32GradRules() {
                                            std::vector<size_t>{1});
                                        }),
                     "register TopKFusion FP32 grad rule failed.");
+  MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_Gather,
+                                       []() {
+                                         return std::make_unique<IndexedGradRule>(
+                                           std::vector<size_t>{0}, std::vector<size_t>{}, std::vector<size_t>{1},
+                                           std::vector<size_t>{});
+                                       }),
+                    "register Gather FP32 grad rule failed.");
   MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_Cast, []() { return std::make_unique<CastGradRule>(); }),
                     "register Cast FP32 grad rule failed.");
   MS_CHECK_RET_CODE(registry->Register(schema::PrimitiveType_Equal,

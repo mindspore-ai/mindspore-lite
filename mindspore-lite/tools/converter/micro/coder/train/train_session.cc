@@ -191,11 +191,8 @@ int CoderTrainSession::EmitTrainingCode() {
 
 int CoderTrainSession::FinalizeTrainingMemoryPlan() {
   MS_CHECK_TRUE_MSG(training_memory_plan_ != nullptr, RET_NULL_PTR, "training graph memory plan is nullptr.");
-  const size_t train_weight_bytes =
-    TrainWeightBufferSize(allocator_->saved_weights(), allocator_->tensors_map()) + context_->weight_buffer_size();
-  MS_CHECK_RET_CODE(training_memory_plan_->FinalizeLayout(allocator_->workspace_size(), train_weight_bytes),
-                    "finalize TrainingGraph memory layout failed.");
   std::set<Tensor *> active_train_weights;
+  std::set<Tensor *> updatable_train_weight_tensors;
   for (const auto &object : training_memory_plan_->objects) {
     if (object.kind != TrainingMemoryObjectKind::kTrainWeight) {
       continue;
@@ -208,31 +205,48 @@ int CoderTrainSession::FinalizeTrainingMemoryPlan() {
       MS_LOG(ERROR) << "duplicate active train-weight object: " << object.name;
       return RET_ERROR;
     }
+    if (object.needs_weight_update_buffer) {
+      updatable_train_weight_tensors.emplace(object.forward_tensor);
+    }
   }
 
+  std::map<std::string, Tensor *> updatable_train_weights;
   std::map<Tensor *, size_t> train_weight_offsets;
-  std::set<Tensor *> canonical_train_weights;
+  std::set<Tensor *> canonical_updatable_train_weights;
   size_t train_weight_cursor = 0;
   const auto tensors_map = allocator_->tensors_map();
   for (const auto &item : allocator_->saved_weights()) {
     if (!IsTrainWeightTensor(item.first, item.second, tensors_map)) {
       continue;
     }
+    if (updatable_train_weight_tensors.find(item.second) == updatable_train_weight_tensors.end()) {
+      continue;
+    }
     train_weight_cursor = TrainWeightAlignedOffset(train_weight_cursor);
-    if (!(canonical_train_weights.emplace(item.second).second)) {
-      MS_LOG(ERROR) << "duplicate canonical train-weight tensor: " << item.second->tensor_name();
+    if (!(canonical_updatable_train_weights.emplace(item.second).second)) {
+      MS_LOG(ERROR) << "duplicate updatable train-weight tensor: " << item.second->tensor_name();
       return RET_ERROR;
     }
-    if (active_train_weights.find(item.second) != active_train_weights.end()) {
-      if (!(train_weight_offsets.emplace(item.second, train_weight_cursor).second)) {
-        MS_LOG(ERROR) << "duplicate active train-weight offset: " << item.second->tensor_name();
-        return RET_ERROR;
-      }
+    if (!(updatable_train_weights.emplace(item.first, item.second).second)) {
+      MS_LOG(ERROR) << "duplicate updatable train-weight symbol: " << item.first;
+      return RET_ERROR;
     }
-    // Frozen canonical weights still occupy their generated model_params[]
-    // segment even though they have no gradient or optimizer state.
+    if (!(train_weight_offsets.emplace(item.second, train_weight_cursor).second)) {
+      MS_LOG(ERROR) << "duplicate updatable train-weight offset: " << item.second->tensor_name();
+      return RET_ERROR;
+    }
     train_weight_cursor += item.second->Size();
   }
+  if (!(canonical_updatable_train_weights.size() == updatable_train_weight_tensors.size())) {
+    MS_LOG(ERROR) << "some updatable train weights have no generated default weight: expected="
+                  << updatable_train_weight_tensors.size() << ", mapped=" << canonical_updatable_train_weights.size();
+    return RET_ERROR;
+  }
+  context_->set_updatable_train_weights(updatable_train_weights);
+  const size_t train_weight_bytes =
+    TrainWeightBufferSize(updatable_train_weights, tensors_map) + context_->weight_buffer_size();
+  MS_CHECK_RET_CODE(training_memory_plan_->FinalizeLayout(allocator_->workspace_size(), train_weight_bytes),
+                    "finalize TrainingGraph memory layout failed.");
   MS_CHECK_RET_CODE(training_memory_plan_->BindTrainWeightOffsets(train_weight_offsets),
                     "bind canonical train-weight offsets failed.");
   MS_CHECK_RET_CODE(training_memory_plan_->Validate(), "validate TrainingGraph memory layout failed.");

@@ -107,11 +107,11 @@ int LstmFP32Coder::InitParam() {
   lstm_param_->batch_ = in_shape.at(1);
   lstm_param_->input_size_ = in_shape.at(kTwo);
 
-  auto weight_i = input_tensors_.at(1);
+  const auto *weight_i = input_tensors_.at(1);
   MS_ASSERT(weight_i != nullptr);
   std::vector<int> w_shape = weight_i->shape();
   lstm_param_->hidden_size_ = w_shape.at(SECOND_INPUT) / kFour;
-  auto weight_h = input_tensors_.at(THIRD_INPUT);
+  const auto *weight_h = input_tensors_.at(THIRD_INPUT);
   std::vector<int> h_shape = weight_h->shape();
   lstm_param_->output_size_ = h_shape.back();
   lstm_param_->output_step_ = lstm_param_->bidirectional_ ? kTwo * lstm_param_->batch_ * lstm_param_->output_size_

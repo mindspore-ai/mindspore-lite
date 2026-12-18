@@ -52,3 +52,20 @@ void Concat(void **input, int input_num, int axis, int **inputs_output_shape, si
     axis_offset += inputs_output_shape[i][axis];
   }
 }
+
+void ConcatLowMemory(void **input, int input_num, int axis, int **inputs_output_shape, void *output,
+                     int before_axis_size, int after_axis_size) {
+  int axis_offset = 0;
+  uint8_t *dst_base = output;
+  int output_stride = after_axis_size * inputs_output_shape[input_num][axis];
+  for (int i = 0; i < input_num; ++i) {
+    const uint8_t *src_base = input[i];
+    int input_stride = after_axis_size * inputs_output_shape[i][axis];
+    for (int j = 0; j < before_axis_size; j++) {
+      const uint8_t *src = src_base + j * input_stride;
+      uint8_t *dst = dst_base + j * output_stride + axis_offset * after_axis_size;
+      memcpy(dst, src, input_stride);
+    }
+    axis_offset += inputs_output_shape[i][axis];
+  }
+}

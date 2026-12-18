@@ -15,11 +15,17 @@
  */
 
 #include "nnacl_c/int8/add_int8.h"
+#include <math.h>
 #include "nnacl_c/intrinsics/ms_simd_instructions.h"
 #ifdef ENABLE_AVX
 #include "nnacl_c/intrinsics/avx/common_utils.h"
 #endif
 #include "nnacl_c/int8/fixed_point.h"
+#ifdef __cplusplus
+#if __cplusplus
+extern "C" {
+#endif
+#endif
 
 #ifdef ENABLE_ARM
 void AddInt8InputRounding(int32x4_t *in1, int32x4_t *in2, int32x4_t *in3, int32x4_t *in4, const int32x4_t left_vec,
@@ -158,6 +164,30 @@ void AddInt8(const int8_t *input0, const int8_t *input1, int8_t *output, int siz
     output[index] = (int8_t)MSMAX(params->min_, MSMIN(out, params->max_));
   }
   return;
+}
+
+void AddInt8LowMemory(const int8_t *input0, const int8_t *input1, int8_t *output, int size, int out_zp,
+                      float in0_multiplier, float in1_multiplier, int32_t in0_zp, int32_t in1_zp, int32_t min_value,
+                      int32_t max_value) {
+  for (int index = 0; index < size; index++) {
+    float in0 = (input0[index] - in0_zp) * in0_multiplier;
+    float in1 = (input1[index] - in1_zp);
+    int32_t out = round(in1_multiplier * (in0 + in1)) + out_zp;
+    out = MSMAX(min_value, MSMIN(max_value, out));
+    output[index] = (int8_t)out;
+  }
+}
+
+void AddScalarInt8LowMemory(const int8_t *tensor_in, const int8_t *element_ptr, int8_t *output, int size, int out_zp,
+                            float tensor_multiplier, float element_multiplier, int32_t tensor_zp, int32_t element_zp,
+                            int32_t min_value, int32_t max_value) {
+  float element = *element_ptr - element_zp;
+  for (int index = 0; index < size; index++) {
+    float tensor = (tensor_in[index] - tensor_zp) * tensor_multiplier;
+    int32_t out = round(element_multiplier * (tensor + element)) + out_zp;
+    out = MSMAX(min_value, MSMIN(max_value, out));
+    output[index] = (int8_t)out;
+  }
 }
 
 void AddOptInt8(const int8_t *ptr_in, const int8_t element_in, int8_t *output, int size,
@@ -531,4 +561,9 @@ void AddOptInt8_AVX2(const int8_t *ptr_in, const int8_t element_in, int8_t *outp
   }
   return;
 }
+#endif
+#ifdef __cplusplus
+#if __cplusplus
+}
+#endif
 #endif

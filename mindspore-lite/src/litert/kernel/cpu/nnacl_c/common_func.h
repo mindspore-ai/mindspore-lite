@@ -37,8 +37,7 @@ int Offset4d(const int *shape, const int *dims);
 int64_t Offset6d(const int *shape, const int *dims);
 
 static inline bool isAddOverflow(int32_t x, int32_t y) {
-  int32_t sum = x + y;
-  return (x > 0 && y > 0 && sum < 0) || (x < 0 && y < 0 && sum > 0);
+  return (x > 0 && y > (INT32_MAX - x)) || (x < 0 && y < (INT32_MIN - x));
 }
 
 static inline bool isMulOverflow(int32_t x, int32_t y) {

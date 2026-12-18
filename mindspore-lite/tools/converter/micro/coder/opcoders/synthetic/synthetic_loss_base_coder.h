@@ -58,6 +58,9 @@ class SyntheticLossBaseCoder : public OperatorCoder {
   int PrepareCommonLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const;
   int PrepareSoftmaxLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const;
   int PrepareMseLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const;
+  int PrepareCrossEntropyLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const;
+  int PrepareNllLossCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const;
+  int PrepareBceWithLogitsCodegenInfo(const MicroTrainParam &train_param, LossCodegenInfo *info) const;
 };
 
 int CreateSyntheticLossNode(CoderGraph *coder_graph, OperatorCoder *loss_input_coder, Target target,

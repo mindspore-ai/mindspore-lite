@@ -17,6 +17,18 @@
 #include "coder/generator/component/const_blocks/msession.h"
 
 namespace mindspore::lite::micro {
+const char model_runtime_other_source_minimal[] = R"RAW(
+MSTensorHandleArray MSModelGetInputs(const MSModelHandle model) {
+  MicroModel *micro_model = (MicroModel *)model;
+  return micro_model->inputs;
+}
+
+MSTensorHandleArray MSModelGetOutputs(const MSModelHandle model) {
+  MicroModel *micro_model = (MicroModel *)model;
+  return micro_model->outputs;
+}
+)RAW";
+
 const char model_runtime_other_source[] = R"RAW(
 MSTensorHandleArray MSModelGetInputs(const MSModelHandle model) {
   MicroModel *micro_model = (MicroModel *)model;

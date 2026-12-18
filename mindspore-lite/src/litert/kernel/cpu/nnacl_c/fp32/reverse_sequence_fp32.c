@@ -1,5 +1,5 @@
 /**
- * Copyright 2020 Huawei Technologies Co., Ltd
+ * Copyright 2020-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -26,9 +26,6 @@ void ReverseSequence(const float *input0, const void *input1, float *output, Rev
       float *out_batch = out + batch * para->output_stride_[para->batch_axis_];
       int32_t seq_length = para->is_seq_length_int32_ ? *((int32_t *)input1 + batch) : *((int64_t *)input1 + batch);
       NNACL_CHECK_TRUE_RET_VOID(seq_length >= 0 && seq_length <= para->input_shape0_[para->seq_axis_]);
-      if (!seq_length) {
-        continue;
-      }
       for (int n = 0; n < seq_length; ++n) {
         const float *in_seq = in_batch + (seq_length - 1 - n) * seq_stride;
         float *out_seq = out_batch + n * seq_stride;

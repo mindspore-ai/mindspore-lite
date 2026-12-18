@@ -1,5 +1,5 @@
 /**
- * Copyright 2020 Huawei Technologies Co., Ltd
+ * Copyright 2020-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -33,15 +33,18 @@ void GruStepUnit(float *output, float *update_gate, float *reset_gate, float *hi
   float *state_gate = buffer[3];
   bool is_vec = gru_param->batch_ == 1;
 
+  // Packed recurrent gates have padded columns, while gate activations use the logical hidden size.
+  const int state_columns = is_vec ? gru_param->hidden_size_ : gru_param->state_col_align_;
+  const size_t weight_stride = (size_t)state_columns * gru_param->hidden_size_;
   const float *state_update_weight = state_weight;
-  const float *state_reset_weight = state_weight + gru_param->hidden_size_ * gru_param->hidden_size_;
-  const float *state_hidden_weight = state_weight + gru_param->hidden_size_ * gru_param->hidden_size_ * 2;
+  const float *state_reset_weight = state_weight + weight_stride;
+  const float *state_hidden_weight = state_weight + weight_stride * 2;
   float *state_update_gate = state_gate;
   float *state_reset_gate = state_gate + gru_param->batch_ * gru_param->hidden_size_;
   float *state_hidden_buffer = state_gate + gru_param->batch_ * gru_param->hidden_size_ * 2;
   const float *state_update_bias = state_bias;
-  const float *state_reset_bias = state_bias + gru_param->hidden_size_;
-  const float *state_hidden_bias = state_bias + gru_param->hidden_size_ * 2;
+  const float *state_reset_bias = state_bias + state_columns;
+  const float *state_hidden_bias = state_bias + state_columns * 2;
 
   // state * weight
   if (is_vec) {

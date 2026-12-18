@@ -20,6 +20,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <string>
+#include <tuple>
 #include <utility>
 #include "tools/converter/micro/coder/train/train_node_coder.h"
 
@@ -28,13 +30,19 @@ class Fp32TrainNodeCoderRegistry {
  public:
   using Creator = std::function<std::unique_ptr<TrainNodeCoder>()>;
 
-  int Register(TrainNodeKind kind, int primitive_type, Creator creator);
+  // builtin_custom_type is non-empty only for built-in custom operators (node_type_ ==
+  // schema::PrimitiveType_Custom, e.g. "Conv3D"); the default "" keeps existing registration
+  // and lookup behavior unchanged. The dimension matches Fp32GradRuleRegistry and the forward
+  // OpCoderFactory's CoderKey::builtin_custom_type_.
+  int Register(TrainNodeKind kind, int primitive_type, Creator creator, const std::string &builtin_custom_type = "");
   std::unique_ptr<TrainNodeCoder> Create(const TrainNode &node) const;
 
  private:
-  static int RegistryPrimitiveType(const TrainNode &node);
+  // Composite registry key: (kind, primitive_type, builtin_custom_type). Non-backward nodes
+  // carry no primitive/custom information and collapse to the original constant key.
+  static std::tuple<TrainNodeKind, int, std::string> RegistryKey(const TrainNode &node);
 
-  std::map<std::pair<TrainNodeKind, int>, Creator> creators_;
+  std::map<std::tuple<TrainNodeKind, int, std::string>, Creator> creators_;
 };
 
 int RegisterDefaultFp32TrainNodeCoders(Fp32TrainNodeCoderRegistry *registry);

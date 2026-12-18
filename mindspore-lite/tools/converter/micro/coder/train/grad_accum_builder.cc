@@ -102,8 +102,8 @@ int GradAccumBuilder::ResolveGradient(TrainTensorId tensor_id, TrainingGraph *gr
   GradTensor accumulated_grad;
   accumulated_grad.id = graph->grad_tensors.size();
   accumulated_grad.forward_tensor_id = tensor_id;
-  accumulated_grad.role = forward_tensor.is_trainable_weight ? GradTensorRole::kAccumulatedParameterGrad
-                                                             : GradTensorRole::kAccumulatedActivationGrad;
+  accumulated_grad.role = forward_tensor.is_active_train_weight ? GradTensorRole::kAccumulatedParameterGrad
+                                                                : GradTensorRole::kAccumulatedActivationGrad;
   accumulated_grad.name = forward_tensor.name + "_accumulated_grad";
   accumulated_grad.forward_tensor = forward_tensor.tensor;
   accumulated_grad.data_type = kNumberTypeFloat32;

@@ -83,11 +83,13 @@ class NNaclFp32Serializer : public Serializer {
   void CodeStruct(const std::string &name, const SoftmaxParameter &softmax_parameter);
   void CodeStruct(const std::string &name, const BatchNormStruct &bn_struct);
   void CodeStruct(const std::string &name, const InstanceNormParameter &param);
+  void CodeStruct(const std::string &name, const Conv1DInferParameter &param);
+  void CodeStruct(const std::string &name, const Conv1DInferParameter32 &param);
+  void CodeStruct(const std::string &name, const InstanceNormInferParameter &param);
+  void CodeStruct(const std::string &name, const InstanceNormInferParameter32 &param);
   void CodeStruct(const std::string &name, const L2NormParameter &param);
   void CodeStruct(const std::string &name, const ArithmeticParameter &arithmetic_parameter);
   void CodeStruct(const std::string &name, const ConvParameter &conv_parameter);
-  void CodeStruct(const std::string &name, const Conv1DInferParameter &param);
-  void CodeStruct(const std::string &name, const Conv1DInferParameter32 &param);
   void CodeStruct(const std::string &name, const MatMulParameter &mat_mul_parameter);
   void CodeStruct(const std::string &name, const MicroMatmulParameter &micro_matmul_parameter);
   void CodeStruct(const std::string &name, const LstmParameter &lstm_parameter);
@@ -100,7 +102,7 @@ class NNaclFp32Serializer : public Serializer {
   void CodeStruct(const std::string &name, const StridedSliceParameter &strided_slice_parameter);
   void CodeStruct(const std::string &name, const ArithmeticWrapperInfo &arithmetic_wrapper_info);
   void CodeStruct(const std::string &name, const SpliceWrapperParam &splice_param);
-  void CodeStruct(const std::string &name, const TransFuncStr trans_func_str);
+  void CodeStruct(const std::string &name, const TransFuncStr &trans_func_str);
   void CodeStruct(const std::string &name, const GroupNormParameter &gn_param);
   void CodeStruct(const std::string &name, const ActivationParameter &activation_parameter);
   void CodeStruct(const std::string &name, const PowParameter &pow_parameter);

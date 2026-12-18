@@ -18,29 +18,43 @@
 #include <mutex>
 #include "include/errorcode.h"
 #include "tools/converter/micro/coder/log.h"
+#include "tools/converter/micro/coder/train/training_backend_registry.h"
 
 namespace mindspore::lite::micro {
 namespace {
 constexpr int kNonBackwardRegistryKey = 0;
 }  // namespace
 
-int Fp32TrainNodeCoderRegistry::Register(TrainNodeKind kind, int primitive_type, Creator creator) {
+int Fp32TrainNodeCoderRegistry::Register(TrainNodeKind kind, int primitive_type, Creator creator,
+                                         const std::string &builtin_custom_type) {
   MS_CHECK_TRUE_MSG(creator != nullptr, RET_NULL_PTR, "TrainNodeCoder creator is nullptr.");
-  const auto key = std::make_pair(kind, kind == TrainNodeKind::kBackward ? primitive_type : kNonBackwardRegistryKey);
+  // Non-backward nodes carry no primitive/custom information and collapse to the original
+  // constant key, preserving the behavior from before this dimension existed.
+  const bool is_backward = kind == TrainNodeKind::kBackward;
+  const auto key = std::make_tuple(kind, is_backward ? primitive_type : kNonBackwardRegistryKey,
+                                   is_backward ? builtin_custom_type : std::string{});
   if (!(creators_.emplace(key, std::move(creator)).second)) {
     MS_LOG(ERROR) << "duplicate FP32 TrainNodeCoder registration: kind=" << static_cast<int>(kind)
-                  << ", primitive_type=" << primitive_type;
+                  << ", primitive_type=" << primitive_type << ", custom_type=" << builtin_custom_type;
     return RET_ERROR;
   }
   return RET_OK;
 }
 
-int Fp32TrainNodeCoderRegistry::RegistryPrimitiveType(const TrainNode &node) {
-  return node.kind == TrainNodeKind::kBackward ? node.primitive_type : kNonBackwardRegistryKey;
+std::tuple<TrainNodeKind, int, std::string> Fp32TrainNodeCoderRegistry::RegistryKey(const TrainNode &node) {
+  if (node.kind != TrainNodeKind::kBackward) {
+    return std::make_tuple(node.kind, kNonBackwardRegistryKey, std::string{});
+  }
+  // Built-in custom operators (e.g. Conv3D) always carry node_type_ ==
+  // schema::PrimitiveType_Custom; the type name must be part of the key so distinct custom
+  // operators do not displace each other.
+  const std::string custom_type =
+    node.forward_node == nullptr ? std::string{} : BuiltinCustomTypeOf(*node.forward_node);
+  return std::make_tuple(node.kind, node.primitive_type, custom_type);
 }
 
 std::unique_ptr<TrainNodeCoder> Fp32TrainNodeCoderRegistry::Create(const TrainNode &node) const {
-  auto iter = creators_.find(std::make_pair(node.kind, RegistryPrimitiveType(node)));
+  auto iter = creators_.find(RegistryKey(node));
   return iter == creators_.end() ? nullptr : iter->second();
 }
 

@@ -1,5 +1,5 @@
 /**
- * Copyright 2020 Huawei Technologies Co., Ltd
+ * Copyright 2020-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,6 +23,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+void Int8ConcatLowMemory(const int8_t *const *inputs, int8_t *output, int32_t real_dst_count, int32_t input_num,
+                         const int32_t *axis_size, int32_t after_axis_size, const float *multiplier,
+                         const int32_t *zp_in, int32_t zp_out);
 void Int8Concat(int8_t **inputs, int8_t *output, const ConcatParameter *para, int axis, int64_t real_dst_count,
                 int task_id, int input_num, int64_t count_unit, int64_t after_axis_size, int **input_shapes,
                 const int32_t *output_shape);

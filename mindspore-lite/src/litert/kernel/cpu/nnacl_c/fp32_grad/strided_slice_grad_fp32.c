@@ -36,8 +36,11 @@ void StridedSliceGradFp32(const float *dy, float *dx, const int32_t *input_shape
     for (int axis = rank - 1; axis >= 0; --axis) {
       const size_t output_coordinate = remaining % (size_t)output_shape[axis];
       remaining /= (size_t)output_shape[axis];
-      const size_t input_coordinate = (size_t)begins[axis] + output_coordinate * (size_t)strides[axis];
-      input_offset += input_coordinate * input_stride;
+      const int64_t input_coordinate = (int64_t)begins[axis] + (int64_t)output_coordinate * strides[axis];
+      if (input_coordinate < 0 || input_coordinate >= input_shape[axis]) {
+        return;
+      }
+      input_offset += (size_t)input_coordinate * input_stride;
       input_stride *= (size_t)input_shape[axis];
     }
     dx[input_offset] += dy[output_offset];

@@ -1,5 +1,5 @@
 /**
- * Copyright 2020 Huawei Technologies Co., Ltd
+ * Copyright 2020-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -56,7 +56,7 @@ static inline int32_t PoolingRoundedDivideByPositive(int32_t value, int32_t divi
 }
 
 int AvgPoolingInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
-                   PoolingComputeParam *compute_args, QuantArg **quant_args) {
+                   const PoolingComputeParam *compute_args, QuantArg **quant_args) {
   int stride_w = pooling_param->stride_w_;
   int stride_h = pooling_param->stride_h_;
   int pad_w = pooling_param->pad_l_;
@@ -118,7 +118,7 @@ int AvgPoolingInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingPar
 }
 
 int AvgPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
-                      PoolingComputeParam *compute_args, QuantArg **quant_args, int task_id, int thread_num) {
+                      const PoolingComputeParam *compute_args, QuantArg **quant_args, int task_id, int thread_num) {
   int win_w = pooling_param->window_w_;
   int win_h = pooling_param->window_h_;
   int channel = compute_args->input_channel_;
@@ -313,7 +313,7 @@ int AvgPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, const Pooling
 }
 
 void MaxPoolingInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
-                    PoolingComputeParam *compute_args, QuantArg **quant_args) {
+                    const PoolingComputeParam *compute_args, QuantArg **quant_args) {
   int stride_w = pooling_param->stride_w_;
   int stride_h = pooling_param->stride_h_;
   int pad_w = pooling_param->pad_l_;
@@ -332,6 +332,9 @@ void MaxPoolingInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingPa
   int input_zp = quant_args[0][0].zp_;
   float output_scale = quant_args[1][0].scale_;
   int output_zp = quant_args[1][0].zp_;
+  if (output_scale == 0.0f) {
+    return;
+  }
   double real_multiplier = input_scale / output_scale;
   const int8_t out_min = INT8_MIN;
   const int8_t out_max = INT8_MAX;
@@ -369,7 +372,7 @@ void MaxPoolingInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingPa
 }
 
 void MaxPoolingInt8V1(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
-                      PoolingComputeParam *compute_args, QuantArg **quant_args) {
+                      const PoolingComputeParam *compute_args, QuantArg **quant_args) {
   int stride_w = pooling_param->stride_w_;
   int stride_h = pooling_param->stride_h_;
   int pad_w = pooling_param->pad_l_;
@@ -433,8 +436,9 @@ void MaxPoolingInt8V1(const int8_t *input_ptr, int8_t *output_ptr, const Pooling
   }  // out_batch loop
 }
 
-void MaxPoolingWithQuantInt8(const int8_t *input_ptr, int8_t *output_ptr, PoolingParameter *pooling_param,
-                             PoolingComputeParam *compute_args, QuantArg **quant_args, int task_id, int thread_num) {
+void MaxPoolingWithQuantInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
+                             const PoolingComputeParam *compute_args, QuantArg **quant_args, int task_id,
+                             int thread_num) {
   int channel = compute_args->input_channel_;
   int in_w = compute_args->input_w_;
   int in_h = compute_args->input_h_;
@@ -534,8 +538,8 @@ void MaxPoolingWithQuantInt8(const int8_t *input_ptr, int8_t *output_ptr, Poolin
   }
 }
 
-void MaxPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, PoolingParameter *pooling_param,
-                       PoolingComputeParam *compute_args, int task_id, int thread_num) {
+void MaxPoolingOptInt8(const int8_t *input_ptr, int8_t *output_ptr, const PoolingParameter *pooling_param,
+                       const PoolingComputeParam *compute_args, int task_id, int thread_num) {
   int channel = compute_args->input_channel_;
   int in_w = compute_args->input_w_;
   int output_w = compute_args->output_w_;

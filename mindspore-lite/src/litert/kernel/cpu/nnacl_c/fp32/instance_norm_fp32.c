@@ -18,6 +18,11 @@
 #include "nnacl_c/errorcode.h"
 #include "nnacl_c/op_base.h"
 #include "nnacl_c/intrinsics/ms_simd_instructions.h"
+#ifdef __cplusplus
+#if __cplusplus
+extern "C" {
+#endif
+#endif
 
 int InstanceNorm(const float *src_data, float *dst_data, const float *gamma_data, const float *beta_data,
                  const InstanceNormParameter *param, size_t task_id) {
@@ -371,4 +376,10 @@ int InstanceNormNC8HW8(const float *src_data, float *dst_data, const float *gamm
   }
   return NNACL_OK;
 }
+#endif
+
+#ifdef __cplusplus
+#if __cplusplus
+}
+#endif
 #endif

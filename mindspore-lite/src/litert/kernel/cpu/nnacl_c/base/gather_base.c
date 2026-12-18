@@ -42,3 +42,27 @@ int Gather(const void *input, int64_t outer_size, int64_t byte_inner_size, int64
   }
   return NNACL_OK;
 }
+
+int GatherLowMemory(const void *input, void *output, const int *indices, const GatherInferParameter *param) {
+  if (input == NULL || output == NULL || indices == NULL || param == NULL) {
+    return NNACL_NULL_PTR;
+  }
+  const char *input_m = (const char *)input;
+  char *out_m = (char *)output;
+  int64_t in_stride = (int64_t)param->byte_inner_size * param->limit;
+  for (int64_t m = 0; m < (param->outer_size); ++m) {
+    char *out_inner = out_m;
+    for (int64_t i = 0; i < (param->index_num); ++i) {
+      int index = indices[i];
+      index = index < 0 ? index + (param->limit) : index;
+      if (index < 0 || index >= param->limit) {
+        return NNACL_ERR;
+      }
+      memcpy(out_inner, input_m + index * (param->byte_inner_size), param->byte_inner_size);
+      out_inner += (param->byte_inner_size);
+    }
+    input_m += in_stride;
+    out_m += (param->byte_out_stride);
+  }
+  return NNACL_OK;
+}

@@ -1,5 +1,5 @@
 /**
- * Copyright 2021 Huawei Technologies Co., Ltd
+ * Copyright 2021-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -50,6 +50,10 @@ bool StridedSliceBaseCoder::MatchFastPattern() {
   }
   std::vector<int> axis_list;
   for (int i = 0; i < static_cast<int>(in_shape.size()); ++i) {
+    // A reversed axis can preserve its size. FastStride only processes the single shortened axis.
+    if (strided_slice_parameter_->strides_[i] < 0) {
+      return false;
+    }
     if (in_shape[i] != out_shape[i]) {
       axis_list.emplace_back(i);
     }
@@ -97,6 +101,17 @@ int StridedSliceBaseCoder::ReSize() {
 
 int StridedSliceBaseCoder::Prepare(CoderContext *context) {
   strided_slice_parameter_ = reinterpret_cast<StridedSliceParameter *>(parameter_);
+  MS_CHECK_TRUE_MSG(strided_slice_parameter_ != nullptr && input_tensor_ != nullptr, RET_NULL_PTR,
+                    "StridedSlice requires an input tensor and parameters.");
+  const auto &shape = input_tensor_->shape();
+  MS_CHECK_TRUE_MSG(shape.size() <= MAX_SHAPE_SIZE, RET_NOT_SUPPORT, "Invalid StridedSlice input rank.");
+  for (size_t axis = 0; axis < shape.size(); ++axis) {
+    auto &begin = strided_slice_parameter_->begins_[axis];
+    if (begin < 0) {
+      MS_CHECK_TRUE_MSG(shape[axis] > 0 && begin >= -shape[axis], RET_ERROR, "Invalid StridedSlice begin.");
+      begin += shape[axis];
+    }
+  }
   return ReSize();
 }
 

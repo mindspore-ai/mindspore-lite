@@ -148,14 +148,19 @@ int Conv2DTrainNodeCoder::Prepare(const TrainNodeCodegenContext &context) const 
 
   const auto dx_id = OutputGradForTensor(context.node, x_id);
   const auto dw_id = OutputGradForTensor(context.node, weight_id);
-  if (!(dx_id != kInvalidGradTensorId && dw_id != kInvalidGradTensorId)) {
-    MS_LOG(ERROR) << "FP32 Conv2D backward requires dX and dW outputs: " << context.node.name;
+  if (dx_id == kInvalidGradTensorId && dw_id == kInvalidGradTensorId) {
+    MS_LOG(ERROR) << "FP32 Conv2D backward requires dX or dW: " << context.node.name;
     return RET_ERROR;
   }
   MS_CHECK_RET_CODE(CheckGradTensor(context.graph, context.node.input_grad_ids.front(), y, context.node.name, "dY"),
                     "check Conv2D dY failed.");
-  MS_CHECK_RET_CODE(CheckGradTensor(context.graph, dx_id, x, context.node.name, "dX"), "check Conv2D dX failed.");
-  MS_CHECK_RET_CODE(CheckGradTensor(context.graph, dw_id, weight, context.node.name, "dW"), "check Conv2D dW failed.");
+  if (dx_id != kInvalidGradTensorId) {
+    MS_CHECK_RET_CODE(CheckGradTensor(context.graph, dx_id, x, context.node.name, "dX"), "check Conv2D dX failed.");
+  }
+  if (dw_id != kInvalidGradTensorId) {
+    MS_CHECK_RET_CODE(CheckGradTensor(context.graph, dw_id, weight, context.node.name, "dW"),
+                      "check Conv2D dW failed.");
+  }
   return RET_OK;
 }
 
@@ -170,8 +175,8 @@ int Conv2DTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, CoderCo
   const auto x_addr = context.addresses.ForwardAddr(x_id);
   const auto weight_addr = context.addresses.ForwardAddr(weight_id);
   const auto dy_addr = context.addresses.GradAddr(context.node.input_grad_ids.front());
-  const auto dx_addr = context.addresses.GradAddr(dx_id);
-  const auto dw_addr = context.addresses.GradAddr(dw_id);
+  const auto dx_addr = OptionalGradAddr(context.addresses, dx_id);
+  const auto dw_addr = OptionalGradAddr(context.addresses, dw_id);
   if (!(!x_addr.empty() && !weight_addr.empty() && !dy_addr.empty() && !dx_addr.empty() && !dw_addr.empty())) {
     MS_LOG(ERROR) << "FP32 Conv2D backward has an empty generated address: " << context.node.name;
     return RET_ERROR;
@@ -181,11 +186,16 @@ int Conv2DTrainNodeCoder::DoCode(const TrainNodeCodegenContext &context, CoderCo
           {"convolution_grad_input.c", "convolution_grad_filter.c"});
   nnacl::NNaclFp32Serializer code;
   code << TrainNodeTag(context.node);
-  code.CodeFunction("memset", dx_addr, "0", x->Size());
   code.CodeStruct("conv_grad_parameter", *param);
-  code.CodeFunction("ConvDwInputGrad", dy_addr, weight_addr, dx_addr, 0, param->input_channel_, "&conv_grad_parameter");
-  code.CodeFunction("ConvDwFilterGrad", x_addr, dy_addr, dw_addr, 0, param->kernel_h_ * param->kernel_w_,
-                    "&conv_grad_parameter");
+  if (dx_id != kInvalidGradTensorId) {
+    code.CodeFunction("memset", dx_addr, "0", x->Size());
+    code.CodeFunction("ConvDwInputGrad", dy_addr, weight_addr, dx_addr, 0, param->input_channel_,
+                      "&conv_grad_parameter");
+  }
+  if (dw_id != kInvalidGradTensorId) {
+    code.CodeFunction("ConvDwFilterGrad", x_addr, dy_addr, dw_addr, 0, param->kernel_h_ * param->kernel_w_,
+                      "&conv_grad_parameter");
+  }
   coder_context->AppendCode(code.str());
   return RET_OK;
 }

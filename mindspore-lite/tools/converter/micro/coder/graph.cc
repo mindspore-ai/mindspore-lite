@@ -17,12 +17,13 @@
 #include "coder/graph.h"
 #include <queue>
 #include <deque>
+#include <sstream>
 #include <string>
 #include <algorithm>
 #include <set>
 #include "coder/log.h"
-#include "coder/opcoders/op_coder_register.h"
 #include "coder/utils/type_cast.h"
+#include "coder/opcoders/op_coder_register.h"
 #include "coder/utils/train_utils.h"
 #include "schema/inner/model_generated.h"
 #include "include/securec.h"
@@ -37,42 +38,85 @@ CoderGraph::~CoderGraph() {
     delete model_;
     model_ = nullptr;
   }
-  for (auto &tensor : all_tensors_) {
+  for (const auto &tensor : all_tensors_) {
     delete tensor;
   }
 }
 
+std::vector<std::string> CoderGraph::CollectUnsupportedTensors() const {
+  std::vector<std::string> problems;
+  if (model_ == nullptr) {
+    problems.emplace_back("graph model is nullptr");
+    return problems;
+  }
+  const auto &schema_tensors = model_->graph_.all_tensors_;
+  for (uint32_t i = 0; i < schema_tensors.size(); ++i) {
+    const schema::Tensor *tensor = schema_tensors.at(i);
+    if (tensor == nullptr) {
+      problems.emplace_back("tensor[" + std::to_string(i) + "] is nullptr");
+      continue;
+    }
+    const std::string name =
+      (tensor->name() != nullptr) ? tensor->name()->str() : ("tensor[" + std::to_string(i) + "]");
+    if (tensor->externalData() != nullptr && tensor->externalData()->size() > 0) {
+      problems.emplace_back(name + " : weight is external (.*msw), micro only reads inline weights");
+    }
+    if (tensor->dims() == nullptr) {
+      continue;
+    }
+    for (uint32_t j = 0; j < tensor->dims()->size(); ++j) {
+      // dim == 0 is a legal 0-element tensor (e.g. the empty axes input of Reduce*);
+      // a negative dim means the graph is dynamic. Note [micro_param] inputs_shape
+      // cannot rescue this: it only fills the dynamic-symbol scenes, while every
+      // tensor must already carry a static shape by the time codegen runs.
+      const int dim = static_cast<int>(tensor->dims()->data()[j]);
+      if (dim < 0) {
+        problems.emplace_back(name + " : dim[" + std::to_string(j) + "] is " + std::to_string(dim) +
+                              "; micro codegen needs static shapes");
+        break;
+      }
+    }
+  }
+  return problems;
+}
+
+int CoderGraph::CheckTensorsSupported() const {
+  std::vector<std::string> problems = CollectUnsupportedTensors();
+  if (problems.empty()) {
+    return RET_OK;
+  }
+  std::ostringstream oss;
+  oss << "==========micro codegen cannot use " << problems.size() << " tensor(s)==========\n";
+  for (const auto &problem : problems) {
+    oss << "  " << problem << "\n";
+  }
+  oss << "No source code was generated.";
+  MS_LOG(ERROR) << oss.str();
+  return RET_ERROR;
+}
+
 int CoderGraph::ConvertTensors(bool enable_fp16) {
   MS_CHECK_PTR(model_);
-  std::vector<Tensor *> all_tensors;
-  auto clear_tensors = [&all_tensors]() {
-    std::for_each(all_tensors.begin(), all_tensors.end(), [](Tensor *&t) {
+  MS_CHECK_RET_CODE(CheckTensorsSupported(), "check tensors failed");
+  std::vector<Tensor *> graph_all_tensors;
+  auto clear_tensors = [&graph_all_tensors]() {
+    std::for_each(graph_all_tensors.begin(), graph_all_tensors.end(), [](Tensor *&t) {
       delete t;
       t = nullptr;
     });
-    all_tensors.clear();
+    graph_all_tensors.clear();
   };
-  auto check_dim = [](int dim) -> int {
-    // dim == 0 is a legal 0-element tensor, e.g. the empty axes input that
-    // inputs_adjust.cc creates for Reduce* ops with an empty axes attribute.
-    // Negative dims are corrupt models and still rejected.
-    MS_CHECK_TRUE(dim >= 0, "invalid dim value!");
-    return RET_OK;
-  };
-
   // deal with allTensors
   uint32_t tensorCount = model_->graph_.all_tensors_.size();
   for (uint32_t i = 0; i < tensorCount; ++i) {
-    schema::Tensor *origin_tensor = model_->graph_.all_tensors_.at(i);
+    const schema::Tensor *origin_tensor = model_->graph_.all_tensors_.at(i);
     MS_CHECK_PTR_WITH_EXE(origin_tensor, clear_tensors());
     // tensor dims
     std::vector<int> shape;
     if (origin_tensor->dims() != nullptr) {
       for (uint32_t j = 0; j < origin_tensor->dims()->size(); j++) {
         MS_CHECK_PTR(origin_tensor->dims()->data());
-        int dim = static_cast<int>(origin_tensor->dims()->data()[j]);
-        MS_CHECK_RET_CODE_WITH_EXE(check_dim(dim), "parse shape failed!", clear_tensors());
-        shape.push_back(dim);
+        shape.push_back(static_cast<int>(origin_tensor->dims()->data()[j]));
       }
     }
 
@@ -130,9 +174,9 @@ int CoderGraph::ConvertTensors(bool enable_fp16) {
         dstTensor->AddQuantParam(quant_arg);
       }
     }
-    all_tensors.emplace_back(dstTensor);
+    graph_all_tensors.emplace_back(dstTensor);
   }
-  SetAllTensors(all_tensors);
+  SetAllTensors(graph_all_tensors);
   return RET_OK;
 }
 
@@ -141,7 +185,7 @@ int CoderGraph::InitGraphInOutTensors() {
     return RET_ERROR;
   }
   std::vector<size_t> graph_input_node_indexes = lite::GetGraphInputNodes(model_);
-  std::vector<uint32_t> input_indices;
+  std::vector<uint32_t> graph_input_indices;
   for (auto in_node_index : graph_input_node_indexes) {
     in_node_index = static_cast<uint32_t>(in_node_index);
     auto in_node = model_->graph_.all_nodes_.at(in_node_index);
@@ -151,7 +195,7 @@ int CoderGraph::InitGraphInOutTensors() {
       bool is_graph_input = false;
       for (uint32_t j = 0; j < model_->graph_.input_indices_.size(); j++) {
         if (in_tensor_index == size_t(model_->graph_.input_indices_.at(j))) {
-          input_indices.push_back(static_cast<uint32_t>(in_tensor_index));
+          graph_input_indices.push_back(static_cast<uint32_t>(in_tensor_index));
           is_graph_input = true;
           break;
         }
@@ -165,8 +209,8 @@ int CoderGraph::InitGraphInOutTensors() {
       }
     }
   }
-  SetInputIndices(input_indices);
-  std::vector<uint32_t> output_indices;
+  SetInputIndices(graph_input_indices);
+  std::vector<uint32_t> graph_output_indices;
   auto graph_output_node_indexes = lite::GetGraphOutputNodes(model_);
   for (auto out_node_index : graph_output_node_indexes) {
     out_node_index = static_cast<uint32_t>(out_node_index);
@@ -176,7 +220,7 @@ int CoderGraph::InitGraphInOutTensors() {
       bool is_graph_output = false;
       for (uint32_t j = 0; j < model_->graph_.output_indices_.size(); j++) {
         if (out_tensor_index == size_t(model_->graph_.output_indices_.at(j))) {
-          output_indices.push_back(static_cast<uint32_t>(out_tensor_index));
+          graph_output_indices.push_back(static_cast<uint32_t>(out_tensor_index));
           is_graph_output = true;
           break;
         }
@@ -187,14 +231,14 @@ int CoderGraph::InitGraphInOutTensors() {
       if (out_tensor_index < all_tensors_.size()) {
         lite::Tensor *out_tensor = all_tensors_.at(out_tensor_index);
         if (out_tensor == nullptr) {
-          MS_LOG(ERROR) << "can not find any output tensor in all_tensors";
+          MS_LOG(ERROR) << "can not find any output tensor in graph_all_tensors";
           return RET_ERROR;
         }
         AddOutputMap(out_node->name_, out_tensor);
       }
     }
   }
-  SetOutputIndices(output_indices);
+  SetOutputIndices(graph_output_indices);
   int ret = InitInputs();
   MS_CHECK_RET_CODE(ret, "init graph input tensors failed.");
   InitOutputs();
@@ -331,27 +375,6 @@ std::vector<uint32_t> CoderGraph::input_indices() const { return this->input_ind
 
 std::vector<uint32_t> CoderGraph::output_indices() const { return this->output_indices_; }
 
-void CoderGraph::DumpUnSupportLayer(Target target) {
-  std::cerr << "==========dump all unsupported layer for codegen=====" << std::endl;
-  std::for_each(
-    model_->graph_.all_nodes_.begin(), model_->graph_.all_nodes_.end(), [this, target](const LiteGraph::Node *node) {
-      if (node->primitive_ == nullptr) {
-        return;
-      }
-      // fake create opcoders
-      uint32_t input_idx = node->input_indices_.at(0);
-      Tensor *t = all_tensors_.at(input_idx);
-      TypeId dtype = t->data_type();
-      int pt = GetPrimitiveType(node->primitive_, reinterpret_cast<lite::LiteModel *>(model_)->GetSchemaVersion());
-      CoderKey key(target, dtype, pt);
-      // search from the opcoder registry
-      if (OpCoderFactory::GetInstance()->FindOpCoder(key) == nullptr) {
-        std::cerr << node->name_ << ", primitive type: "
-                  << mindspore::schema::EnumNamePrimitiveType(static_cast<schema::PrimitiveType>(pt))
-                  << ", data_type: " << EnumNameDataType(dtype) << std::endl;
-      }
-    });
-}
 int CoderGraph::RemoveCast() {
   auto graph = &model_->graph_;
   std::unordered_map<uint32_t, std::vector<size_t>> tensor_post_ops;  // a tensor in many operator's inputs
@@ -370,8 +393,8 @@ int CoderGraph::RemoveCast() {
     if (node->node_type_ == mindspore::schema::PrimitiveType_Cast) {
       auto cast_output_tensor = node->output_indices_.front();
       auto cast_input_tensor = node->input_indices_.front();
-      auto input_tensor = graph->all_tensors_.at(cast_input_tensor);
-      auto output_tensor = graph->all_tensors_.at(cast_output_tensor);
+      const auto *input_tensor = graph->all_tensors_.at(cast_input_tensor);
+      const auto *output_tensor = graph->all_tensors_.at(cast_output_tensor);
       auto input_type = input_tensor->dataType();
       auto output_type = output_tensor->dataType();
       if (input_type != output_type) {
