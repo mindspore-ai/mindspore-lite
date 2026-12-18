@@ -103,6 +103,7 @@
 
 # The maintainers of mindspore-lite/test/.
 /mindspore-lite/test/  @YeFeng_24 @jjfeing
+/mindspore-lite/test/st/ascend_custom_ops/  @YeFeng_24 @liuf9
 /mindspore-lite/test/ut/src/runtime/kernel/dsp/  @fatmouse007fatmouse007 @yhwang-ftdsp
 
 /.claude/ @jjfeing
