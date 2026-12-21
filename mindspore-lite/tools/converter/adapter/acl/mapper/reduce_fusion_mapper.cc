@@ -34,6 +34,62 @@ namespace lite {
 namespace {
 constexpr auto kNameReduceMinInputNum = 2;
 constexpr auto kNameReduceInputNum = 3;
+
+STATUS SetAxesInput(const CNodePtr &cnode, const std::vector<int64_t> &axes) {
+  if (cnode == nullptr) {
+    return lite::RET_NULL_PTR;
+  }
+  ValueNodePtr value_node = NewValueNode<std::vector<int64_t>>(axes);
+  CHECK_NULL_RETURN(value_node);
+  std::vector<int64_t> shape_vec_shape = {};
+  auto abstract = std::make_shared<abstract::AbstractTensor>(kInt64, shape_vec_shape);
+  CHECK_NULL_RETURN(abstract);
+  value_node->set_abstract(abstract);
+  if (cnode->inputs().size() <= kNameReduceInputNum - 1) {
+    cnode->add_input(value_node);
+  } else {
+    cnode->set_input(kNameReduceInputNum - 1, value_node);
+  }
+  return lite::RET_OK;
+}
+
+STATUS BuildAllAxesFromInputShape(const CNodePtr &cnode, std::vector<int64_t> *axes) {
+  if (cnode == nullptr || axes == nullptr) {
+    return lite::RET_NULL_PTR;
+  }
+  auto abstract = opt::GetCNodeInputAbstract(cnode, 1);
+  if (abstract == nullptr) {
+    MS_LOG(ERROR) << "Get input abstract for reduce node failed: " << cnode->fullname_with_scope();
+    return lite::RET_ERROR;
+  }
+  std::vector<int64_t> shape = {};
+  if (opt::FetchShapeFromAbstract(abstract, &shape) != lite::RET_OK) {
+    MS_LOG(ERROR) << "Fetch input shape for reduce node failed: " << cnode->fullname_with_scope();
+    return lite::RET_ERROR;
+  }
+  // A rank-0 scalar input has no axes to reduce; keep the axes list empty instead of failing conversion.
+  axes->reserve(shape.size());
+  for (size_t i = 0; i < shape.size(); ++i) {
+    axes->push_back(static_cast<int64_t>(i));
+  }
+  return lite::RET_OK;
+}
+
+STATUS AddAllAxesInput(const CNodePtr &cnode, const PrimitivePtr &prim, int64_t mode) {
+  if (prim == nullptr) {
+    return lite::RET_NULL_PTR;
+  }
+  std::vector<int64_t> axes;
+  auto ret = BuildAllAxesFromInputShape(cnode, &axes);
+  if (ret != lite::RET_OK) {
+    return ret;
+  }
+  if (mode == static_cast<int64_t>(ReduceMode::Reduce_L2) || mode == static_cast<int64_t>(ReduceMode::Reduce_L1) ||
+      mode == static_cast<int64_t>(ReduceMode::Reduce_Sum_Square)) {
+    prim->AddAttr(ops::kAxis, MakeValue<std::vector<int64_t>>(axes));
+  }
+  return SetAxesInput(cnode, axes);
+}
 }  // namespace
 
 STATUS ReduceFusionMapper::Mapper(const CNodePtr &cnode) {
@@ -215,13 +271,7 @@ STATUS ReduceFusionMapper::ProcessAxesParam(const CNodePtr &cnode, const Primiti
   if (mode == static_cast<int64_t>(ReduceMode::Reduce_L2) || mode == static_cast<int64_t>(ReduceMode::Reduce_L1)) {
     prim->AddAttr(ops::kAxis, MakeValue<std::vector<int64_t>>(axes));
   }
-  ValueNodePtr value_node = NewValueNode<std::vector<int64_t>>(axes);
-  std::vector<int64_t> shape_vec_shape = {};
-  auto abstract = std::make_shared<abstract::AbstractTensor>(kInt64, shape_vec_shape);
-  value_node->set_abstract(abstract);
-  CHECK_NULL_RETURN(value_node);
-  cnode->set_input(kNameReduceInputNum - 1, value_node);
-  return lite::RET_OK;
+  return SetAxesInput(cnode, axes);
 }
 
 STATUS ReduceFusionMapper::AdjustInput(const CNodePtr &cnode, const PrimitivePtr &prim) {
@@ -238,6 +288,9 @@ STATUS ReduceFusionMapper::AdjustInput(const CNodePtr &cnode, const PrimitivePtr
   if (cnode->size() == kNameReduceMinInputNum) {
     auto func_graph = cnode->func_graph();
     CHECK_NULL_RETURN(func_graph);
+    if (mode != static_cast<int64_t>(ReduceMode::Reduce_Prod) && prim->GetAttr(ops::kAxes) == nullptr) {
+      return AddAllAxesInput(cnode, prim, mode);
+    }
     auto attr_name = mode != static_cast<int64_t>(ReduceMode::Reduce_Prod) ? ops::kAxes : ops::kKeepDims;
     auto ret = mode != static_cast<int64_t>(ReduceMode::Reduce_Prod)
                  ? AddIntVecAttrToInput(func_graph, cnode, prim, attr_name)
