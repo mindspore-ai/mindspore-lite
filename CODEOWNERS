@@ -11,7 +11,7 @@
 
 # The maintainers of mindspore-lite/.
 /mindspore-lite/  @jjfeing
-/mindspore-lite/lite_boost/ @YeFeng_24 @jjfeing @liuf9
+/mindspore-lite/lite_boost/ @YeFeng_24 @liuf9
 /mindspore-lite/lite_boost/docs/ @YeFeng_24 @liuf9 @Hanshize
 /mindspore-lite/lite_llm/ @jjfeing @fatmouse007fatmouse007 @wilfchen
 /mindspore-lite/examples/  @YeFeng_24 @liuf9
@@ -103,12 +103,13 @@
 
 # The maintainers of mindspore-lite/test/.
 /mindspore-lite/test/  @YeFeng_24 @jjfeing
+/mindspore-lite/test/st/ascend_custom_ops/  @YeFeng_24 @liuf9
 /mindspore-lite/test/ut/src/runtime/kernel/dsp/  @fatmouse007fatmouse007 @yhwang-ftdsp
 
 /.claude/ @jjfeing
 /.claude/skills/device/lite-build/ @jjfeing
-/.claude/cloud.md @jjfeing @YeFeng_24
-/.claude/skills/cloud/ @jjfeing @YeFeng_24
+/.claude/cloud.md @YeFeng_24 @liuf9
+/.claude/skills/cloud/ @YeFeng_24 @liuf9
 /.claude/device.md @jjfeing @fatmouse007fatmouse007
 /.claude/skills/device/ @jjfeing @fatmouse007fatmouse007
 
