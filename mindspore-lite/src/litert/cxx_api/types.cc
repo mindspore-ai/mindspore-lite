@@ -33,6 +33,11 @@
 #endif
 
 namespace mindspore {
+#ifdef ENABLE_CLOUD_INFERENCE
+constexpr size_t kMaxBufferDataSize = static_cast<size_t>(64) * 1024 * 1024 * 1024;
+#else
+constexpr size_t kMaxBufferDataSize = static_cast<size_t>(2) * 1024 * 1024 * 1024;
+#endif
 class Buffer::Impl {
  public:
   Impl() : data_() {}
@@ -50,7 +55,7 @@ class Buffer::Impl {
   size_t DataSize() const { return data_.size(); }
 
   bool ResizeData(size_t data_len) {
-    if (data_len > MAX_MALLOC_SIZE || data_len > data_.max_size()) {
+    if (data_len > kMaxBufferDataSize || data_len > data_.max_size()) {
       MS_LOG(ERROR) << "Buffer size is out of range: " << data_len;
       return false;
     }
