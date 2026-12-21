@@ -15,7 +15,7 @@
  */
 
 #include "src/litert/kernel/opencl/opencl_subgraph.h"
-#include <cstring>
+#include <new>
 #include <set>
 #include <map>
 #include <memory>
@@ -76,9 +76,10 @@ int OpenCLSubGraph::GenToFormatOp(const std::vector<lite::Tensor *> &in_tensors,
                                   std::vector<lite::Tensor *> *out_tensors,
                                   std::vector<OpenCLToFormatParameter *> *out_parameters,
                                   std::vector<KernelExec *> *out_convert_ops, MemType mem_type) {
-  MS_ASSERT(out_tensors);
-  MS_ASSERT(out_parameters);
-  MS_ASSERT(out_convert_ops);
+  if (out_tensors == nullptr || out_parameters == nullptr || out_convert_ops == nullptr) {
+    MS_LOG(ERROR) << "Missing OpenCL conversion output container.";
+    return RET_ERROR;
+  }
   out_tensors->clear();
   out_parameters->clear();
   out_convert_ops->clear();
@@ -91,7 +92,6 @@ int OpenCLSubGraph::GenToFormatOp(const std::vector<lite::Tensor *> &in_tensors,
     auto *in_tensor = in_tensors.at(i);
     auto *new_tensor = new (std::nothrow)
       lite::Tensor(in_tensor->data_type(), in_tensor->shape(), in_tensor->format(), lite::Category::VAR);
-    MS_ASSERT(new_tensor);
     if (new_tensor == nullptr) {
       MS_LOG(ERROR) << "OpenCLSubGraph new tensor failed!";
       return RET_ERROR;
@@ -103,17 +103,14 @@ int OpenCLSubGraph::GenToFormatOp(const std::vector<lite::Tensor *> &in_tensors,
     out_tensors->emplace_back(new_tensor);
     KernelKey desc{kGPU, kNumberTypeFloat32, NHWC, PrimType_Inner_ToFormat};
     auto *parameter = static_cast<OpenCLToFormatParameter *>(MSLiteMalloc(sizeof(OpenCLToFormatParameter)));
-    MS_ASSERT(parameter);
     if (parameter == nullptr) {
       MS_LOG(ERROR) << "OpenCLSubGraph new parameter failed!";
+      out_tensors->pop_back();
       delete new_tensor;
       new_tensor = nullptr;
       return RET_ERROR;
     }
-    // MSLiteMalloc memory is uninitialized; fields such as OpParameter::destroy_func_ must be zeroed before use.
-    (void)memset(parameter, 0, sizeof(*parameter));
-
-    parameter->op_parameter.is_zero_shape_ = false;
+    new (parameter) OpenCLToFormatParameter{};
     parameter->op_parameter.type_ = PrimType_Inner_ToFormat;
     parameter->out_mem_type = mem_type;
     out_parameters->emplace_back(parameter);
@@ -125,13 +122,16 @@ int OpenCLSubGraph::GenToFormatOp(const std::vector<lite::Tensor *> &in_tensors,
       in_convert_op_inner = OpenCLKernelCreator<ToFormatOpenCLKernel>(
         {new_tensor}, {in_tensor}, reinterpret_cast<OpParameter *>(parameter), this->Context(), desc);
     }
-    MS_ASSERT(in_convert_op_inner);
     if (in_convert_op_inner == nullptr ||
         reinterpret_cast<ToFormatOpenCLKernel *>(in_convert_op_inner)->CheckSpecs() != RET_OK) {
       MS_LOG(ERROR) << "OpenCLSubGraph create op failed!";
+      out_tensors->pop_back();
+      out_parameters->pop_back();
       delete new_tensor;
       new_tensor = nullptr;
-      MSLiteFree(parameter);
+      if (in_convert_op_inner != nullptr) {
+        delete in_convert_op_inner;
+      }
       parameter = nullptr;
       return RET_ERROR;
     }
@@ -139,10 +139,10 @@ int OpenCLSubGraph::GenToFormatOp(const std::vector<lite::Tensor *> &in_tensors,
     auto *in_convert_op = new (std::nothrow) kernel::KernelExec(inner_convert_op);
     if (in_convert_op == nullptr) {
       MS_LOG(ERROR) << "OpenCLSubGraph create op failed!";
+      out_tensors->pop_back();
+      out_parameters->pop_back();
       delete new_tensor;
       new_tensor = nullptr;
-      MSLiteFree(parameter);
-      parameter = nullptr;
       return RET_ERROR;
     }
     static int index = 0;
@@ -153,7 +153,6 @@ int OpenCLSubGraph::GenToFormatOp(const std::vector<lite::Tensor *> &in_tensors,
     // replace in_tensor of inner kernel which use out tensor
     if (mem_type == MemType::BUF) {
       for (auto &iv : loop_kernels[i]) {
-        MS_ASSERT(iv);
         auto tensors = iv->in_tensors();
         auto jv = std::find(tensors.begin(), tensors.end(), in_tensors.at(i));
         if (jv != tensors.end()) {
@@ -173,9 +172,10 @@ int OpenCLSubGraph::GenGLToCLOp(const std::vector<lite::Tensor *> &in_tensors,
                                 std::vector<lite::Tensor *> *out_tensors,
                                 std::vector<OpenGLTexture2DToOpenCLParameter *> *out_parameters,
                                 std::vector<KernelExec *> *out_convert_ops, MemType mem_type) {
-  MS_ASSERT(out_tensors);
-  MS_ASSERT(out_parameters);
-  MS_ASSERT(out_convert_ops);
+  if (out_tensors == nullptr || out_parameters == nullptr || out_convert_ops == nullptr) {
+    MS_LOG(ERROR) << "Missing OpenCL conversion output container.";
+    return RET_ERROR;
+  }
   out_tensors->clear();
   out_parameters->clear();
   out_convert_ops->clear();
@@ -188,7 +188,6 @@ int OpenCLSubGraph::GenGLToCLOp(const std::vector<lite::Tensor *> &in_tensors,
     auto *in_tensor = in_tensors.at(i);
     auto *new_tensor = new (std::nothrow)
       lite::Tensor(in_tensor->data_type(), in_tensor->shape(), in_tensor->format(), lite::Category::VAR);
-    MS_ASSERT(new_tensor);
     if (new_tensor == nullptr) {
       MS_LOG(ERROR) << "OpenCLSubGraph new tensor failed!";
       return RET_ERROR;
@@ -201,17 +200,14 @@ int OpenCLSubGraph::GenGLToCLOp(const std::vector<lite::Tensor *> &in_tensors,
     KernelKey desc{kGPU, kNumberTypeGLUInt, NHWC, PrimType::PrimType_Inner_GltextureToOpencl};
     auto *parameter =
       static_cast<OpenGLTexture2DToOpenCLParameter *>(MSLiteMalloc(sizeof(OpenGLTexture2DToOpenCLParameter)));
-    MS_ASSERT(parameter);
     if (parameter == nullptr) {
       MS_LOG(ERROR) << "OpenCLSubGraph new parameter failed!";
+      out_tensors->pop_back();
       delete new_tensor;
       new_tensor = nullptr;
       return RET_ERROR;
     }
-    // MSLiteMalloc memory is uninitialized; fields such as OpParameter::destroy_func_ must be zeroed before use.
-    (void)memset(parameter, 0, sizeof(*parameter));
-
-    parameter->op_parameter.is_zero_shape_ = false;
+    new (parameter) OpenGLTexture2DToOpenCLParameter{};
     parameter->op_parameter.type_ = PrimType::PrimType_Inner_GltextureToOpencl;
     parameter->out_mem_type = mem_type;
     out_parameters->emplace_back(parameter);
@@ -223,13 +219,16 @@ int OpenCLSubGraph::GenGLToCLOp(const std::vector<lite::Tensor *> &in_tensors,
       in_convert_op_inner = OpenCLKernelCreator<GLToCLOpenCLKernel>(
         {new_tensor}, {in_tensor}, reinterpret_cast<OpParameter *>(parameter), this->Context(), desc);
     }
-    MS_ASSERT(in_convert_op_inner);
     if (in_convert_op_inner == nullptr ||
         reinterpret_cast<GLToCLOpenCLKernel *>(in_convert_op_inner)->CheckSpecs() != RET_OK) {
       MS_LOG(ERROR) << "OpenCLSubGraph create op failed!";
+      out_tensors->pop_back();
+      out_parameters->pop_back();
       delete new_tensor;
       new_tensor = nullptr;
-      MSLiteFree(parameter);
+      if (in_convert_op_inner != nullptr) {
+        delete in_convert_op_inner;
+      }
       parameter = nullptr;
       return RET_ERROR;
     }
@@ -237,10 +236,10 @@ int OpenCLSubGraph::GenGLToCLOp(const std::vector<lite::Tensor *> &in_tensors,
     auto *in_convert_op = new (std::nothrow) kernel::KernelExec(inner_convert_op);
     if (in_convert_op == nullptr) {
       MS_LOG(ERROR) << "OpenCLSubGraph create op failed!";
+      out_tensors->pop_back();
+      out_parameters->pop_back();
       delete new_tensor;
       new_tensor = nullptr;
-      MSLiteFree(parameter);
-      parameter = nullptr;
       return RET_ERROR;
     }
     static int index = 0;
@@ -249,7 +248,6 @@ int OpenCLSubGraph::GenGLToCLOp(const std::vector<lite::Tensor *> &in_tensors,
     // replace in_tensor of inner kernel which use out tensor
     if (mem_type == MemType::GLTexture) {
       for (auto &iv : loop_kernels[i]) {
-        MS_ASSERT(iv);
         auto tensors = iv->in_tensors();
         auto jv = std::find(tensors.begin(), tensors.end(), in_tensors.at(i));
         if (jv != tensors.end()) {
@@ -265,6 +263,10 @@ int OpenCLSubGraph::GenGLToCLOp(const std::vector<lite::Tensor *> &in_tensors,
 }
 
 int OpenCLSubGraph::InsertOpsPass() {
+  if (std::find(nodes_.begin(), nodes_.end(), nullptr) != nodes_.end()) {
+    MS_LOG(ERROR) << "Null kernel in OpenCL subgraph " << name();
+    return RET_ERROR;
+  }
   GetInOutNodes();
 
   std::vector<std::vector<kernel::KernelExec *>> from_kernels_;
@@ -279,10 +281,10 @@ int OpenCLSubGraph::InsertOpsPass() {
       GenToFormatOp(in_tensors(), from_kernels_, &in_convert_tensors_, &in_parameters_, &in_convert_ops_, MemType::IMG);
   }
 
+  nodes_.insert(nodes_.begin(), in_convert_ops_.begin(), in_convert_ops_.end());
   if (ret != RET_OK) {
     return ret;
   }
-  nodes_.insert(nodes_.begin(), in_convert_ops_.begin(), in_convert_ops_.end());
 
   std::vector<std::vector<kernel::KernelExec *>> to_kernels_;
   GetKernelFromToTensor(out_tensors(), out_nodes_, &to_kernels_, false);
@@ -295,10 +297,10 @@ int OpenCLSubGraph::InsertOpsPass() {
                         MemType::BUF);
   }
 
+  nodes_.insert(nodes_.end(), out_convert_ops_.begin(), out_convert_ops_.end());
   if (ret != RET_OK) {
     return ret;
   }
-  nodes_.insert(nodes_.end(), out_convert_ops_.begin(), out_convert_ops_.end());
   GetInOutNodes();
   return RET_OK;
 }
@@ -342,7 +344,10 @@ int OpenCLSubGraph::UpdateTensorDataTypePass() {
     auto in_tensors = this->in_tensors();
     auto out_tensors = this->out_tensors();
     for (auto iv : nodes_) {
-      MS_ASSERT(iv);
+      if (iv == nullptr) {
+        MS_LOG(ERROR) << "Null kernel while updating OpenCL tensor types.";
+        return RET_ERROR;
+      }
       auto cur_outs = iv->out_tensors();
       // if softmax is last kernel, output fp32 tensor
       if (iv->type() == schema::PrimitiveType_Softmax) {
@@ -354,10 +359,15 @@ int OpenCLSubGraph::UpdateTensorDataTypePass() {
             break;
           }
         }
-        if (last_kernel) continue;
+        if (last_kernel) {
+          continue;
+        }
       }
       for (auto jv : cur_outs) {
-        MS_ASSERT(jv);
+        if (jv == nullptr) {
+          MS_LOG(ERROR) << "Null output tensor for OpenCL kernel " << iv->name();
+          return RET_ERROR;
+        }
         // if Fp16Enable, only change fp32 to fp16, other dtype is reserved
         if (jv->data_type() == kNumberTypeFloat32 && !jv->IsGraphOutput()) {
           jv->set_data_type(kNumberTypeFloat16);

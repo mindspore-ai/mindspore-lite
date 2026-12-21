@@ -28,8 +28,12 @@ class GatherDFp32Coder : public OperatorCoder {
       : OperatorCoder(in_tensors, out_tensors, node, node_index, target) {}
   ~GatherDFp32Coder() override = default;
 
-  int Prepare(CoderContext *const context) override { return RET_OK; }
+  int Prepare(CoderContext *const context) override;
   int DoCode(CoderContext *const context) override;
+
+ private:
+  void *indices_buf_{nullptr};
+  size_t indices_buf_size_{0};
 };
 
 }  // namespace mindspore::lite::micro::nnacl

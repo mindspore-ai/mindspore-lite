@@ -152,7 +152,10 @@ int ReadInputsFile(char *path, void **buffers, const int *inputs_size, int input
     buffers[i] = ReadInputData(inputs_path[i], &size);
     if (size != inputs_size[i] || buffers[i] == NULL) {
       printf("size mismatch, %s, input: %d, needed: %d\n", inputs_path[i], size, inputs_size[i]);
-      free(buffers[i]);
+      for (int j = 0; j <= i; ++j) {
+        free(buffers[j]);
+        buffers[j] = NULL;
+      }
       return kMSStatusLiteError;
     }
   }

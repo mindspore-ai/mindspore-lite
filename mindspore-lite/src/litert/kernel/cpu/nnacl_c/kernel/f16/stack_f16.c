@@ -35,6 +35,7 @@ int StackF16InitMallocFlags(StackF16Struct *stack_f16) {
   KernelBase *base = (KernelBase *)stack_f16;
   stack_f16->init_ = base->env_->Alloc(base->env_->allocator_, (base->in_size_ + base->out_size_) * sizeof(bool));
   NNACL_MALLOC_CHECK_NULL_RETURN_ERR(stack_f16->init_);
+  (void)memset(stack_f16->init_, 0, (base->in_size_ + base->out_size_) * sizeof(bool));
 
   for (size_t i = 0; i < base->in_size_; ++i) {
     stack_f16->init_[i] = base->in_[i]->data_type_ == kNumberTypeFloat32;
@@ -49,7 +50,11 @@ int StackF16InitMallocFlags(StackF16Struct *stack_f16) {
 }
 
 void StackF16FreeBuffer(StackF16Struct *stack_f16) {
-  if (stack_f16->init_[stack_f16->stack_.base_.in_size_]) {
+  if (stack_f16->init_ == NULL) {
+    return;
+  }
+  if (stack_f16->init_[stack_f16->stack_.base_.in_size_] &&
+      stack_f16->stack_.buffers_[stack_f16->stack_.base_.in_size_] != NULL) {
     /* output transfer */
     Float16ToFloat32((float16_t *)stack_f16->stack_.buffers_[stack_f16->stack_.base_.in_size_],
                      (float *)stack_f16->stack_.base_.out_[OUTPUT_INDEX]->data_,
@@ -57,7 +62,7 @@ void StackF16FreeBuffer(StackF16Struct *stack_f16) {
   }
 
   for (size_t i = 0; i < (stack_f16->stack_.base_.in_size_ + stack_f16->stack_.base_.out_size_); ++i) {
-    if (stack_f16->init_[i]) {
+    if (stack_f16->init_[i] && stack_f16->stack_.buffers_[i] != NULL) {
       stack_f16->stack_.base_.env_->Free(stack_f16->stack_.base_.env_->allocator_, stack_f16->stack_.buffers_[i]);
     }
     stack_f16->stack_.buffers_[i] = NULL;
@@ -73,6 +78,7 @@ int StackF16Compute(KernelBase *self) {
 
   int ret = StackF16InitMallocFlags(stack_f16);
   if (ret != NNACL_OK) {
+    StackF16FreeBuffer(stack_f16);
     return ret;
   }
 

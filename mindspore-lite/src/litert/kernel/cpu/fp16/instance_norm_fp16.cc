@@ -59,6 +59,7 @@ int InstanceNormFp16CPUKernel::Prepare() {
 }
 
 int InstanceNormFp16CPUKernel::ReSize() {
+  FreeTmpBuffer();
   param_->op_parameter_.thread_num_ = op_parameter_->thread_num_;
   auto in_tensor = in_tensors_.front();
   param_->batch_ = in_tensor->Batch();

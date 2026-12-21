@@ -1000,7 +1000,9 @@ void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
   ofs << "  if (outputs->handle_num < " << outputs_num << ") {\n";
   ofs << "    return kMSStatusLiteParamInvalid;\n";
   ofs << "  }\n";
-  if (config.target() != kCortex_M && config.target() != kRiscV && !config.dynamic_shape()) {
+  bool need_lock_buffer =
+    config.target() != kCortex_M && config.target() != kRiscV && !config.dynamic_shape() && !isStaticAlloc;
+  if (need_lock_buffer) {
     ofs << "  if (!LockBuffer(micro_model->runtime_buffer)) {\n"
         << "    void *buffer = Malloc(GetBufferSize" << ctx->GetCurModelIndex() << "());\n"
         << "    if (buffer == NULL) {\n"
@@ -1039,8 +1041,13 @@ void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
   ofs << "    if (inputs_data_array[i] == NULL) {\n";
   ofs << "      // No printf diagnostic here: output backends are not guaranteed on micro devices;\n"
          "      // the error status tells the caller which contract was violated.\n";
-  ofs << "      for (int j = 0; j < " << inputs_num
-      << "; j++) {\n  if (type_changed[j]) { free((void *)inputs_data_array[j]); } }\n";
+  if (!isStaticAlloc) {
+    ofs << "      for (int j = 0; j < " << inputs_num
+        << "; j++) {\n  if (type_changed[j]) { free((void *)inputs_data_array[j]); } }\n";
+  }
+  if (need_lock_buffer) {
+    ofs << "      UnLockBuffer(micro_model->runtime_buffer);\n";
+  }
   ofs << "      return kMSStatusLiteParamInvalid;\n";
   ofs << "    }\n";
   ofs << "  }\n";
@@ -1061,7 +1068,7 @@ void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
   }
   if (config.code_mode() == CodeMode::Train) {
     ofs << "  if (execute_ret != RET_OK) {\n";
-    if (config.target() != kCortex_M && config.target() != kRiscV && !config.dynamic_shape()) {
+    if (need_lock_buffer) {
       ofs << "    UnLockBuffer(micro_model->runtime_buffer);\n";
     }
     ofs << "    return kMSStatusLiteError;\n"
@@ -1071,7 +1078,7 @@ void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
   CodeMSModelPredictOutputTypes(ofs, ctx, outputs_num);
   ofs << "  MSStatus ret = CopyOutputsData" << ctx->GetCurModelIndex()
       << "(outputs, cur_out_types, out_type_changed);\n";
-  if (config.target() != kCortex_M && config.target() != kRiscV && !config.dynamic_shape()) {
+  if (need_lock_buffer) {
     ofs << "  UnLockBuffer(micro_model->runtime_buffer);\n";
   }
   ofs << "  return ret;\n";

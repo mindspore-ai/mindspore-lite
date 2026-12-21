@@ -614,22 +614,19 @@ int Model::Export(Model *model, char *buffer, size_t *len) {
     MS_LOG(ERROR) << "len is nullptr";
     return RET_ERROR;
   }
+  if (buffer == nullptr) {
+    MS_LOG(ERROR) << "buffer is nullptr";
+    return RET_ERROR;
+  }
   auto *liteModel = reinterpret_cast<LiteModel *>(model);
 
   if (liteModel->buf_size_ == 0 || liteModel->buf == nullptr) {
     MS_LOG(ERROR) << "model buffer is invalid";
     return RET_ERROR;
   }
-  if (*len < liteModel->buf_size_ && buffer != nullptr) {
+  if (*len < liteModel->buf_size_) {
     MS_LOG(ERROR) << "Buffer is too small, Export Failed";
     return RET_ERROR;
-  }
-  if (buffer == nullptr) {
-    buffer = reinterpret_cast<char *>(MSLiteMalloc(liteModel->buf_size_));
-    if (buffer == nullptr) {
-      MS_LOG(ERROR) << "allocated model buf fail!";
-      return RET_ERROR;
-    }
   }
   memcpy(buffer, liteModel->buf, liteModel->buf_size_);
   *len = liteModel->buf_size_;

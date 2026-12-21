@@ -16,6 +16,7 @@
 
 #include "bolt/bolt_kernel_manager.h"
 #include "bolt/bolt_parameter_manager.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore::kernel::bolt {
 bool BoltSupportKernel(int op_type, TypeId data_type) {
@@ -51,6 +52,8 @@ LiteKernel *BoltKernelRegistry(OpParameter *parameter, const std::vector<lite::T
     MS_LOG(DEBUG) << "Create bolt ParameterSpec failed!";
     return nullptr;
   }
-  return BoltKernelRegistry(*param_spec, inputs, outputs, ctx, key);
+  auto *kernel = BoltKernelRegistry(*param_spec, inputs, outputs, ctx, key);
+  MSLiteFree(param_spec);
+  return kernel;
 }
 }  // namespace mindspore::kernel::bolt

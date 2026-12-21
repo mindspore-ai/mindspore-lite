@@ -27,15 +27,15 @@
 
 int BatchNormFillParam(BatchNormStruct *batch_norm) {
   TensorC *input_tensor = batch_norm->base_.in_[FIRST_INPUT];
-  int in_channel = input_tensor->shape_[input_tensor->shape_size_ - 1];
-
   TensorC *mean_tensor = batch_norm->base_.in_[SECOND_INPUT];
-  int mean_channel = mean_tensor->shape_[mean_tensor->shape_size_ - 1];
-
-  TensorC *var_tensor = batch_norm->base_.in_[SECOND_INPUT];
-  int var_channel = mean_tensor->shape_[var_tensor->shape_size_ - 1];
-
-  if (in_channel != mean_channel || in_channel != var_channel) {
+  TensorC *var_tensor = batch_norm->base_.in_[THIRD_INPUT];
+  if (input_tensor->shape_size_ == 0 || mean_tensor->shape_size_ == 0 || var_tensor->shape_size_ == 0) {
+    return NNACL_BATCH_NORM_CHANNEL_SHAPE_INVALID;
+  }
+  int in_channel = input_tensor->shape_[input_tensor->shape_size_ - 1];
+  if (in_channel <= 0 || mean_tensor->shape_[mean_tensor->shape_size_ - 1] != in_channel ||
+      var_tensor->shape_[var_tensor->shape_size_ - 1] != in_channel || NNACLGetElementNum(mean_tensor) < in_channel ||
+      NNACLGetElementNum(var_tensor) < in_channel) {
     return NNACL_BATCH_NORM_CHANNEL_SHAPE_INVALID;
   }
 

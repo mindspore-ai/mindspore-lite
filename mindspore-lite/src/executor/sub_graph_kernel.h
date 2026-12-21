@@ -211,7 +211,11 @@ class CpuFp16SubGraph : public CpuSubGraph {
     desc_.data_type = kNumberTypeFloat16;
   }
 
-  ~CpuFp16SubGraph() override = default;
+  ~CpuFp16SubGraph() override {
+#if !defined(ENABLE_MINDRT)
+    this->FreeOriginInputData();
+#endif
+  }
   int SetFp16Attr() override {
     const auto *context = this->Context();
     MS_ASSERT(context != nullptr);

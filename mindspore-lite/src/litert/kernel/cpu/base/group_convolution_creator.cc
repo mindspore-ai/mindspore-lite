@@ -80,7 +80,11 @@ lite::Tensor *CreateConstTensor(const lite::Tensor *tensor, const std::vector<in
     MS_LOG(ERROR) << "Mul overflow.";
     return nullptr;
   }
-  MS_CHECK_TRUE_MSG(tensor->data() != nullptr, nullptr, "tensor data is nullptr.");
+  if (tensor->data() == nullptr) {
+    delete new_tensor;
+    MS_LOG(ERROR) << "tensor data is nullptr.";
+    return nullptr;
+  }
   void *new_tensor_data = static_cast<void *>(static_cast<uint8_t *>(tensor->data()) + index * new_tensor->Size());
   if (new_tensor_data == nullptr) {
     delete new_tensor;

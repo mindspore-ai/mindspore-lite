@@ -457,7 +457,11 @@ class Tokenizer : public TokenizerBase {
       return false;
     }
 
+    constexpr size_t kMinTokenEntrySize = sizeof(uint32_t) + 1;
     const uint32_t stop_count = ReadU32(data, offset, size);
+    if (stop_count > (size - offset) / kMinTokenEntrySize) {
+      return false;
+    }
     std::vector<std::string> stop_tokens;
     stop_tokens.reserve(stop_count);
     for (uint32_t i = 0; i < stop_count; ++i) {
@@ -475,6 +479,9 @@ class Tokenizer : public TokenizerBase {
       return false;
     }
     const uint32_t suppress_count = ReadU32(data, offset, size);
+    if (suppress_count > (size - offset) / kMinTokenEntrySize) {
+      return false;
+    }
     std::vector<std::string> suppress_tokens;
     suppress_tokens.reserve(suppress_count);
     for (uint32_t i = 0; i < suppress_count; ++i) {

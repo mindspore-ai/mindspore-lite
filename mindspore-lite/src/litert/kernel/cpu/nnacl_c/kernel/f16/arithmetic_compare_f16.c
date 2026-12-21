@@ -82,7 +82,7 @@ KernelBase *CreateArithmeticCompareF16(OpParameter *param, int data_type) {
   ArithmeticCompareF16Struct *arithmetic_compare_f16 =
     (ArithmeticCompareF16Struct *)MSLiteMalloc(sizeof(ArithmeticCompareF16Struct));
   NNACL_CHECK_NULL_RETURN_NULL(arithmetic_compare_f16);
-  memset(arithmetic_compare_f16, 0, sizeof(ArithmeticF16Struct));
+  memset(arithmetic_compare_f16, 0, sizeof(ArithmeticCompareF16Struct));
 
   ArithmeticStruct *arithmetic = &arithmetic_compare_f16->arithmetic_f16_.arithmetic_;
   arithmetic->block_boundary_infos_size_ = 0;

@@ -59,16 +59,19 @@ ParameterSpec *PopulateConv2DBoltParameter(const OpParameter *op_parameter) {
     conv_param_spec.convolution_type = CONVOLUTION_POINTWISE;
     auto ret = ConvertActType(conv_param->act_type_, &conv_param_spec.pw_activation_type);
     if (ret != lite::RET_OK) {
+      MSLiteFree(bolt_param);
       return nullptr;
     }
   } else if (conv_param->group_ == conv_param->input_channel_ && conv_param->group_ == conv_param->output_channel_) {
     conv_param_spec.convolution_type = CONVOLUTION_DEPTHWISE;
     auto ret = ConvertActType(conv_param->act_type_, &conv_param_spec.dw_activation_type);
     if (ret != lite::RET_OK) {
+      MSLiteFree(bolt_param);
       return nullptr;
     }
   } else {
     MS_LOG(ERROR) << "Unsupported convolution type for bolt convolution kernel.";
+    MSLiteFree(bolt_param);
     return nullptr;
   }
   bolt_param->conv_spec = conv_param_spec;

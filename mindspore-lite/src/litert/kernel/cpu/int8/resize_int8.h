@@ -64,6 +64,9 @@ class ResizeInt8CPUKernel : public ResizeBaseCPUKernel {
 };
 
 // Resize int8 helper templates (single-file usage, merged from resize_int8_utils.h).
+template <typename QuantArg>
+inline void FreeResizeBiLinearCommon(QuantArg &arg);
+
 template <typename Context, typename QuantArg>
 inline int InitResizeQuantArgCommon(Context *ctx, QuantArg &arg, const int *out_shape) {
   (void)ctx;  // May be used in specialized versions
@@ -75,26 +78,31 @@ inline int InitResizeQuantArgCommon(Context *ctx, QuantArg &arg, const int *out_
   arg.x_axis_lower_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_W] * sizeof(int32_t)));
   if (arg.x_axis_lower_ == nullptr) {
     MS_LOG(ERROR) << "malloc x_axis_lower_ array failed.";
+    FreeResizeBiLinearCommon(arg);
     return lite::RET_ERROR;
   }
   arg.x_axis_upper_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_W] * sizeof(int32_t)));
   if (arg.x_axis_upper_ == nullptr) {
     MS_LOG(ERROR) << "malloc x_axis_upper_ array failed.";
+    FreeResizeBiLinearCommon(arg);
     return lite::RET_ERROR;
   }
   arg.y_axis_index_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(int32_t)));
   if (arg.y_axis_index_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_index_ array failed.";
+    FreeResizeBiLinearCommon(arg);
     return lite::RET_ERROR;
   }
   arg.y_axis_lower_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(int32_t)));
   if (arg.y_axis_lower_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_lower_ array failed.";
+    FreeResizeBiLinearCommon(arg);
     return lite::RET_ERROR;
   }
   arg.y_axis_upper_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(int32_t)));
   if (arg.y_axis_upper_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_upper_ array failed.";
+    FreeResizeBiLinearCommon(arg);
     return lite::RET_ERROR;
   }
   return lite::RET_OK;
@@ -146,26 +154,31 @@ inline int InitResizeFloatQuantArgCommon(Context *ctx, FloatQuantArg &arg, const
   arg.x_axis_lower_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_W] * sizeof(int32_t)));
   if (arg.x_axis_lower_ == nullptr) {
     MS_LOG(ERROR) << "malloc x_axis_lower_ array failed.";
+    FreeResizeBiLinearCommon(arg);
     return lite::RET_ERROR;
   }
   arg.x_axis_upper_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_W] * sizeof(int32_t)));
   if (arg.x_axis_upper_ == nullptr) {
     MS_LOG(ERROR) << "malloc x_axis_upper_ array failed.";
+    FreeResizeBiLinearCommon(arg);
     return lite::RET_ERROR;
   }
   arg.y_axis_index_ = reinterpret_cast<float *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(float)));
   if (arg.y_axis_index_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_index_ array failed.";
+    FreeResizeBiLinearCommon(arg);
     return lite::RET_ERROR;
   }
   arg.y_axis_lower_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(int32_t)));
   if (arg.y_axis_lower_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_lower_ array failed.";
+    FreeResizeBiLinearCommon(arg);
     return lite::RET_ERROR;
   }
   arg.y_axis_upper_ = reinterpret_cast<int32_t *>(MSLiteMalloc(out_shape[kNHWC_H] * sizeof(int32_t)));
   if (arg.y_axis_upper_ == nullptr) {
     MS_LOG(ERROR) << "malloc y_axis_upper_ array failed.";
+    FreeResizeBiLinearCommon(arg);
     return lite::RET_ERROR;
   }
   return lite::RET_OK;

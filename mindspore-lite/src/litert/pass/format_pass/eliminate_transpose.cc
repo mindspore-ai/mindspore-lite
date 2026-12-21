@@ -106,17 +106,16 @@ int PackConstData(Tensor *tensor, const TransInfoPair &pre_trans) {
   tensor->set_data(nullptr);
 
   auto ret = tensor->MallocData();
-  if (ret != RET_OK) {
-    MS_LOG(ERROR) << "Malloc new format data failed";
-    return ret;
-  }
-
-  if (original_own_data) {
+  if (original_own_data && original_data != nullptr) {
     if (allocator != nullptr) {
       allocator->Free(original_data);
     } else {
       MSLiteFree(original_data);
     }
+  }
+  if (ret != RET_OK) {
+    MS_LOG(ERROR) << "Malloc new format data failed";
+    return ret;
   }
   MS_LOG(ERROR) << "Can't call TransData function.";
   return RET_ERROR;

@@ -30,6 +30,11 @@ using mindspore::schema::PrimitiveType_Gather;
 
 namespace mindspore::kernel {
 DynamicGatherInt8CPUKernel::~DynamicGatherInt8CPUKernel() {
+  if (own_indices_data_ && indices_data_ != nullptr && ms_context_ != nullptr && ms_context_->allocator != nullptr) {
+    ms_context_->allocator->Free(indices_data_);
+  }
+  indices_data_ = nullptr;
+  own_indices_data_ = false;
   if (quant_param_ != nullptr) {
     if (quant_param_->zp_in_ != nullptr) {
       MSLiteFree(quant_param_->zp_in_);
@@ -137,6 +142,7 @@ int DynamicGatherInt8CPUKernel::AssignIndicesData(bool isIndicesInt32, int indic
       MS_LOG(ERROR) << "Memory allocation failed";
       return RET_ERROR;
     }
+    own_indices_data_ = true;
     switch (indices_tensor->data_type()) {
       case kNumberTypeInt64:
         for (int i = 0; i < indices_num; i++) {
@@ -162,6 +168,7 @@ int DynamicGatherInt8CPUKernel::AssignIndicesData(bool isIndicesInt32, int indic
         return RET_ERROR;
     }
   } else {
+    own_indices_data_ = false;
     indices_data_ = reinterpret_cast<int32_t *>(indices_tensor->MutableData());
     for (int i = 0; i < indices_tensor->ElementsNum(); ++i) {
       if (indices_data_[i] >= limit) {
@@ -233,18 +240,24 @@ int DynamicGatherInt8CPUKernel::Run() {
   bool isIndicesInt32 = indices_tensor->data_type() == kNumberTypeInt32;
   int ret = AssignIndicesData(isIndicesInt32, indices_num, indices_tensor, limit_);
   if (ret != RET_OK) {
+    if (own_indices_data_ && indices_data_ != nullptr) {
+      ms_context_->allocator->Free(indices_data_);
+    }
+    indices_data_ = nullptr;
+    own_indices_data_ = false;
     MS_LOG(ERROR) << "AssignIndicesData failed, error_code[" << ret << "]";
     return ret;
   }
 
   int error_code = ParallelLaunch(this->ms_context_, DynamicGather8Run, this, thread_count_);
+  if (own_indices_data_ && indices_data_ != nullptr) {
+    ms_context_->allocator->Free(indices_data_);
+  }
+  indices_data_ = nullptr;
+  own_indices_data_ = false;
   if (error_code != RET_OK) {
     MS_LOG(ERROR) << "Gather function error error_code[" << error_code << "]";
     return RET_ERROR;
-  }
-  if (!isIndicesInt32) {
-    ms_context_->allocator->Free(indices_data_);
-    indices_data_ = nullptr;
   }
   return RET_OK;
 }

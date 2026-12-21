@@ -114,6 +114,11 @@ int TensorListSetItemInferShape(const TensorC *const *inputs, size_t inputs_size
     input0->tensors_data_type_ = value_tensor->data_type_;
   }
 
+  if (index < 0 || (size_t)index >= (size_t)out_shape.size_) {
+    MSLiteFree(out_shape.shape_);
+    MSLiteFree(out_shape.shape_size_);
+    return NNACL_ERR;
+  }
   out_shape.shape_[index] = (int *)(value_tensor->shape_);
   out_shape.shape_size_[index] = (int)value_tensor->shape_size_;
   int ret = MallocTensorListData(output0, input0->tensors_data_type_, &out_shape);

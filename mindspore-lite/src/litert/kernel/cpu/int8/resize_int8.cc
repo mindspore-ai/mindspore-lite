@@ -189,8 +189,10 @@ int ResizeInt8CPUKernel::InitFloatResizeBiLinear() {
 int ResizeInt8CPUKernel::ReSize() {
   if (method_ == schema::ResizeMethod_LINEAR) {
     if (quant_in_->zp_ == 0) {
+      FreeResizeBiLinear();
       return InitResizeBiLinear();
     } else {
+      FreeFloatResizeBiLinear();
       return InitFloatResizeBiLinear();
     }
   }
