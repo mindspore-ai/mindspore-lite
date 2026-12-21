@@ -16,6 +16,7 @@
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_int8_serializer.h"
 
 #include <stdio.h>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <cmath>    // lrint
@@ -336,8 +337,16 @@ void NNaclInt8Serializer::CodeStruct(const std::string &name, const SpliceWrappe
 }
 
 void NNaclInt8Serializer::CodeStruct(const std::string &name, const SplitParameter &split_parameter) {
+  const auto &quant = split_parameter.quant_arg_;
+  std::ostringstream args;
+  args.precision(std::numeric_limits<float>::max_digits10);
+  args << "{" << quant.in_args_ << ", {";
+  for (int i = 0; i < split_parameter.num_split_; ++i) {
+    args << (i == 0 ? "" : ", ") << quant.out_args_[i];
+  }
+  args << "}, " << quant.output_activation_min_ << ", " << quant.output_activation_max_ << "}";
   CodeBaseStruct("SplitParameter", name, split_parameter.op_parameter_, split_parameter.num_split_, "split_sizes",
-                 split_parameter.split_dim_, ToString(split_parameter.strides_), "{0}", split_parameter.n_dims_,
+                 split_parameter.split_dim_, ToString(split_parameter.strides_), args.str(), split_parameter.n_dims_,
                  split_parameter.split_count_);
 }
 

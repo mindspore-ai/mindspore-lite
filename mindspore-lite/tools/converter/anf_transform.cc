@@ -246,7 +246,9 @@ void CollectGraphsAndNames(const FuncGraphPtr &root, std::set<FuncGraphPtr> *all
   }
   all_graphs->insert(root);
   for (auto &cnode : root->GetOrderedCnodes()) {
-    names->insert(cnode->fullname_with_scope());
+    // TFLite layer names (e.g. SPLIT_0) can differ from the parsed CNode name (SPLIT-0).
+    const auto node_names = opt::GetSelfAndOriginNames(cnode);
+    names->insert(node_names.begin(), node_names.end());
     for (const auto &type : opt::GetOriginOpTypes(cnode)) {
       types->insert(type);
     }
