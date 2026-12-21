@@ -23,7 +23,7 @@ using namespace ge;    // NOLINT(build/namespaces)
 using namespace gert;  // NOLINT(build/namespaces)
 
 namespace {
-// Input/output/attr indices of innerDynamicQuant, matching the OpDef ports.
+// Input/output/attr indices of InnerDynamicQuant, matching the OpDef ports.
 constexpr uint32_t kXInput = 0;
 constexpr uint32_t kYOutput = 0;
 constexpr uint32_t kScaleOutput = 1;
@@ -101,6 +101,6 @@ uint32_t InnerDynamicQuantInferDataType(InferDataTypeContext *context) {
 }
 }  // namespace
 
-static IMPL_OP_INFERSHAPE(innerDynamicQuant)
+static IMPL_OP_INFERSHAPE(InnerDynamicQuant)
   .InferShape(InnerDynamicQuantInferShape)
   .InferDataType(InnerDynamicQuantInferDataType);

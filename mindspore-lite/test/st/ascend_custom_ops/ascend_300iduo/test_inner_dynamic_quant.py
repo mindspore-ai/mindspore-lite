@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""innerDynamicQuant single-operator case matrix (Atlas 300I Duo).
+"""InnerDynamicQuant single-operator case matrix (Atlas 300I Duo).
 
 Per-token symmetric dynamic quantization on ND inputs:
     scale[r] = max(abs(x[r])) / 127      fp32, flat [RoundUp8(rows)], zero padded
@@ -49,7 +49,7 @@ import numpy as np
 from aclnn_runtime import ACL_FORMAT_ND, BaseCase
 from test_utils import ABNORMAL, PATTERNS, gen, rel_err_metric, smoke_metrics
 
-OP = "innerDynamicQuant"
+OP = "InnerDynamicQuant"
 
 Y_MAX_DIFF = 1
 Y_MISMATCH_RATIO = 0.05

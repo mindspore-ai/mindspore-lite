@@ -15,7 +15,7 @@
  */
 
 /*!
- * \brief Kernel entry for innerDynamicQuant (Atlas 300I Duo / Ascend310P3).
+ * \brief Kernel entry for InnerDynamicQuant (Atlas 300I Duo / Ascend310P3).
  *
  * Vendored from the CANN 9.1 built-in DynamicQuant 310P implementation. Only
  * the three 310P kernels are included: this operator targets Atlas 300I Duo

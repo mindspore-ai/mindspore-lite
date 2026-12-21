@@ -1,8 +1,8 @@
-# innerDynamicQuant
+# InnerDynamicQuant
 
 ## 1 功能说明
 
-`innerDynamicQuant` 是面向昇腾 Atlas 300I Duo（dav_m200）推理场景的逐 token 对称动态量化算子，移植自 CANN 内置 `DynamicQuant` 的 300I Duo 实现并作为 MindSpore Lite 自定义算子使用。
+`InnerDynamicQuant` 是面向昇腾 Atlas 300I Duo（dav_m200）推理场景的逐 token 对称动态量化算子，移植自 CANN 内置 `DynamicQuant` 的 300I Duo 实现并作为 MindSpore Lite 自定义算子使用。
 
 ### 1.1 算子语义
 
@@ -130,7 +130,7 @@ OpDef 声明两组 dtype 组合（先 fp16、后 fp32）并开启 `DynamicFormat
 在 ONNX 图中可通过 Custom 节点接入本算子：
 
 ```python
-g.op("Custom", x, type_s="innerDynamicQuant",
+g.op("Custom", x, type_s="InnerDynamicQuant",
      input_names_s=["x"], output_names_s=["y", "scale"],
      output_num_i=2, input_index_i=[0], dst_type_i=2, outputs=2)
 ```

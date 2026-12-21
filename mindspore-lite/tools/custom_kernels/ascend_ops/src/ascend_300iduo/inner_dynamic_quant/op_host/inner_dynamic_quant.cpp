@@ -15,7 +15,7 @@
  */
 
 /*!
- * \brief OpDef registration for innerDynamicQuant (Atlas 300I Duo).
+ * \brief OpDef registration for InnerDynamicQuant (Atlas 300I Duo).
  *
  * Renamed/vendored from the CANN DynamicQuant built-in, 310P only.
  * Per-token symmetric dynamic quantization:
@@ -32,9 +32,9 @@
 #include "register/op_def_registry.h"
 
 namespace ops {
-class innerDynamicQuant : public OpDef {
+class InnerDynamicQuant : public OpDef {
  public:
-  explicit innerDynamicQuant(const char *opName) : OpDef(opName) {
+  explicit InnerDynamicQuant(const char *opName) : OpDef(opName) {
     // Two positional dtype combinations (all ports must declare the same
     // count): [0] x/smooth fp16, [1] x/smooth fp32. Each required-dtype
     // combination is compiled into its own kernel binary (the opbuild driver
@@ -89,5 +89,5 @@ class innerDynamicQuant : public OpDef {
   }
 };
 
-OP_ADD(innerDynamicQuant);
+OP_ADD(InnerDynamicQuant);
 }  // namespace ops

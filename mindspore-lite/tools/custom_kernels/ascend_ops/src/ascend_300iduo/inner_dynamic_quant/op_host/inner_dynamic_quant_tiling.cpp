@@ -15,7 +15,7 @@
  */
 
 /*!
- * \brief 310P tiling for innerDynamicQuant, ported from the upstream ops-nn
+ * \brief 310P tiling for InnerDynamicQuant, ported from the upstream ops-nn
  * DynamicQuantTiling310P implementation.
  *
  * Row split: each core handles numHeadTimes/numTailTimes UB-sized tiles of
@@ -124,7 +124,7 @@ graphStatus ParseShape(TilingContext *context, uint64_t &rows, uint32_t &sizeH) 
   auto storage = xShape->GetStorageShape();
   size_t dims = storage.GetDimNum();
   if (dims < kMinInputRank) {
-    OP_LOGE(context->GetNodeName(), "innerDynamicQuant input x must have at least 2 dims");
+    OP_LOGE(context->GetNodeName(), "InnerDynamicQuant input x must have at least 2 dims");
     return GRAPH_FAILED;
   }
   uint64_t r = 1;
@@ -151,7 +151,7 @@ bool CheckDtype(TilingContext *context, bool &isFp32) {
   }
   ge::DataType dtype = xDesc->GetDataType();
   if (dtype != ge::DT_FLOAT16 && dtype != ge::DT_FLOAT) {
-    OP_LOGE(context->GetNodeName(), "innerDynamicQuant on Atlas 300I Duo only supports float16 / float32 x");
+    OP_LOGE(context->GetNodeName(), "InnerDynamicQuant on Atlas 300I Duo only supports float16 / float32 x");
     return false;
   }
   isFp32 = (dtype == ge::DT_FLOAT);
@@ -166,7 +166,7 @@ bool CheckDstType(TilingContext *context) {
   }
   auto dstType = attrs->GetAttrPointer<int64_t>(0);
   if (dstType != nullptr && *dstType != static_cast<int64_t>(ge::DT_INT8)) {
-    OP_LOGE(context->GetNodeName(), "innerDynamicQuant on Atlas 300I Duo only supports dst_type=2 (DT_INT8)");
+    OP_LOGE(context->GetNodeName(), "InnerDynamicQuant on Atlas 300I Duo only supports dst_type=2 (DT_INT8)");
     return false;
   }
   return true;
@@ -331,7 +331,7 @@ uint32_t InnerDynamicQuantTilingFunc(TilingContext *context) {
   uint32_t coreNum = 0;
   uint32_t ubSize = 0;
   if (!GetPlatformInfo(context, coreNum, ubSize)) {
-    OP_LOGE(context->GetNodeName(), "innerDynamicQuant: invalid platform (core num / UB size is zero)");
+    OP_LOGE(context->GetNodeName(), "InnerDynamicQuant: invalid platform (core num / UB size is zero)");
     return GRAPH_FAILED;
   }
   if (coreNum < kMinCoreNum) {
@@ -341,7 +341,7 @@ uint32_t InnerDynamicQuantTilingFunc(TilingContext *context) {
   uint64_t rows = 0;
   uint32_t sizeH = 0;
   if (ParseShape(context, rows, sizeH) != GRAPH_SUCCESS) {
-    OP_LOGE(context->GetNodeName(), "innerDynamicQuant: static x shape with >=2 dims required");
+    OP_LOGE(context->GetNodeName(), "InnerDynamicQuant: static x shape with >=2 dims required");
     return GRAPH_FAILED;
   }
 
@@ -351,7 +351,7 @@ uint32_t InnerDynamicQuantTilingFunc(TilingContext *context) {
   }
   const size_t tilingSize = sizeof(idq_tiling_detail::DynamicQuantTilingData);
   if (memset_s(td, tilingSize, 0, tilingSize) != EOK) {
-    OP_LOGE(context->GetNodeName(), "innerDynamicQuant: failed to clear tiling data");
+    OP_LOGE(context->GetNodeName(), "InnerDynamicQuant: failed to clear tiling data");
     return GRAPH_FAILED;
   }
 
@@ -362,7 +362,7 @@ uint32_t InnerDynamicQuantTilingFunc(TilingContext *context) {
   SetSuitNumCopyRow(td, ubSize, isFp32);
   if (CorrectNumCopyRow(td, rows, ubSize, isFp32) != GRAPH_SUCCESS) {
     OP_LOGE(context->GetNodeName(),
-            "innerDynamicQuant: unsupported shape rows=%lu sizeH=%u (sizeH must be a multiple of 32 and fit the "
+            "InnerDynamicQuant: unsupported shape rows=%lu sizeH=%u (sizeH must be a multiple of 32 and fit the "
             "UB-derived tile)",
             rows, sizeH);
     return GRAPH_FAILED;
@@ -383,5 +383,5 @@ uint32_t InnerDynamicQuantTilingFunc(TilingContext *context) {
 }
 }  // namespace
 
-static IMPL_OP_OPTILING(innerDynamicQuant)
+static IMPL_OP_OPTILING(InnerDynamicQuant)
   .Tiling(InnerDynamicQuantTilingFunc, sizeof(idq_tiling_detail::DynamicQuantTilingData));
