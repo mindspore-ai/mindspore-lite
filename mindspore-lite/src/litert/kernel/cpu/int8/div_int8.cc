@@ -121,14 +121,17 @@ int DivInt8CPUKernel::DoExecute(int task_id) {
   MS_ASSERT(op_parameter_->thread_num_ != 0);
   int stride = UP_DIV(element_num, op_parameter_->thread_num_);
   int count = MSMIN(stride, element_num - stride * task_id);
+  if (count <= 0) {
+    return RET_OK;
+  }
 
   auto ret = RET_OK;
   if (broadcast_) {
-    ret = DivInt8(tile0_data_ + task_id * count, tile1_data_ + task_id * count, output_data_ + task_id * count, count,
-                  quant_args_);
+    ret = DivInt8(tile0_data_ + task_id * stride, tile1_data_ + task_id * stride, output_data_ + task_id * stride,
+                  count, quant_args_);
   } else {
-    ret = DivInt8(input0_data_ + task_id * count, input1_data_ + task_id * count, output_data_ + task_id * count, count,
-                  quant_args_);
+    ret = DivInt8(input0_data_ + task_id * stride, input1_data_ + task_id * stride, output_data_ + task_id * stride,
+                  count, quant_args_);
   }
 
   if (ret != RET_OK) {
@@ -155,6 +158,9 @@ int DivInt8CPUKernel::DivScalarDoExecute(int task_id) {
   MS_ASSERT(op_parameter_->thread_num_ != 0);
   int stride = UP_DIV(element_num, op_parameter_->thread_num_);
   int count = MSMIN(stride, element_num - stride * task_id);
+  if (count <= 0) {
+    return RET_OK;
+  }
 
   auto ret =
     DivScalarInt8(input0_data_ + task_id * stride, input1_data_, output_data_ + task_id * stride, count, quant_args_);
