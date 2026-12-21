@@ -1,5 +1,5 @@
 /**
- * Copyright 2022 Huawei Technologies Co., Ltd
+ * Copyright 2022-2026 Huawei Technologies Co., Ltd
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -457,8 +457,15 @@ void CodeWeightInitFunc(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
     }
   } else {
     ofs << "int Init" << ctx->GetCurModelIndex() << "(void *weight_buffer, int weight_size) {\n";
-    ofs << "  if (" << ctx->weight_name() << "== NULL) {\n";
-    ofs << "    return RET_ERROR;\n  }\n";
+    if (config.target() == kRiscV && !isStaticAlloc && ctx->weight_buffer_size() != 0) {
+      ofs << "  if (" << ctx->weight_name() << " == NULL) {\n";
+      ofs << "    " << ctx->weight_name() << " = calloc(1, " << ctx->weight_buffer_size() << ");\n";
+      ofs << "    if (" << ctx->weight_name() << " == NULL) {\n      return RET_ERROR;\n    }\n";
+      ofs << "  }\n";
+    } else if (config.target() == kCortex_M) {
+      ofs << "  if (" << ctx->weight_name() << " == NULL) {\n";
+      ofs << "    return RET_ERROR;\n  }\n";
+    }
     ofs << "  const size_t w_size = " << ctx->weight_buffer_size() << ";\n";
     ofs << "  size_t " << ctx->weight_offset_name() << " = 0;\n";
   }
