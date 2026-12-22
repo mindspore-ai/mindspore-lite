@@ -64,6 +64,10 @@ function Run_arm64_ut() {
 
     # Run npu converted models:
     while read line; do
+        line="${line%%$'\r'}"
+        if [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]]; then
+            continue
+        fi
         echo 'cd  /data/local/tmp/ut_test' > adb_run_cmd.txt
         echo 'export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/data/local/tmp/ut_test;./lite-test --gtest_filter='${line} >> "${run_arm64_ut_log_file}"
         echo 'export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/data/local/tmp/ut_test;./lite-test --gtest_filter='${line} >> adb_run_cmd.txt
