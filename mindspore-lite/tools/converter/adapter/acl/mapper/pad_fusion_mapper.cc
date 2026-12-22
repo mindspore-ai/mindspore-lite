@@ -69,11 +69,10 @@ STATUS PadFusionMapper::Mapper(const CNodePtr &cnode) {
 }
 
 void PadFusionMapper::AdjustPadAttr(const PrimitivePtr &dst_prim) {
-  static std::map<int64_t, std::string> kPadModeToStrMap = {
-    {PaddingMode::CONSTANT, "constant"},
-    {PaddingMode::REFLECT, "reflect"},
-    {PaddingMode::SYMMETRIC, "edge"},
-  };
+  static std::map<int64_t, std::string> kPadModeToStrMap = {{PaddingMode::CONSTANT, "constant"},
+                                                            {PaddingMode::REFLECT, "reflect"},
+                                                            {PaddingMode::SYMMETRIC, "edge"},
+                                                            {PaddingMode::EDGE, "edge"}};
   auto pad_mode_value = dst_prim->GetAttr(ops::kPaddingMode);
   if (pad_mode_value != nullptr) {
     auto pad_mode = GetValue<int64_t>(pad_mode_value);
