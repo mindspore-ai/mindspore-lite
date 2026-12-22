@@ -35,6 +35,7 @@
 #include "include/api/types.h"
 #include "src/common/mmap_utils.h"
 #include "src/litert/allocator_dispatch.h"
+#include "src/litert/cxx_api/converters.h"
 #include "src/litert/inner_allocator.h"
 #include "src/litert/lite_model.h"
 
@@ -742,6 +743,53 @@ TEST_F(AllocatorDispatchTest, FirstWinsRegistration) {
   EXPECT_EQ(a2->free_count(), 0);
 
   mindspore::SetGlobalAllocator(nullptr);
+}
+
+// Framework-owned allocators (e.g. ModelPool's DynamicMemAllocator) are injected into a Context
+// by the framework, not the user, so ContextUtils::Convert must not set
+// register_global_allocator_ for them; allocators actually injected by the user still must.
+TEST_F(AllocatorDispatchTest, FrameworkOwnedAllocatorExcludedFromGlobalRegistration) {
+  // nullptr is ignored by tagging and never reported as framework-owned.
+  TagAllocatorAsFrameworkOwned(nullptr);
+  EXPECT_FALSE(IsAllocatorFrameworkOwned(nullptr));
+
+  // Untagged allocators are user-owned; tagging is idempotent and does not affect other objects.
+  auto framework_owned = std::make_shared<PlainAllocator>();
+  auto user_owned = std::make_shared<PlainAllocator>();
+  EXPECT_FALSE(IsAllocatorFrameworkOwned(framework_owned));
+  EXPECT_FALSE(IsAllocatorFrameworkOwned(user_owned));
+  TagAllocatorAsFrameworkOwned(framework_owned);
+  TagAllocatorAsFrameworkOwned(framework_owned);
+  EXPECT_TRUE(IsAllocatorFrameworkOwned(framework_owned));
+  EXPECT_FALSE(IsAllocatorFrameworkOwned(user_owned));
+
+  // Convert ignores a framework-owned allocator for the global registration flag.
+  auto framework_context = std::make_shared<Context>();
+  auto framework_cpu = std::make_shared<CPUDeviceInfo>();
+  framework_cpu->SetAllocator(framework_owned);
+  framework_context->MutableDeviceInfo().push_back(framework_cpu);
+  auto framework_inner = ContextUtils::Convert(framework_context.get());
+  ASSERT_NE(framework_inner, nullptr);
+  EXPECT_FALSE(framework_inner->register_global_allocator_);
+
+  // A user-injected allocator still arms the global registration flag.
+  auto user_context = std::make_shared<Context>();
+  auto user_cpu = std::make_shared<CPUDeviceInfo>();
+  user_cpu->SetAllocator(user_owned);
+  user_context->MutableDeviceInfo().push_back(user_cpu);
+  auto user_inner = ContextUtils::Convert(user_context.get());
+  ASSERT_NE(user_inner, nullptr);
+  EXPECT_TRUE(user_inner->register_global_allocator_);
+
+  // Releasing a tagged allocator leaves only an expired weak reference; a fresh allocator is
+  // unaffected and can be tagged and queried after stale-entry cleanup.
+  framework_context.reset();
+  framework_inner.reset();
+  framework_owned.reset();
+  auto replacement = std::make_shared<PlainAllocator>();
+  EXPECT_FALSE(IsAllocatorFrameworkOwned(replacement));
+  TagAllocatorAsFrameworkOwned(replacement);
+  EXPECT_TRUE(IsAllocatorFrameworkOwned(replacement));
 }
 
 // Unaligned dispatch basics: routing, size 0 (forwarded to the allocator), null free, the

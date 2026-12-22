@@ -16,11 +16,13 @@
 
 #include "src/litert/allocator_dispatch.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstdint>
 #include <atomic>
 #include <mutex>
 #include <memory>
+#include <vector>
 #if defined(_WIN32)
 #include <malloc.h>  // _aligned_malloc / _aligned_free
 #endif
@@ -47,6 +49,21 @@ std::mutex &GlobalMutex() {
 }
 
 mindspore::Allocator *GetAllocatorFast() { return GlobalAllocatorRaw().load(std::memory_order_acquire); }
+
+// Registry of allocators created and owned by the framework itself (for example the
+// process-level DynamicMemAllocator from ModelPool). These allocators are injected into
+// a Context by the framework rather than by the user, so ContextUtils::Convert must not
+// mistake them for a user-injected full-takeover hook and register them as the global
+// allocator. Weak references avoid extending the lifetime of the allocators.
+std::mutex &FrameworkOwnedMutex() {
+  static std::mutex g_mutex;
+  return g_mutex;
+}
+
+std::vector<std::weak_ptr<mindspore::Allocator>> &FrameworkOwnedRegistry() {
+  static std::vector<std::weak_ptr<mindspore::Allocator>> g_registry;
+  return g_registry;
+}
 }  // namespace
 
 extern "C" {
@@ -155,5 +172,34 @@ bool SetGlobalAllocatorIfAbsent(const std::shared_ptr<Allocator> &allocator) {
   GlobalAllocatorRaw().store(allocator.get(), std::memory_order_release);
   GlobalAllocatorKeepalive() = allocator;
   return true;
+}
+
+void TagAllocatorAsFrameworkOwned(const std::shared_ptr<Allocator> &allocator) {
+  if (allocator == nullptr) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(FrameworkOwnedMutex());
+  auto &registry = FrameworkOwnedRegistry();
+  // Drop stale entries first so the registry cannot grow unbounded across allocator lifetimes.
+  (void)registry.erase(std::remove_if(registry.begin(), registry.end(),
+                                      [](const std::weak_ptr<Allocator> &entry) { return entry.expired(); }),
+                       registry.end());
+  auto already_tagged =
+    std::any_of(registry.begin(), registry.end(),
+                [&allocator](const std::weak_ptr<Allocator> &entry) { return entry.lock() == allocator; });
+  if (already_tagged) {
+    return;
+  }
+  registry.push_back(allocator);
+}
+
+bool IsAllocatorFrameworkOwned(const std::shared_ptr<Allocator> &allocator) {
+  if (allocator == nullptr) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(FrameworkOwnedMutex());
+  const auto &registry = FrameworkOwnedRegistry();
+  return std::any_of(registry.begin(), registry.end(),
+                     [&allocator](const std::weak_ptr<Allocator> &entry) { return entry.lock() == allocator; });
 }
 }  // namespace mindspore
