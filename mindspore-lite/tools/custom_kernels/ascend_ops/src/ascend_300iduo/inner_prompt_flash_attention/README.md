@@ -9,7 +9,7 @@
 - 支持 `S1 != S2`（query 序列长度 != key/value 序列长度）时的 `attenMask`；
 - 支持 GQA/MQA（`num_key_value_heads < num_heads`）与 `S1 != S2 + mask` 的组合场景。
 
-kernel 入口（[inner_prompt_flash_attention.cpp](op_kernel/inner_prompt_flash_attention.cpp)）头部进一步说明：本实现是上游 `ops-transformer` kernel 入口的裁剪副本，**仅保留 Atlas 推理系列（Atlas 300I Duo）的 FP16 路径**（由 `InnerPromptFlashAttentionS1s2Bns1X310` 实现），刻意丢弃了上游的 QINT8/GQA prefill 路径（`PromptAttentionPrefill`），以避免引入 `unpad_flash_attention_common.h` / `prompt_attention_prefill.h` 及重型 act-template 迭代头文件——FP16 aclnn 路径不会命中这些 tilingKey。
+kernel 入口（[inner_prompt_flash_attention.cpp](op_kernel/inner_prompt_flash_attention.cpp)）头部进一步说明：本实现是上游 `ops-transformer` kernel 入口的裁剪副本，**仅保留 Atlas 推理系列（Atlas 300I Duo）的 FP16 路径**（由 `InnerPromptFlashAttentionS1s2Bns1X310` 实现），刻意丢弃了上游的 QINT8/GQA prefill 路径（`PromptAttentionPrefill`），以避免引入上游 QINT8/GQA prefill 的额外头文件及重型 act-template 迭代头文件——FP16 aclnn 路径不会命中这些 tilingKey。
 
 ### 1.1 算子语义
 
@@ -120,7 +120,7 @@ host 侧 `InnerPromptFlashAttentionTilingData`（[inner_prompt_flash_attention_t
 | S1（query 序列长） | **必须 128 对齐，或为 32/64**；`S1 <= 65536` | Atlas 300I Duo 尾块约束：`s % 128 != 0 && s != 32 && s != 64` 直接 `GRAPH_FAILED`，因 kernel tail-block 路径在非 128 对齐时输出 NaN/无效；S1=32/64 时 `AdjustCVTiling` 选择单个完整 outer 块（无尾块），故放行。 |
 | S2（kv 序列长） | `S2 <= 65536`；mask 存在时需 `S2 % 16 == 0`；bool mask 还需 mask 自身最后一维 `% 32 == 0`，且 `S2 < 128` 时 `S2 % 32 == 0` | S2 无 128 对齐硬约束（内层 softmax 循环覆盖尾块）。mask 存在时 S1/S2 均需 16 对齐。 |
 | S1 != S2 | **支持**（本算子增强点） | host 解除 `s == seqInnerSize` 约束；kernel 全注意力窗口下短路 S2 循环。但 mask 存在时 S1/S2 仍需 16 对齐。 |
-| D（每头维度） | 精确路径（`inner_precise=0/1/2/3`）**D <= 256**；`inner_precise=4` 按 scratch 守卫另行放行；BSH 下 `H = N*D <= 512*256` | `GetAndCheckEmptyQueryShape` 先做 `d > 512` 硬校验；随后 Atlas 300I Duo 对精确路径增加 `D > 256` 拒绝（实测 D=320 带 mask 即丢行、D>=384 大面积 NaN/错误，见 §3.2 与 `PERFORMANCE_ANALYSIS.md` §17/§18）。p4 的 D 上限由单 chunk softmax 的 UB scratch 守卫决定。BaseApi 路径（`CheckBaseAPISupportScenarios`）要求 `sparse_mode ∈ {20,21,22}` 且 query 为 4D（BSH/BNSD）、`dim(3) == BLOCK_SIZE == 16`（即 `D == 16`）时才置 `atbRunFlag_=true`；不满足时退回常规 tiling 路径，不报错。 |
+| D（每头维度） | 精确路径（`inner_precise=0/1/2/3`）**D <= 256**；`inner_precise=4` 按 scratch 守卫另行放行；BSH 下 `H = N*D <= 512*256` | `GetAndCheckEmptyQueryShape` 先做 `d > 512` 硬校验；随后 Atlas 300I Duo 对精确路径增加 `D > 256` 拒绝（实测 D=320 带 mask 即丢行、D>=384 大面积 NaN/错误，见 §3.2）。p4 的 D 上限由单 chunk softmax 的 UB scratch 守卫决定。BaseApi 路径（`CheckBaseAPISupportScenarios`）要求 `sparse_mode ∈ {20,21,22}` 且 query 为 4D（BSH/BNSD）、`dim(3) == BLOCK_SIZE == 16`（即 `D == 16`）时才置 `atbRunFlag_=true`；不满足时退回常规 tiling 路径，不报错。 |
 | N（query 头数） | `N <= 256` | `CheckInputDimAndHeadNum`：`nQ > 256` 报错。 |
 | GQA 头数关系 | `N % N_kv == 0` 且 `N/N_kv <= 64` | `SetTilingHeadNumRatio`：分组数 `G` 上限 64。`num_key_value_heads=0` 等价于 `=num_heads`（MHA）。 |
 | B（batch） | `B <= 65536` | `GetAndCheckEmptyQueryShape`：`b > BLIMIT(65536)` 报错。 |
@@ -170,13 +170,12 @@ host 侧 `InnerPromptFlashAttentionTilingData`（[inner_prompt_flash_attention_t
 - **CANN ops-transformer flash_attention_score README 格式参考**：<https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attention_score/README.md>
 - **CANN 算子开发指南**（Ascend C 算子开发，Cube/Vector 流水、`Matmul`/`Nd2Nz`/`SoftmaxFlashV2`/`TransDataTo5HD` 等原语）：<https://www.hiascend.com/document/detail/zh/CANNCommunityEdition>
 
-## 5 当前状态、守卫与性能摘要（2026-11-29）
+## 5 当前状态、守卫与性能摘要
 
-- **`inner_precise`**：1/3 = 精确 NZ softmax（生产默认 1）；4 = 近似 ExpFast 路径；0/2 = CANN 内置 float 路径。
+- **`inner_precise`**：1/3 = 精确 NZ softmax（默认 1）；4 = 近似 ExpFast 路径；0/2 = CANN 内置 float 路径。
 - **守卫（明确拒绝而非静默 NaN）**：
     - `inner_precise ∈ {0,2}` 且存在 bool mask、且某 batch 的 Q 长度超过 SOuterTile 并产生 partial outer block → `GRAPH_FAILED`（CANN 内置 float 路径既有缺陷；可改用 precise 1/3、增大 S1/S2 或去掉 mask）。
     - `inner_precise = 4` 且内层 tile 面积 `< 2048`（或 `== 2048` 且带 mask）→ `GRAPH_FAILED`（可改用 p1/p3 或增大 S1/S2）。tile 的 K 维按每个 batch 的真实长度计算，即 varlen `actual_seq_lengths_kv` 的短尾块也纳入判定（形状上的 S2 更大也不会漏判）。
     - `inner_precise = 4` 且单 chunk softmax 的 UB scratch 不足（update 路径需要 `splitSize + 4 × srcM × 16` 个 float，超过 `tmpSoftMaxV2Size/4`）→ `GRAPH_FAILED`（大 D 时 UB 预留随 D 缩小；可改用 p1/p3 或减小 D）。
     - `inner_precise != 4` 且 `D > 256` → `GRAPH_FAILED`（精确路径在 Atlas 300I Duo 上 D=320 带 mask 起即丢行，D>=384 大面积 NaN/错误；可改用 `inner_precise=4` 或 D<=256）。
-- **性能**：p1 image 26.6→24.2 ms（−8.7%）、p4 image 16.1→14.2 ms（−11.3%）；
-  p1/p4 生产 10 形状输出 sha 逐位一致、官方 100 例（含 stress）通过；详见同目录 `PERFORMANCE_ANALYSIS.md`。
+- **性能与验证**：精确路径（`inner_precise=1/3`）与近似路径（`inner_precise=4`）均通过随附 ST 用例，精确路径输出逐位一致。

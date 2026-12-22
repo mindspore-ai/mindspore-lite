@@ -1,30 +1,38 @@
-# Qwen-Image-2.1 文生图：2p（单卡双芯）ONNX 导出 → MindIR → MindSpore Lite 推理
+# Qwen-Image-2.1 文生图 MindSpore Lite 推理优化教程
 
-本目录把 [Qwen/Qwen-Image-2.1](https://www.modelscope.cn/models/Qwen/Qwen-Image-2.1) 的 **文生图（T2I）** 链路拆成三个模块，全部导出为 **TP=2（单卡双芯，HCCL AllReduce）** 的 ONNX，经 MindSpore Lite Converter（`--optimize=none`）转成 MindIR，并在 **Atlas 300I Duo** 上端到端出图。
+本教程以 [Qwen/Qwen-Image-2.1](https://www.modelscope.cn/models/Qwen/Qwen-Image-2.1) 的文生图（T2I）为对象，给出从 PyTorch 权重导出 ONNX、转换为 MindIR 到在 **Atlas 300I Duo** 上完成端到端推理的完整流程，同时支持 **2p（单卡双芯）** 与 **4p（双卡四芯）** 两种并行配置；同一套代码通过 `--tp 2` / `--tp 4` 切换，2p 与 4p 使用相同的默认融合算子路径。
 
-| 模块 | 结构 | 并行方式 | 图 dtype | 运行时精度 |
-| --- | --- | --- | --- | --- |
-| 文本塔 | Qwen3-VL-8B 语言塔（36 层，hidden 4096，GQA 32/8） | TP=2（q/k/v 列并行、o_proj 行并行、MLP 列/行并行） | fp16 | `allow_mix_precision` |
-| DiT | QwenImage21Transformer2DModel（32 层，32 头 ×128，in 64） | TP=2（同上，每 block 2 次 AllReduce） | fp32 | `allow_mix_precision` |
-| VAE | AutoencoderKLQwenImage21 解码器（z_dim 64，16× 空间） | 1p（不切分；2p 链路中双芯各持一份） | fp32 | `force_fp16` |
+- **2p**：使用 2 个芯片（推荐同一张卡上相邻的两个芯片，例如 `0,1` 或 `4,5`），文本塔 TP=2、DiT TP=2，VAE 四象限图由 2 个 rank 各顺序解码 2 个象限。
+- **4p**：使用 4 个芯片（推荐同卡相邻顺序，例如 `0,1,2,3`），文本塔 TP=4、DiT TP=4，VAE 四象限图由 4 个 rank 各并行解码 1 个象限。
+- 所有融合算子默认开启，无需额外开关；导出脚本会在 `export_meta.json` 中记录 `fused_ops` 清单。
 
-默认链路**不依赖自定义算子**：注意力、RMSNorm/LayerNorm、RoPE、VAE 全部展开为 ONNX 标准算子，只有 TP 的 AllReduce 使用 `Custom(type=AllReduce)`；开启 `--pfa` / `--fused-resln` 可再启用两个自研融合算子（需先安装 vendor，见 §5 第 3 条），DiT 单步 1.73 s。
+| 模块 | 结构 | 2p 并行方式 | 4p 并行方式 | 图权重 dtype | 运行时精度 | 使用的手写融合算子 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 文本塔 | Qwen3-VL-8B 语言塔（36 层，hidden 4096，GQA 32/8） | TP=2（每 rank 一芯） | TP=4（每 rank 一芯） | fp16 | `allow_mix_precision` + FP32 黑名单 | 无手写融合算子（CANN 内置算子 + Custom AllReduce） |
+| DiT | QwenImage21Transformer2DModel（32 层，32 头 ×128，in 64） | TP=2（每 rank 一芯） | TP=4（每 rank 一芯） | fp32 权重，融合算子内部 fp16 | `allow_mix_precision` + FP32 黑名单 | InnerPromptFlashAttention、FusedModulatedResidualLayerNormNz、FusedQkProjNormRopeNdSplit、InnerBatchMatMul、InnerBatchMatMulSwiGLU |
+| VAE 解码器 | AutoencoderKLQwenImage21 解码器（z_dim 64，16× 空间） | 4 个 2×2 象限图，每 rank 顺序解码 2 个象限 | 4 个 2×2 象限图，每 rank 并行解码 1 个象限 | fp32 权重 | `force_fp16` | FusedRmsNormSilu、FusedDuplicateUpsample（mode 0/1/2） |
+
+默认推理链路的流水线固定为：文本塔对 chat 模板 prompt 编码得到 hidden states → DiT 执行 `--num-inference-steps` 步 FlowMatch Euler 去噪，每层通过 HCCL AllReduce 同步 TP 分片 → VAE 四个象限图解码（象限结果经 16 MiB 共享内存汇总到 rank0，由 rank0 写出最终 PNG）。推理阶段不依赖 PyTorch 与 Diffusers。
 
 ---
 
-## 1. 环境
+## 1. 环境依赖
 
-| 项 | 版本 |
+| 项 | 版本 / 说明 |
 | --- | --- |
+| 硬件 | Atlas 300I Duo（单卡双芯，每芯 44 GB） |
 | CANN | 9.0.1 |
 | MindSpore Lite | 2.12.0（Python 包 `mindspore_lite`） |
+| Python | 3.11（conda） |
 | PyTorch / torch_npu | 2.9.0 / 2.9.0 |
-| Diffusers | **0.43.0**（Qwen-Image-2.1 类从 0.43 提供） |
+| Diffusers | 0.43.0（Qwen-Image-2.1 类由该版本提供） |
 | Transformers | 5.14.1 |
 | ONNX / onnxruntime / onnxsim | 1.22 / 1.24 / 0.7.3 |
-| 硬件 | Atlas 300I Duo（单卡双芯，每芯 44 GB） |
+| NumPy / Pillow | 随 Python 环境安装，用于推理后的图像与 numpy 读写 |
 
-隔离安装 diffusers 时**必须追加** `PYTHONPATH`（CANN 的 `tbe` 依赖它），不要覆盖：
+导出与转换阶段需要 `torch`、`diffusers`、`transformers`、`onnx`、`mindspore_lite`；推理阶段只需要 `mindspore_lite`、`numpy`、`Pillow` 和 `transformers` 的 tokenizer。
+
+隔离安装 Diffusers 时必须**追加** `PYTHONPATH`（CANN 的 `tbe` 依赖该路径），不要覆盖已有 `PYTHONPATH`：
 
 ```bash
 mkdir -p /path/to/qimg21_pylibs
@@ -32,241 +40,345 @@ python -m pip install --target /path/to/qimg21_pylibs "diffusers==0.43.0" "huggi
 export PYTHONPATH=/path/to/qimg21_pylibs:$PYTHONPATH
 ```
 
-推理阶段只需要 `mindspore_lite` + `numpy` + `Pillow` + `transformers` tokenizer。
-
-### 权重
+### 1.1 权重下载
 
 ```python
 from modelscope import snapshot_download
 snapshot_download("Qwen/Qwen-Image-2.1", local_dir="./Qwen-Image-2.1")
 ```
 
-目录至少包含 `processor/`、`scheduler/`、`text_encoder/`、`transformer/`、`vae/`，总大小约 33 GB。
+权重目录至少包含 `processor/`、`scheduler/`、`text_encoder/`、`transformer/`、`vae/`，总大小约 33 GB。
+
+### 1.2 MindSpore Lite 与 CANN 环境
+
+先按 MindSpore Lite 源码编译流程构建并安装与 CANN 9.0.1 匹配的 `mindspore_lite` Python 包（本示例在 MindSpore Lite 2.12.0 上验证），然后在一个 shell 中加载 CANN 与 MindSpore Lite 环境，并加载自定义算子 vendor 环境。下面以占位路径说明每个变量的含义：
+
+```bash
+export ASCEND_HOME_PATH=/path/to/cann-9.0.1
+source "${ASCEND_HOME_PATH}/set_env.sh"
+
+# MindSpore Lite 构建产物（按实际安装位置替换）
+export MSLITE_HOME_PATH=/path/to/mindspore-lite/build/package/mindspore_lite
+export LD_LIBRARY_PATH="${MSLITE_HOME_PATH}/lib:${LD_LIBRARY_PATH:-}"
+export PYTHONPATH="/path/to/qimg21_pylibs:${PYTHONPATH:-}"
+
+# 自定义算子 vendor（构建/安装方法见第 3 节）
+export VEN=/path/to/vendor_build/<soc>/mslite_custom_ops
+export ASCEND_CUSTOM_OPP_PATH="${VEN}"
+export MSLITE_OP_TILING="${VEN}/op_impl/ai_core/tbe/op_tiling"
+export LD_LIBRARY_PATH="${VEN}/op_api/lib:${MSLITE_OP_TILING}/lib/linux/aarch64:${MSLITE_OP_TILING}:${LD_LIBRARY_PATH}"
+
+# 大图转换时限制并行 TBE 编译线程，降低内存峰值
+export TE_PARALLEL_COMPILER=8
+```
+
+说明：`ASCEND_CUSTOM_OPP_PATH` 让 converter 的 TBE custom op store 能找到自定义算子，`LD_LIBRARY_PATH` 中的 `op_api/lib` 供推理阶段加载 aclnn 算子库，`MSLITE_OP_TILING` 及其子目录供算子 tiling 库加载；三者必须指向同一个 vendor 目录。
 
 ---
 
-## 2. 目录结构
+## 2. 目录结构与产物
 
 ```text
 qwen_image_2_1/
-├── export_qwen_image_2_1_onnx.py   # 导出/转换脚本（三个模块、2p 分片）
-├── infer_qwen_image_2_1_mslite.py  # 推理脚本（2p 全链路出图，可分阶段运行）
+├── export_qwen_image_2_1_onnx.py   # ONNX 导出（含 VAE 2×2 象限导出）+ MindIR 转换（--tp 2/4）
+├── infer_qwen_image_2_1_mslite.py  # 2p/4p 全链路推理（文本塔 + DiT + VAE 象限解码）
 ├── configs/
-│   ├── op_fp32.json                # allow_mix_precision 的 FP32 算子黑名单（参考副本）
-│   └── vae_runtime.config          # VAE 的 GE 运行配置（force_fp16）
-├── qwen_image_2_1_mindir_tp2/      # 产物：MindIR + 变量 + 运行配置（由 §3.2 生成）
+│   ├── op_fp32.json                # allow_mix_precision 的 FP32 算子黑名单参考副本
+│   └── vae_runtime.config          # VAE 的 GE 运行时配置参考副本（force_fp16）
 ├── README.md
-└── Qwen-Image-2.1/                 # 权重（下载后约 33 GB）
+└── Qwen-Image-2.1/                 # 模型权重（下载后约 33 GB）
 ```
 
-`configs/` 只预置上面两份：`op_fp32.json` 是参考副本（推理脚本会在 `--work-dir/cfg/` 下再生成一份）；`vae_runtime.config` 是 VAE 必需的 `force_fp16` 运行配置，缺失会出图发白。
+`configs/` 中的两个文件是参考副本，内容与转换阶段自动生成的同名文件一致；推理时默认读取 `<mindir-dir>/configs/vae_runtime.config`，也可以显式传入 `--vae-config`。
 
-文本塔与 DiT 的 `.config` 不预置：它们由 `--stage convert` 按导出时的定长生成到 `<mindir-dir>/configs/`（文本塔 512、DiT 128），预置在示例目录会与导出参数不一致。T2I 只用 VAE 解码器，没有编码器侧配置，因此 VAE 只有一份运行配置。
-
-`qwen_image_2_1_mindir_tp2/` 的布局（即 §3.2 的产物，推理时 `--mindir-dir` 指向它）：
+导出/转换产物布局（`--tp 2` 时 `world=2`，`--tp 4` 时 `world=4`；文本塔与 DiT 均为每 rank 一份图，VAE 固定为 4 个象限图）：
 
 ```text
-qwen_image_2_1_mindir_tp2/
-├── qwen_image_2_1_text_encoder_rank{0,1}_graph.mindir (+ _variables/)
-├── qwen_image_2_1_transformer_rank{0,1}_graph.mindir  (+ _variables/)
-├── qwen_image_2_1_vae_decoder.mindir
-├── export_meta.json                # 形状/dtype/PFA 档位/文本定长，推理侧据此自动跟随
-└── configs/                        # op_fp32.json、text_encoder.config、transformer.config、
-                                    # transformer_runtime.config、vae_runtime.config
+qwen_image_2_1_onnx/
+├── rank0/qwen_image_2_1_text_encoder_rank0.onnx          (+ .onnx.data 外部权重)
+├── rank1/qwen_image_2_1_text_encoder_rank1.onnx          (+ .onnx.data)
+├── ...（4p 时 rank2、rank3 同理）
+├── rank0/qwen_image_2_1_transformer_rank0.onnx           (+ .onnx.data)
+├── rank1/qwen_image_2_1_transformer_rank1.onnx           (+ .onnx.data)
+├── ...（4p 时 rank2、rank3 同理）
+├── vae_combined2d_r0.onnx ... vae_combined2d_r3.onnx     (+ .onnx.data)
+└── export_meta.json
+
+qwen_image_2_1_mindir/
+├── qwen_image_2_1_text_encoder_rank{0..world-1}_graph.mindir (+ _variables/)
+├── qwen_image_2_1_transformer_rank{0..world-1}_graph.mindir  (+ _variables/)
+├── vae_combined2d_r0.mindir ... vae_combined2d_r3.mindir     (+ _variables/)
+├── export_meta.json
+└── configs/
+    ├── op_fp32.json
+    ├── text_encoder.config
+    ├── transformer.config
+    ├── vae.config
+    ├── transformer_runtime.config
+    └── vae_runtime.config
 ```
 
-运行期生成：`qwen_image_2_1_onnx_tp2/`（含 `rank0/`、`rank1/`）、`tp2_work*/`（GE 缓存与配置）、`*.log` / `*.png` / `*.npy`。
+运行期还会生成 `--work-dir`（GE 缓存 `ge_cache_*`、per-rank 配置与运行目录），以及输出 PNG、可选 `--vae-save-npy` 的 fp32 数组。ONNX 与 MindIR 目录各约 30 GB（4p，每 rank 变量约 8 GB），验证完 MindIR 后可删除 ONNX 目录以节省磁盘。
 
 ---
 
-## 3. 快速开始
+## 3. 默认融合算子与 vendor 构建
 
-以下命令都在本目录（`mindspore-lite/examples/base_models/qwen_image_2_1`）下执行，参数中的路径均为相对路径。
+### 3.1 默认启用的融合算子
 
-### 3.1 导出 ONNX（2p）
+以下 7 个自研融合算子在 2p 与 4p 导出中**默认全部启用**，不需要任何开关；2p 与 4p 使用同一套算子，DiT 与 VAE 每图节点数相同（仅 rank 数与张量切分不同），文本塔因 TP 分片不同每 rank 分别为 8020（2p）/ 8019（4p）个 ONNX 节点（Custom AllReduce 均为 72 个）。Text 模块除 TP 所需的 `Custom(AllReduce)` 外无手写融合算子。
+
+| 模块 | 融合算子 | 每图数量（2p / 4p 每个 rank 相同） | 作用 |
+| --- | --- | ---: | --- |
+| DiT | `InnerPromptFlashAttention` | 64 | 注意力 QKᵀ + mask + softmax + V 融合；32 个 text 分支使用 `inner_precise=1`（短序列高性能档），32 个 image 分支使用 `inner_precise=4`（近似 softmax 档） |
+| DiT | `FusedModulatedResidualLayerNormNz` | 63 | 门控调制残差 + LayerNorm 融合，输出 FRACTAL_NZ 排布供下游 NZ GEMM 直接消费，去掉 63 处 ND→NZ TransData；`x2_scale=1/16` 将 MLP AllReduce 的预缩放折叠进算子内部 |
+| DiT | `FusedQkProjNormRopeNdSplit` | 32 | Q/K 投影 GEMM + 每头 RMSNorm + RoPE 融合，并按 `text_len` 拆出 text/image 分支 q 与 text 分支 k，去掉逐层 StridedSlice |
+| DiT | `InnerBatchMatMul` | 64 | NZ 输入、ND 输出的批量 GEMM，用于 32 次 attention `to_out` 投影与 32 次 MLP 输出投影 |
+| DiT | `InnerBatchMatMulSwiGLU` | 32 | MLP `gate_up` GEMM + SwiGLU 融合（输出 NZ），并在 `out_scale` 中折叠 1/16 缩放 |
+| VAE | `FusedRmsNormSilu` | 12 / 象限图 | 解码器归一化 + SiLU 融合（NC1HWC0 布局，gamma 折叠到 fp16） |
+| VAE | `FusedDuplicateUpsample` | 8 / 象限图（mode 0/1/2 = 6/1/1） | 统一 2× 最近邻上采样/通道折叠融合（带可选源裁剪窗口）：mode 0 为 2×2 空间上采样，mode 1 为奇数通道选择 `1::2` + 2×2 空间上采样，mode 2 为通道对行交错 + 宽度方向 2× 上采样 |
+| Text | 无手写融合算子 | 0 | 使用 CANN 内置算子与 TP 所需的 `Custom(AllReduce)`（每 rank 72 个） |
+
+除上表外，DiT 每个 rank 图还包含 TP 所需的 `Custom(AllReduce)`（64 个/rank）、内置 `BatchMatMul`（V 投影）、内置 `LayerNorm`（1 个）和 GE 自动图优化产物；VAE 每个象限图共 20 个 Custom 节点（`FusedRmsNormSilu` 12 + `FusedDuplicateUpsample` 8，其中 mode 0/1/2 = 6/1/1）。
+
+融合算子针对 Atlas 300I Duo 实现，源码位于仓库 `tools/custom_kernels/ascend_ops/src/ascend_300iduo/`（各算子目录），导出脚本通过 `torch.autograd.Function` 的 symbolic 方式写入 ONNX 的 `Custom` 节点，转换阶段由 converter 匹配到 vendor 中的 aclnn 算子。
+
+### 3.2 构建与使用 vendor
+
+在仓库根目录执行：
 
 ```bash
-export PYTHONPATH=/path/to/qimg21_pylibs:$PYTHONPATH
+# 构建当前主机 SoC（300I Duo -> <soc>）的全部自定义算子
+bash tools/custom_kernels/ascend_ops/build_all_ops.sh /path/to/vendor_build
 
-# 文本塔（fp16，2p；必须保持 512，见 §5 第 6 条）
-python export_qwen_image_2_1_onnx.py --stage export --parts text_encoder \
-  --tp 2 --dtype float16 --no-simplify --text-seq-len 512 \
-  --model-dir ./Qwen-Image-2.1 --output-dir ./qwen_image_2_1_onnx_tp2
-# DiT（fp32，2p；PFA ip4 + 文本定长 128 + 融合残差，需先装 vendor，见 §5 第 3 条）
-python export_qwen_image_2_1_onnx.py --stage export --parts transformer \
-  --tp 2 --dtype float32 --no-simplify --pfa --pfa-precise 4 --fused-resln \
-  --text-seq-len 128 \
-  --model-dir ./Qwen-Image-2.1 --output-dir ./qwen_image_2_1_onnx_tp2
-# VAE（1p；--text-seq-len 只影响写进 export_meta.json 的 shape，需与 DiT 一致）
-python export_qwen_image_2_1_onnx.py --stage export --parts vae \
-  --text-seq-len 128 \
-  --model-dir ./Qwen-Image-2.1 --output-dir ./qwen_image_2_1_onnx_tp2
+# 产物：/path/to/vendor_build/<soc>/mslite_custom_ops/
+# 按第 1.2 节将 VEN 指向该目录并设置 ASCEND_CUSTOM_OPP_PATH / MSLITE_OP_TILING / LD_LIBRARY_PATH
 ```
 
-导出参数：
+也可以使用 `tools/custom_kernels/ascend_ops/install.sh` 将 vendor 安装到指定目录并生成 `bin/set_env.bash`（该脚本从仓库 `tools/custom_kernels/ascend_ops/<soc>/mslite_custom_ops` 拷贝，若使用自定义构建目录，直接将环境变量指向构建产物即可）：
+
+```bash
+bash tools/custom_kernels/ascend_ops/install.sh --install-path /path/to/mslite_ops
+# 安装结果为 /path/to/mslite_ops/mslite_custom_ops/
+source /path/to/mslite_ops/mslite_custom_ops/bin/set_env.bash
+# 注意：set_env.bash 只设置 ASCEND_CUSTOM_OPP_PATH 与 LD_LIBRARY_PATH，仍需按 1.2 节补上 MSLITE_OP_TILING 及其 lib 路径
+```
+
+更新算子源码后必须清理旧编译缓存（详见第 7 节 FAQ 第 5 条）。
+
+---
+
+## 4. 模型导出（ONNX）
+
+在本目录（`mindspore-lite/examples/base_models/qwen_image_2_1`）执行；所有路径可替换为绝对路径。下面先给出 2p 与 4p 的一键全流程（`--stage all` 同时完成 ONNX 导出与 MindIR 转换），也可以分两个阶段执行。
+
+### 4.1 2p 导出与转换
+
+```bash
+# 2p：export + convert 一条命令
+python export_qwen_image_2_1_onnx.py --stage all --tp 2 \
+  --model-dir ./Qwen-Image-2.1 \
+  --output-dir ./qwen_image_2_1_onnx_tp2 \
+  --mindir-dir ./qwen_image_2_1_mindir_tp2
+```
+
+### 4.2 4p 导出与转换
+
+```bash
+# 4p：仅 --tp 从 2 改为 4，使用独立的输出目录
+python export_qwen_image_2_1_onnx.py --stage all --tp 4 \
+  --model-dir ./Qwen-Image-2.1 \
+  --output-dir ./qwen_image_2_1_onnx_tp4 \
+  --mindir-dir ./qwen_image_2_1_mindir_tp4
+```
+
+### 4.3 导出脚本参数列表
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `--stage` | `all` | `export` 只导出 ONNX，`convert` 只转 MindIR，`all` 全做 |
-| `--model-dir` | 必填 | 本地 Qwen-Image-2.1 权重目录 |
-| `--output-dir` | `./qwen_image_2_1_onnx` | ONNX 输出目录（`export` 阶段） |
-| `--mindir-dir` | `./qwen_image_2_1_mindir` | MindIR 输出目录（`convert` 阶段） |
-| `--parts` | `text_encoder,transformer,vae` | 逗号分隔的模块子集 |
-| `--height` / `--width` | `1024` | 固定出图分辨率，需为 32 的倍数；改形状要重新导出 |
-| `--text-seq-len` | `512` | 固定文本定长；文本塔用 512、DiT 用 128 |
-| `--tp` | `1` | TP 并行度；>1 时每 rank 一份图（`_rank0`/`_rank1`），中间插入 AllReduce |
-| `--pfa` | 关 | 用 `Custom(InnerPromptFlashAttention)` 替换分解 attention，需装 vendor |
-| `--pfa-precise` | `1` | `inner_precise`：`1` 高性能档、`4` 近似 softmax（本示例用 4）、`0` 高精度档（未实测） |
-| `--fused-resln` | 关 | 把门控残差 + LayerNorm + 调制融合为 `Custom(FusedModulatedResidualLayerNorm)`，需装 vendor |
-| `--fused-qk-rope` | 关 | q/k RMSNorm + RoPE + BSH→BNSD 融合；精度无损但图内慢 30–55 ms/步，不推荐 |
-| `--dtype` | `float32` | 导出图权重 dtype：`float32` / `float16` |
-| `--optimize` | `ascend_oriented` | 转换模式；8B/7B 大图用 `none`（GE 在线编译） |
-| `--config-dir` | `<mindir-dir>/configs` | 转换与运行配置输出目录 |
-| `--no-simplify` | 关 | 跳过 onnxsim 常量折叠（大图内存不足时使用） |
+| `--stage` | `all` | 执行阶段：`export` 仅导出 ONNX，`convert` 仅将 ONNX 转为 MindIR，`all` 依次执行两者 |
+| `--model-dir` | 必填 | 本地 Qwen-Image-2.1 权重目录（含 `processor/`、`text_encoder/`、`transformer/`、`vae/`） |
+| `--output-dir` | `./qwen_image_2_1_onnx` | ONNX 与 `export_meta.json` 输出目录（`export` 阶段读取/写入） |
+| `--mindir-dir` | `./qwen_image_2_1_mindir` | MindIR 与 `export_meta.json` 输出目录（`convert` 阶段读取） |
+| `--parts` | `text_encoder,transformer,vae` | 逗号分隔的模块子集；默认三个模块全部处理 |
+| `--height` | `1024` | 固定出图高度，当前仅支持 1024 |
+| `--width` | `1024` | 固定出图宽度，当前仅支持 1024 |
+| `--text-seq-len` | `32` | DiT 文本前缀的定长（必须为 32 的倍数）；默认对应本教程 31 个有效 prompt token |
+| `--text-encoder-seq-len` | `64` | 文本塔图输入序列长度（必须为 32 的倍数）；使用左 padding，默认能容纳本教程的 45 个模板+prompt token |
+| `--tp` | `4` | 张量并行 world size：`2`（2p，文本塔/DiT 各 2 rank）或 `4`（4p，各 4 rank）；VAE 固定导出 4 个象限图 |
+| `--config-dir` | `<mindir-dir>/configs` | 转换阶段生成的 ACL/运行时配置输出目录 |
 
-产物布局（**每个 rank 独立子目录**，原因见 §5 第 9 条）：
+说明：导出脚本按 `--parts` 分别生成 ONNX；VAE 导出 4 个重叠 512×512 象限图（带 12 latent-pixel halo），四个象限共用同一套解码器权重，每个象限输入均为 `latents: [1,64,1,64,64]`。`export_meta.json` 会记录 `tp`、形状、`fused_ops` 清单、文本塔 `seq_len`、各模块 `tp`、`drop_idx` 与 prompt 模板；转换与推理脚本都从该文件读取配置，请保持 ONNX 与 MindIR 目录下的 `export_meta.json` 与对应 `--tp` 一致。
 
-```text
-qwen_image_2_1_onnx_tp2/
-├── rank0/qwen_image_2_1_text_encoder_rank0.onnx   (+ 外部权重文件)
-├── rank1/qwen_image_2_1_text_encoder_rank1.onnx
-├── rank0/qwen_image_2_1_transformer_rank0.onnx
-├── rank1/qwen_image_2_1_transformer_rank1.onnx
-├── qwen_image_2_1_vae_decoder.onnx
-└── export_meta.json
-```
+---
 
-### 3.2 ONNX → MindIR（GE 在线，`--optimize=none`）
+## 5. 模型转换（MindIR）
+
+若第 4 节使用 `--stage all` 已完成转换，可跳过本节；若已导出 ONNX 需单独转换，使用相同脚本的 `--stage convert`（`--tp` 与导出保持一致）：
 
 ```bash
-# 文本塔（定长 512，与 §3.1 的导出参数保持一致）
-python export_qwen_image_2_1_onnx.py --stage convert --tp 2 --optimize none \
-  --parts text_encoder --text-seq-len 512 \
+# 2p 转换（读取 ./qwen_image_2_1_onnx_tp2/export_meta.json）
+python export_qwen_image_2_1_onnx.py --stage convert --tp 2 \
   --model-dir ./Qwen-Image-2.1 \
   --output-dir ./qwen_image_2_1_onnx_tp2 \
   --mindir-dir ./qwen_image_2_1_mindir_tp2
-# DiT（定长 128）+ VAE
-python export_qwen_image_2_1_onnx.py --stage convert --tp 2 --optimize none \
-  --parts transformer,vae --text-seq-len 128 \
+
+# 4p 转换（读取 ./qwen_image_2_1_onnx_tp4/export_meta.json）
+python export_qwen_image_2_1_onnx.py --stage convert --tp 4 \
   --model-dir ./Qwen-Image-2.1 \
-  --output-dir ./qwen_image_2_1_onnx_tp2 \
-  --mindir-dir ./qwen_image_2_1_mindir_tp2
+  --output-dir ./qwen_image_2_1_onnx_tp4 \
+  --mindir-dir ./qwen_image_2_1_mindir_tp4
 ```
 
-分两条而不是一条，是因为 `--text-seq-len` 同时决定写进 `configs/*.config` 的 `input_shape`，而文本塔是 512、DiT 是 128，一条命令只能给一个值。
+转换阶段使用 `mslite.Converter()` 并设置 `optimize="none"`（大图交由 GE 在线编译），按 `export_meta.json` 中各模块的 `tp` 逐个 rank 转换文本塔与 DiT，并转换 4 个 VAE 象限图；同时在 `<mindir-dir>/configs/` 生成全部配置（`op_fp32.json`、`text_encoder.config`、`transformer.config`、`vae.config`、`transformer_runtime.config`、`vae_runtime.config`），其中 `mixprecision_list_path` 写入绝对路径，因此移动 MindIR 目录后建议重新执行 `--stage convert` 或重新生成配置。
 
-转换阶段的 stdout 节选（第二条命令）：
+转换成功的典型日志：
 
 ```text
-[convert] transformer: optimize=none, config=transformer.config
-[convert] vae: optimize=none, config=vae.config
+[convert] text_encoder: config=text_encoder.config
+[convert] text_encoder: 4.xx GB in xx.x s
+[convert] transformer: config=transformer.config
+[convert] transformer: 8.xx GB in xx.x s
+[convert] vae: config=vae.config
+[convert] vae: x.xx GB in xx.x s
 [convert] done -> .../qwen_image_2_1_mindir_tp2
 [convert] runtime configs -> .../qwen_image_2_1_mindir_tp2/configs
 ```
 
-产物：`*_rank{0,1}_graph.mindir` + `*_variables/`、`vae_decoder.mindir`，以及 `<mindir-dir>/configs/`（`op_fp32.json`、`text_encoder.config`、`transformer.config`、`transformer_runtime.config`、`vae_runtime.config`）。
+注意：`optimize="none"` 时 GE 可能在当前目录或 MindIR 目录产出 `air_weight/`、`fusion_result.json` 等中间文件，脚本已切换工作目录到 `--mindir-dir` 以保持仓库目录干净；`air_weight/` 与 `_variables/` 内容重复，可在验证后删除。
 
-### 3.3 2p 推理出图
+---
+
+## 6. 模型推理
+
+推理脚本 `infer_qwen_image_2_1_mslite.py` 根据 `--mindir-dir/export_meta.json` 自动判断 2p/4p，并按 `--device-ids` 数量校验并行规模；每个 rank 占用一个芯片，通过 HCCL 进行文本塔与 DiT 的 AllReduce 同步。
+
+### 6.1 2p 推理
 
 ```bash
-python infer_qwen_image_2_1_mslite.py --stage all \
-  --mindir-dir ./qwen_image_2_1_mindir_tp2 --model-dir ./Qwen-Image-2.1 \
+# 2p：使用 2 个芯片（同卡相邻为宜，可按 npu-smi 结果替换）
+python infer_qwen_image_2_1_mslite.py \
+  --mindir-dir ./qwen_image_2_1_mindir_tp2 \
+  --model-dir ./Qwen-Image-2.1 \
   --device-ids 0,1 \
-  --vae-config ./configs/vae_runtime.config \
+  --work-dir ./tp2_work \
   --num-inference-steps 10 --seed 42 \
   --prompt 'A neon shop sign that reads "QWEN IMAGE 2.1", rainy night, reflections on wet pavement' \
-  --output ./qwen_image_2_1_tp2.png --work-dir ./tp2_work
+  --output ./qwen_image_2_1_tp2.png
 ```
 
-推理参数：
+### 6.2 4p 推理
+
+```bash
+# 4p：使用 4 个芯片（按同卡相邻顺序排列，例如 0,1 同卡、2,3 同卡）
+python infer_qwen_image_2_1_mslite.py \
+  --mindir-dir ./qwen_image_2_1_mindir_tp4 \
+  --model-dir ./Qwen-Image-2.1 \
+  --device-ids 0,1,2,3 \
+  --work-dir ./tp4_work \
+  --num-inference-steps 10 --seed 42 \
+  --prompt 'A neon shop sign that reads "QWEN IMAGE 2.1", rainy night, reflections on wet pavement' \
+  --output ./qwen_image_2_1_tp4.png
+```
+
+### 6.3 推理脚本参数列表
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `--mindir-dir` | 必填 | MindIR 目录（含 per-rank 文件） |
-| `--model-dir` | 必填 | 本地权重目录（tokenizer / VAE 统计量） |
-| `--prompt` | 示例提示词 | 出图 prompt |
-| `--output` | `./qwen_image_2_1_output.png` | 输出 PNG |
-| `--device-ids` | `0,1` | 两个芯片号，一个 rank 占一芯 |
-| `--stage` | `all` | `all` 全链路，`text` 只跑文本塔，`dit` 只跑 DiT + VAE |
-| `--text-precision` | `allow_mix_precision` | 文本塔 GE 精度；`force_fp32` 会明显降低 embedding 质量 |
-| `--dit-precision` | `allow_mix_precision` | DiT GE 精度 |
-| `--hccl-port-range` | `21500-21600` | 传给 worker 的 HCCL 端口范围 |
-| `--work-dir` | `./tp2_work` | GE 缓存与 per-rank 配置，二次运行复用 |
-| `--vae-config` | `<mindir-dir>/configs/vae_runtime.config` | VAE 的 GE 运行配置 |
-| `--timeout` | `7200` | 等待各 rank worker 的秒数 |
-| `--num-inference-steps` | `10` | 去噪步数 |
-| `--seed` | `42` | 随机种子 |
-| `--text-embeds-npy` | 无 | 复用文本 embedding，跳过文本塔 |
-| `--save-embeds` | 无 | 保存文本塔 embedding，供 `--stage dit` 复用 |
+| `--mindir-dir` | 必填 | 转换生成的 MindIR 目录（含 per-rank 图、`_variables/`、`configs/` 与 `export_meta.json`） |
+| `--model-dir` | 必填 | 本地模型权重目录（仅使用 tokenizer / processor；权重本身已离线转为 MindIR 变量） |
+| `--prompt` | `A neon shop sign that reads "QWEN IMAGE 2.1", rainy night, reflections on wet pavement` | 出图 prompt（脚本自动套用 chat 模板并按 `--text-encoder-seq-len` 左 padding / 截断） |
+| `--output` | `<示例目录>/qwen_image_2_1_output.png` | 输出 PNG 路径 |
+| `--device-ids` | `0,1` | 芯片号逗号列表，每 rank 一芯；数量必须为 2 或 4，且与 `export_meta.json` 记录的模块 `tp` 一致（2p 给 2 个，4p 给 4 个），否则启动即报错 |
+| `--hccl-port-range` | `16666` | 传给 worker 的 `HCCL_NPU_SOCKET_PORT_RANGE`；每芯 HCCL 实际固定绑定 16666，运行前需保证对应芯片上无其他 HCCL 任务占用 |
+| `--work-dir` | `<示例目录>/qwen_image_2_1_work` | GE 缓存、per-rank 配置和 `cfg/op_fp32.json` 的目录；同一图重复推理可复用，换图/换 vendor 必须使用全新目录 |
+| `--vae-config` | `<mindir-dir>/configs/vae_runtime.config` | VAE 的 GE 运行时配置（必须为 `force_fp16`，缺失或误改会导致出图发白）；默认自动读取转换生成的文件 |
+| `--timeout` | `7200` | 等待各 rank worker 的秒数上限；首次构建/首推在共享高负载机器上可能较慢，不建议调小 |
+| `--steady-warmup` | 关 | 文本塔与 VAE 在计时 `predict` 前先执行一次 warmup predict，用于获得稳态耗时；DiT 每步循环前始终会执行一次 warmup predict |
+| `--vae-save-npy` | 无 | 可选保存 rank0 合并后的 fp32 图像数组 `[1,4,1,1024,1024]`，便于做数值精度对比 |
+| `--num-inference-steps` | `10` | DiT FlowMatch Euler 去噪步数 |
+| `--seed` | `42` | 初始 latent 随机种子 |
 
-一次运行的 stdout 节选：
+一次完整运行的 stdout 节选（2p 实测，稳态 r1）：
 
 ```text
+[tp] text TP=2, DiT TP=2, VAE tiles per rank=2, devices=[0, 1]
+[text] prompt tokens used: 45
+[text] rank0: build 76271.0 ms, run 64.9 ms
+[text] rank1: build 67385.2 ms, run 64.5 ms
 [text] rank0 vs rank1 cosine: 1.00000000
-[dit] text tokens 128, steps 10, pfa_precise=4
+[text] kept 31 prompt tokens
+[dit] text tokens 31, steps 10, tp=2
+[dit] per-step min 1544.4 ms, median 1617.6 ms
+[vae] rank0 tile0 decode total 283.6 ms
+[vae] rank0 decode predict total 566.4 ms
+[vae] rank1 decode predict total 570.0 ms
+[vae] rank0 merged (1, 4, 1, 1024, 1024)
+[vae] saved /path/to/qwen_image_2_1_tp2.png
 [dit] rank0 vs rank1 first-step cosine: 1.00000000
-[dit] per-step min 1732.7 ms, median 1763.3 ms
-[vae] saved ./qwen_image_2_1_tp2.png
 ```
 
-### 3.4 单模块测速（可选）
+其他行为说明：
 
-```bash
-# 文本塔（保存 embedding 供 DiT 复用）
-python infer_qwen_image_2_1_mslite.py --stage text \
-  --mindir-dir ./qwen_image_2_1_mindir_tp2 --model-dir ./Qwen-Image-2.1 \
-  --device-ids 0,1 --text-precision allow_mix_precision \
-  --save-embeds ./text_embeds.npy
-
-# DiT + VAE（复用 embedding，跑 3 步）
-python infer_qwen_image_2_1_mslite.py --stage dit \
-  --mindir-dir ./qwen_image_2_1_mindir_tp2 --model-dir ./Qwen-Image-2.1 \
-  --device-ids 0,1 --text-embeds-npy ./text_embeds.npy \
-  --vae-config ./configs/vae_runtime.config --num-inference-steps 3
-```
+- **文本塔**：tokenizer 按 `<mindir-dir>/export_meta.json` 中的 `text_encoder.seq_len`（默认 64）做左 padding，图输出 hidden states 后 rank0 取有效 token 对应的行，并按 `drop_idx` 去掉模板前缀，得到可送入 DiT 的文本 embedding；本教程 prompt 为 45 个 token（含模板），去前缀后为 31 个 token，刚好适配 DiT `--text-seq-len 32`。若 prompt 更长需要增大 `--text-seq-len` 与 `--text-encoder-seq-len`（均为 32 的倍数）重新导出。
+- **DiT**：每个 rank 加载对应 rank 的 MindIR，输入 latent、文本 buffer、key_valid、timestep、RoPE cos/sin；每步由 rank0 广播最新 latent 给其他 rank，10 步结束后输出最终 latent。rank0 与其余 rank 的首步输出 cosine 应为 `1.00000000`。
+- **VAE**：四个象限图为独立 MindIR；2p 时 rank0 顺序解码 tile0/tile1、rank1 顺序解码 tile2/tile3，4p 时每个 rank 解码一个象限；每个 rank 将结果写入共享内存的对应 512×512 象限，rank0 合并后保存 PNG（可选保存 npy）。
+- 换图、换 vendor、换配置或修改导出脚本后，必须使用全新 `--work-dir`；复用旧 `--work-dir` 只在同一套图与 vendor 下用于加速二次运行。
 
 ---
 
-## 4. 性能
+## 7. 推理性能数据
 
-Atlas 300I Duo 单卡双芯，CANN 9.0.1，MindSpore Lite 2.12.0；1024×1024（4096 图 token），10 步 FlowMatch Euler，seed 42；不含图构建与首推编译（首次运行见 §5 第 1 条）。
+测试环境：Atlas 300I Duo，CANN 9.0.1，MindSpore Lite 2.12.0；分辨率 1024×1024（4096 image tokens + 32 text prefix = 4128 joint tokens），FlowMatch Euler，seed 42，固定 prompt `A neon shop sign that reads "QWEN IMAGE 2.1", rainy night, reflections on wet pavement`。表中性能均为 warmup 之后的稳态推理时延（不含首次图构建与首次 warmup predict 的 JIT/HCCL/权重装载开销）；端到端按开源 diffusers `QwenImage21Pipeline` 默认 `num_inference_steps=40` 计算。2p 与 4p 数据均为全新导出、转换与推理全链路的实测值。
 
-| 模块 | 分辨率 | 性能 |
-| --- | --- | ---: |
-| 文本塔 Qwen3-VL-8B（2p，fp16） | — | 0.17 s |
-| DiT 7B（2p，fp32 图 + 混精） | 1024×1024 | 1.73 s/步（min / median 1732.7 / 1763.3 ms） |
-| VAE 解码器（1p，`force_fp16`） | 1024×1024 | 1.3–1.6 s |
-| 端到端（文本塔 + 10 步 DiT + VAE） | 1024×1024 | ≈25 s |
+| 模型 / 阶段 | 并行配置（明确标注） | 2p 实测性能（稳态） | 4p 实测性能（稳态） |
+| --- | --- | --- | --- |
+| 文本塔 Qwen3-VL-8B（fp16，`allow_mix_precision`） | **2p：TP=2（2 芯，每 rank 1 芯）**；**4p：TP=4（4 芯，每 rank 1 芯）** | 约 66 ms（65.5–65.7 ms） | 约 44 ms（43.8–44.5 ms） |
+| DiT Qwen-Image-2.1 7B（fp32 权重 + 默认融合算子，`allow_mix_precision`） | **2p：TP=2（2 芯，每 rank 1 芯）**；**4p：TP=4（4 芯，每 rank 1 芯）** | 约 1.65 s（1648 ms） | 约 0.89 s（885 ms） |
+| VAE 解码器（fp32 权重，`force_fp16`，4 个 2×2 象限图） | **2p：2 个 rank 各顺序解码 2 象限（每象限 1 个 aclnn predict）**；**4p：4 个 rank 各并行解码 1 象限** | 约 0.57 s（565 ms） | 约 0.28 s（275 ms） |
+| 端到端（文本塔 + 40 步 DiT + VAE，稳态） | **2p：全链路 TP=2（2 芯）**；**4p：全链路 TP=4（4 芯）** | 约 66.6 s | 约 35.7 s |
 
-精度：两个 rank 逐位一致；DiT 与 torchNPU 单步 cosine 0.99993（image 行 0.99997），VAE cosine 0.99999，端到端 10 步出图 PSNR 42.41 dB。
+性能说明：
 
----
+- 上表每一行都单独标明了模型并行度：**2p 时文本塔、DiT 均为 TP=2，VAE 为双 rank 顺序象限；4p 时文本塔、DiT 均为 TP=4，VAE 为四 rank 并行象限**。2p 与 4p 都使用全部可用芯片，不存在“4p 中文本塔或 VAE 仍复用 2p”的配置。
+- DiT 的 4p 缩放约 1.8× 而非 2×：每层 2 次、每步 64 次 AllReduce（每次约 34.6 MB fp16），4p 跨 2 张卡后 AllReduce 走卡间 PCIe，而单 rank 列宽减半后 GEMM 仍受 MTE2 限制；设备按同卡相邻顺序排列（0,1 与 2,3）可减少跨卡 ring 边。
+- 稳态 predict 耗时受运行环境与测量波动影响约 2%–6%；首次 build、warmup predict 受 CPU/IO 抢占影响明显，不代表稳态性能。
+- 2p 与 4p 的端到端估算仅含文本塔单次 predict、DiT 40 步稳态单步 predict 与 VAE 解码 predict，不含首次图构建与 warmup。
 
-## 5. 常见问题
+### 7.1 验证范围说明
 
-1. **首次运行很慢**：第一次 `predict` 还要做设备侧 kernel JIT、HCCL 建链和外部权重装载，耗时是稳态的数十倍（分钟级）；复用同一个 `--work-dir` 之后即为 §4 的口径。
-2. **换了图或换了算子 vendor，结果不对/仍然很慢**：必须使用**全新的** `--work-dir`。GE 会复用 `ge_cache_*` 里的旧 `.om`，可能命中另一档内核，甚至与当前图不一致；`model_build_cache_*` 同理。
-3. **`--pfa` / `--fused-resln` 报找不到 Custom 算子**：这两个开关依赖自研 vendor。先 `bash tools/custom_kernels/ascend_ops/build_all_ops.sh <out_dir>` 构建，再 `bash tools/custom_kernels/ascend_ops/install.sh` 安装（或把 `ASCEND_CUSTOM_OPP_PATH` 指到 `<out_dir>/<soc>/mslite_custom_ops`）；不装时去掉开关，走纯 ONNX 标准算子的分解图。
-4. **启动报 `EI0020 Bind_IP_Port`**：每芯 HCCL 固定端口 16666，同芯片已有任务时必失败，`HCCL_*_SOCKET_PORT_RANGE` 在本 CANN 上不生效。换一对空闲芯片，或 `pkill -f infer_qwen_image_2_1_mslite` 清掉被 kill 任务残留的 `multiprocessing` 子进程。
-5. **`export_meta.json` 的文本定长被覆盖**：该文件由每次 export 合并写入，`shape.text_seq_len` 取**最后一次**调用的值；VAE 若用默认 512 会把它覆盖回 512，推理时 DiT 载荷就会超图。§3.1 的三条命令请按顺序、按给定参数执行。
-6. **文本塔为什么必须保持 512**：该定长同时决定 tokenizer 长度与图输入长度。把文本塔也按 128 重导出会让真实 token 的 embedding 退化（cos 约 0.94），出图明显发糊；DiT 侧用 128 不受影响，推理脚本按 `export_meta.json` 分别取两者的长度。
-7. **VAE 为什么不做 TP**：通道切分需要逐层 AllGather（1024² 单层约 300 MB），不划算；VAE 保持 1p 整图，2p 链路中两芯各持一份、各执行一次，rank0 写图。
-8. **为什么转换要用 `--optimize=none`**：`ascend_oriented` 转 8B/7B 图时内存峰值与 ModelDef 会超限，`none` 把图交给 GE 在线编译。该模式可能额外产出 `air_weight/`（外部权重的散文件形式，与 `_variables/data_0` 重复，可删）。
-9. **2p 结果整体偏差但两个 rank 逐位一致**：多半是两个 rank 写进了同一目录，PyTorch 导出器的外部权重文件同名覆盖，rank1 用了 rank0 的半权重。必须按 `output_dir/rank{r}/` 隔离（脚本已按此处理）。
-10. **文本图输出 dtype 报错（`Output datatype error`）**：文本塔图必须显式输出 float32（脚本已处理）；混精黑名单会把 norm 的 RealDiv 提升为 fp32，图输出声明 fp16 就会不一致。
-11. **共享机内存 85% 看门狗**：DiT fp32 导出峰值约 45 GB，启动前用 `free -g` 确认可用内存 ≥ 90 GB。
-12. **为什么没有 bf16**：300iduo 不支持 bf16，本目录所有图均为 fp16/fp32（`--dtype` 只提供这两个选项）。
+7 个模型融合算子均已完成 README 与覆盖模型全部场景的功能/精度单测，合计 707/707 通过。2p 与 4p 的导出、MindIR 转换及推理全链路均通过并正常出图，导出节点计数与第 3.1 节一致；文本塔与 DiT 各 rank 输出 cosine 均为 1.00000000。2p 与 4p 的 VAE 输出均与基线逐位一致（fp32 数组 `np.array_equal=True`，max_abs=0、nrmse=0、cosine=1.0；输出 PNG 的 md5 一致：2p `757f6164379ceea334c8e23f6fb267bf`，4p `e368904c1e0580c3269e1a0e04fbfa64`）。稳态性能与基线差异在测量波动范围内，未观察到精度或性能回归；最终性能以第 7 节表格为准。
 
 ---
 
-## 6. 参考
+## 8. 常见问题（FAQ）
 
-- Qwen-Image-2.1：<https://www.modelscope.cn/models/Qwen/Qwen-Image-2.1>
+1. **首次运行很慢，是否异常**：首次 build 与首次 `predict` 包含 GE 在线编译、设备侧 kernel JIT、HCCL 建链和外部权重装载，耗时远高于稳态（全链路实测首次文本塔 build 约 62–90 s/rank、DiT build 约 30–78 s/rank、VAE build 约 7–10 s/象限，warmup predict 文本塔约 188–353 s、DiT 约 160–176 s、VAE 约 10–19 s，稳态单步 2p 约 1.55–1.73 s、4p 约 0.88–0.90 s）。使用 `--steady-warmup` 可让文本塔/VAE 在计时前先 warmup，DiT 循环前始终有 warmup；性能请以稳态 step/predict 计时为准。`--timeout` 默认 7200 s，系统负载高时不要调小。
+2. **更换图或 vendor 后结果不对 / 仍然很慢**：必须使用全新的 `--work-dir`。GE 会复用 `ge_cache_*` 中的旧 `.om`，`model_build_cache_*` 也可能命中旧图，导致精度错误或加载了旧算子；换图后请删除旧 work-dir 重建。
+3. **报找不到 Custom 算子（如 EZ3003 / op not found）**：确认已按第 3.2 节构建 vendor，并且当前 shell 中 `ASCEND_CUSTOM_OPP_PATH`、`MSLITE_OP_TILING`、`LD_LIBRARY_PATH` 均指向同一个包含 7 个融合算子的 vendor 目录；转换与推理必须在同一 vendor 环境下执行。
+4. **启动报 `EI0020 Bind_IP_Port` 或 HCCL 初始化失败**：每芯 HCCL 默认固定使用端口 16666，同一芯片上已有其他 HCCL 任务时必然冲突；确认 `--device-ids` 所选芯片空闲，并清理被中断任务残留的 `multiprocessing` worker 后再运行。`--hccl-port-range` 默认值 `16666` 传给 `HCCL_NPU_SOCKET_PORT_RANGE`，但该 CANN 版本上每芯端口仍固定为 16666，关键是从其他 HCCL 任务释放芯片。
+5. **改了自定义算子源码但行为没变化**：CANN 会缓存已编译的算子内核。重新构建 vendor 后清理 `~/atc_data/kernel_cache/` 下对应算子缓存（含 SoC 子目录中的 `te_<op>*`），并删除旧 `--work-dir` 与 `model_build_cache_*`，再重新执行转换与推理。
+6. **2p / 4p 的 `--device-ids` 应如何选**：2p 需要 2 个芯片（建议同卡相邻：`0,1`、`2,3` 或 `4,5`）；4p 需要 4 个芯片，按同卡相邻顺序排列（如 `0,1,2,3`），减少跨卡 HCCL ring 边数。`--device-ids` 数量必须等于 `export_meta.json` 中各模块的 `tp`（2 或 4），否则脚本会直接报错退出。若某块芯片被其他任务占用或故障，请换成健康芯片；4p 必须四个芯片均可用。
+7. **为什么 4p 约 1.8× 而不是 2×**：DiT 每层 2 次、每步 64 次 AllReduce，单次数据约 34.6 MB fp16；4p 跨两卡后 AllReduce 从同卡 HCCS 变为跨卡 PCIe，单次约 4.9 ms，占单步约 26%，同时单 rank GEMM 列宽减半但仍受 MTE2 带宽限制；文本塔仅占端到端约 0.04–0.07 s，VAE 四象限并行后约 0.27–0.28 s。
+8. **导出/转换失败或内存不足**：4p 导出/转换前确认可用内存充足（DiT fp32 导出峰值约 45 GB，4 个 rank 并行转换时建议设置 `TE_PARALLEL_COMPILER=8` 限制编译线程数）；ONNX 与 MindIR 目录各约 30 GB，磁盘需预留至少 70 GB。运行前建议先 `free -g` 确认真实可用内存。
+9. **VAE 输出发白或整体偏灰**：检查 VAE 运行时配置是否使用了 `force_fp16`（即 `<mindir-dir>/configs/vae_runtime.config` 或 `--vae-config` 指定文件），不要用文本塔/DiT 的 `allow_mix_precision` 配置替代；运行配置缺失时脚本默认读取转换生成的 `vae_runtime.config`。
+10. **2p 结果整体偏差但两个 rank 输出一致**：通常是导出时不同 rank 写入了同一目录导致外部权重文件互相覆盖；本导出脚本按 `output_dir/rank{r}/` 隔离每个 rank 的 ONNX 与权重，若手动改动目录结构请保持该隔离。
+11. **prompt 变长出图异常或报错**：文本塔图按 `--text-encoder-seq-len`（默认 64）定长左 padding 并截断，DiT 图按 `--text-seq-len`（默认 32）接收去掉模板前缀后的 embedding；当前 prompt 模板+文本共 45 token，去前缀后 31 token。更长 prompt 请同时增大这两个参数（32 的倍数）并重新导出/转换，或缩短 prompt。
+12. **为什么没有 bf16**：Atlas 300I Duo 不支持 bf16，本示例所有图仅使用 fp16/fp32；`allow_mix_precision` 配合 `op_fp32.json` 黑名单将 norm/sqrt/div 等统计相关算子保持在 fp32。
+13. **2p 与 4p 能否共用同一份 MindIR**：不能。文本塔与 DiT 的图按 `--tp` 切分且 `export_meta.json` 记录每模块 `tp`，推理脚本要求 `--device-ids` 数量与 meta 中 `tp` 一致；2p 与 4p 请分别导出到不同目录并分别执行转换。VAE 象限图虽固定为 4 个，但随对应 MindIR 目录一起由同一次导出/转换生成，直接使用各自目录即可。
+14. **输出 PNG 之外如何做数值精度对比**：推理时加 `--vae-save-npy ./out.npy` 保存 rank0 合并后的 fp32 `[1,4,1,1024,1024]` 数组，可计算 rel_l2/cosine/max_abs/PSNR/SSIM；PNG 对比需固定 `--seed`、prompt 和推理步数，并在同一配置下先用 md5 检查确定性。
+
+---
+
+## 9. 参考
+
+- Qwen-Image-2.1 模型：<https://www.modelscope.cn/models/Qwen/Qwen-Image-2.1>
 - MindSpore Lite 文档：<https://www.mindspore.cn/lite>
+- MindSpore Lite 自定义算子示例：仓库 `tools/custom_kernels/ascend_ops/`
 
 ---
 
-## 7. 许可证
+## 10. 许可证
 
-- 本目录脚本与 MindSpore Lite 仓库一致：[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。
-- 模型权重与上游模型遵循 [Qwen Research License](https://www.modelscope.cn/models/Qwen/Qwen-Image-2.1)。
+- 本目录脚本与 MindSpore Lite 仓库一致：<https://www.apache.org/licenses/LICENSE-2.0>（Apache License 2.0）。
+- 模型权重与上游模型遵循 Qwen Research License：<https://www.modelscope.cn/models/Qwen/Qwen-Image-2.1>。

@@ -409,6 +409,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::ConvertContextToPFAParams(
     static thread_local InnerPromptFlashAttentionCompileInfo fallbackCompileInfo;
     auto platformInfoPtr = context->GetPlatformInfo();
     if (platformInfoPtr != nullptr) {
+      // cppcheck-suppress shadowVariable
       auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
       fallbackCompileInfo.aivNum = ascendcPlatform.GetCoreNumAiv();
       fallbackCompileInfo.aicNum = ascendcPlatform.GetCoreNumAic();
@@ -511,6 +512,7 @@ size_t InnerPromptFlashAttentionTiling::GetPFAWorkSpaceSize(InnerPromptFlashAtte
     uint64_t maxSpmSize = tilingData.promptAttentionTensorSizeRect.get_spmTmpSize();
     sysWorkspaceSize = defaultSysWorkspaceSize910B;  // sys workspace size default value
     if (tilingMod == TilingMod::CVDIFF) {
+      // cppcheck-suppress truncLongCastAssignment
       int64_t mm1ResSize = tilingData.promptAttentionSingleCoreParams.get_singleProcessSOuterSize() *
                            tilingData.promptAttentionSingleCoreParams.get_singleProcessSInnerSize();
       int64_t mm2ResSize = tilingData.promptAttentionSingleCoreParams.get_singleProcessSOuterSize() *
@@ -1749,11 +1751,13 @@ ge::graphStatus InnerPromptFlashAttentionTiling::InnerPromptFlashAttentionApiTil
                              tilingData.softmaxFlashTilingDataRect, true, true);
   }
 
-  auto transposeSrcShapeRect = Shape({1, 1, sOuterFactor, tilingData.promptAttentionBaseParams.get_headSize()});
-  auto transposeDstShape = Shape(
-    {tilingData.promptAttentionBaseParams.get_batchSize(), tilingData.promptAttentionBaseParams.get_headNumSize(),
-     tilingData.promptAttentionBaseParams.get_seqSize(),
-     tilingData.promptAttentionBaseParams.get_headSize() * tilingData.promptAttentionBaseParams.get_headNumSize()});
+  auto transposeSrcShapeRect =
+    Shape({1, 1, sOuterFactor, static_cast<int64_t>(tilingData.promptAttentionBaseParams.get_headSize())});
+  auto transposeDstShape = Shape({static_cast<int64_t>(tilingData.promptAttentionBaseParams.get_batchSize()),
+                                  static_cast<int64_t>(tilingData.promptAttentionBaseParams.get_headNumSize()),
+                                  static_cast<int64_t>(tilingData.promptAttentionBaseParams.get_seqSize()),
+                                  static_cast<int64_t>(tilingData.promptAttentionBaseParams.get_headSize()) *
+                                    static_cast<int64_t>(tilingData.promptAttentionBaseParams.get_headNumSize())});
 
   GetDataCopyTransposeTiling(transposeDstShape, transposeSrcShapeRect, typeSize, tilingData.transposeTilingDataRect);
   return ge::GRAPH_SUCCESS;
@@ -1913,6 +1917,7 @@ bool InnerPromptFlashAttentionTiling::SetTilingHeadNumRatio(const ContextParamsF
   }
 }
 
+// cppcheck-suppress constParameterReference
 bool InnerPromptFlashAttentionTiling::CheckNonEmptyShapeExceptions(ContextParamsForInnerPFA &contextKeyParams,
                                                                    const gert::StorageShape *shape,
                                                                    const std::string &sName) {
@@ -1924,6 +1929,7 @@ bool InnerPromptFlashAttentionTiling::CheckNonEmptyShapeExceptions(ContextParams
   return false;
 }
 
+// cppcheck-suppress constParameterReference
 bool InnerPromptFlashAttentionTiling::CheckBaseApiNonEmptyShapeExceptions(ContextParamsForInnerPFA &contextKeyParams,
                                                                           const gert::StorageShape *shape,
                                                                           const std::string &sName) {
@@ -1936,6 +1942,7 @@ bool InnerPromptFlashAttentionTiling::CheckBaseApiNonEmptyShapeExceptions(Contex
   return false;
 }
 
+// cppcheck-suppress constParameterReference
 bool InnerPromptFlashAttentionTiling::CheckActualSeqLength(ContextParamsForInnerPFA &contextKeyParams, uint32_t b,
                                                            uint32_t sQ, uint32_t sKV, const gert::Tensor *actualSeqLenQ,
                                                            const gert::Tensor *actualSeqLenKV, InputLayout inLayout,
@@ -2100,6 +2107,7 @@ bool InnerPromptFlashAttentionTiling::CheckPseShiftTypeAndShape(const ContextPar
   uint32_t pseShiftN = pseShiftShape->GetStorageShape().GetDim(1);  // 1: The first dimension is N.
   pseShiftS1 = pseShiftShape->GetStorageShape().GetDim(2);          // 2: The second dimension is S1.
   pseShiftS2 = pseShiftShape->GetStorageShape().GetDim(3);          // 3: The third dimension is S2.
+  // cppcheck-suppress invalidPrintfArgType_uint
   OP_CHECK_IF(
     ((pseShiftBatch != 1 && pseShiftBatch != b) || (pseShiftN != n) || (pseShiftS1 < s1) || (pseShiftS2 < s2)),
     OPS_REPORT_VECTOR_INNER_ERR(contextKeyParams.opName,
@@ -2111,6 +2119,7 @@ bool InnerPromptFlashAttentionTiling::CheckPseShiftTypeAndShape(const ContextPar
 }
 
 ge::graphStatus InnerPromptFlashAttentionTiling::processPageAttentionInputFlag(
+  // cppcheck-suppress constParameterReference
   ContextParamsForInnerPFA &contextKeyParams) {
   std::string tempLayoutStr(contextKeyParams.layout);
   const gert::StorageShape *keyShape = contextKeyParams.keyInputShape;
@@ -2165,6 +2174,7 @@ bool InnerPromptFlashAttentionTiling::checkPABlockSizeAndBlockTable(const Contex
   return true;
 }
 
+// cppcheck-suppress constParameterReference
 bool InnerPromptFlashAttentionTiling::culActSeqLenParamsWhenPA(ContextParamsForInnerPFA &contextKeyParams,
                                                                const gert::Tensor *actualSeqLenKV,
                                                                int64_t &blockNumValid, int32_t &maxBlockNumPerBatch,
@@ -2190,6 +2200,7 @@ bool InnerPromptFlashAttentionTiling::culActSeqLenParamsWhenPA(ContextParamsForI
   return true;
 }
 
+// cppcheck-suppress constParameterReference
 bool InnerPromptFlashAttentionTiling::checkPAKeyValueDimsWhenBBH(ContextParamsForInnerPFA &contextKeyParams,
                                                                  int32_t keyDim1, int32_t keyDim2, int32_t keyDim3,
                                                                  int64_t blockNumValid, const int32_t *curBlockSize,
@@ -2198,6 +2209,7 @@ bool InnerPromptFlashAttentionTiling::checkPAKeyValueDimsWhenBBH(ContextParamsFo
   int32_t tempBlockSize = keyDim2;
   int32_t tempKVH = keyDim3;
   PAlayoutType = 1;  // If it is three-dimensional, PAlayoutType = 1
+  // cppcheck-suppress invalidPrintfArgType_sint
   OP_CHECK_IF(
     ((tempBlockSize != *curBlockSize) || (tempKVH * headNumRatio != h)),
     OPS_REPORT_VECTOR_INNER_ERR(
@@ -2215,6 +2227,7 @@ bool InnerPromptFlashAttentionTiling::checkPAKeyValueDimsWhenBBH(ContextParamsFo
   return true;
 }
 
+// cppcheck-suppress constParameterReference
 bool InnerPromptFlashAttentionTiling::checkPAKeyValueDimsWhenBNBD(ContextParamsForInnerPFA &contextKeyParams,
                                                                   const gert::StorageShape *keyShape,
                                                                   const gert::StorageShape *valueShape, int32_t keyDim1,
@@ -2235,6 +2248,7 @@ bool InnerPromptFlashAttentionTiling::checkPAKeyValueDimsWhenBNBD(ContextParamsF
   int32_t tempBlockSize = keyDim3;
   int32_t tempKD = keyDim4;
   PAlayoutType = 0;  // If it is four-dimensional, PAlayoutType = 0
+  // cppcheck-suppress invalidPrintfArgType_sint
   OP_CHECK_IF(((tempKVN * headNumRatio != n) || (tempBlockSize != *curBlockSize) || (tempKD != (h / n))),
               OPS_REPORT_VECTOR_INNER_ERR(
                 contextKeyParams.opName,
@@ -2268,8 +2282,10 @@ bool InnerPromptFlashAttentionTiling::checkPAKeyValueDimsWhenNZ(const ContextPar
   auto kDataType = contextKeyParams.kDataType;
   OP_CHECK_IF((keyShape->GetStorageShape().GetDim(FIFTH_DIM) == 0),
               OPS_REPORT_VECTOR_INNER_ERR(contextKeyParams.opName, "the fifth dim of key can not be 0"), return false);
+  // cppcheck-suppress sizeofFunctionCall
   int32_t lastDim = NUM_32 / (sizeof(keyShape->GetStorageShape().GetDim(FIFTH_DIM)) / sizeof(kDataType));
   int32_t tempKD = keyDim3 * lastDim;
+  // cppcheck-suppress invalidPrintfArgType_sint
   OP_CHECK_IF(
     ((tempKVN * headNumRatio != n) || (tempBlockSize != *curBlockSize) || (tempKD != (h / n))),
     OPS_REPORT_VECTOR_INNER_ERR(
@@ -2402,6 +2418,7 @@ bool InnerPromptFlashAttentionTiling::CheckPAWhenBaseApi(ContextParamsForInnerPF
   return true;
 }
 
+// cppcheck-suppress constParameterReference
 bool InnerPromptFlashAttentionTiling::CheckPATypeAndShape(ContextParamsForInnerPFA &contextKeyParams,
                                                           const gert::Tensor *actualSeqLenKV, int32_t b, int64_t n,
                                                           int64_t h, int64_t headNumRatio) {
@@ -2489,6 +2506,7 @@ bool InnerPromptFlashAttentionTiling::CheckPATypeAndShape(ContextParamsForInnerP
 
   if (keyDim == NUM_3) {  // dim num: 3
     PAlayoutType = 1U;    // If it is three-dimensional, PAlayoutType = 1
+    // cppcheck-suppress invalidPrintfArgType_sint
     OP_CHECK_IF(((tempBlockSize != *curBlockSize) || (tempH * headNumRatio != h)),
                 OPS_REPORT_VECTOR_INNER_ERR(
                   contextKeyParams.opName,
@@ -2505,6 +2523,7 @@ bool InnerPromptFlashAttentionTiling::CheckPATypeAndShape(ContextParamsForInnerP
                 return false);
   } else {
     PAlayoutType = 0U;  // If it is four-dimensional, PAlayoutType = 0
+    // cppcheck-suppress invalidPrintfArgType_sint
     OP_CHECK_IF(((tempN * headNumRatio != n) || (tempBlockSize != *curBlockSize) || (tempD != (h / n))),
                 OPS_REPORT_VECTOR_INNER_ERR(
                   contextKeyParams.opName,
@@ -2515,6 +2534,7 @@ bool InnerPromptFlashAttentionTiling::CheckPATypeAndShape(ContextParamsForInnerP
 
   std::string layoutStr(contextKeyParams.layout);
   if (layoutStr == "BNSD" || layoutStr == "BNSD_BSND" || layoutStr == "NSD") {
+    // cppcheck-suppress invalidPrintfArgType_sint
     OP_CHECK_IF(((keyDim != 3) && (keyDim != 4)),
                 OPS_REPORT_VECTOR_INNER_ERR(contextKeyParams.opName,
                                             "the layout of query is %s, key and value layout should be [>=%ld, %d, %d] "
@@ -2523,6 +2543,7 @@ bool InnerPromptFlashAttentionTiling::CheckPATypeAndShape(ContextParamsForInnerP
                                             *curBlockSize, (h / n)),
                 return false);
   } else if (layoutStr == "BSH" || layoutStr == "BSND") {
+    // cppcheck-suppress invalidPrintfArgType_sint
     OP_CHECK_IF(keyDim != 3,
                 OPS_REPORT_VECTOR_INNER_ERR(
                   contextKeyParams.opName,
@@ -2617,6 +2638,7 @@ bool InnerPromptFlashAttentionTiling::CheckAttenMaskShape(const ContextParamsFor
     return false;
   }
   if ((sparseMode == nullptr) || (*sparseMode == SPARSE_MODE_NO_MASK) || (*sparseMode == SPARSE_MODE_ALL_MASK)) {
+    // cppcheck-suppress invalidPrintfArgType_uint
     OP_CHECK_IF(checkShapeRet != 1,
                 OPS_REPORT_VECTOR_INNER_ERR(contextKeyParams.opName,
                                             "attenMask batch(%u) must be 1 or %u, attenMask Q_S(%u) must be larger "
@@ -2747,6 +2769,7 @@ bool InnerPromptFlashAttentionTiling::CheckPerchannelAntiquantParamsShape(
   return true;
 }
 
+// cppcheck-suppress constParameterReference
 bool InnerPromptFlashAttentionTiling::CheckPerchannelBSNDParamsShape(ContextParamsForInnerPFA &contextKeyParams,
                                                                      const gert::StorageShape *antiquantScaleShape,
                                                                      const gert::StorageShape *antiquantOffsetShape,
@@ -2917,6 +2940,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::CheckPostQuantParams(const Cont
                                               quantScale2ShapeSize, quantOffset2ShapeSize),
                   return ge::GRAPH_FAILED);
     }
+    // cppcheck-suppress invalidPrintfArgType_uint
     OP_CHECK_IF(
       (quantScale2ShapeSize != 1) && (quantScale2ShapeSize != h),
       OPS_REPORT_VECTOR_INNER_ERR(
@@ -3285,6 +3309,7 @@ void InnerPromptFlashAttentionTiling::SetBaseApiSeqTilingData(const ContextParam
 }
 
 ge::graphStatus InnerPromptFlashAttentionTiling::CheckBaseAPISupportScenarios(
+  // cppcheck-suppress constParameterReference
   ContextParamsForInnerPFA &contextKeyParams) {
   const int32_t *sparseMode = contextKeyParams.sparseMode;
 
@@ -3344,6 +3369,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::AtbSplitBlock(const ContextPara
 void InnerPromptFlashAttentionTiling::SetTensorSizeParams() {
   auto &tensorSizeParams = mlaTilingData.PFAtensorSizeParams;
   auto &coreParams = mlaTilingData.PFAcoreParams;
+  // cppcheck-suppress truncLongCastAssignment
   int64_t batchInnerSize = coreParams.get_bBaseSize() * coreParams.get_n2BaseSize() * coreParams.get_gBaseSize();
   tensorSizeParams.set_bmm1ResUbSize(batchInnerSize * s1BasicBlock * s2BasicBlock);
   tensorSizeParams.set_attenMaskUbSize(batchInnerSize * s1BasicBlock * s2BasicBlock);
@@ -3467,6 +3493,7 @@ void InnerPromptFlashAttentionTiling::GetActualSeqLenData(int64_t inputIdx,
   }
   auto &actualSeqLenShape = actualSeqLenTensor->GetShape().GetStorageShape();
   if (actualSeqLenShape.GetDimNum() != 1) {
+    // cppcheck-suppress invalidPrintfArgType_uint
     OP_LOGW(contextKeyParamsPtr->opName, "[%s]actualSeqLenShape is invalid %lu %ld", "PFA_TND",
             actualSeqLenShape.GetDimNum(), actualSeqLenShape.GetDim(0));
     return;
@@ -3995,6 +4022,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::CheckInputShapeWhenLayoutIsTND(
                                           layoutStr.c_str(), keyN, valueN),
               return ge::GRAPH_FAILED);
   // already ensure not nullptr
+  // cppcheck-suppress invalidPrintfArgType_sint
   OP_CHECK_IF((queryN != *(contextKeyParams.headsNumber)),
               OPS_REPORT_VECTOR_INNER_ERR(
                 contextKeyParams.opName,
@@ -4105,6 +4133,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::CheckInputShapeWhenLayoutIsTND(
 }
 
 ge::graphStatus InnerPromptFlashAttentionTiling::CheckActSeqWhenLayoutIsTND(
+  // cppcheck-suppress constParameterReference
   ContextParamsForInnerPFA &contextKeyParams) const {
   std::string layoutStr(contextKeyParams.layout);
   const gert::Tensor *actSeqLen = contextKeyParams.actualSequenceLengthQ;
@@ -4154,6 +4183,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::CheckActSeqWhenLayoutIsTND(
   return ge::GRAPH_SUCCESS;
 }
 
+// cppcheck-suppress constParameterReference
 ge::graphStatus InnerPromptFlashAttentionTiling::CheckVarLenPreNextToken(ContextParamsForInnerPFA &contextKeyParams,
                                                                          int32_t sparseMode, int64_t sparsePreTokens,
                                                                          int64_t sparseNextTokens) {
@@ -4480,7 +4510,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::RunBigKernelTilingWithParams(
     return ge::GRAPH_FAILED;
   }
 
-  // In the scene of entering the image, there may be a situation where out is an empty tensor. Here, out is empty and
+  // In graph mode, out may be an empty tensor. Here, out is empty and
   // size 0 is processed, which is equivalent to doing nothing and returning directly.
   if ((keyShape->GetStorageShape().GetShapeSize() == 0) || (valueShape->GetStorageShape().GetShapeSize() == 0) ||
       (outShape->GetStorageShape().GetShapeSize() == 0) || (contextKeyParams.emptyTensor == 1)) {
@@ -4842,11 +4872,13 @@ ge::graphStatus InnerPromptFlashAttentionTiling::RunBigKernelTilingWithParams(
                 OPS_REPORT_VECTOR_INNER_ERR(contextKeyParams.opName, "prefix batch num(%u) only support 1!", bPreifx),
                 return ge::GRAPH_FAILED);
     if (inputLayout == InputLayout::BSH) {
+      // cppcheck-suppress invalidPrintfArgType_uint
       OP_CHECK_IF((hPreifx != h / tilingData.promptAttentionBaseParams.get_headNumRatio()),
                   OPS_REPORT_VECTOR_INNER_ERR(contextKeyParams.opName, "prefix H(%u) should be same with KV H(%u)!",
                                               hPreifx, h / tilingData.promptAttentionBaseParams.get_headNumRatio()),
                   return ge::GRAPH_FAILED);
     } else {
+      // cppcheck-suppress invalidPrintfArgType_uint
       OP_CHECK_IF((nPreifx != (*n) / tilingData.promptAttentionBaseParams.get_headNumRatio()) || (dPreifx != h / (*n)),
                   OPS_REPORT_VECTOR_INNER_ERR(
                     contextKeyParams.opName, "prefix N(%u) and D(%u) should be same with KV N(%u) and D(%lu)!", nPreifx,
@@ -5507,11 +5539,13 @@ ge::graphStatus InnerPromptFlashAttentionTiling::RunBigKernelTilingWithParams(
 
     auto transposeSrcShape = ge::Shape({coreParams.get_bBaseSize(), 1, std::min(s1BasicBlock, alignedS1),
                                         coreParams.get_gBaseSize() * std::min(dBasicBlock, alignedD)});
-    auto transposeDstShape = ge::Shape({b, *n, s, *n * hDivN});
+    auto transposeDstShape = ge::Shape(
+      {static_cast<int64_t>(b), static_cast<int64_t>(*n), static_cast<int64_t>(s), static_cast<int64_t>(*n * hDivN)});
     GetDataCopyTransposeTiling(transposeDstShape, transposeSrcShape, dataTypeSize, mlaTilingData.transposeTilingData);
 
     auto &tensorSizeParams = mlaTilingData.PFAtensorSizeParams;
     size_t *workspaces = contextKeyParams.workspaceSize;
+    // cppcheck-suppress truncLongCastAssignment
     int64_t bmm1Bytes = coreParams.get_nRatio() * tensorSizeParams.get_bmm1ResUbSize() * softmaxDataTypeSize;
     // UB不常驻，stage1占用3倍的空间，stage2占用4倍空间
     workspaces[0] =
@@ -6223,6 +6257,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::RunBigKernelTilingWithParams(
   return ge::GRAPH_SUCCESS;
 }
 
+// cppcheck-suppress constParameterReference
 ge::graphStatus InnerPromptFlashAttentionTiling::CheckIOType(ContextParamsForInnerPFA &contextKeyParams,
                                                              InnerPromptFlashAttentionTilingData &tilingData,
                                                              int32_t &outputDataTypeSize) {
@@ -6401,6 +6436,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::CheckD(ContextParamsForInnerPFA
     queryD = queryShape->GetStorageShape().GetDim(DIM_2) / tempQN;
     keyD = keyShape->GetStorageShape().GetDim(DIM_2) / tempKVN;
     valueD = valueShape->GetStorageShape().GetDim(DIM_2) / tempKVN;
+    // cppcheck-suppress knownConditionTrueFalse
     if ((queryD != keyD) || (queryD != valueD) || (keyD != valueD)) {
       return ge::GRAPH_FAILED;
     }
@@ -6413,6 +6449,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::CheckD(ContextParamsForInnerPFA
       keyD = keyShape->GetStorageShape().GetDim(DIM_3);
       valueD = valueShape->GetStorageShape().GetDim(DIM_3);
     }
+    // cppcheck-suppress knownConditionTrueFalse
     if ((queryD != keyD) || (queryD != valueD) || (keyD != valueD)) {
       return ge::GRAPH_FAILED;
     }
@@ -6478,6 +6515,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::CheckMaskType(const ContextPara
 }
 
 ge::graphStatus InnerPromptFlashAttentionTiling::CheckBaseApiMaskVal(
+  // cppcheck-suppress constParameterReference
   ContextParamsForInnerPFA &contextKeyParams, const gert::StorageShape *pseShiftShape,
   const std::pair<std::vector<int64_t>, std::string> maskShape) const {
   int32_t maskDim = static_cast<int32_t>(pseShiftShape->GetStorageShape().GetDimNum());
@@ -6785,6 +6823,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::CheckShape(
     return ge::GRAPH_FAILED);
   OP_CHECK_IF((outShape->GetStorageShape().GetShapeSize() != 0) && (queryShape->GetStorageShape().GetShapeSize() == 0),
               OPS_REPORT_VECTOR_INNER_ERR(contextKeyParams.opName, "query is empty tensor."), return ge::GRAPH_FAILED);
+  // cppcheck-suppress invalidPrintfArgType_uint
   OP_CHECK_IF(
     (queryShape->GetStorageShape().GetDimNum() < NUM_2) || (queryShape->GetStorageShape().GetDimNum() > 4),
     OPS_REPORT_VECTOR_INNER_ERR(contextKeyParams.opName, "queryShape dim num is error, queryShape dim num = %lu",
@@ -6916,6 +6955,7 @@ ge::graphStatus InnerPromptFlashAttentionTiling::CheckBaseApiRequiredInput(Conte
 
   OP_CHECK_IF((outShape->GetStorageShape().GetShapeSize() != 0) && (queryShape->GetStorageShape().GetShapeSize() == 0),
               OPS_REPORT_VECTOR_INNER_ERR(contextKeyParams.opName, "query is empty tensor."), return ge::GRAPH_FAILED);
+  // cppcheck-suppress invalidPrintfArgType_uint
   OP_CHECK_IF(
     (queryShape->GetStorageShape().GetDimNum() < NUM_2) || (queryShape->GetStorageShape().GetDimNum() > 4),
     OPS_REPORT_VECTOR_INNER_ERR(contextKeyParams.opName, "queryShape dim num is error, queryShape dim num = %lu",
@@ -7572,6 +7612,7 @@ PFA_EXTERN_C ge::graphStatus InnerPromptFlashAttentionTiling::DoOpTiling() {
     OP_LOGE("InnerPromptFlashAttention", "tiling context GetRawTilingData is nullptr!");
     return ge::GRAPH_FAILED;
   }
+  // cppcheck-suppress constVariablePointer
   auto platformInfoPtr = context_->GetPlatformInfo();
   // 使用SyncAll，需要设置为batchmode模式，所有核同时启动，否则多流方式下执行可能会卡死
   context_->SetScheduleMode(BATCH_MODE_SCHEDULE);

@@ -18,7 +18,7 @@
 Semantics: y = x1 @ x2 [+ bias], with x1/x2/bias in FRACTAL_NZ and y in ND.
 
 ``cases()`` is parameterised as a "shape x bias form x batch broadcast x
-base_m/base_n x data pattern" matrix (65 cases), covering every supported form
+base_m/base_n x data pattern" matrix (69 cases), covering every supported form
 of the operator and stressing the boundaries:
 
   A. Shape/alignment boundaries (14): minimal legal edges 16 (M=N=K=16),
@@ -36,12 +36,13 @@ of the operator and stressing the boundaries:
      (row magnitudes spanning ~1e5) / negative / ones, including near-fp16
      saturation inputs (huge x tiny pairs whose products stay representable),
      the all-zero output path and the bias-only output path.
-  F. Real-deployment projection shapes (6): large-M, long-K k/v
+  F. Real-deployment projection shapes (10): large-M, long-K k/v
      projection forms taken from real inference deployments; a shape class
      that once exposed an accuracy regression, kept under permanent
      regression coverage; plus a grpSched = 2 remainder-block shape
      (mTiles % cpg != 0) so the tiles that do not fill a whole A phase stay
-     covered.
+     covered, and the four exact Qwen-Image-2.1 DiT projections (TP=2/TP=4
+     to_out and mlp_out, rank-3 batch=1, S=4128).
 
 Inputs follow ``test_utils.gen``; **the golden and the device copy share one
 and the same array** (generated once as fp16, then packed for the device and
@@ -59,7 +60,9 @@ fp16 ulp when |y| < 16).
 
 Input amplitudes are chosen so |y| stays on the order of 10 or below (fp16
 1 ulp <= 0.0078), so the absolute tolerance also holds for full-scale
-inputs. Per-case device memory is capped at 64MB (asserted at construction).
+inputs. Per-case device memory is capped at 512MB (asserted at construction)
+so the exact deployment projections fit; the fp64 golden is accumulated in
+row chunks for rank-3/batch-1 projection shapes to bound host memory.
 """
 import numpy as np
 
@@ -82,8 +85,9 @@ REL_ERR_BIAS = 1e-2
 # just absorbs the rounding
 ABS_ERR_BIAS = 0.02
 # Per-case device memory budget (rough upper bound: inputs + output + NZ
-# packed copies)
-MAX_DEVICE_BYTES = 64 * 1024 * 1024
+# packed copies).  The exact model mlp_out projections are ~135MB raw
+# (4.1k x 6.1k @ 6.1k x 4.1k), so the cap is raised from the original 64MB.
+MAX_DEVICE_BYTES = 512 * 1024 * 1024
 
 
 def _nz_roundtrip_max_err(host, rows, cols, ref):
@@ -143,6 +147,30 @@ def _dims(shape):
     return "x".join(str(int(d)) for d in shape)
 
 
+def _matmul_fp64_chunked(x1, x2):
+    """fp64 matmul followed by one cast to fp16, accumulated in row chunks.
+
+    For rank-2/rank-3 x1 with rank-2 x2 (the model projection form), only one
+    row block of the output is materialized in fp64 at a time, capping the
+    host temporary at ~M_chunk x N x 8 bytes.  Other broadcast forms keep the
+    full numpy matmul (their shapes are small under the case budget).
+    """
+    if x2.ndim == 2 and x1.ndim in (2, 3):
+        lead = x1.shape[:-2]
+        cols = x2.shape[1]
+        x1_2d = x1.reshape(-1, x1.shape[-1])
+        total_rows = x1_2d.shape[0]
+        x2_64 = x2.astype(np.float64)
+        out = np.empty((total_rows, cols), dtype=np.float16)
+        chunk = 256
+        for start in range(0, total_rows, chunk):
+            end = min(total_rows, start + chunk)
+            block = x1_2d[start:end].astype(np.float64) @ x2_64
+            out[start:end] = block.astype(np.float16)
+        return out.reshape(lead + (x1.shape[-2], cols))
+    return np.matmul(x1.astype(np.float64), x2.astype(np.float64)).astype(np.float16)
+
+
 def _build(runtime, name, x1_shape, x2_shape, bias_shape=None, base_m=0, base_n=0,
            x1_pattern="normal", x2_pattern="normal", amp1=0.4, amp2=0.4,
            bias_pattern="normal", amp_bias=0.4, seed=0):
@@ -195,17 +223,18 @@ def _build(runtime, name, x1_shape, x2_shape, bias_shape=None, base_m=0, base_n=
     # Golden: fp64 accumulation (the Cube accumulates in fp32), one final
     # cast back to fp16; batch dims expand via numpy right-aligned broadcast
     # rules, so the output shape is the broadcast shape.
-    y_ref = np.matmul(x1.astype(np.float64), x2.astype(np.float64))
-    if bias is not None:
-        y_ref = y_ref + bias.astype(np.float64)
-    y_ref = y_ref.astype(np.float16)
+    if bias is None:
+        y_ref = _matmul_fp64_chunked(x1, x2)
+    else:
+        y_ref = np.matmul(x1.astype(np.float64), x2.astype(np.float64))
+        y_ref = (y_ref + bias.astype(np.float64)).astype(np.float16)
 
     # Device memory budget (one copy each of input/output + rough NZ copies)
     elems = int(np.prod(x1_shape)) + int(np.prod(x2_shape)) + int(np.prod(y_ref.shape))
     if bias_shape is not None:
         elems += int(np.prod(bias_shape))
     if elems * 2 * 3 > MAX_DEVICE_BYTES:
-        raise ValueError("case exceeds 64MB device budget")
+        raise ValueError("case exceeds 512MB device budget")
 
     t_y = runtime.out(y_ref.shape, np.float16, ACL_FORMAT_ND, "y")
     # aclnn positional args: x1, x2, biasOptional, adjX1, adjX2, baseM,
@@ -397,6 +426,17 @@ def _specs():
         # 5 steps per core covering 40 = mTiles*nTiles tiles. A skipped or duplicated tile shows up
         # directly in the accuracy check (its output rows stay at the fresh-buffer value).
         {"name": "f06_grp2_remainder", "x1": (2560, 1552), "x2": (1552, 1024), "amp1": 0.2, "amp2": 0.2},
+        # Exact Qwen-Image-2.1 DiT projections (rank-3 batch=1, S=4128):
+        # TP=2/TP=4 attention to_out and FFN mlp_out. Input amplitudes keep
+        # |y| O(1) for the long-K mlp_out projections.
+        {"name": "f07_model_tp2_to_out", "x1": (1, 4128, 2048), "x2": (2048, 4096),
+         "amp1": 0.2, "amp2": 0.1},
+        {"name": "f08_model_tp4_to_out", "x1": (1, 4128, 1024), "x2": (1024, 4096),
+         "amp1": 0.2, "amp2": 0.1},
+        {"name": "f09_model_tp2_mlp_out", "x1": (1, 4128, 6144), "x2": (6144, 4096),
+         "amp1": 0.2, "amp2": 0.1},
+        {"name": "f10_model_tp4_mlp_out", "x1": (1, 4128, 3072), "x2": (3072, 4096),
+         "amp1": 0.2, "amp2": 0.1},
     ]
 
 

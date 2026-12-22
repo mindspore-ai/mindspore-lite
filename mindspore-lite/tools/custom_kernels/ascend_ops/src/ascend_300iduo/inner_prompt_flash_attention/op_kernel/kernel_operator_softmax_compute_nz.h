@@ -33,6 +33,8 @@ constexpr uint32_t NZ_BLOCK_ROW_ELEMENTS = 128;
 constexpr uint32_t NZ_FRACTAL_DIM = 16;
 // 2 = fp32 elements per 32-byte repeat (see the NZ_BLOCK_ROW_ELEMENTS comment).
 constexpr uint32_t NZ_FLOAT_REPEAT_SIZE = 2;
+// Number of K-blocks covered by one direct seed pair (block0, block1).
+constexpr uint32_t NZ_SEED_BLOCK_COUNT = 2;
 
 __aicore__ inline void ReduceMaxLastNZImplPFA(const LocalTensor<half> &dst, const LocalTensor<half> &src,
                                               const LocalTensor<half> &tmpBuffer, uint64_t mask[2],
@@ -48,13 +50,11 @@ __aicore__ inline void ReduceMaxLastNZImplPFA(const LocalTensor<half> &dst, cons
   // C2: seed the reduction straight from the first two K-blocks instead of copying
   // src[0] with a Muls-by-1.0 (exact in fp16, so the reduction result is bit-exact)
   // -- saves one full-tile vector pass per reduction. 1-block shapes keep the copy.
-  // The first two NZ K blocks seed the reduction (exact, one full-tile pass less).
-  constexpr uint32_t kSeedNZBlockCount = 2U;
-  if (splitNZBlockCount >= kSeedNZBlockCount) {
+  if (splitNZBlockCount >= NZ_SEED_BLOCK_COUNT) {
     Max<half, false>(dst, src, src[splitOffset], MASK_PLACEHOLDER, 1,
                      {1, 1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
     PipeBarrier<PIPE_V>();  // [determinism] in-place dst WAR/RAW between accumulate ops
-    for (uint32_t j = kSeedNZBlockCount; j < splitNZBlockCount; j++) {
+    for (int j = 2; j < splitNZBlockCount; j++) {
       Max<half, false>(dst, dst, src[splitOffset * j], MASK_PLACEHOLDER, 1,
                        {1, 1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
       PipeBarrier<PIPE_V>();
@@ -105,13 +105,11 @@ __aicore__ inline void ReduceSumLastNZImplPFA(const LocalTensor<half> &dst, cons
   SetMaskCount();
   SetVectorMask<half, MaskMode::COUNTER>(0, splitCount);
   // C2: same seeding trick as ReduceMaxLastNZImplPFA (bit-exact, one pass less).
-  // The first two NZ K blocks seed the reduction (exact, one full-tile pass less).
-  constexpr uint32_t kSeedNZBlockCount = 2U;
-  if (splitNZBlockCount >= kSeedNZBlockCount) {
+  if (splitNZBlockCount >= 2) {
     Add<half, false>(dst, src, src[splitOffset], MASK_PLACEHOLDER, 1,
                      {1, 1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
     PipeBarrier<PIPE_V>();  // [determinism] see ReduceMaxLastNZImplPFA
-    for (uint32_t j = kSeedNZBlockCount; j < splitNZBlockCount; j++) {
+    for (int j = 2; j < splitNZBlockCount; j++) {
       Add<half, false>(dst, dst, src[splitOffset * j], MASK_PLACEHOLDER, 1,
                        {1, 1, 1, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE});
       PipeBarrier<PIPE_V>();
@@ -301,22 +299,28 @@ __aicore__ inline void ExpFast(const LocalTensor<T> &dst, const LocalTensor<T> &
     float a = 1.0f / temp / temp / 2.0f;
     float b = temp;
     float c = 0.5f;
-    // Every step below is in-place on dst and issues on the V pipe, which executes them in
-    // issue order, so this chain needs no PipeBarrier between steps (the barriers kept in the
-    // NZ reduction seeds are conservative extras, not a correctness requirement here).
+    // Every step below is an in-place dependent vector op on the same tile; drain PIPE_V
+    // between them. Without the barrier the follow-up op can read a partially updated row
+    // (observed as a timing-dependent wrong row sum in one head/row-block tile).
     Maxs<T, false>(dst, src, -64.0f, MASK_PLACEHOLDER, repeatTimes, repeatParams);
+    PipeBarrier<PIPE_V>();
     Adds<T, false>(dst, dst, b, MASK_PLACEHOLDER, repeatTimes, repeatParams);
+    PipeBarrier<PIPE_V>();
     Mul<T, false>(
       dst, dst, dst, MASK_PLACEHOLDER, repeatTimes,
       {(uint8_t)repeatParams.dstBlkStride, (uint8_t)repeatParams.srcBlkStride, (uint8_t)repeatParams.srcBlkStride,
        (uint8_t)repeatParams.dstRepStride, (uint8_t)repeatParams.srcRepStride, (uint8_t)repeatParams.srcRepStride});
+    PipeBarrier<PIPE_V>();
     Muls<T, false>(dst, dst, a, MASK_PLACEHOLDER, repeatTimes, repeatParams);
+    PipeBarrier<PIPE_V>();
     Adds<T, false>(dst, dst, c, MASK_PLACEHOLDER, repeatTimes, repeatParams);
+    PipeBarrier<PIPE_V>();
     for (uint32_t i = 0; i < N; ++i) {
       Mul<T, false>(
         dst, dst, dst, MASK_PLACEHOLDER, repeatTimes,
         {(uint8_t)repeatParams.dstBlkStride, (uint8_t)repeatParams.srcBlkStride, (uint8_t)repeatParams.srcBlkStride,
          (uint8_t)repeatParams.dstRepStride, (uint8_t)repeatParams.srcRepStride, (uint8_t)repeatParams.srcRepStride});
+      PipeBarrier<PIPE_V>();
     }
   } else {
     // 2^10 / 0.69314718
@@ -331,7 +335,18 @@ __aicore__ inline void ExpFast(const LocalTensor<T> &dst, const LocalTensor<T> &
   }
 }
 
-template <bool isFlashV2 = false>
+// [accurate exp] Hardware vector exp for the (score - rowmax) tile. The inputs
+// are <= 0 so the result stays in [0, 1] and no polynomial clamp is needed; the
+// fp16 exp rounding matches what the high-precision NZ softmax applies after its
+// fp32 exp, while ExpFast's (1+x/64+x^2/8192)^64 approximation is ~1e-2. Used by
+// inner_precise=5 ("fast reduction + accurate exp").
+template <typename T>
+__aicore__ inline void ExpAccurate(const LocalTensor<T> &dst, const LocalTensor<T> &src, const uint8_t repeatTimes,
+                                   const UnaryRepeatParams &repeatParams) {
+  Exp<T, false>(dst, src, MASK_PLACEHOLDER, repeatTimes, repeatParams);
+}
+
+template <bool isFlashV2 = false, bool accurateExp = false>
 __aicore__ inline void SoftMaxGenericNZImplPFA(const LocalTensor<half> &dst, const LocalTensor<half> &sumTensor,
                                                const LocalTensor<half> &maxTensor, const LocalTensor<half> &src,
                                                const LocalTensor<float> &workLocal, const SoftMaxTiling &tiling,
@@ -368,7 +383,11 @@ __aicore__ inline void SoftMaxGenericNZImplPFA(const LocalTensor<half> &dst, con
 
   SetMaskCount();
   SetVectorMask<half, MaskMode::COUNTER>(0, splitCount * splitNZBlockCount);
-  ExpFast(dst, src, 1, {1, 1, 8, 8});
+  if constexpr (accurateExp) {
+    ExpAccurate(dst, src, 1, {1, 1, 8, 8});
+  } else {
+    ExpFast(dst, src, 1, {1, 1, 8, 8});
+  }
   SetMaskNorm();
   ResetMask();
 
@@ -378,14 +397,12 @@ __aicore__ inline void SoftMaxGenericNZImplPFA(const LocalTensor<half> &dst, con
   ResetMask();
 }
 
-__aicore__ inline void FlashV2NZUpdateGenericImplPFA(const LocalTensor<half> &dst, const LocalTensor<half> &sumTensor,
-                                                     const LocalTensor<half> &maxTensor, const LocalTensor<half> &src,
-                                                     const LocalTensor<half> &expMaxTensor,
-                                                     const LocalTensor<half> &inSumTensor,
-                                                     const LocalTensor<half> &inMaxTensor,
-                                                     const LocalTensor<float> &workLocal, const SoftMaxTiling &tiling,
-                                                     uint64_t mask[2], const uint32_t &offset1, const uint32_t &offset2,
-                                                     const uint32_t &splitCount, const ReduceLastND &reduceParam) {
+__aicore__ inline void FlashV2NZUpdateGenericImplPFA(
+  const LocalTensor<half> &dst, const LocalTensor<half> &sumTensor, const LocalTensor<half> &maxTensor,
+  const LocalTensor<half> &src, const LocalTensor<half> &expMaxTensor, const LocalTensor<half> &inSumTensor,
+  const LocalTensor<half> &inMaxTensor, const LocalTensor<float> &workLocal, const SoftMaxTiling &tiling,
+  uint64_t mask[2], const uint32_t &offset1, const uint32_t &offset2, const uint32_t &splitCount,
+  const ReduceLastND &reduceParam, const bool accurateExp) {
   LocalTensor<float> tmpBuffer0 = workLocal[0];
   LocalTensor<float> tmpBuffer1 = workLocal[tiling.splitSize];
   LocalTensor<float> inMaxTmp = workLocal[tiling.splitSize + tiling.reduceSize];
@@ -429,7 +446,11 @@ __aicore__ inline void FlashV2NZUpdateGenericImplPFA(const LocalTensor<half> &ds
 
   SetMaskCount();
   SetVectorMask<half, MaskMode::COUNTER>(0, splitCount * splitNZBlockCount);
-  ExpFast(dst, src, 1, {1, 1, 8, 8});
+  if (accurateExp) {
+    ExpAccurate(dst, src, 1, {1, 1, 8, 8});
+  } else {
+    ExpFast(dst, src, 1, {1, 1, 8, 8});
+  }
   SetMaskNorm();
   ResetMask();
 
@@ -447,7 +468,7 @@ __aicore__ inline void FlashV2NZUpdateGenericImplPFA(const LocalTensor<half> &ds
   ResetMask();
 }
 
-template <typename T, bool isBasicBlock = false>
+template <typename T, bool isBasicBlock = false, bool accurateExp = false>
 __aicore__ inline void SoftmaxFlashV2NZNoUpdateImplPFA(const LocalTensor<T> &dstTensor, const LocalTensor<T> &sumTensor,
                                                        const LocalTensor<T> &maxTensor, const LocalTensor<T> &srcTensor,
                                                        const LocalTensor<float> &workLocal,
@@ -475,8 +496,8 @@ __aicore__ inline void SoftmaxFlashV2NZNoUpdateImplPFA(const LocalTensor<T> &dst
     if (tiling.tailM == 0 && i == tiling.rangeM - 1 && splitCount > paddingTailCount) {
       splitCount -= paddingTailCount;
     }
-    SoftMaxGenericNZImplPFA<true>(dstTensor, sumTensor, maxTensor, srcTensor, workLocal, tiling, mask, offset1, offset2,
-                                  splitCount, mainReduceParam);
+    SoftMaxGenericNZImplPFA<true, accurateExp>(dstTensor, sumTensor, maxTensor, srcTensor, workLocal, tiling, mask,
+                                               offset1, offset2, splitCount, mainReduceParam);
   }
   PipeBarrier<PIPE_V>();
   if (tiling.tailM != 0) {
@@ -486,12 +507,12 @@ __aicore__ inline void SoftmaxFlashV2NZNoUpdateImplPFA(const LocalTensor<T> &dst
     if (splitCount > paddingTailCount) {
       splitCount -= paddingTailCount;
     }
-    SoftMaxGenericNZImplPFA<true>(dstTensor, sumTensor, maxTensor, srcTensor, workLocal, tiling, mask, offset1, offset2,
-                                  splitCount, tailReduceParam);
+    SoftMaxGenericNZImplPFA<true, accurateExp>(dstTensor, sumTensor, maxTensor, srcTensor, workLocal, tiling, mask,
+                                               offset1, offset2, splitCount, tailReduceParam);
   }
 }
 
-template <typename T, bool isBasicBlock = false>
+template <typename T, bool isBasicBlock = false, bool accurateExp = false>
 __aicore__ inline void SoftmaxFlashV2NZUpdateImplPFA(
   const LocalTensor<T> &dstTensor, const LocalTensor<T> &sumTensor, const LocalTensor<T> &maxTensor,
   const LocalTensor<T> &srcTensor, const LocalTensor<T> &expMaxTensor, const LocalTensor<T> &inSumTensor,
@@ -517,7 +538,7 @@ __aicore__ inline void SoftmaxFlashV2NZUpdateImplPFA(
       splitCount -= paddingTailCount;
     }
     FlashV2NZUpdateGenericImplPFA(dstTensor, sumTensor, maxTensor, srcTensor, expMaxTensor, inSumTensor, inMaxTensor,
-                                  workLocal, tiling, mask, offset1, offset2, splitCount, mainReduceParam);
+                                  workLocal, tiling, mask, offset1, offset2, splitCount, mainReduceParam, accurateExp);
   }
   PipeBarrier<PIPE_V>();
   if (tiling.tailM != 0) {
@@ -528,22 +549,23 @@ __aicore__ inline void SoftmaxFlashV2NZUpdateImplPFA(
       splitCount -= paddingTailCount;
     }
     FlashV2NZUpdateGenericImplPFA(dstTensor, sumTensor, maxTensor, srcTensor, expMaxTensor, inSumTensor, inMaxTensor,
-                                  workLocal, tiling, mask, offset1, offset2, splitCount, tailReduceParam);
+                                  workLocal, tiling, mask, offset1, offset2, splitCount, tailReduceParam, accurateExp);
   }
 }
 
-template <typename T, bool isUpdate = false, bool isBasicBlock = false>
+template <typename T, bool isUpdate = false, bool isBasicBlock = false, bool accurateExp = false>
 __aicore__ inline void SoftMaxFlashV2NZImplPFA(const LocalTensor<T> &dstTensor, const LocalTensor<T> &sumTensor,
                                                const LocalTensor<T> &maxTensor, const LocalTensor<T> &srcTensor,
                                                const LocalTensor<T> &expMaxTensor, const LocalTensor<T> &inSumTensor,
                                                const LocalTensor<T> &inMaxTensor, const LocalTensor<float> &workLocal,
                                                const LastAxisShapeND &originalSrcShape, const SoftMaxTiling &tiling) {
   if constexpr (!isUpdate) {
-    SoftmaxFlashV2NZNoUpdateImplPFA<T, isBasicBlock>(dstTensor, sumTensor, maxTensor, srcTensor, workLocal,
-                                                     originalSrcShape, tiling);
+    SoftmaxFlashV2NZNoUpdateImplPFA<T, isBasicBlock, accurateExp>(dstTensor, sumTensor, maxTensor, srcTensor, workLocal,
+                                                                  originalSrcShape, tiling);
   } else {
-    SoftmaxFlashV2NZUpdateImplPFA<T, isBasicBlock>(dstTensor, sumTensor, maxTensor, srcTensor, expMaxTensor,
-                                                   inSumTensor, inMaxTensor, workLocal, originalSrcShape, tiling);
+    SoftmaxFlashV2NZUpdateImplPFA<T, isBasicBlock, accurateExp>(dstTensor, sumTensor, maxTensor, srcTensor,
+                                                                expMaxTensor, inSumTensor, inMaxTensor, workLocal,
+                                                                originalSrcShape, tiling);
   }
 }
 
@@ -618,7 +640,7 @@ __aicore__ inline bool SoftMaxFlashV2TilingFuncPFA(const LastAxisShapeND &ndinfo
 }
 
 template <typename T, bool isUpdate = false, bool isReuseSource = false, bool isBasicBlock = false,
-          bool isDataFormatNZ = false>
+          bool isDataFormatNZ = false, bool accurateExp = false>
 __aicore__ inline void SoftmaxFlashV2Tmp(const LocalTensor<T> &dstTensor, const LocalTensor<T> &expSumTensor,
                                          const LocalTensor<T> &maxTensor, const LocalTensor<T> &srcTensor,
                                          const LocalTensor<T> &expMaxTensor, const LocalTensor<T> &inExpSumTensor,
@@ -642,13 +664,13 @@ __aicore__ inline void SoftmaxFlashV2Tmp(const LocalTensor<T> &dstTensor, const 
     if (unlikely(srcNDinfo.k != tiling.srcK || srcNDinfo.m != tiling.srcM)) {
       SoftMaxTiling newTiling = tiling;
       SoftMaxFlashV2TilingFuncPFA(srcNDinfo, sizeof(T), sizeof(T), workLocalSize, newTiling, isUpdate, false, true);
-      SoftMaxFlashV2NZImplPFA<T, isUpdate, isBasicBlock>(dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor,
-                                                         inExpSumTensor, inMaxTensor, tempBuffer, originalSrcShape,
-                                                         newTiling);
+      SoftMaxFlashV2NZImplPFA<T, isUpdate, isBasicBlock, accurateExp>(dstTensor, expSumTensor, maxTensor, srcTensor,
+                                                                      expMaxTensor, inExpSumTensor, inMaxTensor,
+                                                                      tempBuffer, originalSrcShape, newTiling);
     } else {
-      SoftMaxFlashV2NZImplPFA<T, isUpdate, isBasicBlock>(dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor,
-                                                         inExpSumTensor, inMaxTensor, tempBuffer, originalSrcShape,
-                                                         tiling);
+      SoftMaxFlashV2NZImplPFA<T, isUpdate, isBasicBlock, accurateExp>(dstTensor, expSumTensor, maxTensor, srcTensor,
+                                                                      expMaxTensor, inExpSumTensor, inMaxTensor,
+                                                                      tempBuffer, originalSrcShape, tiling);
     }
   }
   TRACE_STOP(TraceId::SoftmaxFlashV2);

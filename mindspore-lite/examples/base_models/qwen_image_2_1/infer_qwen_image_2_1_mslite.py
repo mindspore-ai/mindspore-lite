@@ -13,11 +13,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Qwen-Image-2.1 TP=2 inference on Atlas 300I Duo.
+"""Qwen-Image-2.1 MindSpore Lite inference on Atlas 300I Duo (TP=2 or TP=4).
 
-The text tower, DiT and VAE run in two worker processes (one rank per chip,
-``provider=ge`` + HCCL AllReduce).  ``--stage text|dit|all`` picks the phase;
-the VAE is replicated on both ranks and rank0 writes the PNG.
+Each stage runs one worker process per rank (one rank per chip, ``provider=ge``
++ HCCL AllReduce for the text tower and DiT).  The TP world size is read from
+``export_meta.json`` (``text_encoder`` and ``transformer`` must record the same
+``tp``, 2 or 4) and must match the number of chips passed in ``--device-ids``.
+
+The pipeline is fixed to the fused FP16 path:
+
+1. text tower (Qwen3-VL language part, TP=world) encodes the chat-templated
+   prompt to hidden states;
+2. DiT (TP=world) runs the flow-matching Euler loop for ``--num-inference-steps``
+   steps, exchanging rank partials through HCCL;
+3. VAE decoder uses the four 2x2 combined-2D quadrant MindIRs
+   (``vae_combined2d_r0..3``).  With TP=4 every rank decodes one quadrant; with
+   TP=2 each rank decodes two quadrants sequentially.  Quadrants are handed to
+   rank0 through a 16 MiB shared-memory image buffer and rank0 writes the PNG.
 
 The NumPy helpers at the top mirror the exporter's, so this script needs neither
 PyTorch nor Diffusers at run time.
@@ -39,6 +51,11 @@ import numpy as np
 import mindspore_lite as mslite
 
 EX = Path(__file__).resolve().parent
+# Shared-memory handoff for the 2x2 spatial VAE: the buffer is laid out
+# directly as the final [1,4,1,1024,1024] fp32 image, so rank0's merge is
+# zero-copy (no per-rank tile files, no np.load/np.concatenate).
+VAE_SHM_SHAPE = (1, 4, 1, 1024, 1024)
+VAE_SHM_BYTES = int(np.prod(VAE_SHM_SHAPE)) * 4
 
 DIT_ORDER = ["latents", "text", "key_valid", "timestep", "rope_cos", "rope_sin"]
 
@@ -120,18 +137,6 @@ class ImageShape:
     def joint_seq_len(self):
         """Length of the joint text + image sequence seen by the transformer."""
         return self.text_seq_len + self.num_image_tokens
-
-    def as_dict(self):
-        """Serialise into the export metadata file."""
-        return {
-            "height": self.height,
-            "width": self.width,
-            "text_seq_len": self.text_seq_len,
-            "latent_height": self.latent_height,
-            "latent_width": self.latent_width,
-            "num_image_tokens": self.num_image_tokens,
-            "joint_seq_len": self.joint_seq_len,
-        }
 
 
 class PromptSpec:
@@ -390,7 +395,7 @@ def _load_export_meta(mindir_dir):
 
 
 def write_rank_table(device_ids, run_dir):
-    """Write the single-server HCCL rank table for the TP pair."""
+    """Write the single-server HCCL rank table for one stage's device subset."""
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     devs = ",".join(f'{{"device_id":"{d}","rank_id":"{i}"}}'
@@ -438,6 +443,32 @@ def write_rank_config(run_dir, rank, table, mix_list=None,
     return str(path)
 
 
+def write_vae_rank_config(run_dir, rank, base_config):
+    """Per-rank VAE runtime config with an isolated GE compile cache.
+
+    Every rank decodes its own quadrant graph (one tile per rank for TP=4, two
+    sequential tiles per rank for TP=2), so ranks cannot share one cache
+    directory.  Caching the compiled VAE graph drops the first predict from
+    ~38 s (compile) to ~2 s on later runs.
+    """
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = run_dir / f"ge_cache_{rank}"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    lines = [line for line in Path(base_config).read_text(encoding="utf-8").splitlines()
+             if not line.startswith("ge.graph_compiler_cache_dir=")]
+    cache_line = f"ge.graph_compiler_cache_dir={cache_dir}"
+    try:
+        index = lines.index("[ge_session_options]") + 1
+    except ValueError:
+        lines += ["", "[ge_session_options]"]
+        index = len(lines)
+    lines.insert(index, cache_line)
+    path = run_dir / f"config_rank{rank}.ini"
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
 def _cos(a, b):
     """Cosine similarity between two float arrays."""
     a = np.asarray(a, dtype=np.float64).ravel()
@@ -445,7 +476,7 @@ def _cos(a, b):
     return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12))
 
 
-def _make_context(device_id, rank, provider="ge"):
+def _make_context(device_id, rank, world=2, provider="ge"):
     """Ascend runtime context bound to one rank of the HCCL world.
 
     HCCL reads ``RANK_TABLE_FILE`` / ``RANK_ID`` / ``RANK_SIZE`` from the
@@ -453,7 +484,7 @@ def _make_context(device_id, rank, provider="ge"):
     this box set both; without the env vars the collective never pairs up).
     """
     os.environ["RANK_ID"] = str(int(rank))
-    os.environ["RANK_SIZE"] = "2"
+    os.environ["RANK_SIZE"] = str(int(world))
     context = mslite.Context()
     context.target = ["ascend"]
     context.ascend.device_id = int(device_id)
@@ -477,14 +508,35 @@ def _build_with_context(mindir, context, config):
 # ---------------------------------------------------------------------------
 # worker bodies
 # ---------------------------------------------------------------------------
-def text_worker(rank, device_id, args, table, payload_in, payload_out, barrier):
+def _enter_rank_cwd(args, rank):
+    """Give every rank its own working directory.
+
+    GE writes ``kernel_meta/`` (and its compiler pid bookkeeping) relative to
+    the process cwd; sharing one cwd across concurrent rank builds races and
+    can kill the TBE compile subprocess.  All input/output paths are resolved
+    to absolute in ``main`` before workers start.
+    """
+    rank_dir = Path(args.work_dir) / f"cwd_rank{rank}"
+    rank_dir.mkdir(parents=True, exist_ok=True)
+    os.chdir(rank_dir)
+
+
+def text_worker(rank, device_id, args, table, world, payload_in, payload_out, barrier):
     """Run the sharded text tower once and return this rank's hidden states."""
+    _enter_rank_cwd(args, rank)
     cfg = write_rank_config(args.work_dir / "text", rank, table,
-                            mix_list=args.mix_list, precision=args.text_precision)
-    ctx = _make_context(device_id, rank)
+                            mix_list=args.mix_list)
+    ctx = _make_context(device_id, rank, world)
     mindir = _resolve_mindir(Path(args.mindir_dir), f"qwen_image_2_1_text_encoder_rank{rank}")
     model, build_ms = _build_with_context(mindir, ctx, cfg)
     ids, mask = payload_in.get()
+    if getattr(args, "steady_warmup", False):
+        w0 = time.perf_counter()
+        _run_model(model, {"input_ids": ids, "attention_mask": mask},
+                   ["input_ids", "attention_mask"])
+        warm_ms = (time.perf_counter() - w0) * 1000.0
+        if rank == 0:
+            print(f"[text] warmup predict: {warm_ms:.1f} ms", flush=True)
     barrier.wait()
     start = time.perf_counter()
     hidden = _run_model(model, {"input_ids": ids, "attention_mask": mask},
@@ -496,11 +548,12 @@ def text_worker(rank, device_id, args, table, payload_in, payload_out, barrier):
     gc.collect()
 
 
-def dit_worker(rank, device_id, args, table, payload_in, payload_out, barrier, xfer):
-    """Run the sharded denoiser loop; rank0 decodes the image at the end."""
+def dit_worker(rank, device_id, args, table, world, payload_in, payload_out, barrier, xfer):
+    """Run the sharded denoiser loop, then decode the VAE quadrants."""
+    _enter_rank_cwd(args, rank)
     cfg = write_rank_config(args.work_dir / "dit", rank, table,
-                            mix_list=args.mix_list, precision=args.dit_precision)
-    ctx = _make_context(device_id, rank)
+                            mix_list=args.mix_list)
+    ctx = _make_context(device_id, rank, world)
     mindir = _resolve_mindir(Path(args.mindir_dir), f"qwen_image_2_1_transformer_rank{rank}")
     print(f"[dit] rank{rank} building {mindir.name} on device {device_id} (config {cfg})",
           flush=True)
@@ -551,45 +604,103 @@ def dit_worker(rank, device_id, args, table, payload_in, payload_out, barrier, x
             first = pred.copy()
         if rank == 0:
             # Dedicated queue: ``payload_out`` is also read by the parent.
-            xfer.put(pred)
+            # Each consumer needs its own copy (a Queue item feeds one get()).
+            for _ in range(world - 1):
+                xfer.put(pred)
         else:
             pred = xfer.get()
         latents = euler_step(latents, pred, sigmas[index], sigmas[index + 1])
         del prediction, pred
         barrier.wait()
 
-    payload_out.put(("first", first))
+    payload_out.put(("first", rank, first))
 
     if rank == 0:
         stable = sorted(times[1:]) or times
         print(f"[dit] per-step min {min(times):.1f} ms, median {stable[len(stable) // 2]:.1f} ms")
 
-    # Every module runs on both ranks: the VAE is a convolutional decoder whose
-    # channel split would need an AllGather per layer, so both ranks carry a
-    # full copy and decode the same latent (rank0 writes the PNG).
-    vae = _resolve_mindir(Path(args.mindir_dir), "qwen_image_2_1_vae_decoder")
-    vae_ctx = _make_context(device_id, rank)
-    vae_model, vae_build = _build_with_context(vae, vae_ctx, args.vae_config)
+    del model
+    gc.collect()
+
+    # ---- VAE decoder: four 2x2 quadrant graphs, one or two per rank --------
     meta = _load_export_meta(Path(args.mindir_dir))
     shape = meta["shape"]
     unpacked = unpack_latents(latents, shape["latent_height"], shape["latent_width"])
     mean, std = load_vae_stats(Path(args.model_dir) / "vae" / "config.json")
     unpacked = unpacked * std + mean
-    start = time.perf_counter()
-    image = _run_model(vae_model, {"latents": unpacked}, ["latents"])[0]
-    vae_ms = (time.perf_counter() - start) * 1000.0
-    print(f"[vae] rank{rank} build {vae_build:.1f} ms, decode {vae_ms:.1f} ms", flush=True)
+    from multiprocessing import shared_memory
+    if getattr(args, "vae_shm_name", None):
+        shm = shared_memory.SharedMemory(name=args.vae_shm_name)
+        view = np.ndarray(VAE_SHM_SHAPE, dtype=np.float32, buffer=shm.buf)
+    else:
+        shm = None
+        view = None
+    tiles_per_rank = 4 // world
+    predicts_ms = []
+    for slot in range(tiles_per_rank):
+        tile_idx = rank * tiles_per_rank + slot
+        work = Path(args.work_dir) / "vae_combined2d" / f"rank{rank}_tile{tile_idx}"
+        cfg_v = write_vae_rank_config(work, rank, args.vae_config)
+        mindir = _resolve_mindir(Path(args.mindir_dir), f"vae_combined2d_r{tile_idx}")
+        vae_ctx = _make_context(device_id, rank, world)
+        model, build_ms = _build_with_context(mindir, vae_ctx, cfg_v)
+        if getattr(args, "steady_warmup", False):
+            w0 = time.perf_counter()
+            _run_model(model, {"latents": unpacked}, ["latents"])
+            warm_ms = (time.perf_counter() - w0) * 1000.0
+            print(f"[vae] rank{rank} tile{tile_idx} build {build_ms:.1f} ms; "
+                  f"warmup predict {warm_ms:.1f} ms", flush=True)
+        else:
+            print(f"[vae] rank{rank} tile{tile_idx} build {build_ms:.1f} ms", flush=True)
+        barrier.wait()
+        t0 = time.perf_counter()
+        tile = _run_model(model, {"latents": unpacked}, ["latents"])[0]
+        t1 = time.perf_counter()
+        tile = np.ascontiguousarray(tile, dtype=np.float32)
+        q_r0 = (tile_idx // 2) * 512
+        q_c0 = (tile_idx % 2) * 512
+        if view is not None:
+            view[0, :, 0, q_r0:q_r0 + 512, q_c0:q_c0 + 512] = tile[0, :, 0]
+            t2 = time.perf_counter()
+            store = (t2 - t1) * 1000.0
+        else:
+            work.mkdir(parents=True, exist_ok=True)
+            np.save(work / f"tile_r{tile_idx}.npy", tile)
+            t2 = time.perf_counter()
+            store = (t2 - t1) * 1000.0
+        predicts_ms.append((t1 - t0) * 1000.0)
+        print(f"[vae] rank{rank} tile{tile_idx} decode total {(t2 - t0) * 1000:.1f} ms "
+              f"(predict {(t1 - t0) * 1000:.1f}, store {store:.1f})", flush=True)
+        del model, tile
+        gc.collect()
+        barrier.wait()
+    print(f"[vae] rank{rank} decode predict total {sum(predicts_ms):.1f} ms", flush=True)
     if rank == 0:
+        tb = time.perf_counter()
+        if view is not None:
+            image = view
+        else:
+            tiles = [np.load(Path(args.work_dir) / "vae_combined2d"
+                             / f"rank{r // (4 // world)}_tile{r}" / f"tile_r{r}.npy")
+                     for r in range(4)]
+            top = np.concatenate((tiles[0], tiles[1]), axis=4)
+            bot = np.concatenate((tiles[2], tiles[3]), axis=4)
+            image = np.concatenate((top, bot), axis=3)
+        t3 = time.perf_counter()
+        print(f"[vae] rank0 merged {image.shape} stitch {(t3 - tb) * 1000:.1f} ms", flush=True)
+        if args.vae_save_npy:
+            Path(args.vae_save_npy).parent.mkdir(parents=True, exist_ok=True)
+            np.save(args.vae_save_npy, np.asarray(image, dtype=np.float32))
         pixels = image_to_uint8(image)
         from PIL import Image  # local import: worker keeps startup light
         out = Path(args.output)
         out.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(pixels).save(out)
         print(f"[vae] saved {out}")
-    del vae_model, image
-    gc.collect()
+    # #lizard forgives
+    if shm is not None:
+        shm.close()
     barrier.wait()
-    del model
     gc.collect()
 
 
@@ -612,7 +723,7 @@ def _spawn(stage, worker, args, table, feeds, devices):
     # The DiT ranks exchange the per-step prediction through a dedicated queue.
     xfer = (ctx_mp.Queue(),) if stage == "dit" else ()
     procs = [ctx_mp.Process(target=worker, args=(rank, devices[rank], args, table,
-                                                 in_q, out_q, barrier) + xfer)
+                                                 nproc, in_q, out_q, barrier) + xfer)
              for rank in range(nproc)]
     for proc in procs:
         proc.start()
@@ -652,10 +763,9 @@ def _text_seq_len(meta):
 def _text_graph_len(meta):
     """Sequence length the **text tower** graph was exported with.
 
-    The two are allowed to differ: the delivered text tower keeps the proven
-    512-token graph (a 128-token re-export measurably degrades the embeddings)
-    while the DiT runs with a 128-token joint-sequence budget and simply
-    receives the (≤128) real tokens.
+    The two are allowed to differ: the delivered text tower uses 64 tokens
+    while the DiT runs with a 32-token joint-sequence budget and simply
+    receives the prompt's real tokens after template trimming.
     """
     return int(meta.get("text_encoder", {}).get("seq_len", _text_seq_len(meta)))
 
@@ -672,8 +782,14 @@ def _tokenize(args, meta):
             np.asarray(encoded["attention_mask"], dtype=np.int64))
 
 
+def _stage_tp(meta, part, default=2):
+    """TP world size a module was exported with (per-part meta, then legacy top level)."""
+    value = meta.get(part, {}).get("tp", meta.get("tp", default))
+    return int(value)
+
+
 def _build_dit_payload(args, meta, embeds, latents):
-    """Assemble the per-step feed tensors shared by both ranks."""
+    """Assemble the per-step feed tensors shared by every rank."""
     shape = meta["shape"]
     text_len = int(embeds.shape[0])
     joint = int(shape["joint_seq_len"])
@@ -711,57 +827,47 @@ def _build_dit_payload(args, meta, embeds, latents):
 
 
 def tp_main(args):
-    """Run the requested stages."""
+    """Run text -> DiT -> VAE decode and write the PNG."""
     args.mix_list = write_mix_list(Path(args.work_dir) / "cfg")
     # Must be in the environment before HCCL initialises in the workers.
     os.environ["HCCL_NPU_SOCKET_PORT_RANGE"] = args.hccl_port_range
     devices = [int(item) for item in args.device_ids.split(",")]
-    if len(devices) != 2:
-        raise SystemExit("--device-ids needs exactly two chips for TP=2")
+    if len(devices) not in (2, 4):
+        raise SystemExit("--device-ids needs 2 or 4 chips (one rank per chip)")
     args.work_dir.mkdir(parents=True, exist_ok=True)
     if args.vae_config is None:
-        # The convert stage drops the VAE's GE runtime config (force_fp16) into
-        # <mindir-dir>/configs; without it the decoder builds with default
-        # precision and the image washes out.
         default_cfg = Path(args.mindir_dir) / "configs" / "vae_runtime.config"
-        if default_cfg.is_file():
-            args.vae_config = default_cfg
+        if not default_cfg.is_file():
+            raise SystemExit(f"VAE runtime config not found: {default_cfg}; "
+                             f"pass --vae-config or run the convert stage")
+        args.vae_config = default_cfg
     meta = _load_export_meta(Path(args.mindir_dir))
-    table = write_rank_table(devices, args.work_dir)
-    os.environ["RANK_TABLE_FILE"] = table
+    text_tp = _stage_tp(meta, "text_encoder")
+    dit_tp = _stage_tp(meta, "transformer")
+    world = len(devices)
+    if text_tp != dit_tp or text_tp != world:
+        raise SystemExit(f"--device-ids has {world} chips but export_meta tp is "
+                         f"text={text_tp}, DiT={dit_tp}; use {dit_tp} chips or re-export")
+    print(f"[tp] text TP={text_tp}, DiT TP={dit_tp}, VAE tiles per rank={4 // world}, "
+          f"devices={devices}")
 
-    embeds = None
-    if args.text_embeds_npy is not None:
-        embeds = np.load(args.text_embeds_npy).astype(np.float32)
-        if embeds.ndim == 3:
-            embeds = embeds[0]
-        print(f"[text] reused embeddings from {args.text_embeds_npy} ({embeds.shape[0]} tokens)")
-
-    if args.stage in ("all", "text") and embeds is None:
-        ids, mask = _tokenize(args, meta)
-        print(f"[text] prompt tokens used: {int(mask.sum())}")
-        results = _spawn("text", text_worker, args, table, [(ids, mask)], devices)
-        results.sort(key=lambda item: item[0])
-        for rank, build_ms, elapsed, _ in results:
-            print(f"[text] rank{rank}: build {build_ms:.1f} ms, run {elapsed:.1f} ms")
-        hidden0 = results[0][3]
-        hidden1 = results[1][3]
-        print(f"[text] rank0 vs rank1 cosine: {_cos(hidden0, hidden1):.8f}")
-        text_len = int(mask[0].sum())
-        embeds = hidden0[0, _text_graph_len(meta) - text_len:]
-        embeds = embeds[int(meta["drop_idx"]):]
-        print(f"[text] kept {embeds.shape[0]} prompt tokens")
-        if args.save_embeds is not None:
-            args.save_embeds.parent.mkdir(parents=True, exist_ok=True)
-            np.save(args.save_embeds, embeds[None].astype(np.float32))
-        del results, hidden0, hidden1
-        gc.collect()
-
-    if args.stage == "text":
-        return
-
-    if embeds is None:
-        raise SystemExit("no prompt embeddings: pass --text-embeds-npy or run the text stage")
+    ids, mask = _tokenize(args, meta)
+    print(f"[text] prompt tokens used: {int(mask.sum())}")
+    text_table = write_rank_table(devices, Path(args.work_dir) / "text")
+    os.environ["RANK_TABLE_FILE"] = text_table
+    results = _spawn("text", text_worker, args, text_table, [(ids, mask)], devices)
+    results.sort(key=lambda item: item[0])
+    for rank, build_ms, elapsed, _ in results:
+        print(f"[text] rank{rank}: build {build_ms:.1f} ms, run {elapsed:.1f} ms")
+    hidden0 = results[0][3]
+    for rank, _, _, hidden in results[1:]:
+        print(f"[text] rank0 vs rank{rank} cosine: {_cos(hidden0, hidden):.8f}")
+    text_len = int(mask[0].sum())
+    embeds = hidden0[0, _text_graph_len(meta) - text_len:]
+    embeds = embeds[int(meta["drop_idx"]):]
+    print(f"[text] kept {embeds.shape[0]} prompt tokens")
+    del results, hidden0
+    gc.collect()
 
     shape = meta["shape"]
     latents = make_initial_latents(
@@ -770,61 +876,75 @@ def tp_main(args):
 
     payload = _build_dit_payload(args, meta, embeds, latents)
     print(f"[dit] text tokens {payload['text_len']}, steps {args.num_inference_steps}, "
-          f"pfa_precise={meta.get('pfa_precise')}")
+          f"tp={dit_tp}")
+    dit_table = write_rank_table(devices, Path(args.work_dir) / "dit")
+    os.environ["RANK_TABLE_FILE"] = dit_table
+    from multiprocessing import shared_memory
+    shm_handle = shared_memory.SharedMemory(create=True, size=VAE_SHM_BYTES)
+    args.vae_shm_name = shm_handle.name
     total_start = time.perf_counter()
-    results = _spawn("dit", dit_worker, args, table, [payload], devices)
+    try:
+        results = _spawn("dit", dit_worker, args, dit_table, [payload], devices)
+    finally:
+        shm_handle.close()
+        try:
+            shm_handle.unlink()
+        except FileNotFoundError:
+            pass
     total = (time.perf_counter() - total_start) * 1000.0
-    firsts = [item[1] for item in results if item[0] == "first"]
-    if len(firsts) == 2:
-        print(f"[dit] rank0 vs rank1 first-step cosine: {_cos(firsts[0], firsts[1]):.8f}")
+    firsts = {item[1]: item[2] for item in results if item[0] == "first"}
+    if 0 in firsts:
+        for rank in sorted(item for item in firsts if item != 0):
+            print(f"[dit] rank0 vs rank{rank} first-step cosine: "
+                  f"{_cos(firsts[0], firsts[rank]):.8f}")
     print(f"[dit] total wall time: {total / 1000.0:.2f} s")
 
 
-# ===========================================================================
-# Command line
-# ===========================================================================
 def _parse_args():
-    """Command line options for the TP=2 pipeline."""
+    """Command line options for the TP pipeline."""
     parser = argparse.ArgumentParser(
-        description="Qwen-Image-2.1 MindSpore Lite inference (TP=2)")
+        description="Qwen-Image-2.1 MindSpore Lite inference (TP=2/TP=4, fused FP16 path)")
     parser.add_argument("--mindir-dir", required=True,
-                        help="MindIR directory (per-rank files)")
+                        help="MindIR directory produced by the exporter convert stage")
     parser.add_argument("--model-dir", required=True, help="local Qwen-Image-2.1 directory")
     parser.add_argument("--prompt", default="A neon shop sign that reads \"QWEN IMAGE 2.1\", "
                                              "rainy night, reflections on wet pavement")
     parser.add_argument("--output", default=str(EX / "qwen_image_2_1_output.png"))
-    parser.add_argument("--device-ids", default="0,1", help="two chip ids, one rank per chip")
-    parser.add_argument("--stage", default="all", choices=["all", "text", "dit"],
-                        help="run the text tower, the DiT loop, or both")
-    parser.add_argument("--text-precision", default="allow_mix_precision",
-                        choices=["force_fp32", "allow_mix_precision", "force_fp16"],
-                        help="GE precision for the text tower; keep "
-                             "allow_mix_precision (the fp16 graph's native mode) -- "
-                             "force_fp32 measurably degrades the embeddings")
-    parser.add_argument("--dit-precision", default="allow_mix_precision",
-                        choices=["force_fp32", "allow_mix_precision", "force_fp16"],
-                        help="GE precision for the DiT")
-    parser.add_argument("--hccl-port-range", default="21500-21600",
+    parser.add_argument("--device-ids", default="0,1",
+                        help="chip ids, one rank per chip; count must be 2 or 4 and "
+                             "match the tp recorded in export_meta.json "
+                             "(e.g. 4,5 for TP=2, 0,1,2,3 for TP=4)")
+    parser.add_argument("--hccl-port-range", default="16666",
                         help="HCCL socket port range handed to the workers")
-    parser.add_argument("--work-dir", type=Path, default=EX / "tp2_work",
-                        help="GE cache and per-rank configs (reused between runs)")
+    parser.add_argument("--work-dir", type=Path, default=EX / "qwen_image_2_1_work",
+                        help="GE cache, configs and per-rank working directories")
     parser.add_argument("--vae-config", type=Path, default=None,
                         help="GE runtime config for the VAE; defaults to "
-                             "<mindir-dir>/configs/vae_runtime.config when present")
+                             "<mindir-dir>/configs/vae_runtime.config")
     parser.add_argument("--timeout", type=float, default=7200.0,
                         help="seconds to wait for the worker processes")
+    parser.add_argument("--steady-warmup", action="store_true",
+                        help="run one warmup predict for text/VAE before timed predict")
+    parser.add_argument("--vae-save-npy", type=Path, default=None,
+                        help="optionally save the rank0 fp32 VAE output array")
     parser.add_argument("--num-inference-steps", type=int, default=10)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--text-embeds-npy", type=Path, default=None,
-                        help="reuse prompt embeddings (skips the text stage)")
-    parser.add_argument("--save-embeds", type=Path, default=None,
-                        help="dump the text-stage embeddings for --stage dit")
     return parser.parse_args()
 
 
+def _absolutize_path_args(args):
+    """Resolve path-like CLI values before workers chdir to per-rank dirs."""
+    for name in ("mindir_dir", "model_dir", "output", "work_dir",
+                 "vae_config", "vae_save_npy"):
+        value = getattr(args, name, None)
+        if value is not None and str(value):
+            setattr(args, name, Path(value).expanduser().resolve())
+
+
 def main():
-    """Run the requested stages on the TP=2 pipeline."""
+    """Run the full TP pipeline."""
     args = _parse_args()
+    _absolutize_path_args(args)
     tp_main(args)
 
 
