@@ -16,6 +16,7 @@
 #include "src/litert/cxx_api/converters.h"
 #include "src/common/log_adapter.h"
 #include "src/common/utils.h"
+#include "src/litert/allocator_dispatch.h"
 
 namespace mindspore {
 constexpr static int kMaxNumOfDevices = 3;
@@ -158,9 +159,12 @@ std::shared_ptr<lite::InnerContext> ContextUtils::Convert(Context *context) {
       MS_CHECK_TRUE_RET(cpu_context != nullptr, nullptr);
       // Record whether the user actually injected a custom Allocator (full-takeover hook),
       // before auto-filling a default DefaultAllocator below. InnerContext::Init uses this flag
-      // to decide whether to register the process-global allocator.
-      bool user_injected_allocator = (cpu_context->GetAllocator() != nullptr);
-      if (cpu_context->GetAllocator() == nullptr) {
+      // to decide whether to register the process-global allocator. Framework-owned allocators
+      // (e.g. ModelPool's DynamicMemAllocator, which does not implement aligned allocation) are
+      // injected by the framework, not the user, and must not become the global allocator.
+      auto cpu_allocator = cpu_context->GetAllocator();
+      bool user_injected_allocator = (cpu_allocator != nullptr) && !IsAllocatorFrameworkOwned(cpu_allocator);
+      if (cpu_allocator == nullptr) {
         cpu_context->SetAllocator(Allocator::Create());
       }
       inner_context->register_global_allocator_ = user_injected_allocator;

@@ -24,6 +24,7 @@
 #include "include/lite_types.h"
 #include "src/litert/inner_allocator.h"
 #include "src/common/file_utils.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/litert/pack_weight_manager.h"
 #include "src/extendrt/numa_adapter.h"
 #include "src/common/common.h"
@@ -67,6 +68,10 @@ std::shared_ptr<Allocator> ModelPool::GetNumaAllocator(int numa_id) {
     MS_LOG(ERROR) << "new DynamicMemAllocator for numa node " << numa_id << "failed.";
     return nullptr;
   }
+  // The process-level NUMA allocator is created by the framework and injected into worker
+  // contexts in SetupCpuAllocator; tag it so ContextUtils::Convert does not treat it as a
+  // user-injected allocator and register it as the process-global one.
+  TagAllocatorAsFrameworkOwned(allocator);
   numa_allocator[numa_id] = allocator;
   MS_LOG(INFO) << "create process-level DynamicMemAllocator for numa node " << numa_id;
   return allocator;

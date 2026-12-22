@@ -77,6 +77,17 @@ std::shared_ptr<Allocator> GetGlobalAllocator();
 // share one critical section — session builds racing a check-then-set pair would both register,
 // interleaving each other's allocations across two different allocators.
 bool SetGlobalAllocatorIfAbsent(const std::shared_ptr<Allocator> &allocator);
+
+// Mark `allocator` as created and owned by the framework itself (e.g. the process-level
+// DynamicMemAllocator obtained from ModelPool::GetNumaAllocator) rather than injected by the
+// user. ContextUtils::Convert excludes such allocators from the user-injected check so they
+// are not registered as the process-global allocator. The registry holds weak references
+// and ignores nullptr; tagging the same allocator twice is a no-op.
+void TagAllocatorAsFrameworkOwned(const std::shared_ptr<Allocator> &allocator);
+
+// Return whether `allocator` has been tagged by TagAllocatorAsFrameworkOwned. Returns false
+// for nullptr and for untagged allocators.
+bool IsAllocatorFrameworkOwned(const std::shared_ptr<Allocator> &allocator);
 }  // namespace mindspore
 #endif
 
