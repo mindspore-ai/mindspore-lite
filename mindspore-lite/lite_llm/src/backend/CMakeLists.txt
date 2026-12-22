@@ -17,9 +17,8 @@
 # their own subdirectory with a CMakeLists.txt that only adds backend-specific
 # definitions (sources, includes) to mslite_llm_backend.
 #
-# mslite_llm_backend is an OBJECT library: both the shared and the static
-# engine libraries in ../CMakeLists.txt link it, so the backend sources are
-# compiled once and the objects are merged into each consumer.
+# The engines share backend objects unless the shared library uses LTO.
+# In that case the static library compiles the backend sources separately.
 
 file(GLOB MSLITE_LLM_BACKEND_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/common/*.cc
