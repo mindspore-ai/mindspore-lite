@@ -237,6 +237,41 @@ class TestDSP_CropAndResize : public DSPCommonTest {
     delete ctx;
     UninitDSPRuntime();
   }
+
+  // box_index selects the image batch entry. A value outside [0, batch) must not
+  // reach the device, where it would index image memory out of bounds.
+  void RunBoxIndexOutOfRangeRejected() {
+    InitDSPRuntime();
+    TestTensors t = AllocateTensors(kNumberTypeFloat32);
+    std::memset(t.image->MutableData(), 0, static_cast<size_t>(kInN * kInH * kInW * kInC) * sizeof(float));
+    const float box[kBoxCoords] = {0.0f, 0.0f, 1.0f, 1.0f};
+    std::memcpy(t.boxes->MutableData(), box, sizeof(box));
+    auto *indices = reinterpret_cast<int32_t *>(t.box_index->MutableData());
+    indices[0] = 0;
+    reinterpret_cast<int32_t *>(t.crop_size->MutableData())[0] = kOutH;
+    reinterpret_cast<int32_t *>(t.crop_size->MutableData())[1] = kOutW;
+    std::memset(t.output->MutableData(), 0, static_cast<size_t>(kNumBoxes * kOutH * kOutW * kInC) * sizeof(float));
+
+    auto *param = CreateParam();
+    ASSERT_NE(param, nullptr);
+    auto *ctx = new lite::InnerContext;
+    ASSERT_EQ(lite::RET_OK, ctx->Init());
+    kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_CropAndResize};
+    auto creator = KernelRegistry::GetInstance()->GetCreator(key);
+    ASSERT_NE(creator, nullptr);
+    auto *kernel = creator({t.image, t.boxes, t.box_index, t.crop_size}, {t.output},
+                           reinterpret_cast<OpParameter *>(param), ctx, key);
+    ASSERT_NE(kernel, nullptr);
+    ASSERT_EQ(kernel->Prepare(), lite::RET_OK);
+    ASSERT_EQ(kernel->Run(), lite::RET_OK);
+    indices[0] = kInN;
+    EXPECT_EQ(kernel->Run(), lite::RET_ERROR);
+
+    delete kernel;
+    ReleaseTensors(t);
+    delete ctx;
+    UninitDSPRuntime();
+  }
 };
 
 TEST_F(TestDSP_CropAndResize, CropAndResize_Fp32) { RunCase(kNumberTypeFloat32, {0.2f, 0.4f, 0.8f, 0.6f}); }
@@ -247,6 +282,7 @@ TEST_F(TestDSP_CropAndResize, CropAndResize_Extrapolation) {
 }
 TEST_F(TestDSP_CropAndResize, CropAndResize_NullDataRejected) { RunNullDataRejected(); }
 TEST_F(TestDSP_CropAndResize, CropAndResize_NearestMethodRejected) { RunNearestMethodRejected(); }
+TEST_F(TestDSP_CropAndResize, CropAndResize_BoxIndexOutOfRangeRejected) { RunBoxIndexOutOfRangeRejected(); }
 
 }  // namespace mindspore::lite::dsp::test
 

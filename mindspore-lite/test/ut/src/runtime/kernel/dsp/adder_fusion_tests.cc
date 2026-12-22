@@ -327,5 +327,47 @@ TEST_F(TestDSP_AdderFusion, Fp16_Kernel3x3_Pad1) {
   UninitDSPRuntime();
 }
 
+// adder_func reads input, weight, bias and output with one dtype. CheckSpecs must
+// reject mixed dtypes so the scheduler falls back to CPU.
+TEST_F(TestDSP_AdderFusion, MixedDtype_FallsBackToCpu) {
+  InitDSPRuntime();
+  const std::vector<int> input_shape = {1, 3, 3, 1};
+  const std::vector<int> weight_shape = {1, 1, 1, 1};
+  const std::vector<int> bias_shape = {1};
+  const std::vector<int> output_shape = {1, 3, 3, 1};
+  auto *input = new lite::Tensor(kNumberTypeFloat32, input_shape, NHWC, lite::Category::CONST_TENSOR);
+  auto *weight = new lite::Tensor(kNumberTypeFloat16, weight_shape, NHWC, lite::Category::CONST_TENSOR);
+  auto *bias = new lite::Tensor(kNumberTypeFloat32, bias_shape, NHWC, lite::Category::CONST_TENSOR);
+  auto *output = new lite::Tensor(kNumberTypeFloat32, output_shape, NHWC, lite::Category::CONST_TENSOR);
+  auto *ctx = new lite::InnerContext;
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+
+  auto *param = static_cast<ConvParameter *>(malloc(sizeof(ConvParameter)));
+  ASSERT_NE(param, nullptr);
+  (void)memset(param, 0, sizeof(ConvParameter));
+  param->op_parameter_.type_ = static_cast<int>(schema::PrimitiveType_AdderFusion);
+  param->kernel_h_ = 1;
+  param->kernel_w_ = 1;
+  param->stride_h_ = 1;
+  param->stride_w_ = 1;
+  param->dilation_h_ = 1;
+  param->dilation_w_ = 1;
+  param->group_ = 1;
+
+  kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_AdderFusion};
+  auto creator = KernelRegistry::GetInstance()->GetCreator(key);
+  ASSERT_NE(creator, nullptr);
+  auto *kernel = creator({input, weight, bias}, {output}, reinterpret_cast<OpParameter *>(param), ctx, key);
+  EXPECT_EQ(kernel, nullptr);
+
+  delete kernel;
+  delete ctx;
+  delete input;
+  delete weight;
+  delete bias;
+  delete output;
+  UninitDSPRuntime();
+}
+
 }  // namespace mindspore::lite::dsp::test
 #endif

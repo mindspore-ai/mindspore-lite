@@ -33,7 +33,7 @@ constexpr int kValueIdx = 1;
 constexpr int kOutIdx = 0;
 }  // namespace
 
-int AssignAddDSPKernel::Prepare() { return RET_OK; }
+int AssignAddDSPKernel::Prepare() { return CheckSpecs(); }
 
 int AssignAddDSPKernel::CheckSpecs() {
   if (op_parameter_ == nullptr) {
@@ -75,21 +75,30 @@ int AssignAddDSPKernel::CheckSpecs() {
                   << "; the DSP kernel adds element by element and needs identical lengths.";
     return RET_ERROR;
   }
-  // AssignAdd updates the variable in place: a converted Lite graph gives the node an output
-  // tensor of its own that is not consumed, so the kernel writes in_tensors_[0] and never touches
-  // out_tensors_[0]. A data() alias check cannot be made here either: CheckSpecs runs before
-  // DSPKernel::PreProcess allocates the output buffer, so both host pointers are still null.
+  if (output->ElementsNum() != elements) {
+    MS_LOG(ERROR) << "AssignAdd output has " << output->ElementsNum() << " elements while variable has " << elements
+                  << ".";
+    return RET_ERROR;
+  }
+  // AssignAdd updates the variable in place. A converted Lite graph can carry a separate output tensor
+  // that is not consumed downstream; Run mirrors the updated variable into that output when its buffer
+  // has been allocated. CheckSpecs runs before DSPKernel::PreProcess allocates the output buffer, so a
+  // data() alias check cannot be made here: both host pointers are still null.
   return RET_OK;
 }
 
 int AssignAddDSPKernel::Run() {
   MS_LOG(DEBUG) << this->name_ << " Running!";
+  if (CheckSpecs() != RET_OK) {
+    return RET_ERROR;
+  }
   auto allocator = dsp_runtime_->GetAllocator();
   if (allocator == nullptr) {
     MS_LOG(ERROR) << "AssignAdd DSP allocator is null.";
     return RET_ERROR;
   }
   auto *variable = in_tensors_[kVariableIdx];
+  auto *output = out_tensors_[kOutIdx];
   uint64_t dst_device_ptr = allocator->GetDeviceMemPtr(variable->data());
   if (dst_device_ptr == 0) {
     MS_LOG(ERROR) << "AssignAdd variable device ptr is null.";
@@ -108,6 +117,21 @@ int AssignAddDSPKernel::Run() {
   if (ret != kSuccess) {
     MS_LOG(ERROR) << "AssignAdd run failed, ret: " << ret;
     return RET_ERROR;
+  }
+  if (output != variable && output->data() != nullptr) {
+    uint64_t output_device_ptr = allocator->GetDeviceMemPtr(output->data());
+    if (output_device_ptr == 0) {
+      MS_LOG(ERROR) << "AssignAdd output device ptr is null.";
+      return RET_ERROR;
+    }
+    if (output_device_ptr != dst_device_ptr) {
+      ret = assign_func(dst_device_ptr, output_device_ptr, length, static_cast<unsigned int>(core_mask_),
+                        static_cast<int>(variable->data_type()), static_cast<int>(GetMemType()));
+      if (ret != kSuccess) {
+        MS_LOG(ERROR) << "AssignAdd output copy failed, ret: " << ret;
+        return RET_ERROR;
+      }
+    }
   }
   return RET_OK;
 }

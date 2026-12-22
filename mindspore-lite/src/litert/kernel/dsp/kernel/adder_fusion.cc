@@ -35,9 +35,23 @@ constexpr int kOutIdx = 0;
 constexpr int kTensorRank4 = 4;
 constexpr int kWeightOutIdx = 0;
 constexpr int kWeightChannelIdx = 3;
+
+int CheckAdderFusionDtypes(const lite::Tensor *input, const lite::Tensor *weight, const lite::Tensor *bias,
+                           const lite::Tensor *output) {
+  const auto dtype = input->data_type();
+  if (dtype != kNumberTypeFloat32 && dtype != kNumberTypeFloat16) {
+    MS_LOG(ERROR) << "AdderFusion unsupported input dtype: " << static_cast<int>(dtype);
+    return RET_ERROR;
+  }
+  if (weight->data_type() != dtype || bias->data_type() != dtype || output->data_type() != dtype) {
+    MS_LOG(ERROR) << "AdderFusion input/weight/bias/output dtype must match.";
+    return RET_ERROR;
+  }
+  return RET_OK;
+}
 }  // namespace
 
-int AdderFusionDSPKernel::Prepare() { return RET_OK; }
+int AdderFusionDSPKernel::Prepare() { return CheckSpecs(); }
 
 int AdderFusionDSPKernel::CheckSpecs() {
   // adder_func always takes a bias address, so a bias-less AdderFusion graph cannot be
@@ -60,6 +74,10 @@ int AdderFusionDSPKernel::CheckSpecs() {
   if (in_tensors_[kInputIdx]->shape().size() != kTensorRank4 ||
       in_tensors_[kWeightIdx]->shape().size() != kTensorRank4) {
     MS_LOG(ERROR) << "AdderFusion expects rank-4 input and weight tensors.";
+    return RET_ERROR;
+  }
+  if (CheckAdderFusionDtypes(in_tensors_[kInputIdx], in_tensors_[kWeightIdx], in_tensors_[kBiasIdx],
+                             out_tensors_[kOutIdx]) != RET_OK) {
     return RET_ERROR;
   }
   if (op_parameter_ == nullptr) {
@@ -91,6 +109,9 @@ int AdderFusionDSPKernel::CheckSpecs() {
 }
 
 int AdderFusionDSPKernel::Run() {
+  if (CheckSpecs() != RET_OK) {
+    return RET_ERROR;
+  }
   auto *input = in_tensors_[kInputIdx];
   auto *weight = in_tensors_[kWeightIdx];
   auto *bias = in_tensors_[kBiasIdx];

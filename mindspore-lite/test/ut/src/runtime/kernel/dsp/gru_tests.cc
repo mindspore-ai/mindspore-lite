@@ -29,6 +29,7 @@
 #include "nnacl_c/gru_parameter.h"
 
 #ifdef SUPPORT_FT04
+#include "src/litert/kernel/dsp/kernel/gru.h"
 
 namespace mindspore::lite::dsp::test {
 
@@ -212,6 +213,8 @@ struct GruTensors {
 
 class TestDSP_Gru : public DSPCommonTest {
  public:
+  void CheckSeqLen(int count, int expected);
+
   GruTensors CreateTensors(TypeId dtype, bool bidir, bool use_seq_len, const std::vector<float> &in_ref,
                            const std::vector<float> &wg_ref, const std::vector<float> &wr_ref,
                            const std::vector<float> &bias_ref, const std::vector<float> &hidden_ref) {
@@ -284,6 +287,54 @@ TEST_F(TestDSP_Gru, Gru_Fp32_Uni) { RunCase(kNumberTypeFloat32, false, false); }
 TEST_F(TestDSP_Gru, Gru_Fp32_Bi) { RunCase(kNumberTypeFloat32, true, false); }
 TEST_F(TestDSP_Gru, Gru_Fp16_Uni) { RunCase(kNumberTypeFloat16, false, false); }
 TEST_F(TestDSP_Gru, Gru_Fp16_Bi) { RunCase(kNumberTypeFloat16, true, false); }
+
+namespace {
+Tensor *Issue43807MakeTensor(TypeId dtype, const std::vector<int> &shape) {
+  return new Tensor(dtype, shape, NHWC, lite::Category::VAR);
+}
+
+template <class T>
+T *Issue43807MakeParam(schema::PrimitiveType type) {
+  auto *param = reinterpret_cast<T *>(calloc(1, sizeof(T)));
+  if (param != nullptr) {
+    param->op_parameter_.type_ = type;
+  }
+  return param;
+}
+
+}  // namespace
+
+void TestDSP_Gru::CheckSeqLen(int count, int expected) {
+  InitDSPRuntime();
+  auto *x = Issue43807MakeTensor(kNumberTypeFloat32, {1, 2, 4});
+  auto *wg = Issue43807MakeTensor(kNumberTypeFloat32, {1, 6, 4});
+  auto *wr = Issue43807MakeTensor(kNumberTypeFloat32, {1, 6, 2});
+  auto *bias = Issue43807MakeTensor(kNumberTypeFloat32, {1, 12});
+  auto *seq = Issue43807MakeTensor(kNumberTypeInt32, {count});
+  auto *initial_h = Issue43807MakeTensor(kNumberTypeFloat32, {1, 2, 2});
+  auto *y = Issue43807MakeTensor(kNumberTypeFloat32, {1, 1, 2, 2});
+  auto *yh = Issue43807MakeTensor(kNumberTypeFloat32, {1, 2, 2});
+  auto *param = Issue43807MakeParam<GruParameter>(schema::PrimitiveType_GRU);
+  ASSERT_NE(param, nullptr);
+  auto *ctx = new lite::InnerContext;
+  auto *kernel =
+    new kernel::GruDSPKernel(reinterpret_cast<OpParameter *>(param), {x, wg, wr, bias, seq, initial_h}, {y, yh}, ctx);
+  EXPECT_EQ(expected, kernel->CheckSpecs());
+  delete kernel;
+  delete x;
+  delete wg;
+  delete wr;
+  delete bias;
+  delete seq;
+  delete initial_h;
+  delete y;
+  delete yh;
+  delete ctx;
+  UninitDSPRuntime();
+}
+
+TEST_F(TestDSP_Gru, ZJ7591_GruAcceptsOnnxOptionalInputOrder) { CheckSeqLen(kBatch, lite::RET_OK); }
+TEST_F(TestDSP_Gru, ZJ7591_GruRejectsEmptySeqLen) { CheckSeqLen(0, lite::RET_ERROR); }
 
 }  // namespace mindspore::lite::dsp::test
 

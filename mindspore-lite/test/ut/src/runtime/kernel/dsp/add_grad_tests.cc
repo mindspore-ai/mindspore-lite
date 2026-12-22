@@ -227,5 +227,49 @@ TEST_F(TestDSP_AddGrad, AddGrad_Fp16) {
   UninitDSPRuntime();
 }
 
+namespace {
+Tensor *Issue43807MakeTensor(TypeId dtype, const std::vector<int> &shape) {
+  return new Tensor(dtype, shape, NHWC, lite::Category::VAR);
+}
+
+template <class T>
+T *Issue43807MakeParam(schema::PrimitiveType type) {
+  auto *param = reinterpret_cast<T *>(calloc(1, sizeof(T)));
+  if (param != nullptr) {
+    param->op_parameter_.type_ = type;
+  }
+  return param;
+}
+
+OpParameter *Issue43807MakeBaseParam(schema::PrimitiveType type) {
+  auto *param = reinterpret_cast<OpParameter *>(calloc(1, sizeof(OpParameter)));
+  if (param != nullptr) {
+    param->type_ = type;
+  }
+  return param;
+}
+}  // namespace
+
+TEST_F(TestDSP_AddGrad, ZJ7604_AddGradRejectsBroadcastMismatch) {
+  InitDSPRuntime();
+  auto *dy = Issue43807MakeTensor(kNumberTypeFloat32, {2, 3});
+  auto *x1 = Issue43807MakeTensor(kNumberTypeFloat32, {2, 4});
+  auto *x2 = Issue43807MakeTensor(kNumberTypeFloat32, {2, 4});
+  auto *dx1 = Issue43807MakeTensor(kNumberTypeFloat32, {2, 4});
+  auto *dx2 = Issue43807MakeTensor(kNumberTypeFloat32, {2, 4});
+  auto *ctx = new lite::InnerContext;
+  kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_AddGrad};
+  auto *kernel = KernelRegistry::GetInstance()->GetCreator(key)(
+    {dy, x1, x2}, {dx1, dx2}, Issue43807MakeBaseParam(schema::PrimitiveType_AddGrad), ctx, key);
+  EXPECT_EQ(kernel, nullptr);
+  delete dy;
+  delete x1;
+  delete x2;
+  delete dx1;
+  delete dx2;
+  delete ctx;
+  UninitDSPRuntime();
+}
+
 }  // namespace mindspore::lite::dsp::test
 #endif

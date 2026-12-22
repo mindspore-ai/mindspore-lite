@@ -33,8 +33,7 @@ constexpr size_t kInput = 0;
 constexpr size_t kWeightGate = 1;
 constexpr size_t kWeightRecurrence = 2;
 constexpr size_t kBias = 3;
-constexpr size_t kHiddenState = 4;
-constexpr size_t kSeqLen = 5;
+constexpr size_t kSeqLen = 4;
 constexpr size_t kOutput = 0;
 constexpr size_t kOutputHidden = 1;
 constexpr size_t kInputCount5 = 5;
@@ -84,18 +83,23 @@ int GruDSPKernel::CheckDtypes() {
     MS_LOG(ERROR) << "GRU unsupported input dtype: " << static_cast<int>(dtype);
     return RET_ERROR;
   }
-  for (size_t i = kWeightGate; i <= kHiddenState; ++i) {
+  for (size_t i = kWeightGate; i <= kBias; ++i) {
     if (in_tensors_[i]->data_type() != dtype) {
       MS_LOG(ERROR) << "GRU weight/state dtype must match input.";
       return RET_ERROR;
     }
   }
+  if (in_tensors_[HiddenStateIdx()]->data_type() != dtype) {
+    MS_LOG(ERROR) << "GRU hidden state dtype must match input.";
+    return RET_ERROR;
+  }
   if (out_tensors_[kOutput]->data_type() != dtype || out_tensors_[kOutputHidden]->data_type() != dtype) {
     MS_LOG(ERROR) << "GRU output dtype must match input.";
     return RET_ERROR;
   }
-  if (in_tensors_.size() == kInputCount6 && in_tensors_[kSeqLen]->data_type() != kNumberTypeInt32) {
-    MS_LOG(ERROR) << "GRU seq_len input must be int32.";
+  if (in_tensors_.size() == kInputCount6 &&
+      (in_tensors_[kSeqLen]->data_type() != kNumberTypeInt32 || in_tensors_[kSeqLen]->ElementsNum() <= 0)) {
+    MS_LOG(ERROR) << "GRU seq_len input must be a non-empty int32 tensor.";
     return RET_ERROR;
   }
   return RET_OK;
@@ -131,7 +135,7 @@ int GruDSPKernel::CheckWeightShapes() {
 
 int GruDSPKernel::CheckStateShapes() {
   const auto &in_shape = in_tensors_[kInput]->shape();
-  const auto &hidden_shape = in_tensors_[kHiddenState]->shape();
+  const auto &hidden_shape = in_tensors_[HiddenStateIdx()]->shape();
   const int hidden_size = in_tensors_[kWeightGate]->shape()[1] / kGateNum;
   const int num_dir = param_->bidirectional_ ? kNumDirectionsBi : kNumDirectionsUni;
   if (hidden_shape.size() != kRank3 || hidden_shape[0] != num_dir || hidden_shape[1] != in_shape[1] ||
@@ -177,7 +181,7 @@ int GruDSPKernel::CheckRunPreconditions() {
 int GruDSPKernel::Prepare() { return RET_OK; }
 
 int GruDSPKernel::CopyHiddenState(lite::dsp::DSPAllocator *allocator, uint64_t *hidden_out_ptr) {
-  const auto *hidden_in = in_tensors_[kHiddenState];
+  const auto *hidden_in = in_tensors_[HiddenStateIdx()];
   auto *hidden_out = out_tensors_[kOutputHidden];
   *hidden_out_ptr = allocator->GetDeviceMemPtr(hidden_out->data());
   if (*hidden_out_ptr == 0) {

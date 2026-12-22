@@ -229,6 +229,9 @@ int LogicalOrDSPKernel::CheckSpecs() {
 }
 
 int LogicalOrDSPKernel::Run() {
+  if (CheckSpecs() != RET_OK) {
+    return RET_ERROR;
+  }
   auto *input0 = in_tensors_[kInput0Idx];
   auto *input1 = in_tensors_[kInput1Idx];
   auto *output = out_tensors_[kOutputIdx];

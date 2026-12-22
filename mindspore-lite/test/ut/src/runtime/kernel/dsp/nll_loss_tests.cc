@@ -28,6 +28,7 @@
 #include "nnacl_c/nllloss_parameter.h"
 
 #ifdef SUPPORT_FT04
+#include "src/litert/kernel/dsp/kernel/nll_loss.h"
 
 namespace mindspore::lite::dsp::test {
 
@@ -259,6 +260,45 @@ TEST_F(TestDSP_NLLLoss, Fp16_Sum) { RunCase({kNumberTypeFloat16, Reduction_Sum, 
 TEST_F(TestDSP_NLLLoss, Fp16_Mean) { RunCase({kNumberTypeFloat16, Reduction_Mean, {}}); }
 TEST_F(TestDSP_NLLLoss, LabelOutOfRange_Rejected) { ExpectLabelRejected(); }
 TEST_F(TestDSP_NLLLoss, LossShapeMismatch_FallsBackToCpu) { ExpectLossShapeRejected(); }
+
+namespace {
+Tensor *Issue43807MakeTensor(TypeId dtype, const std::vector<int> &shape) {
+  return new Tensor(dtype, shape, NHWC, lite::Category::VAR);
+}
+
+template <class T>
+T *Issue43807MakeParam(schema::PrimitiveType type) {
+  auto *param = reinterpret_cast<T *>(calloc(1, sizeof(T)));
+  if (param != nullptr) {
+    param->op_parameter_.type_ = type;
+  }
+  return param;
+}
+
+}  // namespace
+
+TEST_F(TestDSP_NLLLoss, ZJ7608_NLLLossRunRevalidatesOutputShape) {
+  InitDSPRuntime();
+  auto *logits = Issue43807MakeTensor(kNumberTypeFloat32, {2, 3});
+  auto *labels = Issue43807MakeTensor(kNumberTypeInt32, {2});
+  auto *weight = Issue43807MakeTensor(kNumberTypeFloat32, {3});
+  auto *loss = Issue43807MakeTensor(kNumberTypeFloat32, {2});
+  auto *total = Issue43807MakeTensor(kNumberTypeFloat32, {1});
+  auto *ctx = new lite::InnerContext;
+  auto *param = Issue43807MakeParam<NLLLossParameter>(schema::PrimitiveType_NLLLoss);
+  ASSERT_NE(param, nullptr);
+  auto *kernel =
+    new kernel::NLLLossDSPKernel(reinterpret_cast<OpParameter *>(param), {logits, labels, weight}, {loss, total}, ctx);
+  EXPECT_EQ(lite::RET_ERROR, kernel->Run());
+  delete kernel;
+  delete logits;
+  delete labels;
+  delete weight;
+  delete loss;
+  delete total;
+  delete ctx;
+  UninitDSPRuntime();
+}
 
 }  // namespace mindspore::lite::dsp::test
 

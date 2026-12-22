@@ -153,10 +153,13 @@ int NLLLossDSPKernel::ValidateLabels() {
 }
 
 int NLLLossDSPKernel::Run() {
-  if (param_ == nullptr || batch_ < 1 || class_num_ < 1) {
-    MS_LOG(ERROR) << "NLLLoss not prepared.";
+  if (CheckSpecs() != RET_OK || param_ == nullptr) {
+    MS_LOG(ERROR) << "NLLLoss input contract is not satisfied.";
     return RET_ERROR;
   }
+  const auto &shape = in_tensors_[kLogitsIdx]->shape();
+  batch_ = shape[kDimsBatch];
+  class_num_ = shape[kDimsClass];
   if (ValidateLabels() != RET_OK) {
     return RET_ERROR;
   }

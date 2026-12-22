@@ -126,6 +126,9 @@ int NLLLossGradDSPKernel::Prepare() {
     MS_LOG(ERROR) << "NLLLossGrad param is null.";
     return RET_ERROR;
   }
+  if (CheckSpecs() != RET_OK) {
+    return RET_ERROR;
+  }
   const auto &shape = in_tensors_[kLogitsIdx]->shape();
   batch_ = shape[kDimN];
   class_num_ = shape[kDimC];
@@ -149,7 +152,17 @@ int NLLLossGradDSPKernel::ValidateLabels() {
 }
 
 int NLLLossGradDSPKernel::Run() {
-  if (param_ == nullptr || batch_ < 1 || class_num_ < 1) {
+  if (param_ == nullptr) {
+    MS_LOG(ERROR) << "NLLLossGrad not prepared.";
+    return RET_ERROR;
+  }
+  if (CheckSpecs() != RET_OK) {
+    return RET_ERROR;
+  }
+  const auto &shape = in_tensors_[kLogitsIdx]->shape();
+  batch_ = shape[kDimN];
+  class_num_ = shape[kDimC];
+  if (batch_ < 1 || class_num_ < 1) {
     MS_LOG(ERROR) << "NLLLossGrad not prepared.";
     return RET_ERROR;
   }

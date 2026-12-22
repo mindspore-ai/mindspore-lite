@@ -88,6 +88,9 @@ int GatherDDSPKernel::CheckSpecs() {
 int GatherDDSPKernel::Prepare() { return RET_OK; }
 
 int GatherDDSPKernel::Run() {
+  if (CheckSpecs() != RET_OK) {
+    return RET_ERROR;
+  }
   auto *x = in_tensors_[kXIdx];
   auto *axis_tensor = in_tensors_[kAxisIdx];
   auto *indices = in_tensors_[kIndicesIdx];

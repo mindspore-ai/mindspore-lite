@@ -485,6 +485,45 @@ TEST_F(TestDSP_Conv2dTranspose, Conv2dTranspose_FilterDtypeMismatchIsDeclined) {
   delete output;
   UninitDSPRuntime();
 }
+
+namespace {
+Tensor *Issue43807MakeTensor(TypeId dtype, const std::vector<int> &shape) {
+  return new Tensor(dtype, shape, NHWC, lite::Category::VAR);
+}
+
+template <class T>
+T *Issue43807MakeParam(schema::PrimitiveType type) {
+  auto *param = reinterpret_cast<T *>(calloc(1, sizeof(T)));
+  if (param != nullptr) {
+    param->op_parameter_.type_ = type;
+  }
+  return param;
+}
+
+}  // namespace
+
+TEST_F(TestDSP_Conv2dTranspose, ZJ7578_Conv2dTransposeRejectsWrongBiasShape) {
+  InitDSPRuntime();
+  auto *input = Issue43807MakeTensor(kNumberTypeFloat32, {1, 4, 4, 2});
+  auto *weight = Issue43807MakeTensor(kNumberTypeFloat32, {2, 3, 3, 3});
+  auto *bias = Issue43807MakeTensor(kNumberTypeFloat32, {2});
+  auto *output = Issue43807MakeTensor(kNumberTypeFloat32, {1, 6, 6, 3});
+  auto *ctx = new lite::InnerContext;
+  kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC,
+                           schema::PrimitiveType_Conv2dTransposeFusion};
+  auto *param = Issue43807MakeParam<ConvParameter>(schema::PrimitiveType_Conv2dTransposeFusion);
+  ASSERT_NE(param, nullptr);
+  auto *kernel = KernelRegistry::GetInstance()->GetCreator(key)({input, weight, bias}, {output},
+                                                                reinterpret_cast<OpParameter *>(param), ctx, key);
+  EXPECT_EQ(kernel, nullptr);
+  delete input;
+  delete weight;
+  delete bias;
+  delete output;
+  delete ctx;
+  UninitDSPRuntime();
+}
+
 }  // namespace mindspore::lite::dsp::test
 
 #endif  // SUPPORT_FT04

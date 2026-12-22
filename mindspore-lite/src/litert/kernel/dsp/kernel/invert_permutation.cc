@@ -16,6 +16,7 @@
 
 #include "src/litert/kernel/dsp/kernel/invert_permutation.h"
 #include <climits>
+#include <cstdint>
 #include "src/litert/kernel_registry.h"
 #include "armc/include/operator.h"
 
@@ -42,6 +43,18 @@ bool IsSupportedDtype(TypeId dtype) {
   }
 #endif
   return false;
+}
+
+template <typename T>
+bool ValuesInRange(const void *data, int64_t length) {
+  const auto *values = reinterpret_cast<const T *>(data);
+  for (int64_t i = 0; i < length; ++i) {
+    const int64_t value = static_cast<int64_t>(values[i]);
+    if (value < 0 || value >= length) {
+      return false;
+    }
+  }
+  return true;
 }
 }  // namespace
 
@@ -109,6 +122,27 @@ int InvertPermutationDSPKernel::Run() {
   const auto elems = input->ElementsNum();
   if (elems <= 0 || elems > INT_MAX) {
     MS_LOG(ERROR) << "InvertPermutationDSPKernel invalid length: " << elems;
+    return RET_ERROR;
+  }
+  // UpdateWeights can overwrite constant tensors in place, so a stable address cannot prove the values are unchanged.
+  bool values_in_range = false;
+  switch (input->data_type()) {
+    case kNumberTypeInt16:
+      values_in_range = ValuesInRange<int16_t>(input->data(), elems);
+      break;
+    case kNumberTypeInt32:
+      values_in_range = ValuesInRange<int32_t>(input->data(), elems);
+      break;
+#ifdef SUPPORT_FT78
+    case kNumberTypeInt8:
+      values_in_range = ValuesInRange<int8_t>(input->data(), elems);
+      break;
+#endif
+    default:
+      break;
+  }
+  if (!values_in_range) {
+    MS_LOG(ERROR) << "InvertPermutationDSPKernel input contains a value outside [0, " << elems << ").";
     return RET_ERROR;
   }
   const int dtype = static_cast<int>(input->data_type());

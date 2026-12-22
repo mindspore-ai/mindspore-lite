@@ -43,6 +43,7 @@ class GruDSPKernel : public DSPKernel {
   int CheckStateShapes();
   int CheckRunPreconditions();
   int CopyHiddenState(lite::dsp::DSPAllocator *allocator, uint64_t *hidden_out_ptr);
+  size_t HiddenStateIdx() const { return in_tensors_.size() == 6 ? 5 : 4; }
 
   GruParameter *param_{nullptr};
 };

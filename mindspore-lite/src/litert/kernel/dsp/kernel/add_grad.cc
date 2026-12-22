@@ -15,6 +15,7 @@
  */
 
 #include "src/litert/kernel/dsp/kernel/add_grad.h"
+#include <algorithm>
 #include <vector>
 #include "src/litert/kernel_registry.h"
 #include "armc/include/operator.h"
@@ -35,6 +36,43 @@ constexpr int kDx1Idx = 0;
 constexpr int kDx2Idx = 1;
 constexpr int kOutputSize = 2;
 constexpr size_t kMaxDims = 8;
+bool IsBroadcastCompatible(const std::vector<int> &lhs, const std::vector<int> &rhs) {
+  const size_t rank = std::max(lhs.size(), rhs.size());
+  for (size_t i = 0; i < rank; ++i) {
+    const int a = i < lhs.size() ? lhs[lhs.size() - i - 1] : 1;
+    const int b = i < rhs.size() ? rhs[rhs.size() - i - 1] : 1;
+    if (a <= 0 || b <= 0 || (a != b && a != 1 && b != 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ValidateAddGradTensorContracts(const std::vector<lite::Tensor *> &inputs,
+                                    const std::vector<lite::Tensor *> &outputs) {
+  const auto dtype = inputs[kDyIdx]->data_type();
+  if (dtype != kNumberTypeFloat32 && dtype != kNumberTypeFloat16) {
+    MS_LOG(ERROR) << "AddGrad unsupported dtype.";
+    return false;
+  }
+  if (std::any_of(inputs.begin(), inputs.end(),
+                  [dtype](const lite::Tensor *tensor) { return tensor->data_type() != dtype; })) {
+    MS_LOG(ERROR) << "AddGrad input dtype mismatch.";
+    return false;
+  }
+  if (std::any_of(outputs.begin(), outputs.end(),
+                  [dtype](const lite::Tensor *tensor) { return tensor->data_type() != dtype; })) {
+    MS_LOG(ERROR) << "AddGrad output dtype mismatch.";
+    return false;
+  }
+  if (outputs[kDx1Idx]->shape() != inputs[kX1Idx]->shape() || outputs[kDx2Idx]->shape() != inputs[kX2Idx]->shape() ||
+      !IsBroadcastCompatible(inputs[kDyIdx]->shape(), inputs[kX1Idx]->shape()) ||
+      !IsBroadcastCompatible(inputs[kDyIdx]->shape(), inputs[kX2Idx]->shape())) {
+    MS_LOG(ERROR) << "AddGrad shape or broadcast contract mismatch.";
+    return false;
+  }
+  return true;
+}
 }  // namespace
 
 int AddGradDSPKernel::Prepare() { return RET_OK; }
@@ -62,10 +100,13 @@ int AddGradDSPKernel::CheckSpecs() {
     MS_LOG(ERROR) << "AddGrad supports at most " << kMaxDims << " dims.";
     return RET_ERROR;
   }
-  return RET_OK;
+  return ValidateAddGradTensorContracts(in_tensors_, out_tensors_) ? RET_OK : RET_ERROR;
 }
 
 int AddGradDSPKernel::Run() {
+  if (CheckSpecs() != RET_OK) {
+    return RET_ERROR;
+  }
   auto *dy = in_tensors_[kDyIdx];
   auto *dx1 = out_tensors_[kDx1Idx];
   auto *dx2 = out_tensors_[kDx2Idx];
@@ -73,7 +114,7 @@ int AddGradDSPKernel::Run() {
   auto mem_type = GetMemType();
   auto allocator = dsp_runtime_->GetAllocator();
   if (allocator == nullptr) {
-    MS_LOG(ERROR) << "AddGradDSPKernel failed to get DSP allocator.";
+    MS_LOG(ERROR) << "AddGradDSPKernel allocator is null.";
     return RET_ERROR;
   }
   uint64_t dy_device_ptr = allocator->GetDeviceMemPtr(dy->data());

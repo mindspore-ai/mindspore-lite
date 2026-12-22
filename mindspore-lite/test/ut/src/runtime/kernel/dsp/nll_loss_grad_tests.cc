@@ -260,6 +260,45 @@ TEST_F(TestDSP_NLLLossGrad, LabelOutOfRange_Rejected) { ExpectLabelRejected(kLab
 TEST_F(TestDSP_NLLLossGrad, NegativeLabel_Rejected) { ExpectLabelRejected(-1); }
 TEST_F(TestDSP_NLLLossGrad, LossGradShapeMismatch_FallsBackToCpu) { ExpectLossGradShapeRejected(); }
 
+// DSPKernelCreator skips CheckSpecs while an output shape still carries -1, and
+// neither Prepare nor Run re-runs it. An invalid reduction must not reach the
+// device firmware through that path; it must be rejected at creation or Prepare.
+TEST_F(TestDSP_NLLLossGrad, DynamicOutputInvalidReductionRejected) {
+  InitDSPRuntime();
+  auto *logits = new lite::Tensor(kNumberTypeFloat32, {kBatch, kClass}, NHWC, lite::Category::CONST_TENSOR);
+  auto *loss_grad = new lite::Tensor(kNumberTypeFloat32, {}, NHWC, lite::Category::CONST_TENSOR);
+  auto *labels = new lite::Tensor(kNumberTypeInt32, {kBatch}, NHWC, lite::Category::CONST_TENSOR);
+  auto *weight = new lite::Tensor(kNumberTypeFloat32, {kClass}, NHWC, lite::Category::CONST_TENSOR);
+  auto *tw = new lite::Tensor(kNumberTypeFloat32, {}, NHWC, lite::Category::CONST_TENSOR);
+  auto *dx = new lite::Tensor(kNumberTypeFloat32, {kBatch, -1}, NHWC, lite::Category::CONST_TENSOR);
+  auto *ctx = new lite::InnerContext;
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+
+  auto *param = static_cast<Param *>(malloc(sizeof(Param)));
+  ASSERT_NE(param, nullptr);
+  std::memset(param, 0, sizeof(Param));
+  param->op_parameter_.type_ = static_cast<int>(schema::PrimitiveType_NLLLossGrad);
+  param->reduction_type_ = static_cast<::ReductionType>(99);
+  kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_NLLLossGrad};
+  auto creator = KernelRegistry::GetInstance()->GetCreator(key);
+  ASSERT_NE(creator, nullptr);
+  auto *kernel =
+    creator({logits, loss_grad, labels, weight, tw}, {dx}, reinterpret_cast<OpParameter *>(param), ctx, key);
+  if (kernel != nullptr) {
+    EXPECT_NE(kernel->Prepare(), RET_OK);
+  }
+
+  delete kernel;
+  delete ctx;
+  delete logits;
+  delete loss_grad;
+  delete labels;
+  delete weight;
+  delete tw;
+  delete dx;
+  UninitDSPRuntime();
+}
+
 }  // namespace mindspore::lite::dsp::test
 
 #endif  // SUPPORT_FT04

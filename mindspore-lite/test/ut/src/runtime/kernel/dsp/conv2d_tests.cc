@@ -385,6 +385,69 @@ TEST_F(TestDSP_Conv2d, AsymmetricPadding_FallsBackToCpu) {
   UninitDSPRuntime();
 }
 
+TEST_F(TestDSP_Conv2d, BiasLengthMismatch_FallsBackToCpu) {
+  InitDSPRuntime();
+  std::vector<int> input_shape = {kBatch, kInputH, kInputW, kInChannel};
+  std::vector<int> weight_shape = {kOutChannel, kKernelH, kKernelW, kInChannel / kGroup};
+  std::vector<int> bias_shape = {kOutChannel + 1};
+  std::vector<int> output_shape = {kBatch, kOutputH, kOutputW, kOutChannel};
+
+  auto *param = CreateConvParameter();
+  ASSERT_NE(param, nullptr);
+  auto *input = new lite::Tensor(kNumberTypeFloat32, input_shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  auto *weight = new lite::Tensor(kNumberTypeFloat32, weight_shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  auto *bias = new lite::Tensor(kNumberTypeFloat32, bias_shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  auto *output = new lite::Tensor(kNumberTypeFloat32, output_shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  auto *ctx = new lite::InnerContext;
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+  kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_Conv2DFusion};
+  auto creator = KernelRegistry::GetInstance()->GetCreator(key);
+  ASSERT_NE(creator, nullptr);
+  auto *kernel = creator({input, weight, bias}, {output}, reinterpret_cast<OpParameter *>(param), ctx, key);
+  EXPECT_EQ(kernel, nullptr);
+
+  delete kernel;
+  delete ctx;
+  delete input;
+  delete weight;
+  delete bias;
+  delete output;
+  UninitDSPRuntime();
+}
+
+// DSPKernelCreator skips CheckSpecs while an output shape still carries -1, and
+// Prepare currently does not re-run it. Asymmetric padding must be rejected before
+// the shape is ever resolved and handed to conv2d_func.
+TEST_F(TestDSP_Conv2d, DynamicShapeAsymmetricPaddingRejectedAtPrepare) {
+  InitDSPRuntime();
+  std::vector<int> input_shape = {kBatch, kInputH, kInputW, kInChannel};
+  std::vector<int> weight_shape = {kOutChannel, kKernelH, kKernelW, kInChannel / kGroup};
+  std::vector<int> output_shape = {kBatch, -1, -1, kOutChannel};
+
+  auto *param = CreateConvParameter();
+  ASSERT_NE(param, nullptr);
+  param->pad_d_ = kPadH + 1;  // asymmetric: pad_u_ != pad_d_
+  auto *input = new lite::Tensor(kNumberTypeFloat32, input_shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  auto *weight = new lite::Tensor(kNumberTypeFloat32, weight_shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  auto *output = new lite::Tensor(kNumberTypeFloat32, output_shape, mindspore::NHWC, lite::Category::CONST_TENSOR);
+  auto *ctx = new lite::InnerContext;
+  ASSERT_EQ(lite::RET_OK, ctx->Init());
+  kernel::KernelKey key = {kernel::KERNEL_ARCH::kDSP, kNumberTypeFloat32, NHWC, schema::PrimitiveType_Conv2DFusion};
+  auto creator = KernelRegistry::GetInstance()->GetCreator(key);
+  ASSERT_NE(creator, nullptr);
+  auto *kernel = creator({input, weight}, {output}, reinterpret_cast<OpParameter *>(param), ctx, key);
+  if (kernel != nullptr) {
+    EXPECT_NE(kernel->Prepare(), RET_OK);
+  }
+
+  delete kernel;
+  delete ctx;
+  delete input;
+  delete weight;
+  delete output;
+  UninitDSPRuntime();
+}
+
 }  // namespace mindspore::lite::dsp::test
 
 #endif  // SUPPORT_FT04

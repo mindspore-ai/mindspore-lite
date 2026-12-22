@@ -62,6 +62,10 @@ int TriuTrilDSPKernelBase::CheckSpecs() {
   }
   auto *input = in_tensors_[kInIdx];
   auto *output = out_tensors_[kOutIdx];
+  if (input == nullptr || output == nullptr) {
+    MS_LOG(ERROR) << OpName() << " input/output tensor is null.";
+    return RET_ERROR;
+  }
   if (static_cast<int>(input->shape().size()) < kTriMinDim) {
     MS_LOG(ERROR) << OpName() << " input must be at least 2D.";
     return RET_ERROR;
@@ -74,8 +78,16 @@ int TriuTrilDSPKernelBase::CheckSpecs() {
     MS_LOG(ERROR) << OpName() << " output dtype mismatch with input.";
     return RET_ERROR;
   }
+  if (output->shape() != input->shape()) {
+    MS_LOG(ERROR) << OpName() << " output shape must match input shape.";
+    return RET_ERROR;
+  }
   if (in_tensors_.size() == INPUT_TENSOR_SIZE_2) {
     auto *k_tensor = in_tensors_[kKIdx];
+    if (k_tensor == nullptr) {
+      MS_LOG(ERROR) << OpName() << " k tensor is null.";
+      return RET_ERROR;
+    }
     const auto k_dtype = k_tensor->data_type();
     if (k_dtype != kNumberTypeInt32 && k_dtype != kNumberTypeInt64) {
       MS_LOG(ERROR) << OpName() << " k tensor must be int32/int64, got " << static_cast<int>(k_dtype);
@@ -92,6 +104,9 @@ int TriuTrilDSPKernelBase::CheckSpecs() {
 int TriuTrilDSPKernelBase::Prepare() { return RET_OK; }
 
 int TriuTrilDSPKernelBase::Run() {
+  if (CheckSpecs() != RET_OK) {
+    return RET_ERROR;
+  }
   auto *input = in_tensors_[kInIdx];
   auto *output = out_tensors_[kOutIdx];
 
