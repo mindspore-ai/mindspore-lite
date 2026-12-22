@@ -43,6 +43,7 @@ OpParameter *PopulateFusedBatchNorm(const void *prim) {
 
   if (param->momentum_ < static_cast<float>(C0NUM) || param->momentum_ > static_cast<float>(C1NUM)) {
     MS_LOG(ERROR) << "invalid momentum value: " << param->momentum_;
+    MSLiteFree(param);
     return nullptr;
   }
   return reinterpret_cast<OpParameter *>(param);

@@ -88,10 +88,13 @@ constexpr uint32_t MASK_NUM = 4;
 constexpr int64_t P_NUM = 2;
 
 // Initialize compile info, read platform resources, and cache core counts into tilingData_
-void InnerChunkGatedDeltaRuleTiling::InitCompileInfo() {
+ge::graphStatus InnerChunkGatedDeltaRuleTiling::InitCompileInfo() {
+  if (context_ == nullptr) {
+    return ge::GRAPH_FAILED;
+  }
   auto platformInfoPtr = context_->GetPlatformInfo();
   if (platformInfoPtr == nullptr) {
-    return;
+    return ge::GRAPH_FAILED;
   }
   const auto &ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
   compileInfo_.aivNum = ascendcPlatform.GetCoreNumAiv();
@@ -99,9 +102,10 @@ void InnerChunkGatedDeltaRuleTiling::InitCompileInfo() {
   socVersion_ = ascendcPlatform.GetSocVersion();
 
   if (compileInfo_.aivNum == 0 || compileInfo_.aicNum == 0) {
-    return;
+    return ge::GRAPH_FAILED;
   }
   tilingData_.aiCoreNum = compileInfo_.aicNum;
+  return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus InnerChunkGatedDeltaRuleTiling::GetPlatformInfo() { return ge::GRAPH_SUCCESS; }

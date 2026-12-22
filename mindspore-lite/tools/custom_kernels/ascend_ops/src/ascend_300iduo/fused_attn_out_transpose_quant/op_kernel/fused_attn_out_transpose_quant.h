@@ -327,10 +327,13 @@ class FusedAttnOutTransposeQuant {
   // scalar stores: flushing it as a whole 32B block would write past [M].
   __aicore__ inline void StageTokenScale(uint32_t row, float absmax) {
     float scaleOut = absmax / kQuantMaxValue;
-    if (m_ - groupRowBase_ < kScaleGroupRows) {
+    uint32_t rowGroupBase = (row / kScaleGroupRows) * kScaleGroupRows;
+    if (m_ - rowGroupBase < kScaleGroupRows) {
       scaleGm_.SetValue(row, scaleOut);
       return;
     }
+    // scaleStage_ packs the block's groups from its running group base so a
+    // 16-row block flushes both groups in one contiguous copy.
     uint32_t slot = row - groupRowBase_;
     Duplicate(scaleStage_[slot], scaleOut, 1);
   }

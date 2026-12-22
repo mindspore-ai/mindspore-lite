@@ -134,6 +134,8 @@ class ModelProcess {
   Status LoadModelByMode(const void *om_data, size_t om_data_size);
   Status LoadModelWithPriority(const void *om_data, size_t om_data_size);
   void ReleaseModelResources();
+  void CleanupFailedLoad();
+  Status DestroyModelRuntimeResources();
   Status SetDynamicBatchConfig(size_t index);
   Status SetDynamicImageConfig(size_t index);
   Status SetDynamicDimsConfig(size_t index);

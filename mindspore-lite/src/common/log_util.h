@@ -19,6 +19,7 @@
 
 #include "src/common/log_adapter.h"
 #include "include/errorcode.h"
+#include "src/litert/allocator_dispatch.h"
 
 #define MSLITE_CHECK_PTR(ptr)                                    \
   do {                                                           \
@@ -97,7 +98,7 @@
   do {                                                                \
     if ((size1) < (size2)) {                                          \
       MS_LOG(ERROR) << #size1 << " must not be less than " << #size2; \
-      free(free_parm);                                                \
+      MSLiteFree(free_parm);                                          \
       return ret;                                                     \
     }                                                                 \
   } while (0)

@@ -32,6 +32,7 @@ OpParameter *PopulateStridedSliceGradOpParameter(const BaseOperatorPtr &base_ope
   auto op = dynamic_cast<ops::StridedSliceGrad *>(base_operator.get());
   if (op == nullptr) {
     MS_LOG(ERROR) << "operator is not StridedSliceGrad.";
+    MSLiteFree(param);
     return nullptr;
   }
 

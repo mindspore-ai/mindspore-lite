@@ -69,7 +69,7 @@ struct InnerChunkGatedDeltaRuleShapeArgs {
 
 class InnerChunkGatedDeltaRuleTiling {
  public:
-  explicit InnerChunkGatedDeltaRuleTiling(gert::TilingContext *context) : context_(context) { InitCompileInfo(); }
+  explicit InnerChunkGatedDeltaRuleTiling(gert::TilingContext *context) : context_(context) {}
   ~InnerChunkGatedDeltaRuleTiling() = default;
 
   // Inlined from Ops::Transformer::OpTiling::TilingBaseClass::DoTiling (the upstream
@@ -77,7 +77,11 @@ class InnerChunkGatedDeltaRuleTiling {
   // NOTE: upstream's IsCapable() step is dropped — this repo targets ascend910b only, so
   // platform-capability negotiation is unnecessary (IsCapable always returned true).
   ge::graphStatus DoTiling() {
-    auto ret = GetShapeAttrsInfo();
+    auto ret = InitCompileInfo();
+    if (ret != ge::GRAPH_SUCCESS) {
+      return ret;
+    }
+    ret = GetShapeAttrsInfo();
     if (ret != ge::GRAPH_SUCCESS) {
       return ret;
     }
@@ -106,7 +110,7 @@ class InnerChunkGatedDeltaRuleTiling {
   }
 
  protected:
-  // 1. Get platform info such as CoreNum, UB/L1/L0C resource sizes (compileInfo_ cached in ctor)
+  // 1. Get platform info such as CoreNum, UB/L1/L0C resource sizes (compileInfo_ populated by InitCompileInfo)
   ge::graphStatus GetPlatformInfo();
 
   // 2. Get INPUT/OUTPUT/ATTR info
@@ -128,7 +132,7 @@ class InnerChunkGatedDeltaRuleTiling {
   ge::graphStatus PostTiling();
 
  protected:
-  void InitCompileInfo();
+  ge::graphStatus InitCompileInfo();
 
   ge::graphStatus CheckContext();
   ge::graphStatus AnalyzeDtype();
@@ -153,8 +157,8 @@ class InnerChunkGatedDeltaRuleTiling {
   uint64_t tilingKey_{0UL};
 
   InnerChunkGatedDeltaRuleCompileInfo compileInfo_;
-  tiling_detail::InnerChunkGatedDeltaRuleTilingData tilingData_;
-  platform_ascendc::SocVersion socVersion_;
+  tiling_detail::InnerChunkGatedDeltaRuleTilingData tilingData_{};
+  platform_ascendc::SocVersion socVersion_{};
 };
 
 }  // namespace optiling

@@ -1640,6 +1640,7 @@ int ConverterImpl::SaveGraph(FuncGraphPtr graph, const std::shared_ptr<Converter
     status = ConverterPackedNode(meta_graph, cpu_option);
     if (status != RET_OK) {
       MS_LOG(ERROR) << "save pack info failed.";
+      delete meta_graph;
       return status;
     }
   }
@@ -1673,7 +1674,6 @@ int ConverterImpl::SaveMindIRModel(FuncGraphPtr graph, const std::shared_ptr<Con
                                    size_t *data_size) {
   int status = RET_OK;
   if (param->pre_infer) {
-    schema::MetaGraphT *meta_graph = nullptr;
     auto new_param = std::make_shared<ConverterPara>();
     new_param->fmk_type = converter::kFmkTypeMs;
     new_param->save_type = kMindIR;
@@ -1684,7 +1684,7 @@ int ConverterImpl::SaveMindIRModel(FuncGraphPtr graph, const std::shared_ptr<Con
       MS_LOG(ERROR) << "Mirror graph is nullptr";
       return RET_ERROR;
     }
-    meta_graph = lite::ConverterToMetaGraph::Build(new_param, mirror_graph);
+    std::unique_ptr<schema::MetaGraphT> meta_graph(lite::ConverterToMetaGraph::Build(new_param, mirror_graph));
     if (meta_graph == nullptr) {
       MS_LOG(ERROR) << "FuncGraph convert to meta graph failed";
       return RET_ERROR;

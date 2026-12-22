@@ -19,6 +19,7 @@
 #ifndef _MSC_VER
 #include <unistd.h>
 #endif
+#include <memory>
 #include "flatbuffers/flatbuffers.h"
 #include "src/common/log_adapter.h"
 #include "src/common/file_utils.h"
@@ -79,19 +80,19 @@ schema::MetaGraphT *Storage::Load(const std::string &inputPath) {
   if (filename.substr(filename.find_last_of(".") + 1) != "ms") {
     filename = filename + ".ms";
   }
-  auto buf = ReadFile(filename.c_str(), &size);
+  std::unique_ptr<char[]> buf(ReadFile(filename.c_str(), &size));
   if (buf == nullptr) {
     MS_LOG(ERROR) << "the file buffer is nullptr";
     return nullptr;
   }
 
-  flatbuffers::Verifier verify((const uint8_t *)buf, size);
+  flatbuffers::Verifier verify((const uint8_t *)buf.get(), size);
   if (!schema::VerifyMetaGraphBuffer(verify)) {
     MS_LOG(ERROR) << "the buffer is invalid and fail to create meta graph";
     return nullptr;
   }
 
-  auto graphDefT = schema::UnPackMetaGraph(buf);
+  auto graphDefT = schema::UnPackMetaGraph(buf.get());
   return graphDefT.release();
 }
 }  // namespace lite

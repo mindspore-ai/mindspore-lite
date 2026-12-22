@@ -2312,9 +2312,9 @@ MSTensorPtr GeGraphExecutor::ConvertGeTensorNoCopy(::ge::Tensor *ge_tensor_ptr, 
   }
   // Support both HOST and DEVICE placements
   bool is_device_placement = (ge_tensor_desc.GetPlacement() == ::ge::kPlacementDevice);
-  auto &&ge_data_uni = ge_tensor.ResetData();
+  auto ge_data_uni = ge_tensor.ResetData();
   auto deleter = ge_data_uni.get_deleter();
-  auto ge_data = ge_data_uni.release();
+  auto *ge_data = ge_data_uni.get();
   if (ge_data == nullptr) {
     MS_LOG(ERROR) << "Ge data cannot be nullptr";
     return nullptr;
@@ -2346,6 +2346,7 @@ MSTensorPtr GeGraphExecutor::ConvertGeTensorNoCopy(::ge::Tensor *ge_tensor_ptr, 
   } else {
     tensor_impl->SetData(static_cast<void *>(ge_data), true);
   }
+  ge_data_uni.release();
   auto tensor = std::make_shared<MSTensor>(tensor_impl);
   MS_CHECK_TRUE_RET(tensor != nullptr, nullptr);
   return tensor;

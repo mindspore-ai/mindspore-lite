@@ -36,7 +36,11 @@ OpParameter *PopulateMatMulIntegerParameter(const void *prim) {
     return nullptr;
   }
   auto ret = memset_s(param, sizeof(MatMulIntegerParameter), 0, sizeof(MatMulIntegerParameter));
-  MS_CHECK_TRUE_RET(ret == EOK, nullptr);
+  if (ret != EOK) {
+    MS_LOG(ERROR) << "memset_s MatMulIntegerParameter failed.";
+    free(param);
+    return nullptr;
+  }
   param->op_parameter_.type_ = primitive->value_type();
   param->has_a_zero_point_ = value->has_a_zero_point();
   param->has_b_zero_point_ = value->has_b_zero_point();
