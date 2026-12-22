@@ -34,6 +34,7 @@ void CodeMSModelSetWorkspace(std::ofstream &ofs, const std::unique_ptr<CoderCont
 void CodeCortexSetWorkspace(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx);
 void CodeMSModelCreateDefault(std::ofstream &ofs, bool isStaticAlloc);
 void CodeMSModelCreate(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx, const Configurator &config);
+void CodeLegacySetTrainMode(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx);
 void CodeMSModelBuildState(std::ofstream &ofs);
 void CodeMSModelCreateDefaultMinimal(std::ofstream &ofs, size_t model_num);
 void CodeMSModelBuildCommon(std::ofstream &ofs, const Configurator &config, int workspace_size);

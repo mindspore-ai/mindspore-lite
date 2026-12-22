@@ -848,6 +848,7 @@ int ConfigFileParser::ParseTrainParamString(const std::map<std::string, std::map
   if (maps.find(kTrainParam) == maps.end()) {
     return RET_OK;
   }
+  train_param_string_.configured = true;
   const auto &map = maps.at(kTrainParam);
   std::map<std::string, std::string &> parse_map{{"train_mode", train_param_string_.train_mode},
                                                  {"dump_training_graph", train_param_string_.dump_training_graph},

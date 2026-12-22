@@ -41,6 +41,12 @@ void CodeFreeResourceBody(std::ofstream &ofs, const std::unique_ptr<CoderContext
   for (size_t i = 0; i < size; ++i) {
     ofs << prefix << ctx->input_name() + std::to_string(i) << " = NULL;\n";
   }
+  // In train mode m*_weight points into m*_buffer, which is owned by runtime_buffer.
+  if (mode == CodeMode::Train) {
+    ofs << indent << "/* m*_weight aliases m*_buffer in train mode; runtime_buffer owns the memory. */\n";
+    ofs << indent << ctx->weight_name() << " = NULL;\n";
+    return;
+  }
   ofs << prefix << "void **allocated[] = {\n";
   size_t num = 0;
   auto &w_auxiliary = ctx->auxiliary_weights();
@@ -56,18 +62,12 @@ void CodeFreeResourceBody(std::ofstream &ofs, const std::unique_ptr<CoderContext
 
   ofs << prefix << "\n" << indent << "};\n";
 
-  // In train mode m*_weight points into m*_buffer, which is owned by runtime_buffer.
-  if (mode == CodeMode::Train) {
-    ofs << indent << "/* m*_weight aliases m*_buffer in train mode; runtime_buffer owns the memory. */\n";
-    ofs << indent << ctx->weight_name() << " = NULL;\n";
-  } else {
-    ofs << prefix << "for (int i = 0; i < " << num << "; ++i) {\n"
-        << indent << "*(allocated[i]) = NULL;\n"
-        << prefix << "}\n";
-    ofs << prefix << "if (" << ctx->weight_name() << " != NULL) {\n";
-    ofs << indent << "free(" << ctx->weight_name() << ");\n";
-    ofs << indent << ctx->weight_name() << " = NULL;\n" << prefix << "}\n";
-  }
+  ofs << prefix << "for (int i = 0; i < " << num << "; ++i) {\n"
+      << indent << "*(allocated[i]) = NULL;\n"
+      << prefix << "}\n";
+  ofs << prefix << "if (" << ctx->weight_name() << " != NULL) {\n";
+  ofs << indent << "free(" << ctx->weight_name() << ");\n";
+  ofs << indent << ctx->weight_name() << " = NULL;\n" << prefix << "}\n";
 }
 void CodeMSModelResizeSymbolCheck(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
                                   const std::map<std::string, std::vector<int>> &symbol_to_indexes) {
@@ -381,24 +381,19 @@ void CodeMSModelCreateDefault(std::ofstream &ofs, bool isStaticAlloc) {
 // Scalars keep ndim == 0. Reserve one slot to avoid zero-length C arrays and malloc(0).
 static size_t ShapeStorageCount(size_t rank) { return rank == 0 ? 1 : rank; }
 
+static void CodeStaticTensorDeclarations(std::ofstream &ofs, const std::vector<Tensor *> &tensors,
+                                         const std::string &prefix) {
+  for (size_t i = 0; i < tensors.size(); ++i) {
+    ofs << "static MicroTensor g_" << prefix << "_tensor" << i << ";\n"
+        << "static int64_t g_" << prefix << i << "_shape[" << ShapeStorageCount(tensors[i]->shape().size()) << "];\n";
+  }
+  ofs << "static MicroTensor *g_" << prefix << "_ptrs[" << tensors.size() << "];\n";
+}
+
 static void CodeStaticAllocDeclarations(std::ofstream &ofs, const std::vector<Tensor *> &inputs,
                                         const std::vector<Tensor *> &outputs) {
-  size_t inputs_size = inputs.size();
-  size_t outputs_size = outputs.size();
-  for (size_t i = 0; i < inputs_size; ++i) {
-    ofs << "static MicroTensor g_input_tensor" << i << ";\n";
-  }
-  for (size_t i = 0; i < outputs_size; ++i) {
-    ofs << "static MicroTensor g_output_tensor" << i << ";\n";
-  }
-  ofs << "static MicroTensor *g_input_ptrs[" << inputs_size << "];\n";
-  ofs << "static MicroTensor *g_output_ptrs[" << outputs_size << "];\n";
-  for (size_t i = 0; i < inputs_size; ++i) {
-    ofs << "static int64_t g_input" << i << "_shape[" << ShapeStorageCount(inputs[i]->shape().size()) << "];\n";
-  }
-  for (size_t i = 0; i < outputs_size; ++i) {
-    ofs << "static int64_t g_output" << i << "_shape[" << ShapeStorageCount(outputs[i]->shape().size()) << "];\n";
-  }
+  CodeStaticTensorDeclarations(ofs, inputs, "input");
+  CodeStaticTensorDeclarations(ofs, outputs, "output");
   ofs << "\n";
 }
 
@@ -485,6 +480,30 @@ static void CodeTensorArrayInit(std::ofstream &ofs, const std::vector<Tensor *> 
   }
 }
 
+void CodeLegacySetTrainMode(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx) {
+  const auto index = ctx->GetCurModelIndex();
+  ofs << "static MSStatus CreateLegacyOutputs" << index << "(MicroModel *micro_model, bool train) {\n"
+      << "  if (train) {\n";
+  CodeTensorArrayInit(ofs, ctx->graph_train_outputs(), "output", false);
+  ofs << "  } else {\n";
+  CodeTensorArrayInit(ofs, ctx->graph_eval_outputs(), "output", false);
+  ofs << "  }\n  return kMSStatusSuccess;\n}\n"
+      << "MSStatus MSModelSetTrainMode" << index << "(MSModelHandle model, bool train) {\n"
+      << "  MicroModel *micro_model = (MicroModel *)model;\n"
+      << "  if (micro_model == NULL) return kMSStatusLiteNullptr;\n"
+      << "  if (train == micro_model->train_mode) return kMSStatusSuccess;\n"
+      << "  MicroModel staged = {0};\n"
+      << "  MSStatus ret = CreateLegacyOutputs" << index << "(&staged, train);\n"
+      << "  if (ret != kMSStatusSuccess) {\n"
+      << "    MSTensorHandleArrayDestroy(staged.outputs);\n"
+      << "    return ret;\n"
+      << "  }\n"
+      << "  MSTensorHandleArrayDestroy(micro_model->outputs);\n"
+      << "  micro_model->outputs = staged.outputs;\n"
+      << "  micro_model->train_mode = train;\n"
+      << "  return kMSStatusSuccess;\n}\n";
+}
+
 static void CodeMSModelCreateNonCortex(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
                                        const Configurator &config) {
   std::vector<Tensor *> inputs = ctx->graph_inputs();
@@ -493,6 +512,9 @@ static void CodeMSModelCreateNonCortex(std::ofstream &ofs, const std::unique_ptr
   bool isStaticAlloc = (config.allocate_memory_type() == AllocateMemoryType::kStatic);
   if (isStaticAlloc) {
     CodeStaticAllocDeclarations(ofs, inputs, outputs);
+    if (config.code_mode() == CodeMode::Train && !ctx->graph_labels().empty()) {
+      CodeStaticTensorDeclarations(ofs, ctx->graph_labels(), "label");
+    }
     ofs << "static MSStatus MSModelCreate" << ctx->GetCurModelIndex() << "(MicroModel *micro_model) {";
   } else {
     ofs << "MSStatus MSModelCreate" << ctx->GetCurModelIndex() << "(MicroModel *micro_model) {";
@@ -510,6 +532,9 @@ static void CodeMSModelCreateNonCortex(std::ofstream &ofs, const std::unique_ptr
   }
   CodeTensorArrayInit(ofs, inputs, "input", isStaticAlloc);
   CodeTensorArrayInit(ofs, outputs, "output", isStaticAlloc);
+  if (config.code_mode() == CodeMode::Train && !ctx->graph_labels().empty()) {
+    CodeTensorArrayInit(ofs, ctx->graph_labels(), "label", isStaticAlloc);
+  }
   ofs << "  return kMSStatusSuccess;\n";
 }
 
@@ -576,7 +601,7 @@ void CodeMSModelBuild(std::ofstream &ofs, const int modelIndex, const size_t wei
          "  if (model_data == NULL && data_size != 0) {\n"
          "    return kMSStatusLiteParamInvalid;\n"
          "  }\n";
-  if (config.changeable_weights_name().empty()) {
+  if (config.changeable_weights_name().empty() && config.code_mode() != CodeMode::Train) {
     ofs << "  if (data_size != " << weightSize
         << ") {\n"
            "    return kMSStatusLiteInputParamInvalid;\n"
@@ -1058,6 +1083,63 @@ void CodeCopyOutputsState(std::ofstream &ofs, const int model_index) {
       << "(MSTensorHandleArray *outputs_ori, void **outputs, int *cur_types, bool *type_changed);\n\n";
 }
 
+static void CodePredictionOutputSizes(std::ofstream &ofs, const std::vector<Tensor *> &outputs) {
+  ofs << "  const size_t output_sizes[" << outputs.size() << "] = {";
+  for (const auto *output : outputs) {
+    ofs << output->Size() << ", ";
+  }
+  ofs << "};\n";
+}
+
+static void CodePredictionOutputOfMatchingType(std::ofstream &ofs, bool copy_training_outputs) {
+  ofs << "    if (expect_type == cur_type) {\n";
+  if (copy_training_outputs) {
+    ofs << "      if (MSTensorGetDataSize(micro_tensor) != output_sizes[i]) {\n"
+        << "        return kMSStatusLiteParamInvalid;\n"
+        << "      }\n"
+        << "      void *out_data = MSTensorGetMutableData(micro_tensor);\n"
+        << "      if (out_data == NULL) {\n"
+        << "        return kMSStatusLiteMemoryFailed;\n"
+        << "      }\n"
+        << "      memmove(out_data, buffer[i], output_sizes[i]);\n";
+  } else {
+    ofs << "      micro_tensor->data = buffer[i];\n"
+        << "      micro_tensor->owned = false;\n";
+  }
+  ofs << "      continue;\n"
+      << "    }\n";
+}
+
+static void CodePredictionOutputTypeConversion(std::ofstream &ofs) {
+  ofs << "#ifdef ENABLE_FP16\n"
+      << "    int type_trans_mode = TypeTransMode_MAX;\n"
+         "    if (expect_type == kMSDataTypeNumberTypeFloat16 && cur_type == kMSDataTypeNumberTypeFloat32) {\n"
+         "      type_trans_mode = TypeTransMode_FP32_TO_FP16;\n"
+         "    } else if (expect_type == kMSDataTypeNumberTypeFloat32 && cur_type == kMSDataTypeNumberTypeFloat16) {\n"
+         "      type_trans_mode = TypeTransMode_FP16_TO_FP32;\n"
+         "    }\n";
+  ofs << "    if (type_trans_mode == TypeTransMode_UNSUPPORT) {\n"
+      << "      return kMSStatusLiteNotSupport;\n"
+      << "    }\n";
+  ofs << "    int shape_size = micro_tensor->ndim;\n"
+      << "    int num = 1;\n"
+      << "    for (int i = 0; i < shape_size; ++i) {\n"
+      << "      num *= micro_tensor->shape[i];\n"
+      << "    }\n";
+  ofs << "    void *out_data = MSTensorGetMutableData(micro_tensor);\n"
+      << "    if (out_data == NULL) {\n"
+      << "      return kMSStatusLiteMemoryFailed;\n"
+      << "    }\n"
+      << "    if (type_trans_mode == TypeTransMode_FP32_TO_FP16) {\n"
+      << "      Fp32CastToFp16((float *)(buffer[i]), (float16_t *)out_data, num);\n"
+      << "      type_changed[i] = true;\n"
+      << "    } else if (type_trans_mode == TypeTransMode_FP16_TO_FP32) {\n"
+      << "      Fp16CastToFp32((float16_t *)(buffer[i]), (float *)out_data, num);\n"
+      << "      type_changed[i] = true;\n"
+      << "    }\n"
+      << "#endif\n";
+}
+
 void CodeCopyOutputsImplement(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
                               const Configurator &config) {
   bool isStaticAlloc = (config.allocate_memory_type() == AllocateMemoryType::kStatic);
@@ -1088,41 +1170,18 @@ void CodeCopyOutputsImplement(std::ofstream &ofs, const std::unique_ptr<CoderCon
     }
   }
   ofs << "};\n";
+  const bool copy_training_outputs = config.code_mode() == CodeMode::Train && !config.uses_legacy_train_graph();
+  if (copy_training_outputs) {
+    CodePredictionOutputSizes(ofs, outputs);
+  }
   ofs << "  for (int i = 0; i < " << outputs_size << "; i++) {\n"
       << "    MicroTensor *micro_tensor = (MicroTensor *)outputs_ori->handle_list[i];\n"
       << "    int expect_type = micro_tensor->type;\n"
       << "    int cur_type = cur_out_types[i];\n";
-  ofs << "    if (expect_type == cur_type) {\n"
-      << "      micro_tensor->data = buffer[i];\n"
-      << "      micro_tensor->owned = false;\n"
-      << "      continue;\n"
-      << "    }\n";
-  ofs << "#ifdef ENABLE_FP16\n"
-      << "    int type_trans_mode = TypeTransMode_MAX;\n"
-         "    if (expect_type == kMSDataTypeNumberTypeFloat16 && cur_type == kMSDataTypeNumberTypeFloat32) {\n"
-         "      type_trans_mode = TypeTransMode_FP32_TO_FP16;\n"
-         "    } else if (expect_type == kMSDataTypeNumberTypeFloat32 && cur_type == kMSDataTypeNumberTypeFloat16) {\n"
-         "      type_trans_mode = TypeTransMode_FP16_TO_FP32;\n"
-         "    }\n";
-  ofs << "    if (type_trans_mode == TypeTransMode_UNSUPPORT) {\n"
-      << "      return kMSStatusLiteNotSupport;\n"
-      << "    }\n";
-  ofs << "    int shape_size = micro_tensor->ndim;\n"
-      << "    int num = 1;\n"
-      << "    for (int i = 0; i < shape_size; ++i) {\n"
-      << "      num *= micro_tensor->shape[i];\n"
-      << "    }\n";
-  ofs << "    void *out_data = MSTensorGetMutableData(micro_tensor);\n"
-      << "    if (type_trans_mode == TypeTransMode_FP32_TO_FP16) {\n"
-      << "      Fp32CastToFp16((float *)(buffer[i]), (float16_t *)out_data, num);\n"
-      << "      type_changed[i] = true;\n"
-      << "    } else if (type_trans_mode == TypeTransMode_FP16_TO_FP32) {\n"
-      << "      Fp16CastToFp32((float16_t *)(buffer[i]), (float *)out_data, num);\n"
-      << "      type_changed[i] = true;\n"
-      << "    }\n"
-      << "#endif\n"
-      << "  }\n";
-  ofs << "  return RET_OK;\n"
+  CodePredictionOutputOfMatchingType(ofs, copy_training_outputs);
+  CodePredictionOutputTypeConversion(ofs);
+  ofs << "  }\n"
+      << "  return RET_OK;\n"
          "}\n\n";
 }
 

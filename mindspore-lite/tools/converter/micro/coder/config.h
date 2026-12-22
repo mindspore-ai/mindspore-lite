@@ -180,6 +180,9 @@ class Configurator {
 
   void set_train_param(const MicroTrainParam &train_param) { train_param_ = train_param; }
   const MicroTrainParam &train_param() const { return train_param_; }
+  bool uses_legacy_train_graph() const {
+    return code_mode_ == CodeMode::Train && train_param_.train_mode == TrainMode::kNone;
+  }
 
  private:
   Configurator() = default;

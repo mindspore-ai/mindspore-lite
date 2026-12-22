@@ -41,6 +41,8 @@ class CoderTrainSession : public CoderSession {
   int DoCode() override;
   int AssignMemory() override;
   int EmitTrainingCode();
+  int RunLegacy(const std::string &model_name);
+  int ReserveLegacyWeightBuffer();
   int AssignSyntheticLossOutputs();
   int UpdateCodeBlocksWithFlag();
   int PassArgsToContext(const std::string &model_name) override;

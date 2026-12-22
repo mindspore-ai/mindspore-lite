@@ -311,6 +311,70 @@ int CoderGraph::CompileEvalOutputs(const std::vector<OperatorCoder *> &train_cod
   return RET_OK;
 }
 
+int CoderGraph::CompileLegacyTrainOutputs(const std::vector<OperatorCoder *> &train_coders) {
+  train_outputs_map_.clear();
+  train_output_tensors_.clear();
+  std::set<Tensor *> public_outputs;
+  for (const auto *coder : train_coders) {
+    MS_CHECK_TRUE_MSG(coder != nullptr, RET_NULL_PTR, "train coder is nullptr.");
+    const auto outputs = outputs_map_.find(coder->name());
+    if (outputs == outputs_map_.end() || IsMaskOutput(coder)) {
+      continue;
+    }
+    train_outputs_map_.emplace(outputs->first, outputs->second);
+    public_outputs.insert(outputs->second.begin(), outputs->second.end());
+  }
+  if (public_outputs.empty()) {
+    train_outputs_map_ = outputs_map_;
+    train_output_tensors_ = output_tensors_;
+    return RET_OK;
+  }
+  for (auto *tensor : output_tensors_) {
+    if (public_outputs.count(tensor) != 0) {
+      train_output_tensors_.emplace_back(tensor);
+    }
+  }
+  return RET_OK;
+}
+
+int CoderGraph::CompileLegacyEvalOutputs(const std::vector<OperatorCoder *> &train_coders) {
+  eval_outputs_map_.clear();
+  eval_output_tensors_.clear();
+  std::set<Tensor *> selected_outputs;
+  for (const auto *coder : train_coders) {
+    MS_CHECK_TRUE_MSG(coder != nullptr, RET_NULL_PTR, "coder is nullptr.");
+    if (!IsLossCoder(coder) || IsGradCoder(coder)) {
+      continue;
+    }
+    const auto loss_inputs = coder->input_tensors();
+    for (const auto *producer : coder->input_ops()) {
+      MS_CHECK_TRUE_MSG(producer != nullptr, RET_NULL_PTR, "loss input coder is nullptr.");
+      if (IsLossCoder(producer) || IsGradCoder(producer)) {
+        continue;
+      }
+      const auto &producer_inputs = producer->input_ops();
+      if (std::any_of(producer_inputs.begin(), producer_inputs.end(), IsLossCoder)) {
+        continue;
+      }
+      const auto &producer_outputs = producer->output_tensors();
+      for (auto *input : loss_inputs) {
+        const auto output = std::find(producer_outputs.begin(), producer_outputs.end(), input);
+        if (input == nullptr || output == producer_outputs.end() || !selected_outputs.insert(input).second) {
+          continue;
+        }
+        input->set_init_ref_count(input->init_ref_count() + 1);
+        eval_outputs_map_[producer->name()].emplace_back(input);
+        eval_output_tensors_.emplace_back(input);
+      }
+    }
+  }
+  if (eval_outputs_map_.empty()) {
+    eval_outputs_map_ = outputs_map_;
+    eval_output_tensors_ = output_tensors_;
+  }
+  return RET_OK;
+}
+
 void CoderGraph::SetAllTensors(const std::vector<Tensor *> &all_tensors) {
   all_tensors_.insert(all_tensors_.end(), all_tensors.begin(), all_tensors.end());
 }

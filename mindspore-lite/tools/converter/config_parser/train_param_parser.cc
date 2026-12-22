@@ -102,7 +102,7 @@ STATUS ParseIntValue(const std::string &str, const std::string &name, int *value
 STATUS TrainParamParser::ParseTrainParam(const TrainParamString &train_param_string,
                                          micro::MicroTrainParam *train_param) {
   CHECK_NULL_RETURN(train_param);
-  if (IsTrainConfigEmpty(train_param_string)) {
+  if (!train_param_string.configured && IsTrainConfigEmpty(train_param_string)) {
     train_param->train_mode = micro::TrainMode::kNone;
     return RET_OK;
   }

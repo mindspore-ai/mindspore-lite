@@ -129,6 +129,7 @@ struct MicroParamString {
 };
 
 struct TrainParamString {
+  bool configured{false};
   std::string train_mode;
   std::string dump_training_graph;
   std::string loss;

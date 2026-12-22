@@ -19,5 +19,6 @@
 
 namespace mindspore::lite::micro {
 const char *GetBenchmarkTrainSource();
+const char *GetLegacyBenchmarkTrainSource();
 }  // namespace mindspore::lite::micro
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_GENERATOR_COMPONENT_CONST_BLOCKS_BENCHMARK_TRAIN_H_
