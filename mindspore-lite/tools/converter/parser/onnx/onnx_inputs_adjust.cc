@@ -35,7 +35,6 @@
 #include "infer/roi_align.h"
 #include "infer/multinomial.h"
 #include "infer/affine_grid.h"
-#include "infer/clip.h"
 #include "include/errorcode.h"
 #include "nnacl_c/op_base.h"
 #include "tools/common/tensor_util.h"
@@ -71,16 +70,7 @@ constexpr int kPrimInputNum = 1;
 constexpr int kBinaryDataInputNum = 2;
 constexpr int kFirstChainedInput = 2;
 constexpr int kSingleDataInputNum = 1;
-constexpr int32_t K_INT8_MIN = -128;
-constexpr int32_t K_INT8_MAX = 127;
 const PrimitivePtr kPrimGRU = std::make_shared<Primitive>(ops::kNameGRU);
-
-struct InputConfig {
-  AnfNodePtr min_float;
-  AnfNodePtr max_float;
-  AnfNodePtr min_int8;
-  AnfNodePtr max_int8;
-};
 
 STATUS AddAttrToInput(const FuncGraphPtr &func_graph, const CNodePtr &cnode, int input_num,
                       const std::string &attr_name) {
@@ -627,119 +617,6 @@ STATUS AdjustStridedSlice(const FuncGraphPtr &func_graph, const CNodePtr &cnode,
     MS_LOG(ERROR) << "FullFillParam failed! Ret:" << ret << "!";
     return ret;
   }
-  return lite::RET_OK;
-}
-
-int32_t ToInt32Bound(float value, int32_t fallback_bound) {
-  constexpr float kInt32Lowest = -2147483648.0f;
-  constexpr float kInt32Upper = 2147483648.0f;
-  if (value >= kInt32Lowest && value < kInt32Upper) {
-    return static_cast<int32_t>(value);
-  }
-  return fallback_bound;
-}
-
-std::pair<std::pair<AnfNodePtr, AnfNodePtr>, std::pair<AnfNodePtr, AnfNodePtr>> BuildClipParameterNodes(
-  const FuncGraphPtr &func_graph, const std::string &name, float min_value, float max_value) {
-  if (func_graph == nullptr) {
-    MS_LOG(ERROR) << "FuncGraph is null";
-    return std::make_pair(std::make_pair(nullptr, nullptr), std::make_pair(nullptr, nullptr));
-  }
-
-  if (name.empty()) {
-    MS_LOG(ERROR) << "Name is empty";
-    return std::make_pair(std::make_pair(nullptr, nullptr), std::make_pair(nullptr, nullptr));
-  }
-  auto min_node = mindspore::opt::BuildFloatValueParameterNode(func_graph, min_value, name + "_min", false);
-  auto max_node = mindspore::opt::BuildFloatValueParameterNode(func_graph, max_value, name + "_max", false);
-  auto min_int8_node =
-    mindspore::opt::BuildIntValueParameterNode(func_graph, ToInt32Bound(min_value, K_INT8_MIN), name + "_min", false);
-  auto max_int8_node =
-    mindspore::opt::BuildIntValueParameterNode(func_graph, ToInt32Bound(max_value, K_INT8_MAX), name + "_max", false);
-  return std::make_pair(std::make_pair(min_node, max_node), std::make_pair(min_int8_node, max_int8_node));
-}
-
-TypeId GetInputType(const CNodePtr &cnode) {
-  TypeId input_type = kNumberTypeFloat32;
-  auto abstract_node = cnode->input(SECOND_INPUT)->abstract();
-  if (abstract_node != nullptr) {
-    auto abstract_tensor = abstract_node->cast<abstract::AbstractTensorPtr>();
-    if (abstract_tensor != nullptr && abstract_tensor->element() != nullptr) {
-      input_type = abstract_tensor->element()->GetTypeTrack()->type_id();
-    }
-  }
-  return input_type;
-}
-
-std::vector<AnfNodePtr> BuildNewInputs(const CNodePtr &cnode, TypeId input_type, const InputConfig &input_config,
-                                       const PrimitiveCPtr &primitive_c) {
-  std::vector<AnfNodePtr> new_inputs;
-  new_inputs.push_back(cnode->inputs()[FIRST_INPUT]);
-  new_inputs.push_back(cnode->inputs()[SECOND_INPUT]);
-  bool maxEmpty = false;
-  bool minEmpty = false;
-
-  if (cnode->size() == opt::kInputSizeThree) {
-    maxEmpty = (primitive_c != nullptr && primitive_c->GetAttr("min_empty") != nullptr);
-    minEmpty = (primitive_c != nullptr && primitive_c->GetAttr("max_empty") != nullptr);
-    if (minEmpty) {
-      new_inputs.push_back(cnode->inputs()[THIRD_INPUT]);
-      new_inputs.push_back(input_type == kNumberTypeFloat32 ? input_config.max_float : input_config.max_int8);
-    }
-    if (maxEmpty) {
-      new_inputs.push_back(input_type == kNumberTypeFloat32 ? input_config.min_float : input_config.min_int8);
-      new_inputs.push_back(cnode->inputs()[THIRD_INPUT]);
-    }
-  } else if (cnode->size() == opt::kInputSizeTwo) {
-    new_inputs.push_back(input_type == kNumberTypeFloat32 ? input_config.min_float : input_config.min_int8);
-    new_inputs.push_back(input_type == kNumberTypeFloat32 ? input_config.max_float : input_config.max_int8);
-  }
-
-  return new_inputs;
-}
-
-STATUS AdjustClip(const FuncGraphPtr &func_graph, const CNodePtr &cnode) {
-  MS_CHECK_TRUE_RET(func_graph != nullptr, RET_NULL_PTR);
-  MS_CHECK_TRUE_RET(cnode != nullptr, RET_NULL_PTR);
-  CHECK_NULL_RETURN(cnode->input(0));
-  if (!opt::CheckInputs(cnode)) {
-    MS_LOG(ERROR) << "input is invalid!";
-    return lite::RET_INPUT_TENSOR_ERROR;
-  }
-  if (cnode->size() == opt::kInputSizeFour) {
-    return lite::RET_OK;
-  }
-  auto primitive_c = GetValueNode<PrimitiveCPtr>(cnode->input(0));
-  MS_CHECK_TRUE_RET(primitive_c != nullptr, RET_NULL_PTR);
-  auto min_value = -FLT_MAX;
-  auto max_value = FLT_MAX;
-  if (cnode->size() == opt::kInputSizeTwo) {
-    if (primitive_c->GetAttr("min") != nullptr) {
-      min_value = GetValue<float>(primitive_c->GetAttr("min"));
-    }
-    if (primitive_c->GetAttr("max") != nullptr) {
-      max_value = GetValue<float>(primitive_c->GetAttr("max"));
-    }
-  }
-  auto param_nodes = BuildClipParameterNodes(func_graph, cnode->fullname_with_scope(), min_value, max_value);
-  MS_CHECK_TRUE_RET(param_nodes.first.first != nullptr && param_nodes.first.second != nullptr &&
-                      param_nodes.second.first != nullptr && param_nodes.second.second != nullptr,
-                    RET_ERROR);
-  InputConfig inputConfig;
-  inputConfig.min_float = param_nodes.first.first;
-  inputConfig.max_float = param_nodes.first.second;
-  inputConfig.min_int8 = param_nodes.second.first;
-  inputConfig.max_int8 = param_nodes.second.second;
-
-  TypeId input_type = GetInputType(cnode);
-
-  std::vector<AnfNodePtr> new_inputs = BuildNewInputs(cnode, input_type, inputConfig, primitive_c);
-  if (new_inputs.empty()) {
-    MS_LOG(ERROR) << "new_inputs is nullptr!";
-    return lite::RET_ERROR;
-  }
-  cnode->set_inputs(new_inputs);
-  opt::UpdateManager(func_graph);
   return lite::RET_OK;
 }
 
@@ -1293,7 +1170,6 @@ void HandleCNode(HandleCNodeContext &ctx) {
     {prim::kPrimMultinomial, [&]() { return AdjustMultinomial(ctx.func_graph, ctx.cnode, &ctx.need_update_manager); }},
     {prim::kPrimOneHot, [&]() { return AdjustOneHot(ctx.func_graph, ctx.cnode); }},
     {prim::kPrimLayerNormFusion, [&]() { return AdjustLayerNorm(ctx.func_graph, ctx.cnode); }},
-    {prim::kPrimClip, [&]() { return AdjustClip(ctx.func_graph, ctx.cnode); }},
     {prim::kPrimReduceFusion, [&]() { return AdjustReduce(ctx.func_graph, ctx.cnode); }},
     {prim::kPrimEltwise, [&]() { return SplitNarySum(ctx.func_graph, ctx.cnode); }},
     {prim::kPrimMaximum, [&]() { return AdjustNaryMaxMin(ctx.func_graph, ctx.cnode); }},

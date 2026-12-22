@@ -98,8 +98,6 @@ STATUS ParseAttr(const google::protobuf::internal::RepeatedPtrIterator<const onn
 PrimitiveCPtr OnnxClipParser::Parse(const onnx::GraphProto &onnx_graph, const onnx::NodeProto &onnx_node) {
   auto prim = std::make_unique<ops::Clip>();
   MS_CHECK_TRUE_RET(prim != nullptr, nullptr);
-  auto prim_c = prim->GetPrim();
-  MS_CHECK_TRUE_RET(prim_c != nullptr, nullptr);
   prim->set_min(-FLT_MAX);
   prim->set_max(FLT_MAX);
   for (const auto &onnx_node_attr : onnx_node.attribute()) {
@@ -132,12 +130,6 @@ PrimitiveCPtr OnnxClipParser::Parse(const onnx::GraphProto &onnx_graph, const on
     } else if (i == kClipInputIndex2) {
       prim->set_max(value);
     }
-  }
-  if (onnx_node.input_size() > ONE_TENSOR && onnx_node.input(kClipInputIndex1).empty()) {
-    prim_c->AddAttr("min_empty", MakeValue(true));
-  }
-  if (onnx_node.input_size() > TWO_TENSOR && onnx_node.input(kClipInputIndex2).empty()) {
-    prim_c->AddAttr("max_empty", MakeValue(true));
   }
   return prim->GetPrim();
 }

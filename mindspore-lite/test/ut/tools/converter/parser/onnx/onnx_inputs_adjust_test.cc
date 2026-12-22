@@ -15,6 +15,7 @@
  */
 
 #define USE_DEPRECATED_API
+#include <cfloat>
 #include <memory>
 #include <set>
 #include <string>
@@ -26,8 +27,10 @@
 #include "ir/func_graph.h"
 #include "ir/tensor.h"
 #include "mindspore/ops/op_def/auto_generate/gen_lite_ops.h"
+#include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_c.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_m.h"
 #include "mindspore/ops/include/primitive/lite_ops.h"
+#include "infer/clip.h"
 #include "infer/eltwise.h"
 #include "src/common/ops/primitive/add_fusion.h"
 #include "test/ut/utils/build_func_graph.h"
@@ -306,6 +309,63 @@ TEST_F(OnnxInputsAdjustTest, NonSumEltwiseSingleInputIsNotAdjusted) {
   ASSERT_TRUE(opt::CheckPrimitiveType(output, prim::kPrimEltwise));
   ASSERT_EQ(output->size(), 2);  // primitive + single data input, unchanged
   EXPECT_EQ(output->input(1), first_param_);
+}
+
+TEST_F(OnnxInputsAdjustTest, IntegerClipWithPlaceholderTypeKeepsMissingMaxDeferred) {
+  auto graph = std::make_shared<FuncGraph>();
+  graph->set_attr("fmk", MakeValue(static_cast<int>(converter::kFmkTypeOnnx)));
+  auto data = graph->add_parameter();
+  data->set_name("positions");
+  data->set_abstract(std::make_shared<abstract::AbstractTensor>(kInt32, std::vector<int64_t>{1, 8}));
+  auto producer = graph->NewCNode({NewValueNode(prim::kPrimCast), data, NewValueNode(TypeIdToType(kNumberTypeInt32))});
+  ASSERT_NE(producer, nullptr);
+  producer->set_fullname_with_scope("positions_cast");
+  // ONNX parser uses Float32 as a placeholder for every intermediate output abstract.
+  producer->set_abstract(std::make_shared<abstract::AbstractTensor>(kFloat32, std::vector<int64_t>{1, 8}));
+  auto min_param = opt::BuildIntValueParameterNode(graph, 0, "min");
+  ASSERT_NE(min_param, nullptr);
+  auto clip = std::make_shared<ops::Clip>();
+  clip->set_min(0.0f);
+  clip->set_max(FLT_MAX);
+  auto clip_prim = clip->GetPrim();
+  clip_prim->AddAttr("empty_input_index", MakeValue<int>(2));
+  auto cnode = graph->NewCNode({NewValueNode(clip_prim), producer, min_param});
+  ASSERT_NE(cnode, nullptr);
+  cnode->set_fullname_with_scope("semantic_embed_positions/Clip");
+  cnode->set_abstract(std::make_shared<abstract::AbstractTensor>(kInt32, std::vector<int64_t>{1, 8}));
+  ASSERT_NE(AddReturn(graph, {cnode}), nullptr);
+
+  ASSERT_TRUE(OnnxInputAdjust::Adjust(graph, flag_));
+  auto output = GraphOutput(graph);
+  ASSERT_NE(output, nullptr);
+  ASSERT_EQ(output->size(), 3);
+  EXPECT_EQ(output->input(1), producer);
+  EXPECT_EQ(output->input(2), min_param);
+}
+
+TEST_F(OnnxInputsAdjustTest, IntegerClipWithMinInputKeepsExistingBound) {
+  auto graph = std::make_shared<FuncGraph>();
+  graph->set_attr("fmk", MakeValue(static_cast<int>(converter::kFmkTypeOnnx)));
+  auto data = graph->add_parameter();
+  data->set_name("positions");
+  data->set_abstract(std::make_shared<abstract::AbstractTensor>(kInt32, std::vector<int64_t>{1, 8}));
+  auto min_param = opt::BuildIntValueParameterNode(graph, 0, "min");
+  ASSERT_NE(min_param, nullptr);
+  auto clip = std::make_shared<ops::Clip>();
+  clip->set_min(0.0f);
+  clip->set_max(FLT_MAX);
+  auto cnode = graph->NewCNode({NewValueNode(clip->GetPrim()), data, min_param});
+  ASSERT_NE(cnode, nullptr);
+  cnode->set_fullname_with_scope("semantic_embed_positions/Clip");
+  cnode->set_abstract(std::make_shared<abstract::AbstractTensor>(kInt32, std::vector<int64_t>{1, 8}));
+  ASSERT_NE(AddReturn(graph, {cnode}), nullptr);
+
+  ASSERT_TRUE(OnnxInputAdjust::Adjust(graph, flag_));
+  auto output = GraphOutput(graph);
+  ASSERT_NE(output, nullptr);
+  ASSERT_EQ(output->size(), 3);
+  EXPECT_EQ(output->input(1), data);
+  EXPECT_EQ(output->input(2), min_param);
 }
 }  // namespace lite
 }  // namespace mindspore

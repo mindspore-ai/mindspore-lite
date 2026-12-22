@@ -15,7 +15,11 @@
  */
 
 #define USE_DEPRECATED_API
+#include <cfloat>
+#include <cstdint>
+#include <limits>
 #include <memory>
+#include <string>
 #include "common/common_test.h"
 #include "infer/clip.h"
 #include "infer/return.h"
@@ -24,6 +28,7 @@
 #include "src/common/log_adapter.h"
 #include "tools/converter/anf_transform.h"
 #include "tools/converter/adapter/acl/mapper/primitive_mapper_register.h"
+#include "tools/common/tensor_util.h"
 #include "mindapi/ir/tensor.h"
 #include "mindspore/ops/op_def/auto_generate/gen_ops_primitive_c.h"
 
@@ -91,7 +96,7 @@ CNodePtr AddReturn(const FuncGraphPtr &graph, const std::vector<AnfNodePtr> &ret
 }
 
 CNodePtr InitClipNode(const FuncGraphPtr &func_graph, const ParameterPtr &data, const ParameterPtr &min,
-                      const ParameterPtr &max) {
+                      const ParameterPtr &max, bool has_empty_input_attr = true) {
   if (func_graph == nullptr) {
     MS_LOG(ERROR) << "graph is nullptr!";
     return nullptr;
@@ -105,8 +110,8 @@ CNodePtr InitClipNode(const FuncGraphPtr &func_graph, const ParameterPtr &data, 
     MS_LOG(ERROR) << "clip prim is nullptr!";
     return nullptr;
   }
-  clip_prim->set_max(kNumClipFloatMaxValue);
-  clip_prim->set_min(kNumClipFloatMinValue);
+  clip_prim->set_max(max != nullptr ? kNumClipFloatMaxValue : FLT_MAX);
+  clip_prim->set_min(min != nullptr ? kNumClipFloatMinValue : -FLT_MAX);
   auto clip_prim_c = clip_prim->GetPrim();
   if (clip_prim_c == nullptr) {
     MS_LOG(ERROR) << "get prim_c failed, clip node prim_c is nullptr!";
@@ -116,12 +121,12 @@ CNodePtr InitClipNode(const FuncGraphPtr &func_graph, const ParameterPtr &data, 
   AnfNodePtrList inputs = {data};
   if (min != nullptr) {
     inputs.push_back(min);
-  } else {
+  } else if (has_empty_input_attr) {
     clip_prim_c->AddAttr("empty_input_index", MakeValue<int>(kNumInputMinIndex));
   }
   if (max != nullptr) {
     inputs.push_back(max);
-  } else {
+  } else if (has_empty_input_attr) {
     clip_prim_c->AddAttr("empty_input_index", MakeValue<int>(kNumInputMaxIndex));
   }
   auto clip_cnode = func_graph->NewCNode(clip_prim_c, inputs);
@@ -185,6 +190,62 @@ CNodePtr InitClipNodeWithAttr(const FuncGraphPtr &func_graph, const ParameterPtr
     return nullptr;
   }
   return clip_cnode;
+}
+
+void ExpectInt32Scalar(const AnfNodePtr &node, int32_t expected) {
+  auto param = node == nullptr ? nullptr : node->cast<ParameterPtr>();
+  ASSERT_NE(param, nullptr);
+  auto tensor = std::dynamic_pointer_cast<tensor::Tensor>(param->default_param());
+  ASSERT_NE(tensor, nullptr);
+  ASSERT_EQ(tensor->data_type(), kNumberTypeInt32);
+  ASSERT_EQ(tensor->ElementsNum(), 1);
+  EXPECT_EQ(*static_cast<const int32_t *>(tensor->data_c()), expected);
+}
+
+void ExpectInt64Scalar(const AnfNodePtr &node, int64_t expected) {
+  auto param = node == nullptr ? nullptr : node->cast<ParameterPtr>();
+  ASSERT_NE(param, nullptr);
+  auto tensor = std::dynamic_pointer_cast<tensor::Tensor>(param->default_param());
+  ASSERT_NE(tensor, nullptr);
+  ASSERT_EQ(tensor->data_type(), kNumberTypeInt64);
+  ASSERT_EQ(tensor->ElementsNum(), 1);
+  EXPECT_EQ(*static_cast<const int64_t *>(tensor->data_c()), expected);
+}
+
+void ExpectFloat16Max(const AnfNodePtr &node) {
+  auto param = node == nullptr ? nullptr : node->cast<ParameterPtr>();
+  ASSERT_NE(param, nullptr);
+  auto tensor = std::dynamic_pointer_cast<tensor::Tensor>(param->default_param());
+  ASSERT_NE(tensor, nullptr);
+  ASSERT_EQ(tensor->data_type(), kNumberTypeFloat16);
+  ASSERT_EQ(tensor->ElementsNum(), 1);
+  EXPECT_EQ(*static_cast<const uint16_t *>(tensor->data_c()), 0x7BFF);
+}
+
+template <typename T>
+ParameterPtr BuildTestScalarParameter(const FuncGraphPtr &func_graph, const T &value, TypeId data_type,
+                                      const std::string &name) {
+  auto param = func_graph->add_parameter();
+  if (param == nullptr) {
+    return nullptr;
+  }
+  param->set_name(name);
+  auto tensor_info = lite::CreateTensorInfo(&value, sizeof(T), {1}, data_type);
+  if (tensor_info == nullptr || lite::InitParameterFromTensorInfo(param, tensor_info) != lite::RET_OK) {
+    return nullptr;
+  }
+  return param;
+}
+
+template <typename T>
+void ExpectScalarValue(const AnfNodePtr &node, TypeId data_type, T expected) {
+  auto param = node == nullptr ? nullptr : node->cast<ParameterPtr>();
+  ASSERT_NE(param, nullptr);
+  auto tensor = std::dynamic_pointer_cast<tensor::Tensor>(param->default_param());
+  ASSERT_NE(tensor, nullptr);
+  ASSERT_EQ(tensor->data_type(), data_type);
+  ASSERT_EQ(tensor->ElementsNum(), 1);
+  EXPECT_EQ(*static_cast<const T *>(tensor->data_c()), expected);
 }
 }  //  namespace
 
@@ -315,12 +376,8 @@ TEST_F(ClipMapperTest, IntClipNodeWithMinInput) {
   auto status = mapper->Mapper(cnode);
   ASSERT_EQ(status, lite::RET_OK);
   ASSERT_EQ(cnode->inputs().size(), 4);
-  auto clip_input_2 = cnode->input(2);
-  auto input_2_is_cast = opt::CheckPrimitiveType(clip_input_2, prim::kPrimCast);
-  ASSERT_EQ(input_2_is_cast, true);
-  auto clip_input_3 = cnode->input(3);
-  auto input_3_is_cast = opt::CheckPrimitiveType(clip_input_2, prim::kPrimCast);
-  ASSERT_EQ(input_3_is_cast, true);
+  EXPECT_EQ(cnode->input(2), min_param);
+  ExpectInt32Scalar(cnode->input(3), std::numeric_limits<int32_t>::max());
   MS_LOG(INFO) << "PASS";
 }
 
@@ -344,13 +401,226 @@ TEST_F(ClipMapperTest, IntClipNodeWithMaxInput) {
   auto status = mapper->Mapper(cnode);
   ASSERT_EQ(status, lite::RET_OK);
   ASSERT_EQ(cnode->inputs().size(), 4);
-  auto clip_input_2 = cnode->input(2);
-  auto input_2_is_cast = opt::CheckPrimitiveType(clip_input_2, prim::kPrimCast);
-  ASSERT_EQ(input_2_is_cast, true);
-  auto clip_input_3 = cnode->input(3);
-  auto input_3_is_cast = opt::CheckPrimitiveType(clip_input_2, prim::kPrimCast);
-  ASSERT_EQ(input_3_is_cast, true);
+  ExpectInt32Scalar(cnode->input(2), std::numeric_limits<int32_t>::min());
+  EXPECT_EQ(cnode->input(3), max_param);
   MS_LOG(INFO) << "PASS";
+}
+
+TEST_F(ClipMapperTest, IntClipNodeWithMinInputAndNoEmptyAttr) {
+  auto func_graph = std::make_shared<FuncGraph>();
+  ASSERT_NE(func_graph, nullptr);
+  auto manager = MakeManager();
+  ASSERT_NE(manager, nullptr);
+  manager->AddFuncGraph(func_graph);
+  func_graph->set_manager(manager);
+  auto data_param = opt::BuildIntValueParameterNode(func_graph, 0, "input_data");
+  ASSERT_NE(data_param, nullptr);
+  auto min_param = opt::BuildIntValueParameterNode(func_graph, 0, "min");
+  ASSERT_NE(min_param, nullptr);
+  auto cnode = InitClipNode(func_graph, data_param, min_param, nullptr, false);
+  ASSERT_NE(cnode, nullptr);
+  ASSERT_EQ(cnode->inputs().size(), 3);
+  auto mapper = lite::PrimitiveMapperRegister::GetInstance().GetPrimitiveMapper(ops::kNameClip);
+  ASSERT_NE(mapper, nullptr);
+  EXPECT_EQ(mapper->Mapper(cnode), lite::RET_OK);
+  ASSERT_EQ(cnode->inputs().size(), 4);
+  EXPECT_EQ(cnode->input(2), min_param);
+  ExpectInt32Scalar(cnode->input(3), std::numeric_limits<int32_t>::max());
+  MS_LOG(INFO) << "PASS";
+}
+
+TEST_F(ClipMapperTest, IntClipNodeWithoutBoundsUsesIntegerLimits) {
+  auto func_graph = std::make_shared<FuncGraph>();
+  ASSERT_NE(func_graph, nullptr);
+  auto manager = MakeManager();
+  ASSERT_NE(manager, nullptr);
+  manager->AddFuncGraph(func_graph);
+  func_graph->set_manager(manager);
+  auto data_param = opt::BuildIntValueParameterNode(func_graph, 0, "input_data");
+  ASSERT_NE(data_param, nullptr);
+  auto cnode = InitClipNode(func_graph, data_param, nullptr, nullptr);
+  ASSERT_NE(cnode, nullptr);
+  ASSERT_EQ(cnode->inputs().size(), 2);
+  auto mapper = lite::PrimitiveMapperRegister::GetInstance().GetPrimitiveMapper(ops::kNameClip);
+  ASSERT_NE(mapper, nullptr);
+  EXPECT_EQ(mapper->Mapper(cnode), lite::RET_OK);
+  ASSERT_EQ(cnode->inputs().size(), 4);
+  ExpectInt32Scalar(cnode->input(2), std::numeric_limits<int32_t>::min());
+  ExpectInt32Scalar(cnode->input(3), std::numeric_limits<int32_t>::max());
+  MS_LOG(INFO) << "PASS";
+}
+
+TEST_F(ClipMapperTest, Int64ClipNodeWithMinInputUsesInt64Max) {
+  auto func_graph = std::make_shared<FuncGraph>();
+  ASSERT_NE(func_graph, nullptr);
+  auto manager = MakeManager();
+  ASSERT_NE(manager, nullptr);
+  manager->AddFuncGraph(func_graph);
+  func_graph->set_manager(manager);
+  auto data_param = opt::BuildInt64ValueParameterNode(func_graph, 0, "input_data");
+  ASSERT_NE(data_param, nullptr);
+  auto min_param = opt::BuildInt64ValueParameterNode(func_graph, 0, "min");
+  ASSERT_NE(min_param, nullptr);
+  auto cnode = InitClipNode(func_graph, data_param, min_param, nullptr);
+  ASSERT_NE(cnode, nullptr);
+  ASSERT_EQ(cnode->inputs().size(), 3);
+  auto mapper = lite::PrimitiveMapperRegister::GetInstance().GetPrimitiveMapper(ops::kNameClip);
+  ASSERT_NE(mapper, nullptr);
+  EXPECT_EQ(mapper->Mapper(cnode), lite::RET_OK);
+  ASSERT_EQ(cnode->inputs().size(), 4);
+  EXPECT_EQ(cnode->input(2), min_param);
+  ExpectInt64Scalar(cnode->input(3), std::numeric_limits<int64_t>::max());
+  MS_LOG(INFO) << "PASS";
+}
+
+TEST_F(ClipMapperTest, Float16ClipNodeWithMinInputUsesFloat16Max) {
+  auto func_graph = std::make_shared<FuncGraph>();
+  ASSERT_NE(func_graph, nullptr);
+  auto manager = MakeManager();
+  ASSERT_NE(manager, nullptr);
+  manager->AddFuncGraph(func_graph);
+  func_graph->set_manager(manager);
+  auto data_param = opt::BuildFloat16ValueParameterNode(func_graph, 0x3C00, "input_data", false);
+  ASSERT_NE(data_param, nullptr);
+  auto min_param = opt::BuildFloat16ValueParameterNode(func_graph, 0x0000, "min", false);
+  ASSERT_NE(min_param, nullptr);
+  auto cnode = InitClipNode(func_graph, data_param, min_param, nullptr);
+  ASSERT_NE(cnode, nullptr);
+  auto mapper = lite::PrimitiveMapperRegister::GetInstance().GetPrimitiveMapper(ops::kNameClip);
+  ASSERT_NE(mapper, nullptr);
+  EXPECT_EQ(mapper->Mapper(cnode), lite::RET_OK);
+  ASSERT_EQ(cnode->inputs().size(), 4);
+  EXPECT_EQ(cnode->input(2), min_param);
+  ExpectFloat16Max(cnode->input(3));
+  MS_LOG(INFO) << "PASS";
+}
+
+TEST_F(ClipMapperTest, Int8ClipNodeWithMinInputUsesInt8Max) {
+  auto func_graph = std::make_shared<FuncGraph>();
+  ASSERT_NE(func_graph, nullptr);
+  auto manager = MakeManager();
+  ASSERT_NE(manager, nullptr);
+  manager->AddFuncGraph(func_graph);
+  func_graph->set_manager(manager);
+  auto data_param = BuildTestScalarParameter<int8_t>(func_graph, 0, kNumberTypeInt8, "input_data");
+  ASSERT_NE(data_param, nullptr);
+  auto min_param = BuildTestScalarParameter<int8_t>(func_graph, 0, kNumberTypeInt8, "min");
+  ASSERT_NE(min_param, nullptr);
+  auto cnode = InitClipNode(func_graph, data_param, min_param, nullptr);
+  ASSERT_NE(cnode, nullptr);
+  auto mapper = lite::PrimitiveMapperRegister::GetInstance().GetPrimitiveMapper(ops::kNameClip);
+  ASSERT_NE(mapper, nullptr);
+  EXPECT_EQ(mapper->Mapper(cnode), lite::RET_OK);
+  ASSERT_EQ(cnode->inputs().size(), 4);
+  EXPECT_EQ(cnode->input(2), min_param);
+  ExpectScalarValue<int8_t>(cnode->input(3), kNumberTypeInt8, std::numeric_limits<int8_t>::max());
+}
+
+TEST_F(ClipMapperTest, UInt8ClipNodeWithoutBoundsUsesUnsignedLimits) {
+  auto func_graph = std::make_shared<FuncGraph>();
+  ASSERT_NE(func_graph, nullptr);
+  auto manager = MakeManager();
+  ASSERT_NE(manager, nullptr);
+  manager->AddFuncGraph(func_graph);
+  func_graph->set_manager(manager);
+  auto data_param = BuildTestScalarParameter<uint8_t>(func_graph, 0, kNumberTypeUInt8, "input_data");
+  ASSERT_NE(data_param, nullptr);
+  auto cnode = InitClipNode(func_graph, data_param, nullptr, nullptr);
+  ASSERT_NE(cnode, nullptr);
+  auto mapper = lite::PrimitiveMapperRegister::GetInstance().GetPrimitiveMapper(ops::kNameClip);
+  ASSERT_NE(mapper, nullptr);
+  EXPECT_EQ(mapper->Mapper(cnode), lite::RET_OK);
+  ASSERT_EQ(cnode->inputs().size(), 4);
+  ExpectScalarValue<uint8_t>(cnode->input(2), kNumberTypeUInt8, std::numeric_limits<uint8_t>::lowest());
+  ExpectScalarValue<uint8_t>(cnode->input(3), kNumberTypeUInt8, std::numeric_limits<uint8_t>::max());
+}
+
+TEST_F(ClipMapperTest, Int16ClipNodeWithMinInputUsesInt16Max) {
+  auto func_graph = std::make_shared<FuncGraph>();
+  ASSERT_NE(func_graph, nullptr);
+  auto manager = MakeManager();
+  ASSERT_NE(manager, nullptr);
+  manager->AddFuncGraph(func_graph);
+  func_graph->set_manager(manager);
+  auto data_param = BuildTestScalarParameter<int16_t>(func_graph, 0, kNumberTypeInt16, "input_data");
+  ASSERT_NE(data_param, nullptr);
+  auto min_param = BuildTestScalarParameter<int16_t>(func_graph, 0, kNumberTypeInt16, "min");
+  ASSERT_NE(min_param, nullptr);
+  auto cnode = InitClipNode(func_graph, data_param, min_param, nullptr);
+  ASSERT_NE(cnode, nullptr);
+  auto mapper = lite::PrimitiveMapperRegister::GetInstance().GetPrimitiveMapper(ops::kNameClip);
+  ASSERT_NE(mapper, nullptr);
+  EXPECT_EQ(mapper->Mapper(cnode), lite::RET_OK);
+  ASSERT_EQ(cnode->inputs().size(), 4);
+  EXPECT_EQ(cnode->input(2), min_param);
+  ExpectScalarValue<int16_t>(cnode->input(3), kNumberTypeInt16, std::numeric_limits<int16_t>::max());
+}
+
+TEST_F(ClipMapperTest, BFloat16ClipNodeWithMinInputUsesBFloat16Max) {
+  auto func_graph = std::make_shared<FuncGraph>();
+  ASSERT_NE(func_graph, nullptr);
+  auto manager = MakeManager();
+  ASSERT_NE(manager, nullptr);
+  manager->AddFuncGraph(func_graph);
+  func_graph->set_manager(manager);
+  auto data_param = BuildTestScalarParameter<uint16_t>(func_graph, 0x3F80, kNumberTypeBFloat16, "input_data");
+  ASSERT_NE(data_param, nullptr);
+  auto min_param = BuildTestScalarParameter<uint16_t>(func_graph, 0x0000, kNumberTypeBFloat16, "min");
+  ASSERT_NE(min_param, nullptr);
+  auto cnode = InitClipNode(func_graph, data_param, min_param, nullptr);
+  ASSERT_NE(cnode, nullptr);
+  auto mapper = lite::PrimitiveMapperRegister::GetInstance().GetPrimitiveMapper(ops::kNameClip);
+  ASSERT_NE(mapper, nullptr);
+  EXPECT_EQ(mapper->Mapper(cnode), lite::RET_OK);
+  ASSERT_EQ(cnode->inputs().size(), 4);
+  EXPECT_EQ(cnode->input(2), min_param);
+  ExpectScalarValue<uint16_t>(cnode->input(3), kNumberTypeBFloat16, 0x7F7F);
+}
+
+TEST_F(ClipMapperTest, Float64ClipNodeWithMinInputUsesDoubleMax) {
+  auto func_graph = std::make_shared<FuncGraph>();
+  ASSERT_NE(func_graph, nullptr);
+  auto manager = MakeManager();
+  ASSERT_NE(manager, nullptr);
+  manager->AddFuncGraph(func_graph);
+  func_graph->set_manager(manager);
+  auto data_param = BuildTestScalarParameter<double>(func_graph, 0.0, kNumberTypeFloat64, "input_data");
+  ASSERT_NE(data_param, nullptr);
+  auto min_param = BuildTestScalarParameter<double>(func_graph, 0.0, kNumberTypeFloat64, "min");
+  ASSERT_NE(min_param, nullptr);
+  auto cnode = InitClipNode(func_graph, data_param, min_param, nullptr);
+  ASSERT_NE(cnode, nullptr);
+  auto mapper = lite::PrimitiveMapperRegister::GetInstance().GetPrimitiveMapper(ops::kNameClip);
+  ASSERT_NE(mapper, nullptr);
+  EXPECT_EQ(mapper->Mapper(cnode), lite::RET_OK);
+  ASSERT_EQ(cnode->inputs().size(), 4);
+  EXPECT_EQ(cnode->input(2), min_param);
+  ExpectScalarValue<double>(cnode->input(3), kNumberTypeFloat64, std::numeric_limits<double>::max());
+}
+
+TEST_F(ClipMapperTest, FourInputClipDoesNotRequireDataType) {
+  auto func_graph = std::make_shared<FuncGraph>();
+  ASSERT_NE(func_graph, nullptr);
+  auto manager = MakeManager();
+  ASSERT_NE(manager, nullptr);
+  manager->AddFuncGraph(func_graph);
+  func_graph->set_manager(manager);
+  auto data_param = func_graph->add_parameter();
+  ASSERT_NE(data_param, nullptr);
+  data_param->set_name("input_data");
+  auto min_param = opt::BuildIntValueParameterNode(func_graph, -1, "min");
+  ASSERT_NE(min_param, nullptr);
+  auto max_param = opt::BuildIntValueParameterNode(func_graph, 1, "max");
+  ASSERT_NE(max_param, nullptr);
+  auto cnode = InitClipNode(func_graph, data_param, min_param, max_param);
+  ASSERT_NE(cnode, nullptr);
+  ASSERT_EQ(cnode->input(1)->abstract(), nullptr);
+  auto mapper = lite::PrimitiveMapperRegister::GetInstance().GetPrimitiveMapper(ops::kNameClip);
+  ASSERT_NE(mapper, nullptr);
+  EXPECT_EQ(mapper->Mapper(cnode), lite::RET_OK);
+  ASSERT_EQ(cnode->inputs().size(), 4);
+  EXPECT_EQ(cnode->input(2), min_param);
+  EXPECT_EQ(cnode->input(3), max_param);
 }
 
 // clip by attr
