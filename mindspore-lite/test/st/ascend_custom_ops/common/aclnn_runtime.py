@@ -68,6 +68,7 @@ ACL_BOOL = 12
 ACL_BF16 = 27
 
 ACL_FORMAT_ND = 2
+ACL_FORMAT_NC1HWC0 = 3
 ACL_FORMAT_FRACTAL_NZ = 29  # ACL_FORMAT_FRACTAL_NZ
 
 ACL_MEM_MALLOC_HUGE_FIRST = 0
@@ -117,6 +118,28 @@ def nz2nd(nz, rows, cols, fractal_cols, dtype):
             padded[mi * 16:(mi + 1) * 16,
                    jc * fractal_cols:(jc + 1) * fractal_cols] = blk.reshape(16, fractal_cols)
     return padded[:rows, :cols]
+
+
+# ------------------------------------------------------------- NC1HWC0 I/O
+def pack_nc1hwc0(arr):
+    """Pack logical NCHW [N, C, H, W] into NC1HWC0 [N, C/16, H, W, 16]."""
+    arr = np.ascontiguousarray(arr)
+    if arr.ndim != 4:
+        raise ValueError(f"NC1HWC0 expects rank-4 NCHW, got {arr.shape}")
+    n, c, h, w = arr.shape
+    if c % 16:
+        raise ValueError(f"NC1HWC0 channel {c} is not a multiple of 16")
+    return arr.reshape(n, c // 16, 16, h, w).transpose(0, 1, 3, 4, 2).copy()
+
+
+def unpack_nc1hwc0(storage, channels=None):
+    """Inverse of :func:`pack_nc1hwc0` for one output tensor."""
+    storage = np.asarray(storage)
+    if storage.ndim != 5 or storage.shape[-1] != 16:
+        raise ValueError(f"bad NC1HWC0 storage shape {storage.shape}")
+    n, c1, h, w, _ = storage.shape
+    out = storage.transpose(0, 1, 4, 2, 3).reshape(n, c1 * 16, h, w)
+    return out if channels is None else out[:, :channels]
 
 
 # ---------------------------------------------------------------- runtime
@@ -336,21 +359,25 @@ class AclnnRuntime:
         return tensor
 
     def tensor_meta(self, shape, dtype, fmt=ACL_FORMAT_ND, name="in",
-                    fractal_cols=None):
+                    fractal_cols=None, storage_shape=None):
         """Descriptor-only tensor for query-only rejection cases.
 
         Declares ``shape`` to aclnn while backing it with a single element of
         host/device storage, so overflow-boundary shapes can reach tiling
-        without gigabyte allocations. FRACTAL_NZ descriptors derive their
-        storage shape from ``fractal_cols``. Callers must set
-        ``query_only=True`` on the case because the backing buffer is never
-        sized for a kernel launch.
+        without gigabyte allocations. FRACTAL_NZ / NC1HWC0 descriptors derive
+        their storage shape unless ``storage_shape`` is given explicitly.
+        Callers must set ``query_only=True`` on the case because the backing
+        buffer is never sized for a kernel launch.
         """
         logical = tuple(shape)
-        if fmt == ACL_FORMAT_FRACTAL_NZ:
+        if storage_shape is not None:
+            storage = tuple(storage_shape)
+        elif fmt == ACL_FORMAT_FRACTAL_NZ:
             if fractal_cols is None:
                 raise ValueError("fractal_cols is required for NZ tensors")
             storage = self.nz_storage_shape(logical, fractal_cols)
+        elif fmt == ACL_FORMAT_NC1HWC0:
+            storage = self.nc1hwc0_storage_shape(logical)
         else:
             storage = logical
         arr = np.zeros(1, dtype=dtype)
@@ -379,6 +406,32 @@ class AclnnRuntime:
         """Output tensor registered FRACTAL_NZ (storage allocated, view = logical)."""
         storage = self.nz_storage_shape(logical_shape, fractal_cols)
         return self.out(logical_shape, dtype, ACL_FORMAT_FRACTAL_NZ, name,
+                        storage_shape=storage)
+
+    # ------------------------------------------------- NC1HWC0 helpers
+    @staticmethod
+    def nc1hwc0_storage_shape(logical_shape):
+        """[N, C, H, W] -> [N, C/16, H, W, 16] (C must be a multiple of 16)."""
+        logical_shape = tuple(int(v) for v in logical_shape)
+        if len(logical_shape) != 4:
+            raise ValueError(f"NC1HWC0 expects rank-4 NCHW, got {logical_shape}")
+        n, c, h, w = logical_shape
+        if c % 16:
+            raise ValueError(f"NC1HWC0 channel {c} is not a multiple of 16")
+        return (n, c // 16, h, w, 16)
+
+    def tensor_nc1hwc0(self, arr, name="in"):
+        """Input tensor registered NC1HWC0 from a logical NCHW array."""
+        arr = np.asarray(arr)
+        packed = pack_nc1hwc0(arr)
+        return self.tensor(packed, ACL_FORMAT_NC1HWC0, name,
+                           view_shape=arr.shape,
+                           storage_shape=self.nc1hwc0_storage_shape(arr.shape))
+
+    def out_nc1hwc0(self, logical_shape, dtype, name="out"):
+        """Output tensor registered NC1HWC0 (view NCHW, storage 5D)."""
+        storage = self.nc1hwc0_storage_shape(logical_shape)
+        return self.out(logical_shape, dtype, ACL_FORMAT_NC1HWC0, name,
                         storage_shape=storage)
 
     def int_array(self, values):
@@ -506,6 +559,53 @@ class AclnnRuntime:
             "iters": len(times),
         }
 
+    def _dump_outputs(self, case, dump_dir):
+        """Archive every output of ``case`` for cross-vendor bit-exact A/B."""
+        try:
+            os.makedirs(dump_dir, exist_ok=True)
+            data = {f"decoded_{name}": arr
+                    for name, arr in decode_outputs(case).items()}
+            for idx, tensor in enumerate(case.outs):
+                data[f"raw_{idx}_{tensor.name}"] = _raw(tensor, case)
+            fname = f"{case.op}__{case.name}.npz".replace("/", "_")
+            np.savez(os.path.join(dump_dir, fname), **data)
+        except Exception as exc:  # dumping must never fail the case
+            print(f"[DUMP] op={case.op} case={case.name} "
+                  f"status=SKIP detail={exc}")
+
+    def _dump_determinism(self, case, first, second):
+        """Archive both launches of a non-deterministic case (opt-in).
+
+        Enabled with ``CUSTOM_OPS_DET_DUMP=<dir>``. Prints, per output, how
+        many bytes differ and the flat index range of the difference so a
+        padding-only mismatch is immediately distinguishable from a real race.
+        """
+        path = os.environ.get("CUSTOM_OPS_DET_DUMP", "")
+        if not path:
+            return
+        try:
+            os.makedirs(path, exist_ok=True)
+            data = {}
+            for idx, (prev, curr) in enumerate(zip(first, second)):
+                data[f"first_{idx}"] = prev
+                data[f"second_{idx}"] = curr
+                a = np.asanyarray(prev).ravel()
+                b = np.asanyarray(curr).ravel()
+                if a.shape == b.shape and a.dtype == b.dtype:
+                    diff = np.flatnonzero(a.view(np.uint8) != b.view(np.uint8)) \
+                        if a.dtype.itemsize else np.flatnonzero(a != b)
+                    nbytes = int(diff.size)
+                    lo = int(diff.min()) if nbytes else -1
+                    hi = int(diff.max()) if nbytes else -1
+                    print(f"[DET] op={case.op} case={case.name} out={idx} "
+                          f"n_diff_bytes={nbytes} first={lo} last={hi} "
+                          f"len={a.size} dtype={a.dtype}")
+            fname = f"{case.op}__{case.name}__det.npz".replace("/", "_")
+            np.savez(os.path.join(path, fname), **data)
+            print(f"[DET] file={os.path.join(path, fname)}")
+        except Exception as exc:  # diagnostics must never fail the case
+            print(f"[DET] op={case.op} case={case.name} dump_failed={exc}")
+
     # ------------------------------------------------------------- reporting
     def run_case(self, case):
         """Run one case: functional, determinism, perf, accuracy; return pass."""
@@ -534,6 +634,12 @@ class AclnnRuntime:
             return False
         print(f"[FUNC] {tag} status=PASS")
 
+        # Opt-in output archive for bit-exact A/B between two vendors: dump the
+        # decoded and the raw output buffers right after the first launch.
+        dump_dir = os.environ.get("CUSTOM_OPS_DUMP_DIR", "")
+        if dump_dir:
+            self._dump_outputs(case, dump_dir)
+
         ok = True
         if case.repeat_check:
             first = [_raw(tensor, case) for tensor in case.outs]
@@ -549,6 +655,7 @@ class AclnnRuntime:
                   f"tol=exact status={'PASS' if stable else 'FAIL'}")
             if not stable:
                 ok = False
+                self._dump_determinism(case, first, second)
             # Soak: extra launches, each compared bit-exactly with the first.
             # This is the gate that catches intermittent (racy) kernels.
             runs = case.stress or self.stress_runs

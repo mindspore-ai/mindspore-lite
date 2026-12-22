@@ -76,7 +76,24 @@ class InnerPromptFlashAttentionS1s2Bns1X310 : public InnerPromptFlashAttentionS1
 };
 
 template <typename PFAT>
+// #lizard forgives
 __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310<PFAT>::Process() {
+  this->rowSplitMode_ = false;
+  {
+    const auto &bp = this->tilingData->promptAttentionBaseParams;
+    const auto &sc = this->tilingData->promptAttentionSingleCoreParams;
+    if (this->needCalMask_ && this->useMaskFlagGrid_ && (bp.sparseMode == 99U) && (bp.batchSize == 1U) &&
+        (bp.dimNumOfseq == 1U) && (bp.headNumSize == 8U) && (bp.headSize == 128U) && (bp.seqSize == 4096U) &&
+        (bp.seqInnerSize == 4128U) && (bp.isActualSeqLengthsNull != 0U) && (bp.isActualSeqLengthsKVNull != 0U) &&
+        (bp.maskKVsSize == 4128U) && (bp.maskQsSize == 4096U) && (sc.actualCoreNums == 8U) &&
+        (sc.singleProcessSOuterSize == 128U) && (sc.singleProcessSInnerSize == 128U) &&
+        (this->maskFlagRowBlocks_ == 32U) && (this->maskFlagInnerCount_ == 33U) &&
+        (this->tmp_block_idx < sc.actualCoreNums)) {
+      this->rowSplitMode_ = true;
+      this->rowSplitRbStart_ = (this->tmp_block_idx * 32U) / sc.actualCoreNums;
+      this->rowSplitRbEnd_ = ((this->tmp_block_idx + 1U) * 32U) / sc.actualCoreNums;
+    }
+  }
   this->BuildMaskFlagGrid();  // [mask-grid skip] private, no cross-core sync needed
   ComputeEachCore(this->tmp_block_idx);
 }
@@ -445,8 +462,11 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310<PFAT>::ProcessOuter
     // start at a non-zero inner tile whose mask is not the one the kernel copies,
     // so the grid is only used when the window starts at column 0.
     this->maskFlagActive_ = this->useMaskFlagGrid_ && (start_idx == 0);
-    this->maskFlagTileBase_ =
-      (static_cast<uint64_t>(sIdx) * this->maskFlagRowBlocks_ + sOuterLoopIdx) * this->maskFlagInnerCount_;
+    {
+      const uint32_t flagRowIdx = this->rowSplitMode_ ? (sOuterLoopIdx - this->rowSplitRbStart_) : sOuterLoopIdx;
+      this->maskFlagTileBase_ =
+        (static_cast<uint64_t>(sIdx) * this->maskFlagRowBlocks_ + flagRowIdx) * this->maskFlagInnerCount_;
+    }
     SInnerLoopFunc(start_idx, end_idx);
   }
 }
@@ -479,6 +499,23 @@ __aicore__ inline void InnerPromptFlashAttentionS1s2Bns1X310<PFAT>::ComputeEachC
   bandFastPath_ = ResolveBandFastPath();
 
   uint32_t actualSeqLengthsIdx = 0;
+
+  if (this->rowSplitMode_) {
+    const int32_t actualSeqLen = static_cast<int32_t>(this->tilingData->promptAttentionBaseParams.seqSize);
+    const int sOuterBlockNum =
+      actualSeqLen / static_cast<int>(this->tilingData->promptAttentionSingleCoreParams.singleProcessSOuterSize);
+    this->GetSingleCoreParam(0);
+    const uint32_t bandOrigTail = this->singleProcessSInnerSizeTail;
+    const uint32_t bandOrigTailAlign = this->singleProcessSInnerSizeTailAlign;
+    this->multiSeqOffset = this->actualSeqOffsets[0];
+    const uint32_t headNum = this->tilingData->promptAttentionBaseParams.headNumSize;
+    for (uint32_t h = 0U; h < headNum; ++h) {
+      this->batchNOffset = h;
+      ProcessOuterLoop(0, actualSeqLen, sOuterBlockNum, static_cast<int>(this->rowSplitRbEnd_),
+                       static_cast<int>(this->rowSplitRbStart_), bandOrigTail, bandOrigTailAlign);
+    }
+    return;
+  }
 
   for (uint32_t loopNIdx = nLoopStart; loopNIdx < nLoopEnd; loopNIdx++) {
     this->batchNOffset = loopNIdx;

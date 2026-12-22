@@ -483,7 +483,7 @@ static void SelectGroupedSched(InnerBatchMatMulParams &cp, uint32_t tileMAll) {
   }
   // Only split when the whole A wave really overflows the shared L2 headroom; otherwise the
   // single-group sweep (one B column resident) is better.
-  const bool waveOverflows = static_cast<uint64_t>(cp.usedCoreNum) * aTileBytes > kL2ABytes;
+  const bool waveOverflows = static_cast<uint64_t>(cp.usedCoreNum) * aTileBytes >= kL2ABytes;
   for (uint32_t g = 1U; g <= kGrpSchedMaxGroups; ++g) {
     if (!GroupSplitFits(cp, g, waveOverflows)) {
       continue;
