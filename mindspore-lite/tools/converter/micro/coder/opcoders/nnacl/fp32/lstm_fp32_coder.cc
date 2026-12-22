@@ -15,8 +15,12 @@
  */
 
 #include "coder/opcoders/nnacl/fp32/lstm_fp32_coder.h"
+
 #include <cfloat>
+#include <initializer_list>
 #include <string>
+
+#include "coder/opcoders/nnacl/fp32/micro_validation.h"
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_fp32_serializer.h"
 #include "coder/log.h"
 #include "coder/opcoders/file_collector.h"
@@ -25,6 +29,12 @@
 using mindspore::schema::PrimitiveType_LSTM;
 
 namespace mindspore::lite::micro::nnacl {
+namespace {
+bool CalcFloatBufferBytes(std::initializer_list<int> dims, size_t *bytes) {
+  return CalcMicroFloatBufferBytes(dims, bytes);
+}
+}  // namespace
+
 int LstmFP32Coder::InitInputWeightBias(CoderContext *const context) {
   NNaclFp32Serializer init_code;
   Tensor *weight_i = input_tensors_.at(kWeightIndex);
@@ -140,39 +150,60 @@ int LstmFP32Coder::InitParam() {
 int LstmFP32Coder::MallocRunBuffer(CoderContext *const context) {
   constexpr int kMultiply = 4;
   constexpr int kThirdInput = 2;
+  size_t bytes = 0;
 
-  buffer_[0] = reinterpret_cast<float *>(allocator_->Malloc(
-    kNumberTypeFloat32, lstm_param_->input_row_align_ * lstm_param_->input_size_ * sizeof(float), kWorkspace));
+  if (!CalcFloatBufferBytes({lstm_param_->input_row_align_, lstm_param_->input_size_}, &bytes)) {
+    MS_LOG(ERROR) << "LSTM input workspace size overflows.";
+    return RET_ERROR;
+  }
+  buffer_[0] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
   MS_CHECK_PTR(buffer_[0]);
-  buffer_[1] = reinterpret_cast<float *>(allocator_->Malloc(
-    kNumberTypeFloat32,
-    kMultiply * lstm_param_->seq_len_ * lstm_param_->batch_ * lstm_param_->hidden_size_ * sizeof(float), kWorkspace));
+  if (!CalcFloatBufferBytes({kMultiply, lstm_param_->seq_len_, lstm_param_->batch_, lstm_param_->hidden_size_},
+                            &bytes)) {
+    MS_LOG(ERROR) << "LSTM gate workspace size overflows.";
+    return RET_ERROR;
+  }
+  buffer_[1] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
   MS_CHECK_PTR(buffer_[1]);
   if (!is_vec_) {
-    buffer_[kThirdInput] = reinterpret_cast<float *>(allocator_->Malloc(
-      kNumberTypeFloat32, lstm_param_->state_row_align_ * lstm_param_->hidden_size_ * sizeof(float), kWorkspace));
+    if (!CalcFloatBufferBytes({lstm_param_->state_row_align_, lstm_param_->hidden_size_}, &bytes)) {
+      MS_LOG(ERROR) << "LSTM packed state size overflows.";
+      return RET_ERROR;
+    }
+    buffer_[kThirdInput] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
     MS_CHECK_PTR(buffer_[kThirdInput]);
   }
-  buffer_[kThree] = reinterpret_cast<float *>(allocator_->Malloc(
-    kNumberTypeFloat32, kMultiply * lstm_param_->batch_ * lstm_param_->hidden_size_ * sizeof(float), kWorkspace));
+  if (!CalcFloatBufferBytes({kMultiply, lstm_param_->batch_, lstm_param_->hidden_size_}, &bytes)) {
+    MS_LOG(ERROR) << "LSTM state gate workspace size overflows.";
+    return RET_ERROR;
+  }
+  buffer_[kThree] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
   MS_CHECK_PTR(buffer_[kThree]);
   if (!(lstm_param_->zoneout_cell_ >= -FLT_EPSILON && lstm_param_->zoneout_cell_ <= FLT_EPSILON)) {
-    buffer_[kFour] = reinterpret_cast<float *>(allocator_->Malloc(
-      kNumberTypeFloat32, lstm_param_->batch_ * lstm_param_->hidden_size_ * sizeof(float), kWorkspace));
+    if (!CalcFloatBufferBytes({lstm_param_->batch_, lstm_param_->hidden_size_}, &bytes)) {
+      MS_LOG(ERROR) << "LSTM zoneout cell workspace size overflows.";
+      return RET_ERROR;
+    }
+    buffer_[kFour] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
     MS_CHECK_PTR(buffer_[kFour]);
   }
   if (!(lstm_param_->zoneout_hidden_ >= -FLT_EPSILON && lstm_param_->zoneout_hidden_ <= FLT_EPSILON)) {
-    buffer_[kFive] = reinterpret_cast<float *>(allocator_->Malloc(
-      kNumberTypeFloat32, lstm_param_->batch_ * lstm_param_->hidden_size_ * sizeof(float), kWorkspace));
+    if (!CalcFloatBufferBytes({lstm_param_->batch_, lstm_param_->hidden_size_}, &bytes)) {
+      MS_LOG(ERROR) << "LSTM zoneout hidden workspace size overflows.";
+      return RET_ERROR;
+    }
+    buffer_[kFive] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
     MS_CHECK_PTR(buffer_[kFive]);
   }
   buffer_[kSix] = nullptr;
   if (input_tensors_.size() == kSeven || lstm_param_->project_size_ != 0) {
     if (!is_vec_) {
       const int scale = lstm_param_->bidirectional_ ? kTwo : 1;
-      buffer_[kSeven] = reinterpret_cast<float *>(allocator_->Malloc(
-        kNumberTypeFloat32, lstm_param_->state_row_align_ * lstm_param_->hidden_size_ * scale * sizeof(float),
-        kWorkspace));
+      if (!CalcFloatBufferBytes({lstm_param_->state_row_align_, lstm_param_->hidden_size_, scale}, &bytes)) {
+        MS_LOG(ERROR) << "LSTM projection workspace size overflows.";
+        return RET_ERROR;
+      }
+      buffer_[kSeven] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
       MS_CHECK_PTR(buffer_[kSeven]);
     } else {
       buffer_[kSeven] = nullptr;
@@ -204,15 +235,25 @@ int LstmFP32Coder::Prepare(CoderContext *const context) {
     //   buffer[2] per-batch cell/hidden staging temp   [2*hidden]
     constexpr int kMultiply = 4;
     constexpr int kThirdInput = 2;
-    buffer_[0] = reinterpret_cast<float *>(allocator_->Malloc(
-      kNumberTypeFloat32,
-      kMultiply * lstm_param_->seq_len_ * lstm_param_->batch_ * lstm_param_->hidden_size_ * sizeof(float), kWorkspace));
+    size_t bytes = 0;
+    if (!CalcFloatBufferBytes({kMultiply, lstm_param_->seq_len_, lstm_param_->batch_, lstm_param_->hidden_size_},
+                              &bytes)) {
+      MS_LOG(ERROR) << "LSTM low-memory gate workspace size overflows.";
+      return RET_ERROR;
+    }
+    buffer_[0] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
     MS_CHECK_PTR(buffer_[0]);
-    buffer_[1] = reinterpret_cast<float *>(allocator_->Malloc(
-      kNumberTypeFloat32, kMultiply * lstm_param_->batch_ * lstm_param_->hidden_size_ * sizeof(float), kWorkspace));
+    if (!CalcFloatBufferBytes({kMultiply, lstm_param_->batch_, lstm_param_->hidden_size_}, &bytes)) {
+      MS_LOG(ERROR) << "LSTM low-memory state workspace size overflows.";
+      return RET_ERROR;
+    }
+    buffer_[1] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
     MS_CHECK_PTR(buffer_[1]);
-    buffer_[kThirdInput] = reinterpret_cast<float *>(
-      allocator_->Malloc(kNumberTypeFloat32, kThirdInput * lstm_param_->hidden_size_ * sizeof(float), kWorkspace));
+    if (!CalcFloatBufferBytes({kThirdInput, lstm_param_->hidden_size_}, &bytes)) {
+      MS_LOG(ERROR) << "LSTM low-memory staging workspace size overflows.";
+      return RET_ERROR;
+    }
+    buffer_[kThirdInput] = reinterpret_cast<float *>(allocator_->Malloc(kNumberTypeFloat32, bytes, kWorkspace));
     MS_CHECK_PTR(buffer_[kThirdInput]);
     return RET_OK;
   }

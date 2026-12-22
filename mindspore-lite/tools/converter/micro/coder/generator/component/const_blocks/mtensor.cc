@@ -579,6 +579,7 @@ const char TENSOR_SOURCE_STATIC[] = R"RAW(
 
 #include <string.h>
 #include <stdio.h>
+#include <limits.h>
 
 static char g_static_tensor_buf[__MICRO_TENSOR_STATIC_BUF_SIZE__];
 static size_t g_static_tensor_buf_offset = 0;
@@ -740,16 +741,24 @@ void *TransformInput(MSTensorHandle tensor, int expect_type, bool *type_changed)
   }
 #ifdef ENABLE_FP16
   int shape_size = micro_tensor->ndim;
-  int64_t num = 1;
+  if (shape_size < 0 || (shape_size > 0 && micro_tensor->shape == NULL)) {
+    return NULL;
+  }
+  const size_t capacity = sizeof(g_static_transform_buf);
+  size_t num = 1;
   for (int i = 0; i < shape_size; ++i) {
-    if (micro_tensor->shape[i] <= 0 || num > (int64_t)sizeof(g_static_transform_buf) / micro_tensor->shape[i]) {
-      printf("TransformInput failed, tensor shape invalid or exceeds static transform buffer size.");
+    int64_t dim = micro_tensor->shape[i];
+    if (dim <= 0 || dim > (int64_t)capacity || num > capacity / (size_t)dim) {
+      printf("TransformInput failed, input data exceeds static transform buffer.");
       return NULL;
     }
-    num *= micro_tensor->shape[i];
+    num *= (size_t)dim;
+  }
+  if (num > (size_t)INT_MAX) {
+    return NULL;
   }
   if (type_trans_mode == TypeTransMode_FP32_TO_FP16) {
-    if ((size_t)num > sizeof(g_static_transform_buf) / sizeof(float16_t)) {
+    if (num > capacity / sizeof(float16_t)) {
       printf("TransformInput failed, fp16 data_size exceeds static transform buffer size.");
       return NULL;
     }
@@ -765,7 +774,7 @@ void *TransformInput(MSTensorHandle tensor, int expect_type, bool *type_changed)
     Fp32CastToFp16((float *)micro_tensor->data, (float16_t *)expect_input_fp16, (int)num);
     return expect_input_fp16;
   } else if (type_trans_mode == TypeTransMode_FP16_TO_FP32) {
-    if ((size_t)num > sizeof(g_static_transform_buf) / sizeof(float)) {
+    if (num > capacity / sizeof(float)) {
       printf("TransformInput failed, fp32 data_size exceeds static transform buffer size.");
       return NULL;
     }

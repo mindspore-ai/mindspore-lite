@@ -238,7 +238,11 @@ int MirrorPadImpl(void *cdata, int task_id, float l, float r) {
 int PadCheckPaddings(const int *paddings, int length, const int *input_shape, int mode) {
   NNACL_CHECK_NULL_RETURN_ERR(paddings);
   NNACL_CHECK_NULL_RETURN_ERR(input_shape);
-  if (mode != PaddingMode_Symmetric && mode != PaddingMode_Reflect) {
+  // Constant padding does not use mirror indexing and may skip these checks.
+  // Every other mode (including reserved/invalid values) still falls through to
+  // PadHandleMirrorPad, where negative padding or zero-sized input dims would
+  // produce invalid mirror indices.
+  if (mode == PaddingMode_Constant) {
     return NNACL_OK;
   }
   // padding width is unbounded: mirror indexing folds out-of-range positions by repeated
@@ -289,7 +293,10 @@ int PadHandleMirrorPad(PadStruct *pad) {
   } else {
     pad->mirror_offset_ = -1;
   }
-  (void)PadCheckPaddings(pad->paddings_, DEFAULT_PAD_NDIMS, pad->in_, pad->pad_mode_);
+  int ret = PadCheckPaddings(pad->paddings_, DEFAULT_PAD_NDIMS, pad->in_, pad->pad_mode_);
+  if (ret != NNACL_OK) {
+    return ret;
+  }
   PadCalculateStrides(pad);
   return PadInitMirrorPadBlock(pad);
 }

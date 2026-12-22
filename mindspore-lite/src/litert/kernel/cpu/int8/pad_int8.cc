@@ -32,6 +32,10 @@ namespace mindspore::kernel {
 namespace {
 constexpr size_t kMirrorPadInputSize = 2;
 constexpr int kPaddingsPerDim = 2;
+bool IsValidInt8QuantArg(const lite::LiteQuantParam &quant_arg) {
+  return std::isfinite(quant_arg.scale) && quant_arg.scale > 0.0f && quant_arg.zeroPoint >= INT8_MIN &&
+         quant_arg.zeroPoint <= INT8_MAX;
+}
 }  // namespace
 
 void PadInt8CPUKernel::FreeQuantParam() {
@@ -50,6 +54,37 @@ void PadInt8CPUKernel::FreeQuantParam() {
 }
 
 int PadInt8CPUKernel::SetQuantParam() {
+  auto *input_tensor = in_tensors_.at(kInputIndex);
+  auto *out_tensor = out_tensors_.at(kOutputIndex);
+  auto in_quant_arg = input_tensor->quant_params();
+  auto out_quant_arg = out_tensor->quant_params();
+  if (in_quant_arg.empty() || !IsValidInt8QuantArg(in_quant_arg.front()) || out_quant_arg.empty() ||
+      !IsValidInt8QuantArg(out_quant_arg.front())) {
+    MS_LOG(ERROR) << "Pad int8 op requires valid input and output quantization parameters.";
+    return RET_ERROR;
+  }
+  float fp32_constant_value = 0.0f;
+  if (in_tensors_.size() == Num3) {
+    auto *constant_value_tensor = in_tensors_.at(THIRD_INPUT);
+    CHECK_NULL_RETURN(constant_value_tensor);
+    if (constant_value_tensor->data_type() != kNumberTypeInt8) {
+      MS_LOG(ERROR) << "Pad int8 op requires an int8 constant value input.";
+      return RET_ERROR;
+    }
+    const auto *raw_value = static_cast<const int8_t *>(constant_value_tensor->data());
+    CHECK_NULL_RETURN(raw_value);
+    const auto constant_value_quant_arg = constant_value_tensor->quant_params();
+    if (constant_value_quant_arg.empty() || !IsValidInt8QuantArg(constant_value_quant_arg.front())) {
+      MS_LOG(ERROR) << "Pad int8 op requires valid quantization parameters for the constant value input.";
+      return RET_ERROR;
+    }
+    const int32_t const_value = *raw_value;
+    fp32_constant_value =
+      constant_value_quant_arg.front().scale * (const_value - constant_value_quant_arg.front().zeroPoint);
+  } else {
+    fp32_constant_value = pad_param_->constant_value_;
+  }
+
   PadQuantArg *pad_quant_args = &pad_quant_arg_;
   pad_quant_args->in_quant_args_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (pad_quant_args->in_quant_args_ == nullptr) {
@@ -57,41 +92,21 @@ int PadInt8CPUKernel::SetQuantParam() {
   }
   pad_quant_args->out_quanr_args_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
   if (pad_quant_args->out_quanr_args_ == nullptr) {
+    FreeQuantParam();
     return RET_MEMORY_FAILED;
   }
   pad_quant_args->constant_value_ = reinterpret_cast<int8_t *>(MSLiteMalloc(sizeof(int8_t)));
   if (pad_quant_args->constant_value_ == nullptr) {
+    FreeQuantParam();
     return RET_MEMORY_FAILED;
   }
-
-  auto *input_tensor = in_tensors_.at(kInputIndex);
-  auto *out_tensor = out_tensors_.at(kOutputIndex);
-  auto in_quant_arg = input_tensor->quant_params();
-  MS_CHECK_TRUE_RET(!in_quant_arg.empty(), RET_ERROR);
-  auto out_quant_arg = out_tensor->quant_params();
-  MS_CHECK_TRUE_RET(!out_quant_arg.empty(), RET_ERROR);
 
   pad_quant_args->in_quant_args_->zp_ = in_quant_arg.front().zeroPoint;
   pad_quant_args->in_quant_args_->scale_ = in_quant_arg.front().scale;
   pad_quant_args->out_quanr_args_->zp_ = out_quant_arg.front().zeroPoint;
   pad_quant_args->out_quanr_args_->scale_ = out_quant_arg.front().scale;
-
-  // if three input, constant_value=in_tensors_[2] else constant_value is zero(default value)
-  float fp32_constant_value;
-  if (in_tensors_.size() == Num3) {
-    auto *constant_value_tensor = in_tensors_.at(THIRD_INPUT);
-    auto constant_value_quant_arg = constant_value_tensor->quant_params();
-    int8_t const_value = *(int8_t *)constant_value_tensor->data();
-    auto constant_value_scale = constant_value_quant_arg.front().scale;
-    auto constant_value_zp = constant_value_quant_arg.front().zeroPoint;
-    fp32_constant_value = constant_value_scale * (const_value - constant_value_zp);
-    pad_quant_args->constant_value_[0] = QuantizeToInt8(fp32_constant_value, pad_quant_args->out_quanr_args_->scale_,
-                                                        pad_quant_args->out_quanr_args_->zp_);
-  } else {
-    fp32_constant_value = pad_param_->constant_value_;
-    pad_quant_args->constant_value_[0] = QuantizeToInt8(fp32_constant_value, pad_quant_args->out_quanr_args_->scale_,
-                                                        pad_quant_args->out_quanr_args_->zp_);
-  }
+  pad_quant_args->constant_value_[0] =
+    QuantizeToInt8(fp32_constant_value, pad_quant_args->out_quanr_args_->scale_, pad_quant_args->out_quanr_args_->zp_);
   // for constant pad, there are two situations, set is_within_boundary flag to distinguish.
   // 1.pad constant_value in [input_min, input_max], such as input is (-127, -127) and pad value is -127
   // 2.pad constant_value not in [input_min, input_max], such as input is (-127, -127) and pad value is 128
@@ -114,6 +129,10 @@ int PadInt8CPUKernel::InitPadParam() {
   auto in_dims = in_tensors_.at(0)->shape();
   auto out_dims = out_tensors_.at(0)->shape();
   int ndims = static_cast<int>(in_dims.size());
+  if (ndims <= 0 || ndims > COMM_SHAPE_SIZE || static_cast<int>(out_dims.size()) != ndims) {
+    MS_LOG(ERROR) << "Pad int8 only supports 1 to " << COMM_SHAPE_SIZE << " dimensions with matching output rank.";
+    return RET_ERROR;
+  }
 
   int in[] = {1, 1, 1, 1};
   int out[] = {1, 1, 1, 1};
@@ -139,16 +158,17 @@ int PadInt8CPUKernel::ReSize() {
 }
 
 int PadInt8CPUKernel::Prepare() {
-  // assume pad with no-zero constant value
-  if (in_tensors_.size() == Num3) {
-    pad_param_->constant_value_ = *(int8_t *)in_tensors_[THIRD_INPUT][0].data();
-  }
   MS_CHECK_TRUE_RET(in_tensors_.size() == kInputSize1 || in_tensors_.size() == kInputSize2, RET_ERROR);
   MS_CHECK_TRUE_RET(out_tensors_.size() == 1, RET_ERROR);
+  CHECK_NULL_RETURN(pad_param_);
   CHECK_NULL_RETURN(in_tensors_[0]);
   CHECK_NULL_RETURN(in_tensors_[1]);
   CHECK_NULL_RETURN(out_tensors_[0]);
-  CHECK_NULL_RETURN(pad_param_);
+  if (in_tensors_.size() == Num3) {
+    CHECK_NULL_RETURN(in_tensors_[THIRD_INPUT]);
+    CHECK_NULL_RETURN(in_tensors_[THIRD_INPUT]->data());
+    MS_CHECK_TRUE_RET(in_tensors_[THIRD_INPUT]->data_type() == kNumberTypeInt8, RET_ERROR);
+  }
   if (in_tensors_[0]->data_type() != mindspore::kNumberTypeInt8 ||
       out_tensors_[0]->data_type() != mindspore::kNumberTypeInt8) {
     MS_LOG(ERROR) << "Datatype error, input0 data_type is " << in_tensors_[0]->data_type() << ", output data_type is "
@@ -275,13 +295,11 @@ int PadInt8CPUKernel::CheckPaddings(const int *paddings, int length, const int *
   if (paddings == nullptr || input_shape == nullptr) {
     return RET_NULL_PTR;
   }
-  std::string prefix;
+  std::string prefix = "For Pad ";
   if (mode == static_cast<int>(schema::PaddingMode_SYMMETRIC)) {
     prefix = "For Pad SYMMETRIC ";
   } else if (mode == static_cast<int>(schema::PaddingMode_REFLECT)) {
     prefix = "For Pad REFLECT ";
-  } else {
-    return RET_OK;
   }
   // padding width is unbounded: mirror indexing folds out-of-range positions by repeated
   // reflection (np.pad semantics, exact for any width, incl. pad >= dim and size-1 dims);

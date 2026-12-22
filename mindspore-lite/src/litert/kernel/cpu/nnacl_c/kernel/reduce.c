@@ -251,6 +251,9 @@ int ReduceOptimizeAxes(ReduceStruct *reduce) {
     if (axes_tensor->data_type_ == kNumberTypeInt32 || axes_tensor->data_type_ == kNumberTypeInt) {
       NNACL_CHECK_FALSE(NNACLGetSize(axes_tensor) == 0 || NNACLGetSize(axes_tensor) > sizeof(reduce->axes_),
                         NNACL_REDUCE_AXES_TENSOR_ERROR);
+      if (ori_num_axes > MAX_SHAPE_SIZE) {
+        return NNACL_REDUCE_AXES_TENSOR_ERROR;
+      }
       reduce->num_axes_ = ori_num_axes;
       (void)memcpy(reduce->axes_, axes_tensor->data_, NNACLGetSize(axes_tensor));
     } else {

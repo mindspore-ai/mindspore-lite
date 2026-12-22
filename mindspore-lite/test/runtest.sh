@@ -183,6 +183,10 @@ if [ "$ENABLE_CONVERTER_TEST" = true ]; then
   ./lite-test-converter --gtest_filter="AddInt8CoderBroadcastPatternTest*"
   ./lite-test-converter --gtest_filter="ReduceInt8CoderHWPatternTest*"
   ./lite-test-converter --gtest_filter="TestSoftmaxInt8Coder*"
+  ./lite-test-converter --gtest_filter="TestArgMinMaxInt8Coder*"
+  ./lite-test-converter --gtest_filter="TestArgMinMaxFP32CoderContract*"
+  ./lite-test-converter --gtest_filter="MicroWorkspaceArithmeticTest.*"
+  ./lite-test-converter --gtest_filter="MicroTensorStaticSourceTest.*"
   ./lite-test-converter --gtest_filter="TestMicroTypeCast*"
   ./lite-test-converter --gtest_filter="ConstantFoldingFusionTest*"
   ./lite-test-converter --gtest_filter="ConvActivationFusionTest*"
@@ -249,6 +253,8 @@ fi
 ./lite-test --gtest_filter=ConstantOfShapeFp32Test.*
 ./lite-test --gtest_filter=ArithmeticFp32Test.*
 ./lite-test --gtest_filter=ReduceFp32Test.*
+./lite-test --gtest_filter="ReducePrepareTest.*"
+./lite-test --gtest_filter="PadEdgeTest.*"
 
 # test cases of FP32 OP (supplementary, compiled but previously not filtered)
 # These raise kernel/cpu/fp32 coverage. Any failure aborts the run (set -e).
@@ -263,6 +269,7 @@ fi
 ./lite-test --gtest_filter=TestCumsum*
 ./lite-test --gtest_filter=TestConstantOfShapeFp32*
 ./lite-test --gtest_filter=TestL2NormFp32*
+./lite-test --gtest_filter=TestGruCpuContract*
 ./lite-test --gtest_filter=TestDetectionPostProcessFp32*
 ./lite-test --gtest_filter=TestEmbeddingLookupFp32*
 ./lite-test --gtest_filter=TestLshProjectionFp32*
@@ -285,6 +292,7 @@ fi
 
 # test cases of INT8 OP
 ./lite-test --gtest_filter=TestBatchnormInt8.*
+./lite-test --gtest_filter="TestBatchnormInt8Memory.*"
 ./lite-test --gtest_filter=TestDeconvInt8.*
 ./lite-test --gtest_filter=TestPadInt8.*
 ./lite-test --gtest_filter=MulInt8Test.*

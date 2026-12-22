@@ -16,6 +16,7 @@
 
 #include "nnacl_c/fp32_grad/softmax_cross_entropy_with_logits.h"
 #include <math.h>
+#include "nnacl_c/errorcode.h"
 
 void ForwardPostExecute(const float *labels, const float *logits, float *grads, float *output2,
                         size_t number_of_classes, int batch_size) {
@@ -42,8 +43,16 @@ void ForwardPostExecute(const float *labels, const float *logits, float *grads, 
   }
 }
 
-void SparseSoftmaxCrossEntropyWithLogitsFp32(const float *logits, const int32_t *labels, float *loss, float *grads,
-                                             int batch_size, int number_of_classes) {
+int SparseSoftmaxCrossEntropyWithLogitsFp32(const float *logits, const int32_t *labels, float *loss, float *grads,
+                                            int batch_size, int number_of_classes) {
+  if (logits == NULL || labels == NULL || loss == NULL || grads == NULL || batch_size < 0 || number_of_classes <= 0) {
+    return NNACL_ERR;
+  }
+  for (int batch = 0; batch < batch_size; ++batch) {
+    if (labels[batch] < 0 || labels[batch] >= number_of_classes) {
+      return NNACL_ERR;
+    }
+  }
   for (int batch = 0; batch < batch_size; ++batch) {
     const int label = labels[batch];
     const int offset = batch * number_of_classes;
@@ -62,4 +71,5 @@ void SparseSoftmaxCrossEntropyWithLogitsFp32(const float *logits, const int32_t 
     loss[batch] = logf(sum) + max_logit - logits[offset + label];
     grads[offset + label] -= 1.0f;
   }
+  return NNACL_OK;
 }

@@ -22,6 +22,7 @@
 
 #include "coder/config.h"
 #include "coder/opcoders/file_collector.h"
+#include "coder/opcoders/nnacl/fp32/micro_validation.h"
 #include "coder/opcoders/serializers/nnacl_serializer/nnacl_int8_serializer.h"
 #include "nnacl_c/int8/topk_int8.h"
 
@@ -102,8 +103,7 @@ int TopKInt8Coder::DoCode(CoderContext *const context) {
   } else {
     auto k_addr = allocator_->GetRuntimeAddr(k_tensor);
     code << "  topk_param.k_ = ((int32_t *)(" << k_addr << "))[0];\n";
-    // Generated output buffers have a fixed shape even when K is a runtime input.
-    code << "  if (topk_param.k_ != " << expected_k << ") { " << on_error << " }\n";
+    code << TopKRuntimeGuardSnippet(expected_k, on_error);
   }
   code << "  topk_param.topk_node_list_ = malloc(sizeof(TopkNodeInt8) * topk_param.dim_size_);\n";
   code << "  if (topk_param.topk_node_list_ == NULL) { " << on_error << " }\n";

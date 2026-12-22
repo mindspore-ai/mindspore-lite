@@ -39,9 +39,11 @@ int SoftmaxBaseCoder::ReSize() {
   MS_CHECK_TRUE(in_dims < std::extent<decltype(input_shape_)>::value, "in_dims should be less than input_shape_ size");
   int ele_size = 1;
   n_dim_ = in_dims;
-  if (softmax_param_->axis_ == -1) {
+  if (softmax_param_->axis_ < 0) {
     softmax_param_->axis_ += in_dims;
   }
+  MS_CHECK_TRUE_MSG(softmax_param_->axis_ >= 0 && static_cast<size_t>(softmax_param_->axis_) < in_dims, RET_ERROR,
+                    "SoftmaxBaseCoder failed!, Softmax axis must in [-n_dim, n_dim-1]");
   for (size_t i = 0; i < in_dims; i++) {
     input_shape_[i] = in_shape.at(i);
     ele_size *= in_shape.at(i);

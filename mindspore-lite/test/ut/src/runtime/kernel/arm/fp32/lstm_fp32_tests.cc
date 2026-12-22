@@ -13,11 +13,17 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <memory>
+#include <vector>
 #include "src/common/log_adapter.h"
 #include "common/common_test.h"
 #include "nnacl_c/fp32/lstm_fp32.h"
+#include "nnacl_c/gru_parameter.h"
+#include "src/litert/inner_context.h"
+#include "src/litert/kernel/cpu/fp32/gru_fp32.h"
 #include "src/litert/kernel_registry.h"
 
 namespace mindspore {
@@ -338,5 +344,61 @@ TEST_F(LstmFp32, LstmBackwardFp32Accuracy) {
   delete ctx;
   MS_LOG(INFO) << "LstmFp32 backward accuracy passed";
 }
+
+// GRU CPU contract regressions (ZJ-2026-7579).
+class TestGruCpuContract : public mindspore::CommonTest {
+ public:
+  static lite::Tensor *MakeFloat(const std::vector<int> &shape) {
+    auto *tensor = new lite::Tensor(kNumberTypeFloat32, shape, NHWC, lite::Category::VAR);
+    if (tensor->MallocData() != lite::RET_OK) {
+      delete tensor;
+      return nullptr;
+    }
+    std::memset(tensor->MutableData(), 0, tensor->Size());
+    return tensor;
+  }
+  static void RunPrepare(bool six_inputs, bool with_hidden_output, bool short_seq_lens, int expected) {
+    std::vector<lite::Tensor *> inputs = {MakeFloat({1, 2, 1}), MakeFloat({1, 3, 1}), MakeFloat({1, 3, 1}),
+                                          MakeFloat({1, 6})};
+    if (six_inputs) {
+      auto *seq_lens = new lite::Tensor(kNumberTypeInt32, {short_seq_lens ? 1 : 2}, NHWC, lite::Category::VAR);
+      ASSERT_EQ(lite::RET_OK, seq_lens->MallocData());
+      auto *data = static_cast<int32_t *>(seq_lens->MutableData());
+      data[0] = 1;
+      if (!short_seq_lens) {
+        data[1] = 1;
+      }
+      inputs.push_back(seq_lens);
+      inputs.push_back(MakeFloat({1, 2, 1}));
+    } else {
+      inputs.push_back(MakeFloat({1, 2, 1}));
+    }
+    std::vector<lite::Tensor *> outputs = {MakeFloat({1, 2, 1})};
+    if (with_hidden_output) {
+      outputs.push_back(MakeFloat({1, 2, 1}));
+    }
+    auto *param = reinterpret_cast<GruParameter *>(calloc(1, sizeof(GruParameter)));
+    ASSERT_NE(param, nullptr);
+    param->op_parameter_.type_ = schema::PrimitiveType_GRU;
+    auto *ctx = new lite::InnerContext;
+    ctx->thread_num_ = 1;
+    ASSERT_EQ(lite::RET_OK, ctx->Init());
+    auto *kernel = new kernel::GruCPUKernel(&param->op_parameter_, inputs, outputs, ctx);
+    EXPECT_EQ(expected, kernel->Prepare());
+    delete kernel;
+    delete ctx;
+    for (auto *tensor : inputs) {
+      delete tensor;
+    }
+    for (auto *tensor : outputs) {
+      delete tensor;
+    }
+  }
+};
+
+TEST_F(TestGruCpuContract, FiveInputsTwoOutputsAccepted) { RunPrepare(false, true, false, lite::RET_OK); }
+TEST_F(TestGruCpuContract, SixInputsWithBatchSeqLensAccepted) { RunPrepare(true, true, false, lite::RET_OK); }
+TEST_F(TestGruCpuContract, MissingHiddenOutputRejected) { RunPrepare(false, false, false, lite::RET_ERROR); }
+TEST_F(TestGruCpuContract, ShortSeqLensRejected) { RunPrepare(true, true, true, lite::RET_ERROR); }
 
 }  // namespace mindspore

@@ -76,6 +76,7 @@ const char *calib_source = R"RAW(/**
 
 #include "calib_output.h"
 #include "c_api/status_c.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -143,16 +144,18 @@ int ReadCalibData(const char *calib_data_path, CalibTensor **calib_tensor_pointe
           dims = atoi(p);
         }
         if (j >= 2 && j - 2 < dims) {
-          int dim_val = atoi(p);
-          if (dim_val <= 0 || elements > kInt32Max / dim_val) {
-            printf("Elements calculation overflow.");
+          char *end = NULL;
+          errno = 0;
+          const long dim = strtol(p, &end, 10);
+          if (errno != 0 || dim <= 0 || end[strspn(end, "\r\n\t")] != '\0' || elements > kInt32Max / dim) {
+            printf("Invalid calibration dimension or element count overflow.");
             free(calib_tensors[*calib_num].tensor_name);
             calib_tensors[*calib_num].tensor_name = NULL;
             FreeCalibTensors(&calib_tensors, *calib_num);
             fclose(file);
             return kMSStatusLiteError;
           }
-          elements *= dim_val;
+          elements *= (int)dim;
           if (j - 2 == dims - 1) {
             calib_tensors[*calib_num].elemets_num_ = elements;
             break;

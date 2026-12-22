@@ -38,6 +38,14 @@ constexpr int kNumInput4 = 4;
 }  // namespace
 namespace mindspore::kernel {
 BatchnormInt8CPUKernel::~BatchnormInt8CPUKernel() {
+  FreeConstTensor();
+  if (quant_param_ != nullptr) {
+    free(quant_param_);
+    quant_param_ = nullptr;
+  }
+}
+
+void BatchnormInt8CPUKernel::FreeConstTensor() {
   if (alpha_addr_ != nullptr) {
     MSLiteFree(alpha_addr_);
     alpha_addr_ = nullptr;
@@ -45,10 +53,6 @@ BatchnormInt8CPUKernel::~BatchnormInt8CPUKernel() {
   if (beta_addr_ != nullptr) {
     MSLiteFree(beta_addr_);
     beta_addr_ = nullptr;
-  }
-  if (quant_param_ != nullptr) {
-    free(quant_param_);
-    quant_param_ = nullptr;
   }
 }
 int BatchnormInt8CPUKernel::SetQuantArgs() {
@@ -114,14 +118,7 @@ int BatchnormInt8CPUKernel::InitConstTensor() {
   MS_CHECK_GT(mean->ElementsNum(), 0, RET_ERROR);
   MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(mean->ElementsNum(), sizeof(float)), RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(mean->ElementsNum()) * sizeof(float));
-  if (alpha_addr_ != nullptr) {
-    MSLiteFree(alpha_addr_);
-    alpha_addr_ = nullptr;
-  }
-  if (beta_addr_ != nullptr) {
-    MSLiteFree(beta_addr_);
-    beta_addr_ = nullptr;
-  }
+  FreeConstTensor();
   alpha_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(mean->ElementsNum()) * sizeof(float)));
   if (alpha_addr_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";
@@ -191,14 +188,7 @@ int BatchnormInt8CPUKernel::InitFusedConstTensor() {
   MS_CHECK_GT(mean->ElementsNum(), 0, RET_ERROR);
   MS_CHECK_TRUE_RET(!SIZE_MUL_OVERFLOW(mean->ElementsNum(), sizeof(float)), RET_ERROR);
   CHECK_LESS_RETURN(MAX_MALLOC_SIZE, static_cast<size_t>(mean->ElementsNum()) * sizeof(float));
-  if (alpha_addr_ != nullptr) {
-    MSLiteFree(alpha_addr_);
-    alpha_addr_ = nullptr;
-  }
-  if (beta_addr_ != nullptr) {
-    MSLiteFree(beta_addr_);
-    beta_addr_ = nullptr;
-  }
+  FreeConstTensor();
   alpha_addr_ = reinterpret_cast<float *>(MSLiteMalloc(static_cast<size_t>(mean->ElementsNum()) * sizeof(float)));
   if (alpha_addr_ == nullptr) {
     MS_LOG(ERROR) << "Malloc buffer failed.";

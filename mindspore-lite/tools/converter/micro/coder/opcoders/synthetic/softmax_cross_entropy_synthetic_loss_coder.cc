@@ -51,8 +51,14 @@ int SoftmaxCrossEntropySyntheticLossCoder::DoCodeWithGradient(CoderContext *cont
   code << "    /* training loss: SoftmaxCrossEntropy */\n";
   const auto label_addr = allocator_->GetRuntimeAddr(loss_info.label);
   MS_CHECK_TRUE_MSG(!label_addr.empty(), RET_ERROR, "loss label address is empty.");
-  code.CodeFunction("SparseSoftmaxCrossEntropyWithLogitsFp32", allocator_->GetRuntimeAddr(logits), label_addr,
-                    loss_output_addr, dlogits_addr, loss_info.batch_size, loss_info.class_num);
+  code << "    for (int32_t i = 0; i < " << loss_info.batch_size << "; ++i) {\n";
+  code << "      int32_t label = (" << label_addr << ")[i];\n";
+  code << "      if (label < 0 || label >= " << loss_info.class_num << ") {\n";
+  code << "        return RET_ERROR;\n";
+  code << "      }\n";
+  code << "    }\n";
+  code.CodeFunctionWithCheck("SparseSoftmaxCrossEntropyWithLogitsFp32", allocator_->GetRuntimeAddr(logits), label_addr,
+                             loss_output_addr, dlogits_addr, loss_info.batch_size, loss_info.class_num);
   context->AppendCode(code.str());
   return RET_OK;
 }

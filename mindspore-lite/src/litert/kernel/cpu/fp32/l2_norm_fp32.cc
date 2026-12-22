@@ -69,6 +69,18 @@ void L2NormCPUKernel::FreeTmpBuffer() {
 }
 
 int L2NormCPUKernel::ReSize() {
+  auto shape = in_tensors_.at(kInputIndex)->shape();
+  for (size_t i = 0; i < l2_norm_param_->axis_num_; ++i) {
+    int axis = l2_norm_param_->axis_[i];
+    if (axis < 0) {
+      axis += static_cast<int>(shape.size());
+    }
+    if (axis < 0 || axis >= static_cast<int>(shape.size())) {
+      MS_LOG(ERROR) << "L2Norm axis is out of range: " << l2_norm_param_->axis_[i] << ", input rank: " << shape.size();
+      return RET_ERROR;
+    }
+    l2_norm_param_->axis_[i] = axis;
+  }
   FreeTmpBuffer();
   auto ret = MallocTmpBuffer();
   if (ret != RET_OK) {
@@ -78,15 +90,9 @@ int L2NormCPUKernel::ReSize() {
 
   l2_norm_param_->data_num_ = in_tensors_.at(kInputIndex)->ElementsNum();
   CHECK_NOT_EQUAL_RETURN(out_tensors_.at(kOutputIndex)->ElementsNum(), l2_norm_param_->data_num_);
-  auto shape = in_tensors_.at(kInputIndex)->shape();
   l2_norm_param_->shape_num_ = shape.size();
   for (size_t i = 0; i < shape.size(); i++) {
     l2_norm_param_->shape_[i] = shape[i];
-  }
-  for (size_t i = 0; i < l2_norm_param_->axis_num_; ++i) {
-    if (l2_norm_param_->axis_[i] < 0) {
-      l2_norm_param_->axis_[i] += static_cast<int>(shape.size());
-    }
   }
   return RET_OK;
 }
