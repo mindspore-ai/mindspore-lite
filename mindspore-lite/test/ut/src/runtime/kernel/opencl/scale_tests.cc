@@ -66,6 +66,21 @@ TEST_F(TestOpenCL_Scale, Axis3) {
   }
 }
 
+TEST_F(TestOpenCL_Scale, Axis3PartialSecondPixel) {
+  const std::vector<int> input_shape = {1, 1, 2, 5};
+  const std::vector<int> weight_shape = {5};
+  float input_data[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+  float scale_data[] = {1, 2, 3, 4, -2};
+  float offset_data[] = {0, -1, 1, 2, 3};
+  float output_data[] = {1, 3, 10, 18, -7, 6, 13, 25, 38, -17};
+  for (auto fp16_enable : {false, true}) {
+    TestMain({{input_shape, input_data, VAR},
+              {weight_shape, scale_data, CONST_TENSOR},
+              {weight_shape, offset_data, CONST_TENSOR}},
+             {input_shape, output_data}, CreateParameter(3), fp16_enable);
+  }
+}
+
 TEST_F(TestOpenCL_Scale, Axis3RELU6) {
   int axis = 3;
   std::vector<int> input_shape = {1, 2, 2, 3};

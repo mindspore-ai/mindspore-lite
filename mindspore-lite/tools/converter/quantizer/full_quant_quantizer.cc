@@ -188,6 +188,10 @@ int FullQuantQuantizer::DoParameterNodeQuant(const CNodePtr &cnode, const Parame
 }
 
 int FullQuantQuantizer::DoValueNodeQuant(const CNodePtr &cnode, const ValueNodePtr &input_node, size_t input_index) {
+  // TFLite Split and SplitV replace constants moved to attributes with UMonad placeholders.
+  if (opt::CheckPrimitiveType(cnode, prim::kPrimSplit) && IsValueNode<UMonad>(input_node)) {
+    return RET_NO_CHANGE;
+  }
   // Check if fp32 input needs to be preserved.
   if (ShouldPreserveFp32Input(cnode, input_index)) {
     MS_LOG(INFO) << cnode->fullname_with_scope() << " keep input " << input_index - kPrimOffset << " in fp32.";
@@ -603,53 +607,19 @@ void FullQuantQuantizer::InitCpuConfig() {
     prim::kPrimBroadcastTo,
   };
   if (param_->fullQuantParam.enable_all_ops) {
-    (void)support_int8_ops_.emplace(prim::kPrimMaxPoolFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimActivation);
-    (void)support_int8_ops_.emplace(prim::kPrimSoftmax);
-    (void)support_int8_ops_.emplace(prim::kPrimMulFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimAddFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimSubFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimGatherD);
-    (void)support_int8_ops_.emplace(prim::kPrimGather);
-    (void)support_int8_ops_.emplace(prim::kPrimConcat);
-    (void)support_int8_ops_.emplace(prim::kPrimSplit);
-    (void)support_int8_ops_.emplace(prim::kPrimFloor);
-    (void)support_int8_ops_.emplace(prim::kPrimCeil);
-    (void)support_int8_ops_.emplace(prim::kPrimRound);
-    (void)support_int8_ops_.emplace(prim::kPrimAbs);
-    (void)support_int8_ops_.emplace(prim::kPrimNeg);
-    (void)support_int8_ops_.emplace(prim::kPrimSin);
-    (void)support_int8_ops_.emplace(prim::kPrimCos);
-    (void)support_int8_ops_.emplace(prim::kPrimExpFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimLog);
-    (void)support_int8_ops_.emplace(prim::kPrimSqrt);
-    (void)support_int8_ops_.emplace(prim::kPrimRsqrt);
-    (void)support_int8_ops_.emplace(prim::kPrimSquare);
-    (void)support_int8_ops_.emplace(prim::kPrimL2NormalizeFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimLayerNormFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimFusedBatchNorm);
-    (void)support_int8_ops_.emplace(prim::kPrimStridedSlice);
-    (void)support_int8_ops_.emplace(prim::kPrimSliceFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimReduceFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimDepthToSpace);
-    (void)support_int8_ops_.emplace(prim::kPrimSpaceToDepth);
-    (void)support_int8_ops_.emplace(prim::kPrimTileFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimDivFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimResize);
-    (void)support_int8_ops_.emplace(prim::kPrimCumSum);
-    (void)support_int8_ops_.emplace(prim::kPrimPReLUFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimPowFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimPadFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimLstm);
-    (void)support_int8_ops_.emplace(prim::kPrimReverseV2);
-    (void)support_int8_ops_.emplace(prim::kPrimTupleGetItem);
-    (void)support_int8_ops_.emplace(prim::kPrimFill);
-    (void)support_int8_ops_.emplace(prim::kPrimFlatten);
-    (void)support_int8_ops_.emplace(prim::kPrimWhere);
-    (void)support_int8_ops_.emplace(prim::kPrimReverseSequence);
-    (void)support_int8_ops_.emplace(prim::kPrimReduceFusion);
-    (void)support_int8_ops_.emplace(prim::kPrimErf);
-    (void)support_int8_ops_.emplace(prim::kPrimTopKFusion);
+    support_int8_ops_.insert({prim::kPrimMaxPoolFusion, prim::kPrimAvgPoolFusion, prim::kPrimActivation,
+                              prim::kPrimSoftmax, prim::kPrimMulFusion, prim::kPrimAddFusion, prim::kPrimSubFusion,
+                              prim::kPrimGatherD, prim::kPrimGather, prim::kPrimConcat, prim::kPrimSplit});
+    support_int8_ops_.insert({prim::kPrimFloor, prim::kPrimCeil, prim::kPrimRound, prim::kPrimAbs, prim::kPrimNeg,
+                              prim::kPrimSin, prim::kPrimCos, prim::kPrimExpFusion, prim::kPrimLog, prim::kPrimSqrt,
+                              prim::kPrimRsqrt, prim::kPrimSquare});
+    support_int8_ops_.insert({prim::kPrimL2NormalizeFusion, prim::kPrimLayerNormFusion, prim::kPrimFusedBatchNorm,
+                              prim::kPrimStridedSlice, prim::kPrimSliceFusion, prim::kPrimReduceFusion,
+                              prim::kPrimDepthToSpace, prim::kPrimSpaceToDepth, prim::kPrimTileFusion,
+                              prim::kPrimDivFusion, prim::kPrimResize, prim::kPrimCumSum});
+    support_int8_ops_.insert({prim::kPrimPReLUFusion, prim::kPrimPowFusion, prim::kPrimPadFusion, prim::kPrimLstm,
+                              prim::kPrimReverseV2, prim::kPrimTupleGetItem, prim::kPrimFill, prim::kPrimFlatten,
+                              prim::kPrimWhere, prim::kPrimReverseSequence, prim::kPrimErf, prim::kPrimTopKFusion});
   }
   skip_check_dtype_ops_ = {prim::kPrimTupleGetItem, prim::kPrimShape};
   per_channel_ops_ = {prim::kPrimConv2DFusion, prim::kPrimConv2dTransposeFusion, prim::kPrimMatMulFusion,
@@ -660,6 +630,7 @@ void FullQuantQuantizer::InitCpuConfig() {
   };
   if (param_->fullQuantParam.enable_all_ops) {
     (void)support_activation_.emplace(ELU);
+    (void)support_activation_.emplace(GELU);
     (void)support_activation_.emplace(HSIGMOID);
     (void)support_activation_.emplace(static_cast<mindspore::ActivationType>(schema::ActivationType_CELU));
   }

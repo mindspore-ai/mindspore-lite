@@ -27,7 +27,7 @@
 
 namespace mindspore::lite::micro::nnacl {
 int Conv2D1x1Int8Coder::Prepare(CoderContext *const context) {
-  matmul_param_ = new (std::nothrow) MicroMatmulParameter();
+  matmul_param_.reset(new (std::nothrow) MicroMatmulParameter());
   MS_CHECK_PTR(matmul_param_);
   MS_CHECK_RET_CODE(Conv2DBaseCoder::Init(), "Init failed");
   MS_CHECK_RET_CODE(Conv2DBaseCoder::SetQuantParam(), "SetQuantParam failed");
@@ -42,11 +42,13 @@ int Conv2D1x1Int8Coder::Prepare(CoderContext *const context) {
   return RET_OK;
 }
 
-int Conv2D1x1Int8Coder::DoCode(CoderContext *const context) {
+namespace {
+void CollectConv1x1Files(CoderContext *context, Target target) {
   Collect(context,
           {
             "wrapper/int8/conv1x1_init_int8_wrapper.h",
             "wrapper/int8/conv1x1_run_int8_wrapper.h",
+            "wrapper/base/common_wrapper.h",
             "wrapper/base/micro_parameter.h",
             "nnacl_c/common_func.h",
             "nnacl_c/base/conv1x1_base.h",
@@ -57,6 +59,7 @@ int Conv2D1x1Int8Coder::DoCode(CoderContext *const context) {
           },
           {
             "common_func.c",
+            "common_wrapper.c",
             "pack_int8.c",
             "conv1x1_int8.c",
             "matmul_int8.c",
@@ -64,18 +67,27 @@ int Conv2D1x1Int8Coder::DoCode(CoderContext *const context) {
             "conv1x1_init_int8_wrapper.c",
             "conv1x1_run_int8_wrapper.c",
             "conv1x1_base.c",
-          },
-          {
-            "MatmulInt8Opt.S",
           });
-
-  if (target_ == kARM64) {
-    Collect(context, {}, {},
-            {
-              "MatmulDpInt8Opt.S",
-            });
+  if (target == kARM32 || target == kARM64) {
+    Collect(context, {}, {}, {"MatmulInt8Opt.S", "PreSum4x16Int8Pert.S"});
   }
+  if (target == kARM64) {
+    Collect(context, {"wrapper/base/optimize_handler_wrapper.h"}, {"optimize_handler_wrapper.c"},
+            {"MatmulDpInt8Opt.S"});
+  }
+}
 
+void CodeConv1x1Task(NNaclInt8Serializer *code, bool parallel, const std::string &task, const std::string &threads) {
+  if (parallel) {
+    code->CodeFunction(kParallelLaunch, task, kRunArgsAddr, threads);
+  } else {
+    code->CodeFunction(task, kRunArgsAddr, kDefaultTaskId, kLhsScale, kRhsScale);
+  }
+}
+}  // namespace
+
+int Conv2D1x1Int8Coder::DoCode(CoderContext *const context) {
+  CollectConv1x1Files(context, target_);
   nnacl::NNaclInt8Serializer code;
 
   code.CodeStruct("conv_param", *conv_param_);
@@ -96,11 +108,7 @@ int Conv2D1x1Int8Coder::DoCode(CoderContext *const context) {
   code << "if (args.parallel_by_oc_) {\n";
   /* input transpose and input sum */
   code << "if (GetSupportOptFlag()) {\n";
-  if (support_parallel_) {
-    code.CodeFunction(kParallelLaunch, "OcOptPre", kRunArgsAddr, "args.thread_count_hw");
-  } else {
-    code.CodeFunction("OcOptPre", kRunArgsAddr, kDefaultTaskId, kLhsScale, kRhsScale);
-  }
+  CodeConv1x1Task(&code, support_parallel_, "OcOptPre", "args.thread_count_hw");
   code << "} else {\n";
   code << "RowMajor2Row16x4MajorInt8(args.input_ptr_, args.packed_input_, args.matmul_param_->row_, "
           "args.matmul_param_->deep_);\n";
@@ -115,32 +123,16 @@ int Conv2D1x1Int8Coder::DoCode(CoderContext *const context) {
   code << "}\n";
   /* matmul parallel by oc */
   code << "if (GetSupportOptFlag()) {\n";
-  if (support_parallel_) {
-    code.CodeFunction(kParallelLaunch, "RunArm64OptOc", kRunArgsAddr, "args.thread_count_oc");
-  } else {
-    code.CodeFunction("RunArm64OptOc", kRunArgsAddr, kDefaultTaskId, kLhsScale, kRhsScale);
-  }
+  CodeConv1x1Task(&code, support_parallel_, "RunArm64OptOc", "args.thread_count_oc");
   code << "} else {\n";
-  if (support_parallel_) {
-    code.CodeFunction(kParallelLaunch, "RunArmOc", kRunArgsAddr, "args.thread_count_oc");
-  } else {
-    code.CodeFunction("RunArmOc", kRunArgsAddr, kDefaultTaskId, kLhsScale, kRhsScale);
-  }
+  CodeConv1x1Task(&code, support_parallel_, "RunArmOc", "args.thread_count_oc");
   code << "}\n";
   code << "} else {\n";
   /* matmul parallel by hw */
   code << "if (GetSupportOptFlag()) {\n";
-  if (support_parallel_) {
-    code.CodeFunction(kParallelLaunch, "RunArm64OptHw", kRunArgsAddr, "args.thread_count_hw");
-  } else {
-    code.CodeFunction("RunArm64OptHw", kRunArgsAddr, kDefaultTaskId, kLhsScale, kRhsScale);
-  }
+  CodeConv1x1Task(&code, support_parallel_, "RunArm64OptHw", "args.thread_count_hw");
   code << "} else {\n";
-  if (support_parallel_) {
-    code.CodeFunction(kParallelLaunch, "RunArmHw", kRunArgsAddr, "args.thread_count_hw");
-  } else {
-    code.CodeFunction("RunArmHw", kRunArgsAddr, kDefaultTaskId, kLhsScale, kRhsScale);
-  }
+  CodeConv1x1Task(&code, support_parallel_, "RunArmHw", "args.thread_count_hw");
   code << "}\n";
   code << "}\n";
   code << "}\n";

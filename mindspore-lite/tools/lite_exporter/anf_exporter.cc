@@ -243,12 +243,12 @@ int AnfExporter::ConvertOutputQuantParams(const std::unique_ptr<schema::MetaGrap
       continue;
     }
     auto quantization_param_list = GetValue<std::vector<QuantizationParamPtr>>(quantization_param_value);
-    if (quantization_param_list.empty()) {
-      MS_LOG(INFO) << "[output]node: " << dst_node->name << " output quant param Not exist.";
+    if (i >= quantization_param_list.size()) {
+      MS_LOG(INFO) << "No quantization parameter for output " << i << " of " << dst_node->name;
       continue;
     }
     if (output_tensor->quantParams.empty() && dst_node->quantType != schema::QuantType_QUANT_WEIGHT) {
-      auto quant_params = quant::ConvertQuantizationParamToQuantParamT(quantization_param_list.front());
+      auto quant_params = quant::ConvertQuantizationParamToQuantParamT(quantization_param_list[i]);
       for (auto quant_param : quant_params) {
         auto quant_param_ptr = std::make_unique<schema::QuantParamT>(quant_param);
         MS_LOG(DEBUG) << "node: " << output_tensor->name << " scale: " << quant_param_ptr->scale

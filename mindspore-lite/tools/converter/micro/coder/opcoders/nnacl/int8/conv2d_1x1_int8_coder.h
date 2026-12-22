@@ -21,7 +21,7 @@
 #include <string>
 #include <vector>
 #include "nnacl_c/conv_parameter.h"
-#include "wrapper/base/micro_parameter.h"
+#include "coder/wrapper/base/micro_parameter.h"
 
 namespace mindspore::lite::micro::nnacl {
 class Conv2D1x1Int8Coder final : public Conv2DBaseCoder {
@@ -58,7 +58,7 @@ class Conv2D1x1Int8Coder final : public Conv2DBaseCoder {
   int8_t *input_ptr_{nullptr};
   int8_t *output_ptr_{nullptr};
   size_t input_sum_size_{0};
-  MicroMatmulParameter *matmul_param_{nullptr};
+  std::unique_ptr<MicroMatmulParameter> matmul_param_;
   std::string matmul_func_;
   bool pre_trans_input_{false};
   bool support_optimize_{false};
