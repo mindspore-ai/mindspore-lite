@@ -28,13 +28,17 @@ from test_utils import ABNORMAL, gen, rel_err_metric, salted_rng, smoke_metrics
 OP = "FusedAddRmsNormSmoothQuant"
 
 Y_MAX_DIFF = 1
-# Constant-row patterns (every element of a row identical) put whole columns
-# on the SAME rounding boundary, so the +-1 LSB mismatch fraction is
-# gamma-draw-dependent and can legitimately pass a few percent either side
-# of the threshold; for those patterns the +-1 LSB hard gate is the contract
-# and the ratio is reported only. Rounding-mode regressions affect every
+# Constant-magnitude patterns (every element of a row has the same |value|,
+# either one sign or alternating) put whole columns on the SAME rounding
+# boundary, so the +-1 LSB mismatch fraction is gamma-draw dependent and can
+# legitimately pass a few percent either side of the threshold. Fully
+# degenerate edge patterns (all-zero / near-zero / sign-of-zero) only report
+# the ratio; for the alternating-sign pattern a loose bound is kept: Monte
+# Carlo over 20k seed salts peaks at ~6.5% on this hardware chain while a
+# broken rounding mode jumps to ~50%. Rounding-mode regressions affect every
 # pattern, so the non-degenerate 5% gate still catches them.
 Y_MISMATCH_RATIO = 0.05
+PATTERN_RATIO_THRESHOLDS = {"alt": 0.10}
 RATIO_EXEMPT_PATTERNS = ("zeros", "tiny", "constant", "ones", "neg_zero")
 SCALE_REL_ERR = 5e-3
 
@@ -110,8 +114,9 @@ def _make(runtime, name, x_shape, hidden, use_smooth, pattern="normal", seed=0):
             "res_out_max_abs_err": (float(diff.max()),
                                     float(diff.max()) <= 0.0 and nan_mismatch == 0),
             "y_max_lsb_diff": (int(yd.max()), int(yd.max()) <= Y_MAX_DIFF),
-            "y_mismatch_ratio": (y_ratio, y_ratio <= Y_MISMATCH_RATIO
-                                            or pattern in RATIO_EXEMPT_PATTERNS),
+            "y_mismatch_ratio": (
+                y_ratio, y_ratio <= PATTERN_RATIO_THRESHOLDS.get(pattern, Y_MISMATCH_RATIO)
+                or pattern in RATIO_EXEMPT_PATTERNS),
             "token_scale_max_rel_err": (ts_rel, ts_ok, f"<= {SCALE_REL_ERR}"),
             "token_scale_nonfinite_mismatch": (ts_nan, ts_nan == 0),
             # informational: overflow rows excluded from the token_scale gates
