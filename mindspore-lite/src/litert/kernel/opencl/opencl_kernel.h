@@ -298,6 +298,11 @@ class OpenCLKernel : public LiteKernel {
 
   virtual int CheckSpecs();
   virtual int CheckSpecsWithoutShape() { return RET_OK; }
+  // Whether this kernel can read/write image2d tensors stored in the "oversize" layout, which GpuTensorInfo
+  // selects when W * Slice exceeds CL_DEVICE_IMAGE2D_MAX_WIDTH. Kernels that address images with the normal
+  // layout (Y * Slice + slice, X) must keep the default (false) so that such nodes fall back to CPU.
+  virtual bool SupportOversizeImageInput() const { return false; }
+  virtual bool SupportOversizeImageOutput() const { return false; }
   virtual int InitWeights() { return RET_OK; }
   virtual int SetConstArgs() { return RET_OK; }
   virtual int SetGlobalLocal() { return RET_OK; }

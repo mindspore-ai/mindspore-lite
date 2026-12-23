@@ -32,6 +32,22 @@ __constant sampler_t smp_zero = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP 
   data.z = data.z > 0 ? data.z : data.z * alpha; \
   data.w = data.w > 0 ? data.w : data.w * alpha;
 
+#if FP16_ENABLE && defined(MS_FP32_ACCUMULATION)
+typedef float4 Accum4;
+#define TO_ACCUM4 convert_float4
+#else
+typedef FLT4 Accum4;
+#define TO_ACCUM4(x) (x)
+#endif
+
+inline Accum4 Accumulate4(Accum4 sum, FLT4 input, __global const FLT4 *weights) {
+  sum += TO_ACCUM4(weights[0]) * input.x;
+  sum += TO_ACCUM4(weights[1]) * input.y;
+  sum += TO_ACCUM4(weights[2]) * input.z;
+  sum += TO_ACCUM4(weights[3]) * input.w;
+  return sum;
+}
+
 __kernel void Conv2D_H1W1C1(__read_only image2d_t input, __write_only image2d_t output, __global FLT4 *weight,
                             __global FLT4 *bias, int4 input_shape, int4 output_shape, int4 kernel_stride, int4 pad,
                             int2 dilation, int act_type, float alpha) {
@@ -45,7 +61,7 @@ __kernel void Conv2D_H1W1C1(__read_only image2d_t input, __write_only image2d_t 
   int ow0 = ow + 0;
   int co_slice0 = co_slice + 0;
 
-  FLT4 out_h0_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
+  Accum4 sum_h0_w0_c0 = (Accum4)(0.0f);
 
   __global FLT4 *weight_ptr = weight + co_slice / BlockC * KH * KW * CI_SLICES * BlockC * CI_TILE;
 
@@ -61,17 +77,14 @@ __kernel void Conv2D_H1W1C1(__read_only image2d_t input, __write_only image2d_t 
         FLT4 in_h0_w0 = READ_IMAGE(input, smp_zero, (int2)(x_idx0, y_idx0));
         x_idx0++;
 
-        out_h0_w0_c0 += weight_ptr[0] * in_h0_w0.x;
-        out_h0_w0_c0 += weight_ptr[1] * in_h0_w0.y;
-        out_h0_w0_c0 += weight_ptr[2] * in_h0_w0.z;
-        out_h0_w0_c0 += weight_ptr[3] * in_h0_w0.w;
+        sum_h0_w0_c0 = Accumulate4(sum_h0_w0_c0, in_h0_w0, weight_ptr);
 
         weight_ptr += 4;
       }
     }
   }
 
-  out_h0_w0_c0 += bias[co_slice0];
+  FLT4 out_h0_w0_c0 = TO_FLT4(sum_h0_w0_c0 + TO_ACCUM4(bias[co_slice0]));
 
   if (act_type == ActivationType_RELU) {
     out_h0_w0_c0 = max(out_h0_w0_c0, (FLT4)(0.0f));
@@ -107,8 +120,8 @@ __kernel void Conv2D_H2W1C1(__read_only image2d_t input, __write_only image2d_t 
   int ow0 = ow + 0;
   int co_slice0 = co_slice + 0;
 
-  FLT4 out_h0_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
+  Accum4 sum_h0_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c0 = (Accum4)(0.0f);
 
   __global FLT4 *weight_ptr = weight + co_slice / BlockC * KH * KW * CI_SLICES * BlockC * CI_TILE;
 
@@ -129,22 +142,16 @@ __kernel void Conv2D_H2W1C1(__read_only image2d_t input, __write_only image2d_t 
         FLT4 in_h1_w0 = READ_IMAGE(input, smp_zero, (int2)(x_idx0, y_idx1));
         x_idx0++;
 
-        out_h0_w0_c0 += weight_ptr[0] * in_h0_w0.x;
-        out_h1_w0_c0 += weight_ptr[0] * in_h1_w0.x;
-        out_h0_w0_c0 += weight_ptr[1] * in_h0_w0.y;
-        out_h1_w0_c0 += weight_ptr[1] * in_h1_w0.y;
-        out_h0_w0_c0 += weight_ptr[2] * in_h0_w0.z;
-        out_h1_w0_c0 += weight_ptr[2] * in_h1_w0.z;
-        out_h0_w0_c0 += weight_ptr[3] * in_h0_w0.w;
-        out_h1_w0_c0 += weight_ptr[3] * in_h1_w0.w;
+        sum_h0_w0_c0 = Accumulate4(sum_h0_w0_c0, in_h0_w0, weight_ptr);
+        sum_h1_w0_c0 = Accumulate4(sum_h1_w0_c0, in_h1_w0, weight_ptr);
 
         weight_ptr += 4;
       }
     }
   }
 
-  out_h0_w0_c0 += bias[co_slice0];
-  out_h1_w0_c0 += bias[co_slice0];
+  FLT4 out_h0_w0_c0 = TO_FLT4(sum_h0_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w0_c0 = TO_FLT4(sum_h1_w0_c0 + TO_ACCUM4(bias[co_slice0]));
 
   if (act_type == ActivationType_RELU) {
     out_h0_w0_c0 = max(out_h0_w0_c0, (FLT4)(0.0f));
@@ -192,10 +199,10 @@ __kernel void Conv2D_H2W1C2(__read_only image2d_t input, __write_only image2d_t 
   int co_slice0 = co_slice + 0;
   int co_slice1 = co_slice + 1;
 
-  FLT4 out_h0_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h0_w0_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
+  Accum4 sum_h0_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h0_w0_c1 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c1 = (Accum4)(0.0f);
 
   __global FLT4 *weight_ptr = weight + co_slice / BlockC * KH * KW * CI_SLICES * BlockC * CI_TILE;
 
@@ -216,33 +223,21 @@ __kernel void Conv2D_H2W1C2(__read_only image2d_t input, __write_only image2d_t 
         FLT4 in_h1_w0 = READ_IMAGE(input, smp_zero, (int2)(x_idx0, y_idx1));
         x_idx0++;
 
-        out_h0_w0_c0 += weight_ptr[0] * in_h0_w0.x;
-        out_h1_w0_c0 += weight_ptr[0] * in_h1_w0.x;
-        out_h0_w0_c0 += weight_ptr[1] * in_h0_w0.y;
-        out_h1_w0_c0 += weight_ptr[1] * in_h1_w0.y;
-        out_h0_w0_c0 += weight_ptr[2] * in_h0_w0.z;
-        out_h1_w0_c0 += weight_ptr[2] * in_h1_w0.z;
-        out_h0_w0_c0 += weight_ptr[3] * in_h0_w0.w;
-        out_h1_w0_c0 += weight_ptr[3] * in_h1_w0.w;
+        sum_h0_w0_c0 = Accumulate4(sum_h0_w0_c0, in_h0_w0, weight_ptr);
+        sum_h1_w0_c0 = Accumulate4(sum_h1_w0_c0, in_h1_w0, weight_ptr);
 
-        out_h0_w0_c1 += weight_ptr[4] * in_h0_w0.x;
-        out_h1_w0_c1 += weight_ptr[4] * in_h1_w0.x;
-        out_h0_w0_c1 += weight_ptr[5] * in_h0_w0.y;
-        out_h1_w0_c1 += weight_ptr[5] * in_h1_w0.y;
-        out_h0_w0_c1 += weight_ptr[6] * in_h0_w0.z;
-        out_h1_w0_c1 += weight_ptr[6] * in_h1_w0.z;
-        out_h0_w0_c1 += weight_ptr[7] * in_h0_w0.w;
-        out_h1_w0_c1 += weight_ptr[7] * in_h1_w0.w;
+        sum_h0_w0_c1 = Accumulate4(sum_h0_w0_c1, in_h0_w0, weight_ptr + 4);
+        sum_h1_w0_c1 = Accumulate4(sum_h1_w0_c1, in_h1_w0, weight_ptr + 4);
 
         weight_ptr += 8;
       }
     }
   }
 
-  out_h0_w0_c0 += bias[co_slice0];
-  out_h1_w0_c0 += bias[co_slice0];
-  out_h0_w0_c1 += bias[co_slice1];
-  out_h1_w0_c1 += bias[co_slice1];
+  FLT4 out_h0_w0_c0 = TO_FLT4(sum_h0_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w0_c0 = TO_FLT4(sum_h1_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h0_w0_c1 = TO_FLT4(sum_h0_w0_c1 + TO_ACCUM4(bias[co_slice1]));
+  FLT4 out_h1_w0_c1 = TO_FLT4(sum_h1_w0_c1 + TO_ACCUM4(bias[co_slice1]));
 
   if (act_type == ActivationType_RELU) {
     out_h0_w0_c0 = max(out_h0_w0_c0, (FLT4)(0.0f));
@@ -312,10 +307,10 @@ __kernel void Conv2D_H2W2C1(__read_only image2d_t input, __write_only image2d_t 
   int ow1 = ow + 1;
   int co_slice0 = co_slice + 0;
 
-  FLT4 out_h0_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h0_w1_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w1_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
+  Accum4 sum_h0_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h0_w1_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w1_c0 = (Accum4)(0.0f);
 
   __global FLT4 *weight_ptr = weight + co_slice / BlockC * KH * KW * CI_SLICES * BlockC * CI_TILE;
 
@@ -341,32 +336,20 @@ __kernel void Conv2D_H2W2C1(__read_only image2d_t input, __write_only image2d_t 
         x_idx0++;
         x_idx1++;
 
-        out_h0_w0_c0 += weight_ptr[0] * in_h0_w0.x;
-        out_h0_w1_c0 += weight_ptr[0] * in_h0_w1.x;
-        out_h1_w0_c0 += weight_ptr[0] * in_h1_w0.x;
-        out_h1_w1_c0 += weight_ptr[0] * in_h1_w1.x;
-        out_h0_w0_c0 += weight_ptr[1] * in_h0_w0.y;
-        out_h0_w1_c0 += weight_ptr[1] * in_h0_w1.y;
-        out_h1_w0_c0 += weight_ptr[1] * in_h1_w0.y;
-        out_h1_w1_c0 += weight_ptr[1] * in_h1_w1.y;
-        out_h0_w0_c0 += weight_ptr[2] * in_h0_w0.z;
-        out_h0_w1_c0 += weight_ptr[2] * in_h0_w1.z;
-        out_h1_w0_c0 += weight_ptr[2] * in_h1_w0.z;
-        out_h1_w1_c0 += weight_ptr[2] * in_h1_w1.z;
-        out_h0_w0_c0 += weight_ptr[3] * in_h0_w0.w;
-        out_h0_w1_c0 += weight_ptr[3] * in_h0_w1.w;
-        out_h1_w0_c0 += weight_ptr[3] * in_h1_w0.w;
-        out_h1_w1_c0 += weight_ptr[3] * in_h1_w1.w;
+        sum_h0_w0_c0 = Accumulate4(sum_h0_w0_c0, in_h0_w0, weight_ptr);
+        sum_h0_w1_c0 = Accumulate4(sum_h0_w1_c0, in_h0_w1, weight_ptr);
+        sum_h1_w0_c0 = Accumulate4(sum_h1_w0_c0, in_h1_w0, weight_ptr);
+        sum_h1_w1_c0 = Accumulate4(sum_h1_w1_c0, in_h1_w1, weight_ptr);
 
         weight_ptr += 4;
       }
     }
   }
 
-  out_h0_w0_c0 += bias[co_slice0];
-  out_h0_w1_c0 += bias[co_slice0];
-  out_h1_w0_c0 += bias[co_slice0];
-  out_h1_w1_c0 += bias[co_slice0];
+  FLT4 out_h0_w0_c0 = TO_FLT4(sum_h0_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h0_w1_c0 = TO_FLT4(sum_h0_w1_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w0_c0 = TO_FLT4(sum_h1_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w1_c0 = TO_FLT4(sum_h1_w1_c0 + TO_ACCUM4(bias[co_slice0]));
 
   if (act_type == ActivationType_RELU) {
     out_h0_w0_c0 = max(out_h0_w0_c0, (FLT4)(0.0f));
@@ -433,14 +416,14 @@ __kernel void Conv2D_H2W2C2(__read_only image2d_t input, __write_only image2d_t 
   int co_slice0 = co_slice + 0;
   int co_slice1 = co_slice + 1;
 
-  FLT4 out_h0_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h0_w1_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w1_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h0_w0_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h0_w1_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w1_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
+  Accum4 sum_h0_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h0_w1_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w1_c0 = (Accum4)(0.0f);
+  Accum4 sum_h0_w0_c1 = (Accum4)(0.0f);
+  Accum4 sum_h0_w1_c1 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c1 = (Accum4)(0.0f);
+  Accum4 sum_h1_w1_c1 = (Accum4)(0.0f);
 
   __global FLT4 *weight_ptr = weight + co_slice / BlockC * KH * KW * CI_SLICES * BlockC * CI_TILE;
 
@@ -466,53 +449,29 @@ __kernel void Conv2D_H2W2C2(__read_only image2d_t input, __write_only image2d_t 
         x_idx0++;
         x_idx1++;
 
-        out_h0_w0_c0 += weight_ptr[0] * in_h0_w0.x;
-        out_h0_w1_c0 += weight_ptr[0] * in_h0_w1.x;
-        out_h1_w0_c0 += weight_ptr[0] * in_h1_w0.x;
-        out_h1_w1_c0 += weight_ptr[0] * in_h1_w1.x;
-        out_h0_w0_c0 += weight_ptr[1] * in_h0_w0.y;
-        out_h0_w1_c0 += weight_ptr[1] * in_h0_w1.y;
-        out_h1_w0_c0 += weight_ptr[1] * in_h1_w0.y;
-        out_h1_w1_c0 += weight_ptr[1] * in_h1_w1.y;
-        out_h0_w0_c0 += weight_ptr[2] * in_h0_w0.z;
-        out_h0_w1_c0 += weight_ptr[2] * in_h0_w1.z;
-        out_h1_w0_c0 += weight_ptr[2] * in_h1_w0.z;
-        out_h1_w1_c0 += weight_ptr[2] * in_h1_w1.z;
-        out_h0_w0_c0 += weight_ptr[3] * in_h0_w0.w;
-        out_h0_w1_c0 += weight_ptr[3] * in_h0_w1.w;
-        out_h1_w0_c0 += weight_ptr[3] * in_h1_w0.w;
-        out_h1_w1_c0 += weight_ptr[3] * in_h1_w1.w;
+        sum_h0_w0_c0 = Accumulate4(sum_h0_w0_c0, in_h0_w0, weight_ptr);
+        sum_h0_w1_c0 = Accumulate4(sum_h0_w1_c0, in_h0_w1, weight_ptr);
+        sum_h1_w0_c0 = Accumulate4(sum_h1_w0_c0, in_h1_w0, weight_ptr);
+        sum_h1_w1_c0 = Accumulate4(sum_h1_w1_c0, in_h1_w1, weight_ptr);
 
-        out_h0_w0_c1 += weight_ptr[4] * in_h0_w0.x;
-        out_h0_w1_c1 += weight_ptr[4] * in_h0_w1.x;
-        out_h1_w0_c1 += weight_ptr[4] * in_h1_w0.x;
-        out_h1_w1_c1 += weight_ptr[4] * in_h1_w1.x;
-        out_h0_w0_c1 += weight_ptr[5] * in_h0_w0.y;
-        out_h0_w1_c1 += weight_ptr[5] * in_h0_w1.y;
-        out_h1_w0_c1 += weight_ptr[5] * in_h1_w0.y;
-        out_h1_w1_c1 += weight_ptr[5] * in_h1_w1.y;
-        out_h0_w0_c1 += weight_ptr[6] * in_h0_w0.z;
-        out_h0_w1_c1 += weight_ptr[6] * in_h0_w1.z;
-        out_h1_w0_c1 += weight_ptr[6] * in_h1_w0.z;
-        out_h1_w1_c1 += weight_ptr[6] * in_h1_w1.z;
-        out_h0_w0_c1 += weight_ptr[7] * in_h0_w0.w;
-        out_h0_w1_c1 += weight_ptr[7] * in_h0_w1.w;
-        out_h1_w0_c1 += weight_ptr[7] * in_h1_w0.w;
-        out_h1_w1_c1 += weight_ptr[7] * in_h1_w1.w;
+        sum_h0_w0_c1 = Accumulate4(sum_h0_w0_c1, in_h0_w0, weight_ptr + 4);
+        sum_h0_w1_c1 = Accumulate4(sum_h0_w1_c1, in_h0_w1, weight_ptr + 4);
+        sum_h1_w0_c1 = Accumulate4(sum_h1_w0_c1, in_h1_w0, weight_ptr + 4);
+        sum_h1_w1_c1 = Accumulate4(sum_h1_w1_c1, in_h1_w1, weight_ptr + 4);
 
         weight_ptr += 8;
       }
     }
   }
 
-  out_h0_w0_c0 += bias[co_slice0];
-  out_h0_w1_c0 += bias[co_slice0];
-  out_h1_w0_c0 += bias[co_slice0];
-  out_h1_w1_c0 += bias[co_slice0];
-  out_h0_w0_c1 += bias[co_slice1];
-  out_h0_w1_c1 += bias[co_slice1];
-  out_h1_w0_c1 += bias[co_slice1];
-  out_h1_w1_c1 += bias[co_slice1];
+  FLT4 out_h0_w0_c0 = TO_FLT4(sum_h0_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h0_w1_c0 = TO_FLT4(sum_h0_w1_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w0_c0 = TO_FLT4(sum_h1_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w1_c0 = TO_FLT4(sum_h1_w1_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h0_w0_c1 = TO_FLT4(sum_h0_w0_c1 + TO_ACCUM4(bias[co_slice1]));
+  FLT4 out_h0_w1_c1 = TO_FLT4(sum_h0_w1_c1 + TO_ACCUM4(bias[co_slice1]));
+  FLT4 out_h1_w0_c1 = TO_FLT4(sum_h1_w0_c1 + TO_ACCUM4(bias[co_slice1]));
+  FLT4 out_h1_w1_c1 = TO_FLT4(sum_h1_w1_c1 + TO_ACCUM4(bias[co_slice1]));
 
   if (act_type == ActivationType_RELU) {
     out_h0_w0_c0 = max(out_h0_w0_c0, (FLT4)(0.0f));
@@ -792,7 +751,7 @@ __kernel void Conv2D_H1W1C1_1x1(__read_only image2d_t input, __write_only image2
   int ow0 = ow + 0;
   int co_slice0 = co_slice + 0;
 
-  FLT4 out_h0_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
+  Accum4 sum_h0_w0_c0 = (Accum4)(0.0f);
 
   __global FLT4 *weight_ptr = weight + co_slice / BlockC * KH * KW * CI_SLICES * BlockC * CI_TILE;
 
@@ -806,15 +765,12 @@ __kernel void Conv2D_H1W1C1_1x1(__read_only image2d_t input, __write_only image2
     FLT4 in_h0_w0 = READ_IMAGE(input, smp_zero, (int2)(x_idx0, y_idx0));
     x_idx0++;
 
-    out_h0_w0_c0 += weight_ptr[0] * in_h0_w0.x;
-    out_h0_w0_c0 += weight_ptr[1] * in_h0_w0.y;
-    out_h0_w0_c0 += weight_ptr[2] * in_h0_w0.z;
-    out_h0_w0_c0 += weight_ptr[3] * in_h0_w0.w;
+    sum_h0_w0_c0 = Accumulate4(sum_h0_w0_c0, in_h0_w0, weight_ptr);
 
     weight_ptr += 4;
   }
 
-  out_h0_w0_c0 += bias[co_slice0];
+  FLT4 out_h0_w0_c0 = TO_FLT4(sum_h0_w0_c0 + TO_ACCUM4(bias[co_slice0]));
 
   if (act_type == ActivationType_RELU) {
     out_h0_w0_c0 = max(out_h0_w0_c0, (FLT4)(0.0f));
@@ -850,8 +806,8 @@ __kernel void Conv2D_H2W1C1_1x1(__read_only image2d_t input, __write_only image2
   int ow0 = ow + 0;
   int co_slice0 = co_slice + 0;
 
-  FLT4 out_h0_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
+  Accum4 sum_h0_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c0 = (Accum4)(0.0f);
 
   __global FLT4 *weight_ptr = weight + co_slice / BlockC * KH * KW * CI_SLICES * BlockC * CI_TILE;
 
@@ -870,20 +826,14 @@ __kernel void Conv2D_H2W1C1_1x1(__read_only image2d_t input, __write_only image2
     FLT4 in_h1_w0 = READ_IMAGE(input, smp_zero, (int2)(x_idx0, y_idx1));
     x_idx0++;
 
-    out_h0_w0_c0 += weight_ptr[0] * in_h0_w0.x;
-    out_h1_w0_c0 += weight_ptr[0] * in_h1_w0.x;
-    out_h0_w0_c0 += weight_ptr[1] * in_h0_w0.y;
-    out_h1_w0_c0 += weight_ptr[1] * in_h1_w0.y;
-    out_h0_w0_c0 += weight_ptr[2] * in_h0_w0.z;
-    out_h1_w0_c0 += weight_ptr[2] * in_h1_w0.z;
-    out_h0_w0_c0 += weight_ptr[3] * in_h0_w0.w;
-    out_h1_w0_c0 += weight_ptr[3] * in_h1_w0.w;
+    sum_h0_w0_c0 = Accumulate4(sum_h0_w0_c0, in_h0_w0, weight_ptr);
+    sum_h1_w0_c0 = Accumulate4(sum_h1_w0_c0, in_h1_w0, weight_ptr);
 
     weight_ptr += 4;
   }
 
-  out_h0_w0_c0 += bias[co_slice0];
-  out_h1_w0_c0 += bias[co_slice0];
+  FLT4 out_h0_w0_c0 = TO_FLT4(sum_h0_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w0_c0 = TO_FLT4(sum_h1_w0_c0 + TO_ACCUM4(bias[co_slice0]));
 
   if (act_type == ActivationType_RELU) {
     out_h0_w0_c0 = max(out_h0_w0_c0, (FLT4)(0.0f));
@@ -931,10 +881,10 @@ __kernel void Conv2D_H2W1C2_1x1(__read_only image2d_t input, __write_only image2
   int co_slice0 = co_slice + 0;
   int co_slice1 = co_slice + 1;
 
-  FLT4 out_h0_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h0_w0_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
+  Accum4 sum_h0_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h0_w0_c1 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c1 = (Accum4)(0.0f);
 
   __global FLT4 *weight_ptr = weight + co_slice / BlockC * KH * KW * CI_SLICES * BlockC * CI_TILE;
 
@@ -953,31 +903,19 @@ __kernel void Conv2D_H2W1C2_1x1(__read_only image2d_t input, __write_only image2
     FLT4 in_h1_w0 = READ_IMAGE(input, smp_zero, (int2)(x_idx0, y_idx1));
     x_idx0++;
 
-    out_h0_w0_c0 += weight_ptr[0] * in_h0_w0.x;
-    out_h1_w0_c0 += weight_ptr[0] * in_h1_w0.x;
-    out_h0_w0_c0 += weight_ptr[1] * in_h0_w0.y;
-    out_h1_w0_c0 += weight_ptr[1] * in_h1_w0.y;
-    out_h0_w0_c0 += weight_ptr[2] * in_h0_w0.z;
-    out_h1_w0_c0 += weight_ptr[2] * in_h1_w0.z;
-    out_h0_w0_c0 += weight_ptr[3] * in_h0_w0.w;
-    out_h1_w0_c0 += weight_ptr[3] * in_h1_w0.w;
+    sum_h0_w0_c0 = Accumulate4(sum_h0_w0_c0, in_h0_w0, weight_ptr);
+    sum_h1_w0_c0 = Accumulate4(sum_h1_w0_c0, in_h1_w0, weight_ptr);
 
-    out_h0_w0_c1 += weight_ptr[4] * in_h0_w0.x;
-    out_h1_w0_c1 += weight_ptr[4] * in_h1_w0.x;
-    out_h0_w0_c1 += weight_ptr[5] * in_h0_w0.y;
-    out_h1_w0_c1 += weight_ptr[5] * in_h1_w0.y;
-    out_h0_w0_c1 += weight_ptr[6] * in_h0_w0.z;
-    out_h1_w0_c1 += weight_ptr[6] * in_h1_w0.z;
-    out_h0_w0_c1 += weight_ptr[7] * in_h0_w0.w;
-    out_h1_w0_c1 += weight_ptr[7] * in_h1_w0.w;
+    sum_h0_w0_c1 = Accumulate4(sum_h0_w0_c1, in_h0_w0, weight_ptr + 4);
+    sum_h1_w0_c1 = Accumulate4(sum_h1_w0_c1, in_h1_w0, weight_ptr + 4);
 
     weight_ptr += 8;
   }
 
-  out_h0_w0_c0 += bias[co_slice0];
-  out_h1_w0_c0 += bias[co_slice0];
-  out_h0_w0_c1 += bias[co_slice1];
-  out_h1_w0_c1 += bias[co_slice1];
+  FLT4 out_h0_w0_c0 = TO_FLT4(sum_h0_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w0_c0 = TO_FLT4(sum_h1_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h0_w0_c1 = TO_FLT4(sum_h0_w0_c1 + TO_ACCUM4(bias[co_slice1]));
+  FLT4 out_h1_w0_c1 = TO_FLT4(sum_h1_w0_c1 + TO_ACCUM4(bias[co_slice1]));
 
   if (act_type == ActivationType_RELU) {
     out_h0_w0_c0 = max(out_h0_w0_c0, (FLT4)(0.0f));
@@ -1047,10 +985,10 @@ __kernel void Conv2D_H2W2C1_1x1(__read_only image2d_t input, __write_only image2
   int ow1 = ow + 1;
   int co_slice0 = co_slice + 0;
 
-  FLT4 out_h0_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h0_w1_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w1_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
+  Accum4 sum_h0_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h0_w1_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w1_c0 = (Accum4)(0.0f);
 
   __global FLT4 *weight_ptr = weight + co_slice / BlockC * KH * KW * CI_SLICES * BlockC * CI_TILE;
 
@@ -1074,30 +1012,18 @@ __kernel void Conv2D_H2W2C1_1x1(__read_only image2d_t input, __write_only image2
     x_idx0++;
     x_idx1++;
 
-    out_h0_w0_c0 += weight_ptr[0] * in_h0_w0.x;
-    out_h0_w1_c0 += weight_ptr[0] * in_h0_w1.x;
-    out_h1_w0_c0 += weight_ptr[0] * in_h1_w0.x;
-    out_h1_w1_c0 += weight_ptr[0] * in_h1_w1.x;
-    out_h0_w0_c0 += weight_ptr[1] * in_h0_w0.y;
-    out_h0_w1_c0 += weight_ptr[1] * in_h0_w1.y;
-    out_h1_w0_c0 += weight_ptr[1] * in_h1_w0.y;
-    out_h1_w1_c0 += weight_ptr[1] * in_h1_w1.y;
-    out_h0_w0_c0 += weight_ptr[2] * in_h0_w0.z;
-    out_h0_w1_c0 += weight_ptr[2] * in_h0_w1.z;
-    out_h1_w0_c0 += weight_ptr[2] * in_h1_w0.z;
-    out_h1_w1_c0 += weight_ptr[2] * in_h1_w1.z;
-    out_h0_w0_c0 += weight_ptr[3] * in_h0_w0.w;
-    out_h0_w1_c0 += weight_ptr[3] * in_h0_w1.w;
-    out_h1_w0_c0 += weight_ptr[3] * in_h1_w0.w;
-    out_h1_w1_c0 += weight_ptr[3] * in_h1_w1.w;
+    sum_h0_w0_c0 = Accumulate4(sum_h0_w0_c0, in_h0_w0, weight_ptr);
+    sum_h0_w1_c0 = Accumulate4(sum_h0_w1_c0, in_h0_w1, weight_ptr);
+    sum_h1_w0_c0 = Accumulate4(sum_h1_w0_c0, in_h1_w0, weight_ptr);
+    sum_h1_w1_c0 = Accumulate4(sum_h1_w1_c0, in_h1_w1, weight_ptr);
 
     weight_ptr += 4;
   }
 
-  out_h0_w0_c0 += bias[co_slice0];
-  out_h0_w1_c0 += bias[co_slice0];
-  out_h1_w0_c0 += bias[co_slice0];
-  out_h1_w1_c0 += bias[co_slice0];
+  FLT4 out_h0_w0_c0 = TO_FLT4(sum_h0_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h0_w1_c0 = TO_FLT4(sum_h0_w1_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w0_c0 = TO_FLT4(sum_h1_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w1_c0 = TO_FLT4(sum_h1_w1_c0 + TO_ACCUM4(bias[co_slice0]));
 
   if (act_type == ActivationType_RELU) {
     out_h0_w0_c0 = max(out_h0_w0_c0, (FLT4)(0.0f));
@@ -1160,14 +1086,14 @@ __kernel void Conv2D_H2W2C2_1x1(__read_only image2d_t input, __write_only image2
   int co_slice0 = co_slice + 0;
   int co_slice1 = co_slice + 1;
 
-  FLT4 out_h0_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h0_w1_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w1_c0 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h0_w0_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h0_w1_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w0_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
-  FLT4 out_h1_w1_c1 = (FLT4)(0.0f, 0.0f, 0.0f, 0.0f);
+  Accum4 sum_h0_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h0_w1_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c0 = (Accum4)(0.0f);
+  Accum4 sum_h1_w1_c0 = (Accum4)(0.0f);
+  Accum4 sum_h0_w0_c1 = (Accum4)(0.0f);
+  Accum4 sum_h0_w1_c1 = (Accum4)(0.0f);
+  Accum4 sum_h1_w0_c1 = (Accum4)(0.0f);
+  Accum4 sum_h1_w1_c1 = (Accum4)(0.0f);
 
   __global FLT4 *weight_ptr = weight + co_slice / BlockC * KH * KW * CI_SLICES * BlockC * CI_TILE;
 
@@ -1191,51 +1117,27 @@ __kernel void Conv2D_H2W2C2_1x1(__read_only image2d_t input, __write_only image2
     x_idx0++;
     x_idx1++;
 
-    out_h0_w0_c0 += weight_ptr[0] * in_h0_w0.x;
-    out_h0_w1_c0 += weight_ptr[0] * in_h0_w1.x;
-    out_h1_w0_c0 += weight_ptr[0] * in_h1_w0.x;
-    out_h1_w1_c0 += weight_ptr[0] * in_h1_w1.x;
-    out_h0_w0_c0 += weight_ptr[1] * in_h0_w0.y;
-    out_h0_w1_c0 += weight_ptr[1] * in_h0_w1.y;
-    out_h1_w0_c0 += weight_ptr[1] * in_h1_w0.y;
-    out_h1_w1_c0 += weight_ptr[1] * in_h1_w1.y;
-    out_h0_w0_c0 += weight_ptr[2] * in_h0_w0.z;
-    out_h0_w1_c0 += weight_ptr[2] * in_h0_w1.z;
-    out_h1_w0_c0 += weight_ptr[2] * in_h1_w0.z;
-    out_h1_w1_c0 += weight_ptr[2] * in_h1_w1.z;
-    out_h0_w0_c0 += weight_ptr[3] * in_h0_w0.w;
-    out_h0_w1_c0 += weight_ptr[3] * in_h0_w1.w;
-    out_h1_w0_c0 += weight_ptr[3] * in_h1_w0.w;
-    out_h1_w1_c0 += weight_ptr[3] * in_h1_w1.w;
+    sum_h0_w0_c0 = Accumulate4(sum_h0_w0_c0, in_h0_w0, weight_ptr);
+    sum_h0_w1_c0 = Accumulate4(sum_h0_w1_c0, in_h0_w1, weight_ptr);
+    sum_h1_w0_c0 = Accumulate4(sum_h1_w0_c0, in_h1_w0, weight_ptr);
+    sum_h1_w1_c0 = Accumulate4(sum_h1_w1_c0, in_h1_w1, weight_ptr);
 
-    out_h0_w0_c1 += weight_ptr[4] * in_h0_w0.x;
-    out_h0_w1_c1 += weight_ptr[4] * in_h0_w1.x;
-    out_h1_w0_c1 += weight_ptr[4] * in_h1_w0.x;
-    out_h1_w1_c1 += weight_ptr[4] * in_h1_w1.x;
-    out_h0_w0_c1 += weight_ptr[5] * in_h0_w0.y;
-    out_h0_w1_c1 += weight_ptr[5] * in_h0_w1.y;
-    out_h1_w0_c1 += weight_ptr[5] * in_h1_w0.y;
-    out_h1_w1_c1 += weight_ptr[5] * in_h1_w1.y;
-    out_h0_w0_c1 += weight_ptr[6] * in_h0_w0.z;
-    out_h0_w1_c1 += weight_ptr[6] * in_h0_w1.z;
-    out_h1_w0_c1 += weight_ptr[6] * in_h1_w0.z;
-    out_h1_w1_c1 += weight_ptr[6] * in_h1_w1.z;
-    out_h0_w0_c1 += weight_ptr[7] * in_h0_w0.w;
-    out_h0_w1_c1 += weight_ptr[7] * in_h0_w1.w;
-    out_h1_w0_c1 += weight_ptr[7] * in_h1_w0.w;
-    out_h1_w1_c1 += weight_ptr[7] * in_h1_w1.w;
+    sum_h0_w0_c1 = Accumulate4(sum_h0_w0_c1, in_h0_w0, weight_ptr + 4);
+    sum_h0_w1_c1 = Accumulate4(sum_h0_w1_c1, in_h0_w1, weight_ptr + 4);
+    sum_h1_w0_c1 = Accumulate4(sum_h1_w0_c1, in_h1_w0, weight_ptr + 4);
+    sum_h1_w1_c1 = Accumulate4(sum_h1_w1_c1, in_h1_w1, weight_ptr + 4);
 
     weight_ptr += 8;
   }
 
-  out_h0_w0_c0 += bias[co_slice0];
-  out_h0_w1_c0 += bias[co_slice0];
-  out_h1_w0_c0 += bias[co_slice0];
-  out_h1_w1_c0 += bias[co_slice0];
-  out_h0_w0_c1 += bias[co_slice1];
-  out_h0_w1_c1 += bias[co_slice1];
-  out_h1_w0_c1 += bias[co_slice1];
-  out_h1_w1_c1 += bias[co_slice1];
+  FLT4 out_h0_w0_c0 = TO_FLT4(sum_h0_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h0_w1_c0 = TO_FLT4(sum_h0_w1_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w0_c0 = TO_FLT4(sum_h1_w0_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h1_w1_c0 = TO_FLT4(sum_h1_w1_c0 + TO_ACCUM4(bias[co_slice0]));
+  FLT4 out_h0_w0_c1 = TO_FLT4(sum_h0_w0_c1 + TO_ACCUM4(bias[co_slice1]));
+  FLT4 out_h0_w1_c1 = TO_FLT4(sum_h0_w1_c1 + TO_ACCUM4(bias[co_slice1]));
+  FLT4 out_h1_w0_c1 = TO_FLT4(sum_h1_w0_c1 + TO_ACCUM4(bias[co_slice1]));
+  FLT4 out_h1_w1_c1 = TO_FLT4(sum_h1_w1_c1 + TO_ACCUM4(bias[co_slice1]));
 
   if (act_type == ActivationType_RELU) {
     out_h0_w0_c0 = max(out_h0_w0_c0, (FLT4)(0.0f));

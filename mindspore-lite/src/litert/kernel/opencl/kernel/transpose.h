@@ -36,6 +36,7 @@ class TransposeOpenCLKernel : public OpenCLKernel {
   int CheckSpecs() override;
   int SetConstArgs() override;
   int SetGlobalLocal() override;
+  bool SupportOversizeImageInput() const override;
 
  private:
   TransposeType type_{TransposeType::AXIS0312};

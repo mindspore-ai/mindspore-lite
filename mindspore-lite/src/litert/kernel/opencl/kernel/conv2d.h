@@ -52,6 +52,7 @@ class Conv2DOpenCLKernel : public OpenCLKernel {
 
   int CheckSpecsWithoutShape() override;
   int CheckSpecs() override;
+  bool SupportOversizeImageOutput() const override { return true; }
   int Prepare() override;
   int InitWeights() override;
   int SetConstArgs() override;

@@ -31,6 +31,8 @@ class MatMulOpenCLKernel : public OpenCLKernel {
   int Run() override;
   int Prepare() override;
   int CheckSpecs() override;
+  bool SupportOversizeImageInput() const override { return batched_image_matmul_; }
+  bool SupportOversizeImageOutput() const override { return batched_image_matmul_; }
   int InitWeights() override;
   int SetConstArgs() override;
   int SetGlobalLocal() override;
@@ -50,6 +52,7 @@ class MatMulOpenCLKernel : public OpenCLKernel {
   void *stored_bias_{nullptr};
   static constexpr int MAX_DIMS{4};  // max supported matmul dims
   bool act_weight_{false};
+  bool batched_image_matmul_{false};
   std::vector<int> inShape{std::vector<int>(MAX_DIMS, 1)};
   std::vector<int> outShape{std::vector<int>(MAX_DIMS, 1)};
 

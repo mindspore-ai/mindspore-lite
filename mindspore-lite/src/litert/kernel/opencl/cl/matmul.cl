@@ -143,6 +143,10 @@ __kernel void MatMulActWeightTransposeB_4d(__read_only image2d_t input, __write_
   }
 }
 
+inline int2 MatMulImageCoord(int batch, int row, int slice, int rows, int slices) {
+  return rows * slices > MAX_IMAGE2D_WIDTH ? (int2)(slice, batch * rows + row) : (int2)(row * slices + slice, batch);
+}
+
 __kernel void MatMulActWeight_4d(__read_only image2d_t input, __write_only image2d_t output,
                                  __read_only image2d_t weight, __read_only image2d_t bias, int4 in_shape,
                                  int4 out_shape, int act_type) {
@@ -160,15 +164,12 @@ __kernel void MatMulActWeight_4d(__read_only image2d_t input, __write_only image
   bool inside = gidx < co4 && gidz < w && nh_index < n * h;
   FLT4 result = (FLT4)(0.0f);
   for (uint i = lidy; i < ci4 && inside; i += 4) {
-    FLT4 v = READ_IMAGE(input, smp_zero, (int2)(gidz * ci4 + i, nh_index));
-    FLT4 weight_value0 = READ_IMAGE(weight, smp_zero, (int2)(i * 4 * co4 + gidx, nh_index));
-    result += v.x * weight_value0;
-    FLT4 weight_value1 = READ_IMAGE(weight, smp_zero, (int2)((i * 4 + 1) * co4 + gidx, nh_index));
-    result += v.y * weight_value1;
-    FLT4 weight_value2 = READ_IMAGE(weight, smp_zero, (int2)((i * 4 + 2) * co4 + gidx, nh_index));
-    result += v.z * weight_value2;
-    FLT4 weight_value3 = READ_IMAGE(weight, smp_zero, (int2)((i * 4 + 3) * co4 + gidx, nh_index));
-    result += v.w * weight_value3;
+    FLT4 v = READ_IMAGE(input, smp_zero, MatMulImageCoord(nh_index, gidz, i, w, ci4));
+    int row = i * C4NUM;
+    result += v.x * READ_IMAGE(weight, smp_zero, MatMulImageCoord(nh_index, row, gidx, in_shape.w, co4));
+    result += v.y * READ_IMAGE(weight, smp_zero, MatMulImageCoord(nh_index, row + 1, gidx, in_shape.w, co4));
+    result += v.z * READ_IMAGE(weight, smp_zero, MatMulImageCoord(nh_index, row + 2, gidx, in_shape.w, co4));
+    result += v.w * READ_IMAGE(weight, smp_zero, MatMulImageCoord(nh_index, row + 3, gidx, in_shape.w, co4));
   }
   __local FLT4 temp[32][4];
   temp[lidx][lidy] = result;
@@ -189,6 +190,6 @@ __kernel void MatMulActWeight_4d(__read_only image2d_t input, __write_only image
       result = (FLT4)(1.f) / ((FLT4)(1.f) + exp(-result));
     }
 
-    WRITE_IMAGE(output, (int2)(gidz * co4 + gidx, nh_index), result);
+    WRITE_IMAGE(output, MatMulImageCoord(nh_index, gidz, gidx, w, co4), result);
   }
 }

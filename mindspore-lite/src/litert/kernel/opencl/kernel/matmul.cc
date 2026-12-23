@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <algorithm>
 #include <set>
 #include <string>
 #include <map>
@@ -67,10 +68,18 @@ int MatMulOpenCLKernel::CheckSpecs() {
   }
 
   enable_fp16_ = ocl_runtime_->GetFp16Enable();
-  if (in_tensors_[0]->shape().size() != out_tensors_[0]->shape().size() ||
-      in_tensors_[0]->shape().size() < DIMENSION_2D || in_tensors_[0]->shape().size() > DIMENSION_4D) {
+  const auto input = in_tensors_[0]->shape();
+  const auto output = out_tensors_[0]->shape();
+  if (input.size() != output.size() || input.size() < DIMENSION_2D || input.size() > DIMENSION_4D) {
     MS_LOG(WARNING) << "matmul only support input shape size= 2, 3 or 4.";
     return RET_ERROR;
+  }
+  batched_image_matmul_ = false;
+  if (act_weight_ && !transposeB && input.size() >= DIMENSION_3D && in_tensors_.size() == INPUT_TENSOR_SIZE_2) {
+    const auto weight = in_tensors_[1]->shape();
+    // In the folded layout a partial four-row weight read would cross into the next batch.
+    batched_image_matmul_ = input.back() % C4NUM == 0 && weight.size() == input.size() &&
+                            std::equal(input.begin(), input.end() - 2, weight.begin());
   }
   return RET_OK;
 }
