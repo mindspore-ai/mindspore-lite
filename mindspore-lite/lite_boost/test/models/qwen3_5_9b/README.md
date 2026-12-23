@@ -10,18 +10,25 @@ prefill + 32 步 greedy decode）与离线参考数据比对；性能用例跑
 | 文件 | 作用 |
 |------|------|
 | `test_qwen3_5_9b.py` | pytest 用例：`--mode accuracy` 比参考数据，`--mode perf` 跑时延 sweep |
-| `conftest.py` | `--model-dir` / `--reference` / `--tp` / `--parallel-mode` 等 fixture，torchrun 封装 |
 | `accuracy_runner.py` | torchrun 入口：`--mode reference` 生成参考数据，`--mode fused` 跑加速路径 |
 | `perf_runner.py` | torchrun 入口：prefill/decode sweep，也可单独当 benchmark 用 |
 | `presets.py` | 精度、性能两个 runner 共用的 `--opts` 预设，保证融合路径逐键一致 |
 | `accuracy_reference.npz` | 参考数据（文本 + 图片两套键，由 `accuracy_runner.py --mode reference` 生成） |
 
+fixture（`--model-dir` / `--reference` / `--tp` / `--parallel-mode` 等）由
+上层的共享插件 `test/liteboost_ci.py` 提供，本目录没有 `conftest.py`。
+精度用例的并行形态按用例固定（L0 为 1P 文本，使用 `--opts 1p` / `fuse_ffn`；
+下一轮 L1 计划枚举文本 TP-2 / CP-2、图片 1P，图片 TP-2 / CP-2 保留为手动
+用例），`--tp` / `--parallel-mode` 只对性能用例生效。
+
 ## 下载样例图片（仅重新生成参考数据时需要）
 
-仓库不附带图片。参考数据里已经固化了 processor 张量（`image_pixel_values`、
-`image_grid_thw`、`image_mm_token_type_ids` 等），精度用例直接重放这些张量，
-运行时不读图片文件；只有 `accuracy_runner.py --mode reference` 需要图片文件，
-并由 `--image` 显式给出。样例图来自
+仓库不附带图片。参考数据里固化的是**视觉塔输出**（`image_embeds`，float32）
+加占位符 `image_input_ids` / `image_attention_mask` / `image_grid_thw` /
+`image_mm_token_type_ids`：参考侧与加速侧都直接把这些 embedding 拼进语言塔，
+视觉塔只在离线生成参考时跑一次，精度用例运行时不读图片文件、也不跑视觉塔。
+这样 processor 或视觉权重的版本变化不会影响用例（两侧都不优化视觉塔）。
+只有 `accuracy_runner.py --mode reference` 需要图片文件，并由 `--image` 显式给出。样例图来自
 [cann-recipes-infer](https://gitcode.com/cann/cann-recipes-infer) 的
 `dataset/carrots.jpeg`（Apache-2.0），下载到任意路径（下例是 `/tmp`，换成你
 自己的路径）后把该路径传给 `--image`：
@@ -45,27 +52,25 @@ curl -L -o /tmp/carrots.jpeg \
 - 参考数据 `accuracy_reference.npz`：默认输入（文本 + 图片）的参考，放到
   `<root>/qwen3_5_9b/accuracy_reference.npz`，或用 `--reference` 指定。要用
   自己的输入做 A/B，按“用自己的输入做 A/B”生成一份即可。
-- 图片用例的输入（processor 张量）已经存在参考数据里，运行时不读图片文件。
+- 图片用例的输入（占位符张量与视觉 embedding）已经存在参考数据里，运行时不读
+  图片文件、不跑视觉塔。
 
 ## 运行方式
 
 在 `mindspore-lite/lite_boost` 目录下执行：
 
 ```bash
-# 精度：1P（文本 + 图片），参考数据显式给出
-python -m pytest test/models/qwen3_5_9b --mode accuracy -m ascend_a2 -s \
+# L0：1P 文本（--opts 1p，含 fuse_ffn；参考数据显式给出）
+python -m pytest test/models/qwen3_5_9b --mode accuracy -s \
+    -m "L0 and ascend_a2 and not perf" \
     --model-dir /path/to/Qwen3.5-9B \
     --reference /path/to/accuracy_reference.npz
 
-# 精度：TP-2 / CP-2（文本 + 图片）
-python -m pytest test/models/qwen3_5_9b --mode accuracy -m ascend_a2 -s \
+# 下一轮 L1：文本 TP-2 / CP-2、图片 1P（本 PR 尚未启用 L1 标记）
+python -m pytest test/models/qwen3_5_9b --mode accuracy -s \
+    -m "(L0 or L1) and ascend_a2 and not perf" \
     --model-dir /path/to/Qwen3.5-9B \
-    --reference /path/to/accuracy_reference.npz \
-    --tp 2 --parallel-mode tp --device-ids 0,1
-python -m pytest test/models/qwen3_5_9b --mode accuracy -m ascend_a2 -s \
-    --model-dir /path/to/Qwen3.5-9B \
-    --reference /path/to/accuracy_reference.npz \
-    --tp 2 --parallel-mode cp --device-ids 2,3
+    --reference /path/to/accuracy_reference.npz --device-ids 0,1
 
 # 性能：1P（默认），一次 sweep 覆盖 5 个文本 bucket + 3 个图片分辨率，只打印时延
 python -m pytest test/models/qwen3_5_9b --mode perf -m ascend_a2 -s \
@@ -114,9 +119,11 @@ python test/models/qwen3_5_9b/accuracy_runner.py --mode reference \
 ```
 
 参考数据来自未加速的 transformers 前向：文本在 host 上 float32，图片在 NPU 上
-bf16（视觉塔的 bf16 舍入远大于文本塔，float32 不能当图片真值）。不给
-`--image` 时只生成文本键，图片用例会报缺少 `image_logits`。换 checkpoint、换
-图或换 transformers 版本后需重新生成。
+bf16（视觉塔的 bf16 舍入远大于文本塔，float32 不能当图片真值）。图片半程的
+视觉塔只在这里跑一次，其输出转 float32 存进 npz（bf16→float32 无损），之后
+两侧都重放这份 embedding。不给 `--image` 时只生成文本键，图片用例会报缺少
+`image_logits`。换 checkpoint、换图或文本塔/框架版本变化后需重新生成；仅
+processor 或视觉权重的版本变化不再影响图片半程。
 
 ## 用自己的输入做 A/B
 
@@ -140,17 +147,22 @@ python test/models/qwen3_5_9b/accuracy_runner.py --mode reference \
 不决定性时后续 greedy 序列没有可比性。文本按内容原样 tokenize，不截断、不加
 chat template，长度不超过最大 bucket 2048。
 
-B 侧用 `--reference` 指到这份 npz，`-k` 只跑对应半程（下面是 1P；TP/CP 再按
-“运行方式”加 `--tp 2 --parallel-mode tp|cp --device-ids ...`）：
+B 侧用 `--reference` 指到这份 npz，`-k` 只跑对应半程。精度用例的并行形态由
+用例参数固定，`--tp` / `--parallel-mode` 不会改变精度用例；下面按用例名和参数化
+id 只选 1P（TP-2 / CP-2 用对应 id 过滤，例如
+`-k "test_text_logits_match_reference_parallel and tp2"` 或
+`-k "test_image_logits_match_reference and cp2"`）：
 
 ```bash
-# 文本
+# 文本 1P
 python -m pytest test/models/qwen3_5_9b --mode accuracy -m ascend_a2 -s \
-    --model-dir /path/to/Qwen3.5-9B --reference /tmp/ab_ref.npz -k end_to_end
+    --model-dir /path/to/Qwen3.5-9B --reference /tmp/ab_ref.npz \
+    -k "test_text_logits_match_reference and not parallel"
 
-# 图片
+# 图片 1P
 python -m pytest test/models/qwen3_5_9b --mode accuracy -m ascend_a2 -s \
-    --model-dir /path/to/Qwen3.5-9B --reference /tmp/ab_ref.npz -k image
+    --model-dir /path/to/Qwen3.5-9B --reference /tmp/ab_ref.npz \
+    -k "test_image_logits_match_reference and not tp2 and not cp2"
 ```
 
 `--max-new-tokens` 两侧必须一致（默认 32），`--opts` 默认 `mid`，1P 可用 `1p`。
@@ -165,9 +177,9 @@ python -m pytest test/models/qwen3_5_9b --mode accuracy -m ascend_a2 -s \
 | 全部位置 top-1 一致率 | >= 0.90 |
 | decode 32 步 greedy 序列 | 逐步比对；首个分歧步参考 margin < 1.0 记 near-tie 通过 |
 
-图片参考的 processor 张量与 image grid 都固存在 `accuracy_reference.npz` 里，
-vision token 数不会随 processor / transformers 版本变化；换图后重新生成参考
-即重新标定。
+图片参考的视觉 embedding、占位符 token 与 image grid 都固存在
+`accuracy_reference.npz` 里，vision token 数与视觉塔数值都不会随 processor /
+transformers 版本变化；换图后重新生成参考即重新标定。
 
 ## 性能用例
 
@@ -211,6 +223,7 @@ Ascend A2 280T、CANN 9.2.0、bf16、默认 `--opts mid`：
 | 场景 | cosine 均值 | decisive top-1 | 全位置 top-1 | decode |
 |------|------------:|---------------:|-------------:|-------:|
 | 1P 文本（64 token） | 0.999924 | 3/3 | 62/64 | 32/32 |
+| 1P 文本 + `fuse_ffn`（`--opts 1p`） | 0.999967 | 3/3 | 62/64 | 32/32 |
 | 1P 图片（727 token） | 0.999551 | 4/4 | 670/727 | 32/32 |
 | TP-2 文本 | 0.999957 | 3/3 | 62/64 | 32/32 |
 | CP-2 文本 | 0.999926 | 3/3 | 63/64 | 32/32 |

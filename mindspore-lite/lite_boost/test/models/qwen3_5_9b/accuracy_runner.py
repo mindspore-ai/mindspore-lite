@@ -38,8 +38,9 @@ prefill and decode graphs a request uses, and writes logits at the fixture's
 prefill positions, a top-1 id for every prompt position, and the greedy decode
 sequence (``--max-new-tokens`` ids).  ``--kind`` selects the keys it reads:
 ``text`` uses the fixture's ``input_ids`` so both sides see one prompt
-independent of the tokenizer version, ``image`` replays the stored processor
-tensors so both sides see one image independent of the processor version.
+independent of the tokenizer version, ``image`` replays the fixture's stored
+vision embeds (plus the placeholder ``input_ids`` and M-RoPE metadata) and
+skips the vision tower on both sides.
 
 To A/B the tester's own request, ``--mode reference`` accepts ``--text-file``
 (the prompt is used as-is, no truncation) next to ``--image``; the resulting
@@ -186,7 +187,7 @@ def _load_input_ids(args):
     return torch.tensor([ids], dtype=torch.long)
 
 
-def _decode_reference(model, inputs, max_new_tokens):
+def _decode_reference(model, max_new_tokens, prefill, first=None):
     """Greedy decode reference: the ids plus the margin that chose each one.
 
     A manual loop rather than ``model.generate``: the checkpoint's generation
@@ -197,11 +198,15 @@ def _decode_reference(model, inputs, max_new_tokens):
     flipped id is a real disagreement.  Entry ``i`` comes from the logits after
     ``i`` forwards, matching the pooled side's position numbering (position 0
     is the prefill token).
+
+    ``prefill`` returns the first forward's output (with cache).  ``first``
+    lets a caller that already ran it -- the image half replays its vision
+    embeds once and judges the same forward -- pass that output in instead.
     """
     tokens = []
     margins = []
     with torch.no_grad():
-        out = model(**inputs, use_cache=True)
+        out = prefill() if first is None else first
         cache = out.past_key_values
         step_logits = out.logits[0, -1].float()
         for position in range(max_new_tokens):
@@ -251,9 +256,44 @@ def _text_reference(args, model):
         "logits": logits[0].index_select(0, positions).numpy(),
         "top1": logits[0].argmax(-1).numpy().astype(np.int64),
     }
-    payload.update(_decode_reference(model, {"input_ids": input_ids},
-                                     args.max_new_tokens))
+    payload.update(_decode_reference(
+        model, args.max_new_tokens,
+        lambda: model(input_ids=input_ids, use_cache=True)))
     return payload
+
+
+def _replay_image_prefill(model, inputs, image_embeds):
+    """Stock forward on stored vision embeds, with the vision tower skipped.
+
+    Mirrors ``graph_decode._prepare_prefill_inputs``: embed the prompt,
+    splice the embeds into the placeholder span, build the M-RoPE positions
+    from ``input_ids`` + ``mm_token_type_ids`` + ``image_grid_thw`` (the model
+    cannot derive them from ``inputs_embeds`` alone), then run one forward.
+    Both fixture sides use this path, so the only thing the case measures is
+    the language tower LiteBoost actually changes.
+    """
+    text_model = model.model
+    device = image_embeds.device
+    input_ids = inputs["input_ids"].to(device)
+    attention_mask = inputs["attention_mask"].to(device)
+    inputs_embeds = text_model.get_input_embeddings()(input_ids)
+    image_mask, _ = text_model.get_placeholder_mask(
+        input_ids, inputs_embeds=inputs_embeds, image_features=image_embeds)
+    inputs_embeds = inputs_embeds.masked_scatter(
+        image_mask, image_embeds.to(inputs_embeds.dtype))
+    position_ids = text_model.compute_3d_position_ids(
+        input_ids=input_ids,
+        image_grid_thw=inputs["image_grid_thw"].to(device),
+        video_grid_thw=None,
+        inputs_embeds=inputs_embeds,
+        attention_mask=attention_mask,
+        past_key_values=None,
+        mm_token_type_ids=inputs["mm_token_type_ids"].to(device),
+    )
+    if isinstance(position_ids, tuple):
+        position_ids = position_ids[0]
+    return model(inputs_embeds=inputs_embeds, position_ids=position_ids,
+                 attention_mask=attention_mask, use_cache=True)
 
 
 def _image_reference(args):
@@ -267,6 +307,13 @@ def _image_reference(args):
     need a tolerance wide enough to hide real regressions, so the image
     baseline is the stock model in the arithmetic the deployment actually
     uses. LiteBoost still has to reproduce a run it did not produce.
+
+    The vision tower runs once here and only its output is frozen, as float32
+    (bf16 -> float32 is lossless): the fixture then replays the embeds on both
+    sides.  A fixture that stored pixel values instead would make the image
+    case depend on the processor and vision weights of whichever transformers
+    release generated it -- and neither side of the comparison is supposed to
+    be testing the tower.
     """
     import torch_npu  # noqa: F401  # pylint: disable=unused-import  (npu backend)
     from transformers import AutoModelForImageTextToText
@@ -279,29 +326,41 @@ def _image_reference(args):
     model = AutoModelForImageTextToText.from_pretrained(
         args.model_dir, dtype=torch.bfloat16, attn_implementation="eager",
         low_cpu_mem_usage=True).to(device).eval()
-    device_inputs = {name: tensor.to(device)
-                     for name, tensor in inputs.items()}
     start = time.time()
     with torch.no_grad():
-        logits = model(**device_inputs,
-                       use_cache=False).logits[0].float().cpu()
-    logger.info("reference: image prefill %d tokens in %.1fs (bf16, %s)",
-                length, time.time() - start, device)
+        image_embeds = torch.cat(
+            model.model.get_image_features(
+                inputs["pixel_values"].to(device),
+                inputs["image_grid_thw"].to(device),
+                return_dict=True).pooler_output, dim=0).float().cpu()
+    vision_seconds = time.time() - start
+    start = time.time()
+    with torch.no_grad():
+        prefill = _replay_image_prefill(
+            model, inputs, image_embeds.to(device))
+        logits = prefill.logits[0].float().cpu()
+    logger.info("reference: image prefill %d tokens in %.1fs (bf16, %s; "
+                "vision %d tokens in %.1fs, replayed from stored embeds)",
+                length, time.time() - start, device, image_embeds.shape[0],
+                vision_seconds)
 
     positions = sampled_positions(length)
-    payload = {IMAGE_KEY_MAP[name]: tensor.numpy()
-               for name, tensor in inputs.items()}
-    payload.update({
+    payload = {
+        "image_input_ids": inputs["input_ids"].numpy(),
+        "image_attention_mask": inputs["attention_mask"].numpy(),
+        "image_grid_thw": inputs["image_grid_thw"].numpy(),
+        "image_mm_token_type_ids": inputs["mm_token_type_ids"].numpy(),
+        "image_embeds": image_embeds.numpy(),
         "image_positions": positions.numpy(),
         "image_logits": logits.index_select(0, positions).numpy(),
         "image_top1": logits.argmax(-1).numpy().astype(np.int64),
         "image_prompt": np.asarray(DEFAULT_IMAGE_PROMPT),
         "image_source": np.asarray(os.path.basename(args.image)),
         "image_dtype": np.asarray("bfloat16"),
-    })
-    decode = _decode_reference(model, device_inputs, args.max_new_tokens)
-    for name, value in decode.items():
-        payload[f"image_{name}"] = value
+    }
+    decode = _decode_reference(model, args.max_new_tokens, prefill=None,
+                               first=prefill)
+    payload.update({f"image_{name}": value for name, value in decode.items()})
     return payload
 
 
@@ -464,6 +523,10 @@ def _run_fused(args):
             logits=all_logits[positions].numpy(),
             top1=all_logits.argmax(-1).numpy().astype(np.int64),
             decode_tokens=np.asarray(tokens, dtype=np.int64),
+            # Post-warmup replay timings, saved so the accuracy case can log
+            # the latency of the run it just judged; no case asserts on them.
+            prefill_seconds=np.array(timing.get("prefill_total", 0.0)),
+            decode_seconds=np.array(timing.get("decode_replay", 0.0)),
         )
         logger.info("saved logits %s at positions %s and %d decode tokens "
                     "(kind=%s, bucket=%s) from mode=fused to %s",

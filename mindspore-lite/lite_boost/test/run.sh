@@ -26,20 +26,21 @@
 #
 # 使用示例:
 #   # 仅运行 level0 级别用例（默认）
-#   sh run.sh -r /path/to/lite_boost-1.0.0-py3-none-any.whl
+#   sh run.sh -r /path/to/lite_boost-1.0.0-py3-none-any.whl -m /path/to/models
 #
 #   # 运行 level0 + level1 级别用例
-#   sh run.sh -r /path/to/lite_boost-1.0.0-py3-none-any.whl -l level1
+#   sh run.sh -r /path/to/lite_boost-1.0.0-py3-none-any.whl -l level1 -m /path/to/models
 #
-#   # 指定模型路径（该参数暂不使用，保留处理）
-#   sh run.sh -r /path/to/lite_boost-1.0.0-py3-none-any.whl -l level0 -m /path/models/hiai
+#   # 指定模型数据树根目录
+#   sh run.sh -r /path/to/lite_boost-1.0.0-py3-none-any.whl -l level0 -m /path/to/models
 #
 # 参数说明:
 #   -r : (必填) lite_boost 编译产出的 whl 包路径，支持传入目录或 whl 文件路径
 #   -l : (可选) 测试用例级别，默认 level0。取值说明:
 #        level0 - 仅执行 level0 级别用例（基础功能验证，PR 门禁触发）
 #        level1 - 执行 level0 + level1 全部用例（全量验证，夜间门禁触发）
-#   -m : (可选) 模型文件所在路径，当前版本 lite_boost 暂不依赖该参数，保留以备后续扩展
+#   -m : (可选) 模型数据树根目录（含 <model>/weights 与 accuracy_reference.npz）；
+#        未传时回退到环境变量 LITEBOOST_MODEL_ROOT，两者都未设置时脚本报错退出
 ###############################################################################
 
 #-----------------------------------------------------------------------------
@@ -50,7 +51,7 @@
 # 设置默认值
 # level 默认为 level0，即仅执行基础用例
 level="level0"
-# models_path 默认为空字符串，lite_boost 当前不依赖此参数
+# models_path 默认为空字符串
 models_path=""
 
 # 如果没有任何参数传入，打印使用说明并退出
@@ -79,9 +80,9 @@ while getopts "r:l:m:" opt; do
             echo "level (用例级别) 已设置为: ${level}"
             ;;
         m)
-            # 模型路径: 当前 lite_boost 暂未使用该参数，保留处理以待后续扩展
+            # 模型路径: 模型数据树根目录（含 <model>/weights 与 accuracy_reference.npz）
             models_path="${OPTARG}"
-            echo "models_path (模型路径) 已设置为: ${models_path} (当前版本暂未使用)"
+            echo "models_path (模型路径) 已设置为: ${models_path}"
             ;;
         ?)
             # 未知参数或缺少参数值时的错误处理
@@ -199,14 +200,16 @@ echo "------------------------------------------------------------------"
 # ascend_300iduo，默认不会被选中，需要时单独 `pytest -m ascend_300iduo` 触发）。
 default_hardware="ascend_a2"
 
+# perf 用例不进任何门禁: 它们的数字要和 README 基线按硬件逐项比对，由专门
+# 跑性能的作业负责，不是这里的 pass/fail。
 if [ "${level}" == "level0" ]; then
     # level0 级别: 仅执行标记为 L0 的用例（且为默认硬件 ascend_a2）
-    pytest_mark_expr="L0 and ${default_hardware}"
+    pytest_mark_expr="L0 and ${default_hardware} and not perf"
     echo "当前运行模式: level0 - 仅执行基础功能验证用例 (硬件: ${default_hardware})。"
 elif [ "${level}" == "level1" ]; then
     # level1 级别: 执行 L0 + L1 的全部用例（且为默认硬件 ascend_a2）
     # pytest -m 支持逻辑表达式，"(L0 or L1) and ascend_a2" 同时匹配级别与硬件
-    pytest_mark_expr="(L0 or L1) and ${default_hardware}"
+    pytest_mark_expr="(L0 or L1) and ${default_hardware} and not perf"
     echo "当前运行模式: level1 - 执行全部用例 (硬件: ${default_hardware})。"
 fi
 
@@ -231,7 +234,23 @@ if [[ "${MSLITE_ENABLE_COVERAGE}" == "on" || "${MSLITE_ENABLE_COVERAGE}" == "ON"
     MSLITE_COVERAGE_ARGS="-m coverage run --rcfile=${MSLITE_COVERAGE_FILE}"
 fi
 
-python3 ${MSLITE_COVERAGE_ARGS} -m pytest -v -ra -s -m "${pytest_mark_expr}" --tb=short "${SCRIPT_DIR}"
+# 组件用例（ops / parallel）、共享 harness 单测（test_liteboost_ci.py）、
+# 模型测试布局守护（models/test_layout.py）与 Qwen3.5-9B 模型用例。模型段
+# 显式收窄到 qwen3_5_9b 目录：qwen3_30b_a3b 等旧套件仍带 L0/L1 标记，但 CI
+# 未配置其 weights/reference，当前继续豁免，避免 L0/L1 收集到旧套件；后续迁移
+# 时再接入。模型数据树根目录优先取 -m，未传时回退到环境变量
+# LITEBOOST_MODEL_ROOT。
+if [ -n "${models_path}" ]; then
+    export LITEBOOST_MODEL_ROOT="${models_path}"
+fi
+if [ -z "${LITEBOOST_MODEL_ROOT}" ]; then
+    echo "错误: 请通过 -m 指定模型数据树根目录，或设置环境变量 LITEBOOST_MODEL_ROOT。"
+    exit 1
+fi
+python3 ${MSLITE_COVERAGE_ARGS} -m pytest -v -ra -s -m "${pytest_mark_expr}" \
+    --tb=short "${SCRIPT_DIR}/ops" "${SCRIPT_DIR}/parallel" \
+    "${SCRIPT_DIR}/test_liteboost_ci.py" "${SCRIPT_DIR}/models/test_layout.py" \
+    "${SCRIPT_DIR}/models/qwen3_5_9b"
 
 # 保存 pytest 的退出码
 # 0 表示全部用例通过，非 0 表示有失败或错误
