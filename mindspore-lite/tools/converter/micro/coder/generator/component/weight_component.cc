@@ -636,7 +636,7 @@ static int TrainWeightWriteManifest(FILE *manifest, size_t model_index) {
 }
 
 void SaveDataToNet(const std::unique_ptr<CoderContext> &ctx, const std::string &net_file, bool keep_weight,
-                   size_t *weight_size) {
+                   size_t *weight_size, std::map<Tensor *, size_t> *file_offsets) {
   std::ofstream net(net_file, std::ios::out | std::ios::trunc | std::ios::binary);
   MS_CHECK_TRUE_WITHOUT_RET(net.is_open(), "net file open failed!");
   std::vector<Tensor *> save_tensors;
@@ -658,6 +658,9 @@ void SaveDataToNet(const std::unique_ptr<CoderContext> &ctx, const std::string &
   size_t size = 0;
   for (auto tensor : save_tensors) {
     if ((CheckConstantTensor(tensor)) && tensor->data() != nullptr) {
+      if (file_offsets != nullptr) {
+        file_offsets->emplace(tensor, size);
+      }
       net.write(reinterpret_cast<const char *>(tensor->data()), tensor->Size());
       size += tensor->Size();
     }

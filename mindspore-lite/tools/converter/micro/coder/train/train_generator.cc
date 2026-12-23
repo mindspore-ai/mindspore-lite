@@ -47,6 +47,10 @@ void TrainGenerator::CodeNetExecuteFunc(std::ofstream &ofs) {
     ofs << "  SetSpinCountMinValue();\n";
   }
 
+  if (config_->uses_legacy_train_graph()) {
+    // The embedded optimizer updates raw weights. Refresh packed copies for the next forward pass.
+    ofs << "  if (compute_loss) return RepackTrainWeight" << ctx_->GetCurModelIndex() << "();\n";
+  }
   ofs << "  return RET_OK;\n";
   ofs << "}\n\n";
 

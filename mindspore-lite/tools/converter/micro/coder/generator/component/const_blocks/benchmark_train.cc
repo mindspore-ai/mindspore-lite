@@ -681,7 +681,7 @@ void usage() {
     "-- mindspore benchmark_train params usage:\n"
     "args[0]: executable file\n"
     "args[1]: inputs binary file\n"
-    "args[2]: reserved (the model uses its built-in weights)\n"
+    "args[2]: model weight binary file (omit or use - for built-in weights)\n"
     "args[3]: loop count for performance test (0 skips timing)\n"
     "args[4]: calibration file\n"
     "args[5]: runtime thread num, default is 1\n"
@@ -754,14 +754,24 @@ int main(int argc, const char **argv) {
 )RAW";
 
 constexpr char kLegacyBenchmarkLoad[] = R"RAW(
-  MSModelHandle model_handle = MSModelCreate();
-  int ret = MSModelBuild(model_handle, NULL, 0, kMSModelTypeMindIR, ms_context_handle);
-  MSContextDestroy(&ms_context_handle);
-  if (ret != kMSStatusSuccess) {
-    MSModelDestroy(&model_handle);
-    return ret;
+  void *weights = NULL;
+  int weight_size = 0;
+  if (argc >= 3 && strcmp(argv[2], "-") != 0) {
+    struct stat info;
+    if (stat(argv[2], &info) != 0 || info.st_size <= 0 || info.st_size > INT_MAX) {
+      MSContextDestroy(&ms_context_handle);
+      return kMSStatusLiteInputParamInvalid;
+    }
+    weights = ReadInputData(argv[2], &weight_size);
+    if (weights == NULL) {
+      MSContextDestroy(&ms_context_handle);
+      return kMSStatusLiteInputParamInvalid;
+    }
   }
-  ret = MSModelLoadWeight(model_handle, NULL);
+  MSModelHandle model_handle = MSModelCreate();
+  int ret = MSModelBuild(model_handle, weights, weight_size, kMSModelTypeMindIR, ms_context_handle);
+  free(weights);
+  MSContextDestroy(&ms_context_handle);
   if (ret != kMSStatusSuccess) {
     MSModelDestroy(&model_handle);
     return ret;

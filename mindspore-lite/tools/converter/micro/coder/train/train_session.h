@@ -46,7 +46,7 @@ class CoderTrainSession : public CoderSession {
   int AssignSyntheticLossOutputs();
   int UpdateCodeBlocksWithFlag();
   int PassArgsToContext(const std::string &model_name) override;
-  void FindEvalCoders(OperatorCoder *coder);
+  int FindEvalCoders(OperatorCoder *coder, bool legacy);
   int BuildTrainingGraph();
   int BuildTrainingMemoryPlan();
   int AppendTrainNodeScratchObjects();

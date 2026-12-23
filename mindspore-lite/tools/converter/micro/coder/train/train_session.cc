@@ -372,19 +372,26 @@ int CoderTrainSession::PassArgsToContext(const std::string &model_name) {
   return ret;
 }
 
-void CoderTrainSession::FindEvalCoders(OperatorCoder *coder) {
-  if (coder == nullptr) {
-    return;
+int CoderTrainSession::FindEvalCoders(OperatorCoder *coder, bool legacy) {
+  if (coder == nullptr || std::find(eval_op_coders_.begin(), eval_op_coders_.end(), coder) != eval_op_coders_.end()) {
+    return RET_OK;
   }
-  if (std::find(eval_op_coders_.begin(), eval_op_coders_.end(), coder) ==
-      eval_op_coders_.end()) {  // kernel is not already in vector
-    for (auto in_coder : coder->input_ops()) {
-      FindEvalCoders(in_coder);
-    }
-    if (!IsLossCoder(coder)) {
-      eval_op_coders_.emplace_back(coder);
+  // Check before filtering loss nodes, including those reached through intermediate operators.
+  const bool is_loss = IsLossCoder(coder);
+  if (legacy && (is_loss || IsMaskOutput(coder) || IsGradCoder(coder))) {
+    MS_LOG(ERROR) << "Legacy eval depends on a training node: " << coder->name();
+    return RET_NOT_SUPPORT;
+  }
+  for (auto *input : coder->input_ops()) {
+    int ret = FindEvalCoders(input, legacy);
+    if (ret != RET_OK) {
+      return ret;
     }
   }
+  if (!is_loss) {
+    eval_op_coders_.emplace_back(coder);
+  }
+  return RET_OK;
 }
 
 int CoderTrainSession::BuildTrainingGraph() {
@@ -558,6 +565,7 @@ int CoderTrainSession::CompileTrainNodeCoders() {
 }
 
 int CoderTrainSession::CompileEvalCoders(const std::map<std::string, std::vector<Tensor *>> &eval_outputs_map) {
+  const bool legacy = Configurator::GetInstance()->uses_legacy_train_graph();
   eval_op_coders_.clear();
   for (const auto &item : eval_outputs_map) {
     std::string kernel_name = item.first;
@@ -565,9 +573,17 @@ int CoderTrainSession::CompileEvalCoders(const std::map<std::string, std::vector
                              [&kernel_name](const OperatorCoder *coder) { return (coder->name() == kernel_name); });
     MS_CHECK_TRUE_MSG(iter != output_plumbing_coders_.end(), RET_ERROR, "can't find output coder in Eval mode.");
     MS_CHECK_TRUE_MSG(*iter != nullptr, RET_ERROR, "find output coder in Eval mode.");
-    (void)FindEvalCoders(*iter);
+    int ret = FindEvalCoders(*iter, legacy);
+    if (ret != RET_OK) {
+      return ret;
+    }
   }
-  if (eval_op_coders_.empty()) {
+  if (legacy) {
+    if (eval_op_coders_.empty()) {
+      MS_LOG(ERROR) << "No forward operators found for legacy eval.";
+      return RET_NOT_SUPPORT;
+    }
+  } else if (eval_op_coders_.empty()) {
     eval_op_coders_ = output_plumbing_coders_;
   }
   return RET_OK;

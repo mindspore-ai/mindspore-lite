@@ -365,7 +365,7 @@ void CodeLoadTrainWeightState(std::ofstream &ofs, const int model_index) {
 }
 
 void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx,
-                                const Configurator &config) {
+                                const Configurator &config, const std::map<Tensor *, size_t> &file_offsets) {
   bool isStaticAlloc = (config.allocate_memory_type() == AllocateMemoryType::kStatic);
   if (isStaticAlloc) {
     ofs << "static size_t PackWeightSize" << ctx->GetCurModelIndex() << "(void) {\n";
@@ -393,6 +393,7 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
   size_t params_num = 0;
   size_t offset = 0;
   std::string origins;
+  std::string net_offsets;
   std::string export_items;
   for (const auto &item : updatable_train_weights) {
     std::string name = item.first;
@@ -403,6 +404,11 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
     auto tensor_iter = tensors_map.find(tensor);
     const auto &runtime_name = tensor_iter->second;
     offset = TrainWeightAlignedOffset(offset);
+    if (config.uses_legacy_train_graph()) {
+      // net*.bin is contiguous, while mutable weights in RAM use aligned offsets.
+      const auto file_entry = file_offsets.find(tensor);
+      net_offsets += file_entry == file_offsets.end() ? "SIZE_MAX, " : std::to_string(file_entry->second) + ", ";
+    }
     origins += "  {(void **)&" + runtime_name + ", " + name + ", " + std::to_string(tensor->Size()) + ", " +
                std::to_string(offset) + "},\n";
     MS_CHECK_TRUE_WITHOUT_RET(tensor->shape().size() <= kTrainWeightExportMaxRank,
@@ -446,7 +452,7 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
       << "}\n\n";
 
   ofs << "/* Copy train weights into the RAM area used by forward/backward kernels. */\n";
-  ofs << "int LoadWeight" << ctx->GetCurModelIndex() << "(const void *weight_buffer) {\n"
+  ofs << "static int LoadTrainWeights(const void *weight_buffer, const size_t *file_offsets) {\n"
       << "  if (" << ctx->weight_name() << " == NULL) {\n"
       << "    return RET_ERROR;\n"
       << "  }\n"
@@ -457,7 +463,8 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
       << "    uint8_t *addr = " << ctx->weight_name() << " + model_params[i].offset;\n"
       << "    const void *src = model_params[i].default_addr;\n"
       << "    if (weight_buffer != NULL) {\n"
-      << "      src = (const uint8_t *)weight_buffer + model_params[i].offset;\n"
+      << "      size_t offset = file_offsets == NULL ? model_params[i].offset : file_offsets[i];\n"
+      << "      if (offset != SIZE_MAX) src = (const uint8_t *)weight_buffer + offset;\n"
       << "    }\n"
       << "    memcpy(addr, src, model_params[i].size);\n"
       << "    *model_params[i].addr = addr;\n"
@@ -472,8 +479,8 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
       << "  return PackTrainWeight" << ctx->GetCurModelIndex() << "();\n"
       << "}\n\n";
 
-  // Init only binds the runtime RAM weight area. LoadWeight* copies default or
-  // external weights later and repacks auxiliary weights that kernels consume.
+  ofs << "int LoadWeight" << ctx->GetCurModelIndex() << "(const void *weight_buffer) {\n"
+      << "  return LoadTrainWeights(weight_buffer, NULL);\n}\n\n";
   MS_CHECK_TRUE_WITHOUT_RET(ctx->train_weight_buffer_size() == 0 || !ctx->train_weight_buffer_addr().empty(),
                             "train weight buffer address is empty.");
   const std::string train_weight_buffer_addr =
@@ -501,7 +508,12 @@ void CodeWeightInitFuncForTrain(std::ofstream &ofs, const std::unique_ptr<CoderC
         << ");\n";
   }
 
-  ofs << "  return RET_OK;\n";
+  if (config.uses_legacy_train_graph()) {
+    ofs << "  static const size_t file_offsets[] = {" << net_offsets << "};\n"
+        << "  return LoadTrainWeights(weight_buffer, file_offsets);\n";
+  } else {
+    ofs << "  return RET_OK;\n";
+  }
   ofs << "}\n\n";
 }
 

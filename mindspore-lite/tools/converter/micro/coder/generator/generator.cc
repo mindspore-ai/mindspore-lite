@@ -783,6 +783,9 @@ int Generator::CodeMSModelImplement() {
     ofs << kEndExternCpp;
     return RET_OK;
   }
+  if (config_->uses_legacy_train_graph()) {
+    ofs << "#include <limits.h>\n";
+  }
   CodeMSModelDeclarations(ofs, isStaticAlloc);
   ofs << "static MicroModel gModel" << ctx_->GetCurModelIndex() << " = {.runtime_buffer = NULL,\n"
       << "                             .train_mode = false,\n"
@@ -791,9 +794,7 @@ int Generator::CodeMSModelImplement() {
   ofs << "                             .labels = {" << ctx_->graph_labels().size() << ", NULL},\n";
   ofs << "                             .build = MSModelBuild" << ctx_->GetCurModelIndex() << ",\n"
       << "                             .resize = MSModelResize" << ctx_->GetCurModelIndex() << ",\n";
-  if (!config_->uses_legacy_train_graph()) {
-    ofs << "                             .predict = MSModelPredict" << ctx_->GetCurModelIndex() << ",\n";
-  }
+  ofs << "                             .predict = MSModelPredict" << ctx_->GetCurModelIndex() << ",\n";
   if (config_->code_mode() == CodeMode::Train) {
     ofs << "                             .run_step = MSModelRunStep" << ctx_->GetCurModelIndex() << ",\n"
         << "                             .set_train_mode = MSModelSetTrainMode" << ctx_->GetCurModelIndex() << ",\n"
@@ -849,6 +850,7 @@ int Generator::CodeMSModelImplement() {
 }
 
 int Generator::CodeWeightFile() {
+  std::map<Tensor *, size_t> file_offsets;
   // weight header file
   std::string hfile = model_dir_ + net_weight_hfile_;
   std::ofstream hofs(hfile);
@@ -893,7 +895,8 @@ int Generator::CodeWeightFile() {
     cofs << "int *" << kShapePrefixName << " = 0; \n";
     cofs << "int *" << kOffsetPrefixName << " = 0; \n";
     std::string net_file = model_dir_ + "net" + std::to_string(ctx_->GetCurModelIndex()) + ".bin";
-    SaveDataToNet(ctx_, net_file, config_->keep_original_weight(), &weight_size_);
+    SaveDataToNet(ctx_, net_file, config_->keep_original_weight(), &weight_size_,
+                  config_->uses_legacy_train_graph() ? &file_offsets : nullptr);
     if (config_->code_mode() == CodeMode::Train) {
       CodeModelParamsData(cofs, ctx_->saved_weights());
     }
@@ -911,7 +914,7 @@ int Generator::CodeWeightFile() {
   CodeInitWeightState(hofs, ctx_->GetCurModelIndex());
   if (config_->code_mode() == CodeMode::Train) {
     CodeLoadTrainWeightState(hofs, ctx_->GetCurModelIndex());
-    CodeWeightInitFuncForTrain(cofs, ctx_, *config_);
+    CodeWeightInitFuncForTrain(cofs, ctx_, *config_, file_offsets);
     CodeExportWeightState(hofs, ctx_->GetCurModelIndex());
     CodeWeightExportFunc(cofs, ctx_, *config_);
   } else {

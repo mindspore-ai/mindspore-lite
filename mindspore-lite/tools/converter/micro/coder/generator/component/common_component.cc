@@ -87,10 +87,15 @@ void CodeMSModelResizeSymbolCheck(std::ofstream &ofs, const std::unique_ptr<Code
   }
 }
 
-void CodeMSModelPredictOutputTypes(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx, size_t outputs_num) {
+std::vector<Tensor *> PredictGraphOutputs(const CoderContext &ctx, const Configurator &config) {
+  return config.uses_legacy_train_graph() ? ctx.graph_eval_outputs() : ctx.graph_outputs();
+}
+
+void CodeMSModelPredictOutputTypes(std::ofstream &ofs, const std::vector<Tensor *> &outputs) {
+  const auto outputs_num = outputs.size();
   ofs << "  int cur_out_types[" << outputs_num << "] = {";
-  for (size_t i = 0; i < outputs_num; ++i) {
-    ofs << ctx->graph_outputs().at(i)->data_type() << ", ";
+  for (const auto *output : outputs) {
+    ofs << output->data_type() << ", ";
   }
   ofs << "};\n";
   ofs << "  bool out_type_changed[" << outputs_num << "] = {";
@@ -601,7 +606,12 @@ void CodeMSModelBuild(std::ofstream &ofs, const int modelIndex, const size_t wei
          "  if (model_data == NULL && data_size != 0) {\n"
          "    return kMSStatusLiteParamInvalid;\n"
          "  }\n";
-  if (config.changeable_weights_name().empty() && config.code_mode() != CodeMode::Train) {
+  if (config.uses_legacy_train_graph()) {
+    ofs << "  if (model_data != NULL && (data_size != " << weightSize
+        << " || data_size > INT_MAX)) {\n"
+           "    return kMSStatusLiteInputParamInvalid;\n"
+           "  }\n";
+  } else if (config.changeable_weights_name().empty() && config.code_mode() != CodeMode::Train) {
     ofs << "  if (data_size != " << weightSize
         << ") {\n"
            "    return kMSStatusLiteInputParamInvalid;\n"
@@ -617,6 +627,9 @@ void CodeMSModelBuild(std::ofstream &ofs, const int modelIndex, const size_t wei
   if (config.target() != kCortex_M && config.target() != kRiscV) {
     if (!isStaticAlloc) {
       ofs << "  ret = Init" << modelIndex << "((void*)model_data, data_size);\n";
+      if (config.uses_legacy_train_graph()) {
+        ofs << "  if (ret != RET_OK) return kMSStatusLiteError;\n";
+      }
     }
   } else {
     if (!isStaticAlloc) {
@@ -751,16 +764,16 @@ void CodeMSModelResize(std::ofstream &ofs, const std::unique_ptr<CoderContext> &
          "    return kMSStatusLiteParamInvalid;\n"
          "  }\n";
   }
-  auto &shape_templates = ctx->shape_templates();
-  if (shape_templates.empty()) {
-    MS_LOG(ERROR) << "shape_templates is empty";
-    ofs << "  return kMSStatusLiteNotSupport;\n"
-        << "}\n";
-    return;
-  }
   if (!config.dynamic_shape()) {
     ofs << "  return kMSStatusLiteNotSupport;\n";
   } else {
+    auto &shape_templates = ctx->shape_templates();
+    if (shape_templates.empty()) {
+      MS_LOG(ERROR) << "shape_templates is empty";
+      ofs << "  return kMSStatusLiteNotSupport;\n"
+          << "}\n";
+      return;
+    }
     ofs << "  MicroModel *micro_model = (MicroModel *)model;\n"
         << "  if (micro_model == NULL) {\n"
            "    return kMSStatusLiteNullptr;\n"
@@ -934,11 +947,12 @@ MSStatus MSModelResize(MSModelHandle model, const MSTensorHandleArray inputs, MS
 
 void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> &ctx, const Configurator &config) {
   auto predict_inputs = PredictGraphInputs(ctx->graph_inputs(), config);
+  const auto predict_outputs = PredictGraphOutputs(*ctx, config);
   if (config.micro_minimal()) {
     // ultra-slim minimal ABI: handles are raw data pointers owned by the caller
     auto idx = ctx->GetCurModelIndex();
     auto inputs_num = predict_inputs.size();
-    auto outputs_num = ctx->graph_outputs().size();
+    auto outputs_num = predict_outputs.size();
     auto tensor_map = ctx->tensors_map();
     ofs << "MSStatus MSModelPredict" << idx
         << "(MSModelHandle model, const MSTensorHandleArray inputs, MSTensorHandleArray *outputs,\n"
@@ -952,24 +966,24 @@ void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
     ofs << "  Execute" << idx << "();\n";
     ofs << "  const void *buffer[" << outputs_num << "] = {";
     for (size_t i = 0; i < outputs_num; ++i) {
-      auto out_str = ctx->tensor_addr(ctx->graph_outputs()[i]);
+      auto out_str = ctx->tensor_addr(predict_outputs[i]);
       if (out_str.empty()) {
-        ofs << tensor_map[ctx->graph_outputs()[i]] << ", ";
+        ofs << tensor_map[predict_outputs[i]] << ", ";
       } else {
         ofs << out_str << ", ";
       }
     }
     ofs << "};\n";
     for (size_t i = 0; i < outputs_num; ++i) {
-      ofs << "  memmove((void *)outputs->handle_list[" << i << "], buffer[" << i << "], "
-          << ctx->graph_outputs()[i]->Size() << ");\n";
+      ofs << "  memmove((void *)outputs->handle_list[" << i << "], buffer[" << i << "], " << predict_outputs[i]->Size()
+          << ");\n";
     }
     ofs << "  return kMSStatusSuccess;\n"
         << "}\n\n";
     return;
   }
   auto inputs_num = predict_inputs.size();
-  auto outputs_num = ctx->graph_outputs().size();
+  auto outputs_num = predict_outputs.size();
   bool isStaticAlloc = (config.allocate_memory_type() == AllocateMemoryType::kStatic);
   if (isStaticAlloc) {
     ofs << "MSStatus MSModelPredict" << ctx->GetCurModelIndex()
@@ -994,6 +1008,10 @@ void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
     return kMSStatusLiteMemoryFailed;
   }
 )RAW";
+  if (config.uses_legacy_train_graph()) {
+    // Legacy output handles describe the loss until the caller switches to eval mode.
+    ofs << "  if (micro_model->train_mode) return kMSStatusLiteNotSupport;\n";
+  }
   ofs << "  if (inputs.handle_num != " << inputs_num << ") {\n";
   ofs << "    return kMSStatusLiteParamInvalid;\n";
   ofs << "  }\n";
@@ -1068,7 +1086,7 @@ void CodeMSModelPredict(std::ofstream &ofs, const std::unique_ptr<CoderContext> 
         << "  }\n";
   }
   ofs << "\n";
-  CodeMSModelPredictOutputTypes(ofs, ctx, outputs_num);
+  CodeMSModelPredictOutputTypes(ofs, predict_outputs);
   ofs << "  MSStatus ret = CopyOutputsData" << ctx->GetCurModelIndex()
       << "(outputs, cur_out_types, out_type_changed);\n";
   if (config.target() != kCortex_M && config.target() != kRiscV && !config.dynamic_shape()) {
@@ -1137,6 +1155,8 @@ static void CodePredictionOutputTypeConversion(std::ofstream &ofs) {
       << "      Fp16CastToFp32((float16_t *)(buffer[i]), (float *)out_data, num);\n"
       << "      type_changed[i] = true;\n"
       << "    }\n"
+      << "#else\n"
+      << "    return kMSStatusLiteNotSupport;\n"
       << "#endif\n";
 }
 
@@ -1144,7 +1164,7 @@ void CodeCopyOutputsImplement(std::ofstream &ofs, const std::unique_ptr<CoderCon
                               const Configurator &config) {
   bool isStaticAlloc = (config.allocate_memory_type() == AllocateMemoryType::kStatic);
   auto tensor_map = ctx->tensors_map();
-  std::vector<Tensor *> outputs = ctx->graph_outputs();
+  const auto outputs = PredictGraphOutputs(*ctx, config);
   size_t outputs_size = outputs.size();
 
   if (isStaticAlloc) {
@@ -1170,7 +1190,7 @@ void CodeCopyOutputsImplement(std::ofstream &ofs, const std::unique_ptr<CoderCon
     }
   }
   ofs << "};\n";
-  const bool copy_training_outputs = config.code_mode() == CodeMode::Train && !config.uses_legacy_train_graph();
+  const bool copy_training_outputs = config.code_mode() == CodeMode::Train;
   if (copy_training_outputs) {
     CodePredictionOutputSizes(ofs, outputs);
   }
