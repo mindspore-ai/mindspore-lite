@@ -22,7 +22,7 @@
 #include <sstream>
 #include "register/tilingdata_base.h"
 #include "utils/inner_prompt_flash_attention_utils.h"
-#include "platform/soc_spec.h"
+#include "fia_npu_arch_compat.h"  // NOLINT(build/include_subdir)
 
 #ifdef ASCENDC_OP_TEST
 #define ASCENDC_EXTERN_C extern "C"

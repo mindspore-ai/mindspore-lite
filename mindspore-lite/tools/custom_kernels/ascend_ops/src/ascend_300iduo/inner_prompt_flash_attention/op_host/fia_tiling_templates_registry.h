@@ -21,7 +21,7 @@
 #include <memory>
 #include "fia_tiling_base.h"  // NOLINT(build/include_subdir)
 #include "utils/inner_prompt_flash_attention_utils.h"
-#include "platform/soc_spec.h"
+#include "fia_npu_arch_compat.h"  // NOLINT(build/include_subdir)
 
 namespace optiling {
 
@@ -93,7 +93,7 @@ class FiaTilingRegistry {
       return ge::GRAPH_FAILED;
     }
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
-    npuArch = static_cast<int32_t>(ascendcPlatform.GetCurNpuArch());
+    npuArch = GetCurNpuArchCompat(ascendcPlatform);
     OP_LOGI(context, "NpuArch is %d", npuArch);
     if (npuArch == static_cast<int32_t>(NpuArch::DAV_RESV)) {
       OPS_REPORT_VECTOR_INNER_ERR(op_type, "Do op tiling failed, cannot find npuArch.");

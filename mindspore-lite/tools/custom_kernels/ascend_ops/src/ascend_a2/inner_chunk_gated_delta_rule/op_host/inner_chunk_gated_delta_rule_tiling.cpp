@@ -38,6 +38,7 @@
 #include "register/op_def_registry.h"
 #include "tiling/platform/platform_ascendc.h"
 #include "version/cann_version.h"
+#include "chunk_gated_delta_rule_stride_compat.h"  // NOLINT(build/include_subdir)
 #include "../op_kernel/inner_chunk_gated_delta_rule_tiling_key.h"
 #if CANN_VERSION_NUM < 80600000
 #define SOC_VERSION_IS_NOT_950 true
@@ -614,14 +615,14 @@ ge::graphStatus InnerChunkGatedDeltaRuleTiling::GetScale() {
 }
 
 ge::graphStatus InnerChunkGatedDeltaRuleTiling::GetStrides() {
-  auto strideState = context_->GetInputStride(STATE_INDEX);
-  if (strideState != nullptr && strideState->GetDimNum() == STATE_DIM_NUM) {
-    tilingData_.stateStride0 = strideState->GetStride(0);
-    tilingData_.stateStride1 = strideState->GetStride(1);
-  } else {
-    tilingData_.stateStride1 = static_cast<uint64_t>(tilingData_.dk) * static_cast<uint64_t>(tilingData_.dv);
-    tilingData_.stateStride0 = static_cast<uint64_t>(tilingData_.nv) * tilingData_.stateStride1;
+  uint64_t stride0 = 0;
+  uint64_t stride1 = 0;
+  if (!QueryStateStride(context_, STATE_INDEX, STATE_DIM_NUM, stride0, stride1)) {
+    stride1 = static_cast<uint64_t>(tilingData_.dk) * static_cast<uint64_t>(tilingData_.dv);
+    stride0 = static_cast<uint64_t>(tilingData_.nv) * stride1;
   }
+  tilingData_.stateStride0 = stride0;
+  tilingData_.stateStride1 = stride1;
   return ge::GRAPH_SUCCESS;
 }
 
