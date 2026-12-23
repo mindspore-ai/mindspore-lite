@@ -214,7 +214,8 @@ class BaseCase:
 
     def __init__(self, name, op, args, outs, shape, check, decode=None,
                  repeat_check=True, expect_error=False, stress=0,
-                 stress_fn=None, seed=None, refs=None, query_only=False):
+                 stress_fn=None, stress_rotate=None, seed=None, refs=None,
+                 query_only=False):
         self.name = name
         self.op = op
         self.args = args
@@ -240,6 +241,28 @@ class BaseCase:
         # that restores the inputs and returns one clean launch's outputs; the
         # soak then compares those runs against each other.
         self.stress_fn = stress_fn
+        # Optional soak input rotation for read-only-input cases:
+        # (every, set_inputs).  Active only when an external --stress raises
+        # runs above the per-case floor, so the default CI soak keeps the
+        # original seed salt.  Every `every` launches, set_inputs(variant)
+        # loads a new input data variant onto the existing device tensors;
+        # the first launch under each variant is the bit-exact baseline.
+        # set_inputs(-1) restores the original inputs after the soak.
+        if stress_rotate is not None:
+            if not isinstance(stress_rotate, (tuple, list)) or \
+                    len(stress_rotate) != 2:
+                raise ValueError("stress_rotate must be (every, set_inputs)")
+            every, set_inputs = stress_rotate
+            if int(every) < 2:
+                raise ValueError(
+                    f"stress_rotate interval must be >= 2, got {every}")
+            if not callable(set_inputs):
+                raise TypeError("stress_rotate set_inputs must be callable")
+            if not repeat_check or stress_fn is not None:
+                raise ValueError(
+                    "stress_rotate requires repeat_check without stress_fn")
+            stress_rotate = (int(every), set_inputs)
+        self.stress_rotate = stress_rotate
         # Seed this case's data was generated from (with the run's seed salt);
         # printed and dumped on failure for exact reproduction.
         self.seed = seed
@@ -607,6 +630,58 @@ class AclnnRuntime:
             print(f"[DET] op={case.op} case={case.name} dump_failed={exc}")
 
     # ------------------------------------------------------------- reporting
+    def _repeat_check(self, case, tag):
+        """Launch twice and require bit-exact outputs; return (first, pass)."""
+        first = [_raw(tensor, case) for tensor in case.outs]
+        self.execute(case.op, case.args)
+        second = [_raw(tensor, case) for tensor in case.outs]
+        stable = all(_same(prev, curr) for prev, curr in zip(first, second))
+        worst = 0.0
+        for prev, curr in zip(first, second):
+            if prev.dtype.kind in "fiub" and prev.size:
+                worst = max(worst, float(np.abs(prev.astype(np.float64)
+                                                 - curr.astype(np.float64)).max()))
+        print(f"[ACC] {tag} metric=determinism_bit_exact value={int(stable)} "
+              f"tol=exact status={'PASS' if stable else 'FAIL'}")
+        if not stable:
+            self._dump_determinism(case, first, second)
+        return first, stable
+
+    def _soak(self, case, first, runs):
+        """Repeat launches bit-exactly; rotate inputs only for extended stress."""
+        mism = 0
+        rotate = case.stress_rotate
+        rotate_every = rotate[0] if rotate is not None else 0
+        set_inputs = (rotate[1] if rotate is not None and
+                      self.stress_runs > case.stress else None)
+        variant = 0
+        for idx in range(runs):
+            if set_inputs is not None and idx > 0 and \
+                    idx % rotate_every == 0:
+                variant += 1
+                set_inputs(variant)
+                self.execute(case.op, case.args)
+                first = [_raw(tensor, case) for tensor in case.outs]
+                continue
+            self.execute(case.op, case.args)
+            cur = [_raw(tensor, case) for tensor in case.outs]
+            mism += sum(0 if _same(prev, curr) else 1
+                        for prev, curr in zip(first, cur))
+        if set_inputs is not None:
+            set_inputs(-1)
+            self.execute(case.op, case.args)
+        return mism
+
+    def _soak_stress_fn(self, case, runs):
+        """Repeat the in-place stress hook and count mismatched tensors."""
+        first = case.stress_fn()
+        mism = 0
+        for _ in range(runs):
+            cur = case.stress_fn()
+            mism += sum(0 if _same(prev, curr) else 1
+                        for prev, curr in zip(first, cur))
+        return mism
+
     def run_case(self, case):
         """Run one case: functional, determinism, perf, accuracy; return pass."""
         tag = f"op={case.op} case={case.name} shape={case.shape}"
@@ -642,44 +717,25 @@ class AclnnRuntime:
 
         ok = True
         if case.repeat_check:
-            first = [_raw(tensor, case) for tensor in case.outs]
-            self.execute(case.op, case.args)
-            second = [_raw(tensor, case) for tensor in case.outs]
-            stable = all(_same(prev, curr) for prev, curr in zip(first, second))
-            worst = 0.0
-            for prev, curr in zip(first, second):
-                if prev.dtype.kind in "fiub" and prev.size:
-                    worst = max(worst, float(np.abs(prev.astype(np.float64)
-                                                     - curr.astype(np.float64)).max()))
-            print(f"[ACC] {tag} metric=determinism_bit_exact value={int(stable)} "
-                  f"tol=exact status={'PASS' if stable else 'FAIL'}")
-            if not stable:
-                ok = False
-                self._dump_determinism(case, first, second)
+            first, stable = self._repeat_check(case, tag)
+            ok = ok and stable
             # Soak: extra launches, each compared bit-exactly with the first.
-            # This is the gate that catches intermittent (racy) kernels.
-            runs = case.stress or self.stress_runs
+            # This is the gate that catches intermittent (racy) kernels.  A
+            # per-case floor (case.stress) cannot suppress a larger external
+            # --stress; callers can always raise it.
+            runs = max(case.stress, self.stress_runs)
             if runs:
-                mism = 0
-                for _ in range(runs):
-                    self.execute(case.op, case.args)
-                    cur = [_raw(tensor, case) for tensor in case.outs]
-                    mism += sum(0 if _same(prev, curr) else 1
-                                for prev, curr in zip(first, cur))
+                mism = self._soak(case, first, runs)
                 ok = ok and (mism == 0)
                 print(f"[ACC] {tag} metric=stress_runs value={runs} "
                       f"tol=mismatch==0 status={'PASS' if ok else 'FAIL'}"
                       f"  # mismatched_tensors={mism}")
-        elif case.stress_fn is not None and (case.stress or self.stress_runs):
+        elif case.stress_fn is not None and \
+                max(case.stress, self.stress_runs):
             # In-place-state ops: the hook restores the inputs before each
             # launch, so the runs are comparable.
-            runs = case.stress or self.stress_runs
-            first = case.stress_fn()
-            mism = 0
-            for _ in range(runs):
-                cur = case.stress_fn()
-                mism += sum(0 if _same(prev, curr) else 1
-                            for prev, curr in zip(first, cur))
+            runs = max(case.stress, self.stress_runs)
+            mism = self._soak_stress_fn(case, runs)
             ok = ok and (mism == 0)
             print(f"[ACC] {tag} metric=stress_runs value={runs} "
                   f"tol=mismatch==0 status={'PASS' if ok else 'FAIL'}"
