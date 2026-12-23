@@ -80,24 +80,16 @@ __aicore__ inline void RunInnerDynamicQuant(GM_ADDR x, GM_ADDR y, GM_ADDR scale,
   DispatchDynamicQuant<XType>(x, y, scale, tilingData);
 }
 
-__aicore__ inline GM_ADDR PickArg(uint32_t index) {
-  (void)index;
-  return nullptr;
-}
-
-template <typename First, typename... Rest>
-__aicore__ inline GM_ADDR PickArg(uint32_t index, First first, Rest... rest) {
-  if (index == 0) {
-    return static_cast<GM_ADDR>(first);
-  }
-  return PickArg(index - 1, rest...);
-}
-
 // CANN's generated wrapper calls the entry with x, smooth_scales, group_index,
-// y, scale, workSpace and tiling; a parameter pack accepts that fixed call
-// signature while keeping the entry's declared parameter count minimal.
-template <typename... Args>
-__global__ __aicore__ void inner_dynamic_quant(Args... args) {
-  RunInnerDynamicQuant(PickArg(0, args...), PickArg(3, args...), PickArg(4, args...), PickArg(6, args...));
+// y, scale, workSpace and tiling. The signature must be fixed (not a variadic
+// template): the wrapper passes nullptr literals for optional inputs, and
+// bisheng 8.3 crashes in the clang frontend when nullptr_t enters a template
+// parameter pack.
+__global__ __aicore__ void inner_dynamic_quant(GM_ADDR x_in__, GM_ADDR smooth_scales_in__, GM_ADDR group_index_in__,
+                                               GM_ADDR y_out_, GM_ADDR scale_out_, GM_ADDR workspace, GM_ADDR tiling) {
+  (void)smooth_scales_in__;
+  (void)group_index_in__;
+  (void)workspace;
+  RunInnerDynamicQuant(x_in__, y_out_, scale_out_, tiling);
 }
 }  // namespace

@@ -457,7 +457,7 @@ class FusedQsaSparseAttentionKernel {
         LocalTensor<float> bitsFl = bitsF_.ReinterpretCast<float>();
 
         for (int32_t l = 0; l < nL; l++) {
-          Compares(cmpU_, laneIdF_, static_cast<float>(bstart + l), CMPMODE::EQ, kTileElems);
+          CompareScalar(cmpU_, laneIdF_, static_cast<float>(bstart + l), CMPMODE::EQ, kTileElems);
           PipeBarrier<PIPE_V>();
           Select(contrib_, cmpU_, bitsFl, zeroTile_, SELMODE::VSEL_TENSOR_TENSOR_MODE, kTileElems);
           PipeBarrier<PIPE_V>();
@@ -539,11 +539,11 @@ class FusedQsaSparseAttentionKernel {
           continue;
         }
         const float lo = static_cast<float>(kIdxPerGroup * (r >> kGroupIdShift));
-        Compares(cmpU_, colF_, lo, CMPMODE::GE, kTileN);
+        CompareScalar(cmpU_, colF_, lo, CMPMODE::GE, kTileN);
         PipeBarrier<PIPE_V>();
         Select(bandRow_, cmpU_, ones_, zeros_, SELMODE::VSEL_TENSOR_TENSOR_MODE, kTileN);
         PipeBarrier<PIPE_V>();
-        Compares(cmpU_, colF_, static_cast<float>(r), CMPMODE::LE, kTileN);
+        CompareScalar(cmpU_, colF_, static_cast<float>(r), CMPMODE::LE, kTileN);
         PipeBarrier<PIPE_V>();
         Select(bandRow_, cmpU_, bandRow_, zeros_, SELMODE::VSEL_TENSOR_TENSOR_MODE, kTileN);
         PipeBarrier<PIPE_V>();

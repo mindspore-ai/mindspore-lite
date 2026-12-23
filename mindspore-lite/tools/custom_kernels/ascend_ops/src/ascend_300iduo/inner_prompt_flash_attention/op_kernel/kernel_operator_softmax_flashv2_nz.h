@@ -54,6 +54,18 @@ using namespace AscendC;  // NOLINT(build/namespaces)
 // Minimum K-block count for seeding the accumulator directly from block0 and block1.
 constexpr uint32_t kDirectSeedMinBlocks = 3;
 
+// CANN 8.3 spells the softmax broadcast helper "ContinusColumnBrcbImpl"; 9.x renamed it
+// to "ContinuousColumnBrcbImpl".
+__aicore__ inline void ContinuousColumnBrcbImplPFA(const LocalTensor<float> &dstLocal,
+                                                   const LocalTensor<float> &srcLocal, uint32_t repeat,
+                                                   uint32_t brcbCount) {
+#if ASC_DEVKIT_MAJOR >= 9
+  ContinuousColumnBrcbImpl(dstLocal, srcLocal, repeat, brcbCount);
+#else
+  ContinusColumnBrcbImpl(dstLocal, srcLocal, repeat, brcbCount);
+#endif
+}
+
 // Seed the max-reduction scratch with max(block0, block1) instead of a Muls-by-1.0 copy of
 // block 0 followed by a Max.  Max is exact and order independent, so the result is identical.
 __aicore__ inline void ReduceMaxLastNZImplSeed(const LocalTensor<float> &dst, const LocalTensor<float> &src,
@@ -106,7 +118,7 @@ __aicore__ inline void ReduceMaxLastNZImplSeed(const LocalTensor<float> &dst, co
       SetFlag<HardEvent::V_S>(eventIdVToS);
       WaitFlag<HardEvent::V_S>(eventIdVToS);
 
-      ContinuousColumnBrcbImpl(dst, dst, reduceParam.originalSrcM, SOFTMAX_SHAPE_NZ_BASIC_COUNT);
+      ContinuousColumnBrcbImplPFA(dst, dst, reduceParam.originalSrcM, SOFTMAX_SHAPE_NZ_BASIC_COUNT);
       ResetMask();
     }
   }
@@ -162,7 +174,7 @@ __aicore__ inline void ReduceSumLastNZImplSeed(const LocalTensor<float> &dst, co
       SetFlag<HardEvent::V_S>(eventIdVToS);
       WaitFlag<HardEvent::V_S>(eventIdVToS);
 
-      ContinuousColumnBrcbImpl(dst, dst, reduceParam.originalSrcM, SOFTMAX_SHAPE_NZ_BASIC_COUNT);
+      ContinuousColumnBrcbImplPFA(dst, dst, reduceParam.originalSrcM, SOFTMAX_SHAPE_NZ_BASIC_COUNT);
       ResetMask();
     }
   }
