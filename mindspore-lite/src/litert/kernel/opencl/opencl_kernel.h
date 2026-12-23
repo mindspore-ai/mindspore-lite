@@ -24,6 +24,7 @@
 #include <string>
 #include <cfloat>
 #include "src/litert/lite_kernel.h"
+#include "src/litert/allocator_dispatch.h"
 #include "src/executor/kernel_exec.h"
 #include "include/errorcode.h"
 #include "src/litert/kernel/gpu/opencl/opencl_runtime.h"
@@ -353,9 +354,17 @@ template <class T>
 kernel::LiteKernel *OpenCLKernelCreator(const std::vector<lite::Tensor *> &inputs,
                                         const std::vector<lite::Tensor *> &outputs, OpParameter *opParameter,
                                         const lite::InnerContext *ctx, const kernel::KernelKey &desc) {
+  if (opParameter == nullptr) {
+    MS_LOG(ERROR) << "opParameter is nullptr.";
+    return nullptr;
+  }
   auto *kernel = new (std::nothrow) T(reinterpret_cast<OpParameter *>(opParameter), inputs, outputs, ctx);
   if (kernel == nullptr) {
     MS_LOG(WARNING) << "kernel " << opParameter->name_ << "is nullptr.";
+    if (opParameter->destroy_func_ != nullptr) {
+      opParameter->destroy_func_(opParameter);
+    }
+    MSLiteFree(opParameter);
     return nullptr;
   }
 
@@ -373,6 +382,7 @@ kernel::LiteKernel *OpenCLKernelCreator(const std::vector<lite::Tensor *> &input
   }
   if (std::find(shape.begin(), shape.end(), 0) != shape.end()) {
     MS_LOG(WARNING) << "kernel " << opParameter->name_ << "don't support output shape has zero.";
+    delete kernel;
     return nullptr;
   }
   ret = kernel->CheckSpecs();

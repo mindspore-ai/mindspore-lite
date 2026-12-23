@@ -469,17 +469,24 @@ int CpuSubGraph::Execute(const KernelCallBack &before, const KernelCallBack &aft
 
 #if defined(ENABLE_ARM) && defined(ENABLE_FP16) && !defined(ENABLE_MINDRT)
 int CpuFp16SubGraph::Execute(const KernelCallBack &before, const KernelCallBack &after) {
-  MS_ASSERT(this->Context()->allocator.get() != nullptr);
+  if (this->Context() == nullptr || this->Context()->allocator == nullptr) {
+    MS_LOG(ERROR) << "Missing context or allocator for FP16 subgraph " << name();
+    return RET_ERROR;
+  }
+  if (std::find(nodes_.begin(), nodes_.end(), nullptr) != nodes_.end()) {
+    MS_LOG(ERROR) << "Null kernel in FP16 subgraph " << name();
+    return RET_ERROR;
+  }
   auto ret = this->PreProcess();
   if (RET_OK != ret) {
     MS_LOG(ERROR) << "PreProcess kernel failed, name: " << this->name();
     return ret;
   }
   for (auto *kernel : nodes_) {
-    MS_ASSERT(kernel != nullptr);
     ret = kernel->Execute(before, after);
     if (ret != RET_OK) {
       MS_LOG(ERROR) << "run kernel failed, name: " << kernel->name();
+      (void)this->RestoreInputTensorsFromFp16ToFp32();
       return ret;
     }
   }
@@ -497,7 +504,7 @@ void CpuFp16SubGraph::FreeOriginInputData() {
       continue;
     }
     // free data in data_store
-    if (data_store->data_ != nullptr) {
+    if (data_store->data_ != nullptr && data_store->own_data_) {
       if (data_store->allocator_ == nullptr) {
         // Origin buffers carved out by Tensor::MallocData belong to the dispatch layer; a system
         // free here would hand allocator-owned memory back to libc under a takeover allocator.
@@ -519,12 +526,18 @@ int CpuFp16SubGraph::PreProcess() {
     MS_LOG(ERROR) << "Unsupported fp16 in this devices";
     return RET_ERROR;
   }
-  MS_ASSERT(origin_input_data_.empty());
+  if (!origin_input_data_.empty() || !origin_input_allocators_.empty()) {
+    MS_LOG(ERROR) << "Previous FP16 input state has not been cleared for " << name();
+    return RET_ERROR;
+  }
   for (auto tensor : this->in_tensors()) {
-    MS_ASSERT(tensor != nullptr);
+    if (tensor == nullptr || (tensor->data_type() == kNumberTypeFloat32 && tensor->data() == nullptr)) {
+      MS_LOG(ERROR) << "Invalid FP16 subgraph input at index " << origin_input_data_.size();
+      (void)RestoreInputTensorsFromFp16ToFp32();
+      return RET_ERROR;
+    }
     if (tensor->data_type() == kNumberTypeFloat32) {
       auto float32_data = tensor->data();
-      MS_ASSERT(float32_data != nullptr);
       auto tensor_own_data = tensor->own_data();
       auto tensor_allocator = tensor->allocator();
       tensor->set_data(nullptr);
@@ -532,16 +545,20 @@ int CpuFp16SubGraph::PreProcess() {
       auto tmp_data = MSLiteMalloc(tensor->Size());
       if (tmp_data == nullptr) {
         MS_LOG(ERROR) << "malloc data failed";
-        this->FreeOriginInputData();
+        tensor->set_data_type(TypeId::kNumberTypeFloat32);
+        tensor->set_data(float32_data, tensor_own_data);
+        (void)this->RestoreInputTensorsFromFp16ToFp32();
         return RET_ERROR;
       }
       tensor->set_data(tmp_data);
-      MS_ASSERT(tensor->data() != nullptr);
-      Float32ToFloat16_fp16_handler(float32_data, tensor->data(), tensor->ElementsNum(), support_fp16_);
+      Float32ToFloat16_fp16_handler(float32_data, tmp_data, tensor->ElementsNum(), support_fp16_);
       auto *data_store = DataStore::CreateDataStore(float32_data, tensor_own_data, tensor->allocator().get());
       if (data_store == nullptr) {
         MS_LOG(ERROR) << "Create DataStore failed";
-        this->FreeOriginInputData();
+        tensor->set_data_type(TypeId::kNumberTypeFloat32);
+        tensor->set_data(float32_data, tensor_own_data);
+        MSLiteFree(tmp_data);
+        (void)this->RestoreInputTensorsFromFp16ToFp32();
         return RET_ERROR;
       }
       tensor->set_allocator(nullptr);
@@ -597,25 +614,37 @@ int CpuFp16SubGraph::ConvertOutputTensorsFromFp16ToFp32() {
 }
 
 int CpuFp16SubGraph::RestoreInputTensorsFromFp16ToFp32() {
-  MS_ASSERT(this->origin_input_data_.size() == this->in_tensors().size());
-  for (size_t i = 0; i < this->in_tensors().size(); i++) {
-    auto tensor = in_tensors().at(i);
-    MS_ASSERT(tensor != nullptr);
-    auto origin_tensor_data = origin_input_data_.at(i);
-    if (tensor->data_type() == kNumberTypeFloat16 && origin_tensor_data != nullptr) {
-      if (!origin_tensor_data->own_data_ || (tensor->data() != nullptr)) {
-        MS_ASSERT(tensor != nullptr);
-        MSLiteFree(tensor->data());
-        tensor->set_data(nullptr);
-        tensor->set_allocator(origin_input_allocators_.at(i));
-        MS_ASSERT(origin_tensor_data->data_ != nullptr);
-        tensor->set_data(origin_tensor_data->data_, origin_tensor_data->own_data_);
-        tensor->set_data_type(kNumberTypeFloat32);
-        origin_tensor_data->data_ = nullptr;
-      } else {
-        tensor->set_allocator(origin_input_allocators_.at(i));
-      }
+  const auto &inputs = in_tensors();
+  const auto saved_count = origin_input_data_.size();
+  if (saved_count > inputs.size() || origin_input_allocators_.size() != saved_count) {
+    MS_LOG(ERROR) << "Cannot restore FP32 inputs: input count=" << inputs.size() << ", saved data count=" << saved_count
+                  << ", saved allocator count=" << origin_input_allocators_.size();
+    return RET_ERROR;
+  }
+  for (size_t i = 0; i < saved_count; i++) {
+    auto tensor = inputs.at(i);
+    if (tensor == nullptr) {
+      MS_LOG(ERROR) << "Cannot restore null input tensor at index " << i;
+      return RET_ERROR;
     }
+    auto origin_tensor_data = origin_input_data_.at(i);
+    if (tensor->data_type() != kNumberTypeFloat16 || origin_tensor_data == nullptr) {
+      continue;
+    }
+    if (origin_tensor_data->own_data_ && tensor->data() == nullptr) {
+      tensor->set_allocator(origin_input_allocators_.at(i));
+      continue;
+    }
+    if (origin_tensor_data->data_ == nullptr) {
+      MS_LOG(ERROR) << "Missing saved FP32 data for input " << i;
+      return RET_ERROR;
+    }
+    MSLiteFree(tensor->data());
+    tensor->set_data(nullptr);
+    tensor->set_allocator(origin_input_allocators_.at(i));
+    tensor->set_data(origin_tensor_data->data_, origin_tensor_data->own_data_);
+    tensor->set_data_type(kNumberTypeFloat32);
+    origin_tensor_data->data_ = nullptr;
   }
   this->FreeOriginInputData();
   return RET_OK;
@@ -628,6 +657,7 @@ int CpuFp16SubGraph::PostProcess() {
   }
   auto ret = ConvertOutputTensorsFromFp16ToFp32();
   if (ret != RET_OK) {
+    (void)RestoreInputTensorsFromFp16ToFp32();
     return ret;
   }
   return RestoreInputTensorsFromFp16ToFp32();

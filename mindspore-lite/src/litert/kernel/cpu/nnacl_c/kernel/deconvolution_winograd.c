@@ -479,6 +479,14 @@ int DeConvWinogradRelease(KernelBase *self) {
   DeConvWinogradFreeResizeBuf(deconv);
   DeConvWinogradFreeDeconvParam(deconv);
 
+  if (deconv->conv_.bias_data_ != NULL) {
+    ExecEnv *env = deconv->conv_.base_.env_;
+    if (env != NULL) {
+      env->Free(env->allocator_, deconv->conv_.bias_data_);
+    }
+    deconv->conv_.bias_data_ = NULL;
+  }
+
   if (deconv->origin_input_ != NULL) {
     MSLiteFree(deconv->origin_input_);
     deconv->origin_input_ = NULL;

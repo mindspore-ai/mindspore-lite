@@ -140,8 +140,10 @@ std::unique_ptr<OperatorCoder> CPUConv2DFusionDynamicFP16CoderCreator(const std:
   } else {
     // GroupConv
     MS_LOG(ERROR) << "currently, only support conv_param->group_ == 1 in dynamic coder scene";
+    MSLiteFree(conv_param);
     return nullptr;
   }
+  MSLiteFree(conv_param);
   return coder;
 }
 

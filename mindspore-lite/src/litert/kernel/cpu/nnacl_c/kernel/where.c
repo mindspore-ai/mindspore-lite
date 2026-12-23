@@ -61,7 +61,7 @@ int WhereRun(void *cdata, int task_id, float l, float r) {
   NNACL_CHECK_NULL_RETURN_ERR(where->output_);
   NNACL_CHECK_NULL_RETURN_ERR(where->args_.condition_);
 
-  if (where->data_type_ == kNumberTypeFloat16) {
+  if (where->base_.out_[Index0]->data_type_ == kNumberTypeFloat16) {
     return WhereExcuteFp16(where, task_id);
   }
   if (where->base_.out_[Index0]->data_type_ == kNumberTypeInt8) {
@@ -179,7 +179,7 @@ int WhereRunWithSingleInput(WhereStruct *where) {
 static bool WhereCanBroadcast(const TensorC *src, const TensorC *output) {
   int o_rank = (int)output->shape_size_;
   int s_rank = (int)src->shape_size_;
-  if (s_rank > o_rank || o_rank <= 0) {
+  if (s_rank > o_rank || o_rank <= 0 || o_rank > MAX_SHAPE_SIZE) {
     return false;
   }
   for (int d = 0; d < o_rank; d++) {
@@ -228,11 +228,15 @@ int WhereRunWithTripleInputs(WhereStruct *where) {
   TensorC *output = where->base_.out_[Index0];
   NNACL_CHECK_NULL_RETURN_ERR(output);
 
+  if (x->data_type_ != output->data_type_ || y->data_type_ != output->data_type_ ||
+      (output->data_type_ == kNumberTypeInt8 && where->args_.quant_arg_ == NULL)) {
+    return NNACL_UNSUPPORTED_DATA_TYPE;
+  }
   int condition_nums = NNACLGetElementNum(condition);
   int x_num = NNACLGetElementNum(x);
   int y_num = NNACLGetElementNum(y);
   int out_num = NNACLGetElementNum(output);
-  int num_max = condition_nums > x_num ? condition_nums : (x_num > y_num ? x_num : y_num);
+  int num_max = MSMAX(condition_nums, MSMAX(x_num, y_num));
 
   where->x_ = x->data_;
   where->y_ = y->data_;
@@ -252,17 +256,27 @@ int WhereRunWithTripleInputs(WhereStruct *where) {
   if (out_num < num_max) {
     return NNACL_WHERE_INVALID_OUT_NUM;
   }
-  /* Determine element size for x/y broadcast buffers from output dtype */
-  int data_elem_size;
-  if (output->data_type_ == kNumberTypeInt8) {
-    data_elem_size = sizeof(int8_t);
-  } else {
-    data_elem_size = sizeof(float);
+  if (num_max <= 0 || out_num <= 0) {
+    /* No elements to process — calibration/reshape may pass through with zero-size tensors */
+    return NNACL_OK;
   }
-  if (((condition_nums != 1) && (condition_nums != num_max)) || ((x_num != 1) && (x_num != num_max)) ||
-      ((y_num != 1) && (y_num != num_max))) {
+  if (out_num != num_max || ((condition_nums != 1) && (condition_nums != num_max)) ||
+      ((x_num != 1) && (x_num != num_max)) || ((y_num != 1) && (y_num != num_max))) {
     if (!WhereCanBroadcast(condition, output) || !WhereCanBroadcast(x, output) || !WhereCanBroadcast(y, output)) {
       return NNACL_WHERE_CONDITION_NUM_INVALID;
+    }
+    NNACL_CHECK_NULL_RETURN_ERR(condition->data_);
+    NNACL_CHECK_NULL_RETURN_ERR(x->data_);
+    NNACL_CHECK_NULL_RETURN_ERR(y->data_);
+    int data_elem_size;
+    if (output->data_type_ == kNumberTypeFloat32) {
+      data_elem_size = sizeof(float);
+    } else if (output->data_type_ == kNumberTypeFloat16) {
+      data_elem_size = sizeof(uint16_t);
+    } else if (output->data_type_ == kNumberTypeInt8) {
+      data_elem_size = sizeof(int8_t);
+    } else {
+      return NNACL_UNSUPPORTED_DATA_TYPE;
     }
     if (condition_nums != out_num && condition_nums != 1) {
       condition_broadcast_buf = where->base_.env_->Alloc(where->base_.env_->allocator_, (size_t)out_num * sizeof(bool));
@@ -305,10 +319,6 @@ int WhereRunWithTripleInputs(WhereStruct *where) {
     args->x_num_ = (x_broadcast_buf != NULL) ? out_num : x_num;
     args->y_num_ = (y_broadcast_buf != NULL) ? out_num : y_num;
     args->max_num_ = out_num;
-  }
-  if (num_max <= 0) {
-    /* No elements to process — calibration/reshape may pass through with zero-size tensors */
-    return NNACL_OK;
   }
   int ret =
     where->base_.env_->ParallelLaunch(where->base_.env_->thread_pool_, WhereRun, where, where->base_.thread_nr_);

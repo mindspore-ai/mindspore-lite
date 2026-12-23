@@ -76,7 +76,9 @@ int MemoryAllocator::AssignWorkspaceTensor(Tensor *tensor) {
 }
 
 void MemoryAllocator::FreeTensor(Tensor *t) {
-  if (t == nullptr) return;
+  if (t == nullptr) {
+    return;
+  }
   std::string addr = GetRuntimeAddr(t);
   saved_weights_addr_.erase(addr);
   origin_weights_addr_.erase(t);
@@ -116,6 +118,7 @@ void MemoryAllocator::Free() {
   malloc_weights_addr_.clear();
   tensors_addr_.clear();
   origin_weights_.clear();
+  shared_pack_weights_.clear();
   auxiliary_weights_.clear();
 }
 

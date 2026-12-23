@@ -42,6 +42,7 @@ int InsertTranspose::TransposeConstData(kernel::KernelExec *kernel, size_t index
                        static_cast<TypeIdC>(tensor->data_type()), tensor->Batch(), tensor->Channel(),
                        tensor->Height() * tensor->Width());
   if (ret != RET_OK) {
+    MSLiteFree(buffer);
     return ret;
   }
 

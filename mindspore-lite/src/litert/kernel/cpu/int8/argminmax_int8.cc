@@ -69,12 +69,12 @@ int ArgMinMaxInt8CPUKernel::Prepare() {
   auto out_quant_args = out_tensor->quant_params();
   CHECK_LESS_RETURN(out_quant_args.size(), 1);
   out_quant_arg_ = reinterpret_cast<QuantArg *>(MSLiteMalloc(sizeof(QuantArg)));
-  out_quant_arg_->scale_ = out_quant_args.front().scale;
-  out_quant_arg_->zp_ = out_quant_args.front().zeroPoint;
   if (out_quant_arg_ == nullptr) {
     MS_LOG(ERROR) << "Malloc QuantArg for argmin or argmax int8 op failed!";
     return RET_ERROR;
   }
+  out_quant_arg_->scale_ = out_quant_args.front().scale;
+  out_quant_arg_->zp_ = out_quant_args.front().zeroPoint;
 
   if (compute_param_ == nullptr) {
     compute_param_ = reinterpret_cast<ArgMinMaxComputeParam *>(MSLiteMalloc(sizeof(ArgMinMaxComputeParam)));

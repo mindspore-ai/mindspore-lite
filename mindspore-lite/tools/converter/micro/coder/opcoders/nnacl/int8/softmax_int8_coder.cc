@@ -65,6 +65,9 @@ int SoftMaxInt8Coder::Prepare(CoderContext *const context) {
   MS_CHECK_TRUE(softmax_param_->axis_ >= -n_dim_ && softmax_param_->axis_ < n_dim_,
                 "SoftMaxInt8Coder::Prepare failed!, Softmax axis must be in [-n_dim, n_dim-1]");
   MS_CHECK_RET_CODE(ReSize(), "SoftMaxInt8Coder::Prepare resize failed");
+  if (softmax_param_->axis_ < 0) {
+    softmax_param_->axis_ += n_dim_;
+  }
 
   // A large softmax axis produces probabilities much smaller than the
   // conventional 1/256 int8 step. Derive a safe finer output scale from the

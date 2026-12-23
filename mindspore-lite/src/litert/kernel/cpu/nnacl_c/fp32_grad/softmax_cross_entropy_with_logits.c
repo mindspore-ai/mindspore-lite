@@ -55,21 +55,24 @@ int SparseSoftmaxCrossEntropyWithLogitsFp32(const float *logits, const int32_t *
   }
   for (int batch = 0; batch < batch_size; ++batch) {
     const int label = labels[batch];
-    const int offset = batch * number_of_classes;
+    const size_t offset = (size_t)batch * (size_t)number_of_classes;
     float max_logit = logits[offset];
     for (int cls = 1; cls < number_of_classes; ++cls) {
-      max_logit = logits[offset + cls] > max_logit ? logits[offset + cls] : max_logit;
+      max_logit = logits[offset + (size_t)cls] > max_logit ? logits[offset + (size_t)cls] : max_logit;
     }
     float sum = 0.0f;
     for (int cls = 0; cls < number_of_classes; ++cls) {
-      grads[offset + cls] = expf(logits[offset + cls] - max_logit);
-      sum += grads[offset + cls];
+      grads[offset + (size_t)cls] = expf(logits[offset + (size_t)cls] - max_logit);
+      sum += grads[offset + (size_t)cls];
+    }
+    if (sum <= 0.0f) {
+      return NNACL_ERR;
     }
     for (int cls = 0; cls < number_of_classes; ++cls) {
-      grads[offset + cls] /= sum;
+      grads[offset + (size_t)cls] /= sum;
     }
-    loss[batch] = logf(sum) + max_logit - logits[offset + label];
-    grads[offset + label] -= 1.0f;
+    loss[batch] = logf(sum) + max_logit - logits[offset + (size_t)label];
+    grads[offset + (size_t)label] -= 1.0f;
   }
   return NNACL_OK;
 }

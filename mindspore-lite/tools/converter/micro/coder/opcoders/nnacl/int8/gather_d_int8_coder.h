@@ -29,8 +29,12 @@ class GatherDInt8Coder : public OperatorCoder {
 
   ~GatherDInt8Coder() override = default;
 
-  int Prepare(CoderContext *const context) override { return RET_OK; }
+  int Prepare(CoderContext *const context) override;
   int DoCode(CoderContext *const context) override;
+
+ private:
+  void *indices_buf_{nullptr};
+  size_t indices_buf_size_{0};
 };
 }  // namespace mindspore::lite::micro::nnacl
 #endif  // MINDSPORE_LITE_TOOLS_CONVERTER_MICRO_CODER_OPCODERS_NNACL_INT8_GATHER_D_INT8_CODER_H_

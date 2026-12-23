@@ -88,6 +88,7 @@ const char *calib_source = R"RAW(/**
 #define kToleranceVal 0.0001f
 #define kMaxOutput 5
 #define kMaxTensorSize 400 * 400 * 4
+#include <stdint.h>
 #define kInt32Max 2147483647
 
 int ReadCalibData(const char *calib_data_path, CalibTensor **calib_tensor_pointers, int *calib_num) {
@@ -100,14 +101,21 @@ int ReadCalibData(const char *calib_data_path, CalibTensor **calib_tensor_pointe
   CalibTensor *calib_tensors = (CalibTensor *)malloc(calib_capacity * sizeof(CalibTensor));
   if(calib_tensors == NULL) {
     printf("Malloc calib tensors failed.");
+    fclose(file);
     return kMSStatusLiteError;
   }
   // read line by line
-  char line[kMaxTensorSize];
+  *calib_num = 0;
+  char *line = (char *)malloc(kMaxTensorSize);
+  if (line == NULL) {
+    printf("Malloc line buffer failed.");
+    FreeCalibTensors(&calib_tensors, *calib_num);
+    fclose(file);
+    return kMSStatusLiteError;
+  }
   char *p;
   int i = 0;
   int elements = 1;
-  *calib_num = 0;
   while (fgets(line, kMaxTensorSize, file) != NULL) {
     if (i == 0) {
       if (*calib_num >= calib_capacity) {
@@ -115,6 +123,7 @@ int ReadCalibData(const char *calib_data_path, CalibTensor **calib_tensor_pointe
         CalibTensor *new_tensors = (CalibTensor *)realloc(calib_tensors, calib_capacity * sizeof(CalibTensor));
         if (new_tensors == NULL) {
           printf("Realloc calib tensors failed.");
+          free(line);
           FreeCalibTensors(&calib_tensors, *calib_num);
           fclose(file);
           return kMSStatusLiteError;
@@ -127,11 +136,15 @@ int ReadCalibData(const char *calib_data_path, CalibTensor **calib_tensor_pointe
       p = strtok(line, " ");
       if (p == NULL) {
         printf("Parse tensor name failed.");
+        free(line);
+        FreeCalibTensors(&calib_tensors, *calib_num);
+        fclose(file);
         return kMSStatusLiteError;
       }
       char* tensor_name = (char *)malloc(strlen(p)+1);
       if(tensor_name == NULL) {
         printf("Malloc tensor name failed.");
+        free(line);
         FreeCalibTensors(&calib_tensors, *calib_num);
         fclose(file);
         return kMSStatusLiteError;
@@ -147,8 +160,10 @@ int ReadCalibData(const char *calib_data_path, CalibTensor **calib_tensor_pointe
           char *end = NULL;
           errno = 0;
           const long dim = strtol(p, &end, 10);
-          if (errno != 0 || dim <= 0 || end[strspn(end, "\r\n\t")] != '\0' || elements > kInt32Max / dim) {
+          if (errno != 0 || dim <= 0 || end[strspn(end, "\r\n\t")] != '\0' || elements > kInt32Max / dim ||
+              (size_t)elements > SIZE_MAX / sizeof(float) / (size_t)dim) {
             printf("Invalid calibration dimension or element count overflow.");
+            free(line);
             free(calib_tensors[*calib_num].tensor_name);
             calib_tensors[*calib_num].tensor_name = NULL;
             FreeCalibTensors(&calib_tensors, *calib_num);
@@ -169,6 +184,7 @@ int ReadCalibData(const char *calib_data_path, CalibTensor **calib_tensor_pointe
       float *data = (float *)malloc(elements * sizeof(float));
       if(data == NULL) {
         printf("Malloc tensor data failed.");
+        free(line);
         free(calib_tensors[*calib_num].tensor_name);
         FreeCalibTensors(&calib_tensors, *calib_num);
         fclose(file);
@@ -176,19 +192,34 @@ int ReadCalibData(const char *calib_data_path, CalibTensor **calib_tensor_pointe
       }
       p = strtok(line, " ");
       int k = 0;
-      while (p != NULL) {
+      while (p != NULL && k < elements) {
         data[k++] = atof(p);
         p = strtok(NULL, " ");
-        if (k == elements) {
-          calib_tensors[*calib_num].data_ = data;
-          break;
-        }
       }
+      if (k != elements) {
+        printf("Parse tensor data failed.");
+        free(data);
+        free(line);
+        free(calib_tensors[*calib_num].tensor_name);
+        FreeCalibTensors(&calib_tensors, *calib_num);
+        fclose(file);
+        return kMSStatusLiteError;
+      }
+      calib_tensors[*calib_num].data_ = data;
       i--;
       (*calib_num)++;
     }
   }
+  if (i != 0) {
+    printf("Incomplete calib tensor data.");
+    free(line);
+    free(calib_tensors[*calib_num].tensor_name);
+    FreeCalibTensors(&calib_tensors, *calib_num);
+    fclose(file);
+    return kMSStatusLiteError;
+  }
   *calib_tensor_pointers = calib_tensors;
+  free(line);
   fclose(file);
   return kMSStatusSuccess;
 }

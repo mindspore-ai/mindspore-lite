@@ -312,8 +312,20 @@ int PackDeConvWgDataFp16(const float16_t *nhwc_weight, DeConvComputeUnit *unit, 
       return NNACL_NULL_PTR;
     }
 
-    WinogradWeightTransformFp16(current_unit_weight, winograd_unit_weight, matrix_g, matrix_gt, C4NUM,
-                                unit->winograd_.kh_, unit->h_size_, output_channel, conv_param->input_channel_, false);
+    ret = WinogradWeightTransformFp16(current_unit_weight, winograd_unit_weight, matrix_g, matrix_gt, C4NUM,
+                                      unit->winograd_.kh_, unit->h_size_, output_channel, conv_param->input_channel_,
+                                      false);
+    if (ret != NNACL_OK) {
+      MSLiteFree(current_unit_weight);
+      MSLiteFree(winograd_unit_weight);
+      MSLiteFree(unit->winograd_.AT_);
+      MSLiteFree(unit->winograd_.BT_);
+      current_unit_weight = NULL;
+      winograd_unit_weight = NULL;
+      unit->winograd_.AT_ = NULL;
+      unit->winograd_.BT_ = NULL;
+      return ret;
+    }
 
     /* reset weight data & info */
     tmp_kernel_plane = unit->winograd_.kh_ * unit->winograd_.kw_;
