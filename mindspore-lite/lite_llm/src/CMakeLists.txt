@@ -43,10 +43,14 @@ file(GLOB_RECURSE LLM_SPECULATIVE_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/speculative/*.cc
 )
 
+file(GLOB LLM_TOKENIZER_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/tokenizer/*.cc
+)
+
 file(GLOB LLM_SOURCES CONFIGURE_DEPENDS
     ${LLM_PIPELINE_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/manifest/*.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/tokenizer/*.cc
+    ${LLM_TOKENIZER_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/sampler/*.cc
     ${LLM_SPECULATIVE_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/vision/*.cc
@@ -68,16 +72,10 @@ set_target_properties(mslite_llm PROPERTIES
 )
 target_compile_features(mslite_llm PUBLIC cxx_std_17)
 
-# Merge the backend OBJECT libraries (each compiled once, linked into both
-# engines): the list is filled by backend/ and its subdirectories.
+# Merge the backend OBJECT libraries collected by backend/ and its subdirectories.
 # securec supplies memcpy_s/memset_s/snprintf_s (statically linked).
 target_link_libraries(mslite_llm PRIVATE
     ${MSLITE_LLM_BACKENDS} securec::securec mindspore::json ${MSLITE_LLM_IMAGE_LIBS})
-
-# Note: unit tests link against internal C++ classes (MslPackageReader etc.),
-# so the shared library currently exports all symbols; the MSLLM_API-marked
-# C ABI remains the stable public surface.  A version script restricting the
-# dynamic symbol table to the C API would require rewriting the tests.
 
 target_include_directories(mslite_llm PUBLIC
     ${MSLITE_LLM_ROOT}/include
@@ -118,8 +116,28 @@ set_target_properties(mslite_llm_static PROPERTIES
 )
 target_compile_features(mslite_llm_static PUBLIC cxx_std_17)
 
-target_link_libraries(mslite_llm_static PRIVATE
-    ${MSLITE_LLM_BACKENDS} securec::securec mindspore::json ${MSLITE_LLM_IMAGE_LIBS})
+# Unit tests link against internal C++ symbols in the shared library.
+if(CMAKE_SYSTEM_NAME STREQUAL "OHOS" AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT MSLITE_LLM_BUILD_TESTS)
+    foreach(target IN ITEMS mslite_llm mslite_llm_static ${MSLITE_LLM_BACKENDS})
+        target_compile_options(${target} PRIVATE -Oz -fvisibility=hidden -fvisibility-inlines-hidden)
+    endforeach()
+    # Override -Oz for the tokenizer to preserve text encoding performance.
+    set_property(SOURCE ${LLM_TOKENIZER_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -Os)
+
+    # Keep LLVM bitcode out of the archive, including the backend objects.
+    target_compile_options(mslite_llm_static PRIVATE -fno-lto)
+    foreach(backend IN LISTS MSLITE_LLM_BACKENDS)
+        target_sources(mslite_llm_static PRIVATE $<TARGET_PROPERTY:${backend},SOURCES>)
+        target_include_directories(mslite_llm_static PRIVATE $<TARGET_PROPERTY:${backend},INCLUDE_DIRECTORIES>)
+        target_compile_options(${backend} PRIVATE -flto)
+    endforeach()
+    target_compile_options(mslite_llm PRIVATE -flto)
+    target_link_options(mslite_llm PRIVATE -flto -Wl,--exclude-libs,ALL,--gc-sections,--icf=all,-s)
+else()
+    target_link_libraries(mslite_llm_static PRIVATE ${MSLITE_LLM_BACKENDS})
+endif()
+
+target_link_libraries(mslite_llm_static PRIVATE securec::securec mindspore::json ${MSLITE_LLM_IMAGE_LIBS})
 target_sources(mslite_llm_static PRIVATE ${SECUREC_OBJS})
 
 target_include_directories(mslite_llm_static PUBLIC
