@@ -30,6 +30,10 @@ The case matrix follows the operator's supported range:
 9. Contract rejections: Dv not a multiple of 16 (the 16-column write-back
    tiles; tiling refuses it) and a dtype outside the op-def (the aclnn
    front end refuses it). Both surface at GetWorkspaceSize.
+10. Determinism soak: mix_T256_dk128_g1 runs extra bit-exact launches to
+    catch intermittent final_state corruption from the UB reuse race; an
+    external --stress above this floor additionally rotates the input seed
+    every STRESS_ROTATE_EVERY launches.
 
 Accuracy: the numpy golden follows the 8-step chunkwise formula (the
 triangular inverse via ``np.linalg.inv(I-A)``) with FP32 intermediates and
@@ -40,9 +44,12 @@ reported only (fails only on NaN/Inf).
 output, so unlike RecurrentGatedDeltaRule no in-place stateRef reset is
 needed before the check.
 """
+import ctypes
+
 import numpy as np
 
-from aclnn_runtime import ACL_FORMAT_ND, BaseCase
+from aclnn_runtime import (ACL_FORMAT_ND, ACL_MEMCPY_HOST_TO_DEVICE,
+                           BaseCase)
 from test_utils import ABNORMAL, cosine, gen, salted_rng, smoke_metrics
 
 OP = "InnerChunkGatedDeltaRule"
@@ -50,6 +57,9 @@ OP = "InnerChunkGatedDeltaRule"
 CHUNK_SIZE = 64          # fixed by the operator, not configurable
 NRMSE_TOL = 5e-3
 COSINE_TOL = 0.999
+STRESS_RUNS = 100        # soak the known final_state race case; --stress raises
+STRESS_ROTATE_EVERY = 50
+STRESS_SEED_STRIDE = 100000
 
 
 # --------------------------------------------------------------------- metric
@@ -152,30 +162,47 @@ def _reference(query, key, value, beta, state0, lengths, g, scale):
 
 
 # ---------------------------------------------------------------------- case
+def _h2d(tensor, arr):
+    """Copy a new host array into an existing device input buffer."""
+    arr = np.ascontiguousarray(arr, dtype=tensor.host.dtype)
+    tensor.host = arr
+    tensor.rt.check_ret(tensor.rt.acl.aclrtMemcpy(
+        tensor.ptr, ctypes.c_size_t(arr.nbytes),
+        arr.ctypes.data_as(ctypes.c_void_p),
+        ctypes.c_size_t(arr.nbytes), ACL_MEMCPY_HOST_TO_DEVICE), "H2D(stress)")
+
+
 def _make(runtime, name, *, lengths=(128,), hqk=2, hv=2, dk=64, dv=64,
-          use_g=True, pattern="normal", seed=0):
+          use_g=True, pattern="normal", seed=0, stress=0):
     """Build one case. ``lengths`` holds each batch's real length; T = sum."""
     lengths = [int(length) for length in lengths]
     total = int(sum(lengths))
     batch = len(lengths)
-    rng = salted_rng(seed)
 
     def l2norm(x):
         return x / np.sqrt((x * x).sum(axis=-1, keepdims=True) + 1e-6)
 
-    # FP16 inputs are rounded first; the golden uses the rounded values (the
-    # same bits the kernel reads). q/k need L2 normalisation (the kernel
-    # assumes unit norms).
-    query = l2norm(gen((total, hqk, dk), pattern, seed))
-    key = l2norm(gen((total, hqk, dk), pattern, seed + 1))
-    value = gen((total, hv, dv), pattern, seed + 2)
-    # beta in 0.2~0.7: keeps (I-A) conditioning controlled while the rank-1
-    # corrections stay significant
-    beta = rng.uniform(0.2, 0.7, (total, hv)).astype(np.float16)
-    state0 = gen((batch, hv, dv, dk), pattern, seed + 3, scale=0.05)
-    # g is log-domain decay; keep it small so exp(g_cumsum) does not
-    # underflow to 0 at T=512 and kill the cross-chunk terms
-    g = (-rng.uniform(0.005, 0.05, (total, hv))).astype(np.float32) if use_g else None
+    def build_inputs(seed_shift):
+        """Generate one seed variant of the case inputs."""
+        base = seed + seed_shift
+        rng = salted_rng(base)
+        # FP16 inputs are rounded first; the golden uses the rounded values
+        # (the same bits the kernel reads). q/k need L2 normalisation (the
+        # kernel assumes unit norms).
+        query = l2norm(gen((total, hqk, dk), pattern, base))
+        key = l2norm(gen((total, hqk, dk), pattern, base + 1))
+        value = gen((total, hv, dv), pattern, base + 2)
+        # beta in 0.2~0.7: keeps (I-A) conditioning controlled while the
+        # rank-1 corrections stay significant
+        beta = rng.uniform(0.2, 0.7, (total, hv)).astype(np.float16)
+        state0 = gen((batch, hv, dv, dk), pattern, base + 3, scale=0.05)
+        # g is log-domain decay; keep it small so exp(g_cumsum) does not
+        # underflow to 0 at T=512 and kill the cross-chunk terms
+        g = (-rng.uniform(0.005, 0.05, (total, hv))).astype(np.float32) \
+            if use_g else None
+        return query, key, value, beta, state0, g
+
+    query, key, value, beta, state0, g = build_inputs(0)
     asl = np.asarray(lengths, dtype=np.int32)
     scale = float(1.0 / np.sqrt(dk))
 
@@ -202,12 +229,27 @@ def _make(runtime, name, *, lengths=(128,), hqk=2, hv=2, dk=64, dv=64,
         return {**_metric_dict("out", outs["out"], ref_out),
                 **_metric_dict("final_state", outs["final_state"], ref_final)}
 
+    def set_stress_inputs(variant):
+        """Switch the soak inputs to the next seed variant in place.
+
+        Variant -1 restores the original inputs used by the accuracy check.
+        """
+        shift = 0 if variant <= 0 else variant * STRESS_SEED_STRIDE
+        q, k, v, b, s, gg = build_inputs(shift)
+        for tensor, arr in ((t_q, q), (t_k, k), (t_v, v),
+                            (t_beta, b), (t_state, s)):
+            _h2d(tensor, arr)
+        if t_g is not None:
+            _h2d(t_g, gg)
+
     shape = (f"T{total}xB{batch}xHQK{hqk}xHV{hv}xDK{dk}xDV{dv}"
              f"{'_g' if use_g else ''}lens{lengths}_{pattern}")
+    rotate = (STRESS_ROTATE_EVERY, set_stress_inputs) if stress else None
     return BaseCase(name, OP, args, [t_out, t_final], shape, check,
                     decode={"out": np.float16, "final_state": np.float16},
                     seed=seed, refs={"out": ref_out, "final_state": ref_final},
-                    repeat_check=pattern not in ABNORMAL)
+                    repeat_check=pattern not in ABNORMAL, stress=stress,
+                    stress_rotate=rotate)
 
 
 def _specs():
@@ -258,12 +300,15 @@ def _specs():
         add("edge_" + "_".join(map(str, lens)), lengths=lens, use_g=True)
     add("edge_dv16", lengths=(128,), dk=64, dv=16, use_g=False)
     add("edge_dv16_tail", lengths=(70,), dk=128, dv=16, use_g=True)
-    # J. More bucket x gate x tail combinations
-    for lens, dk, use_g in (((256,), 80, True), ((200,), 96, True),
-                            ((192,), 128, False), ((64, 192), 128, True),
-                            ((256, 256), 64, True), ((448,), 96, False)):
+    # J. More bucket x gate x tail combinations. The ((64, 192), 128, True)
+    # shape exercises the final_state MTE3/UB reuse path with sequential
+    # heads, so soak it with extra bit-exact launches.
+    for lens, dk, use_g, stress in (
+            ((256,), 80, True, 0), ((200,), 96, True, 0),
+            ((192,), 128, False, 0), ((64, 192), 128, True, STRESS_RUNS),
+            ((256, 256), 64, True, 0), ((448,), 96, False, 0)):
         add(f"mix_T{sum(lens)}_dk{dk}_g{int(use_g)}", lengths=lens, dk=dk,
-            dv=dk, use_g=use_g)
+            dv=dk, use_g=use_g, stress=stress)
     # L. Common shape grid: T x Dk bucket combinations
     for total in (64, 128, 256):
         for dk in (64, 80, 96, 128):

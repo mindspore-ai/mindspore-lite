@@ -2438,6 +2438,11 @@ class InnerChunkGatedDeltaRule {
       uint64_t stateOffset = stateBaseOffset + static_cast<uint64_t>(v_i) * realK_;
       DataCopy(finalStateGm_[stateOffset], stateTransposed, outputStateElementCount);
       stateOutQueue_.FreeTensor(stateLocal);
+      // stateTransposed aliases kCumdecayFp32, which later work reuses on
+      // PIPE_V (StageAttnKeyOperands, ComputeKBeta, ComputeKCumdecay, and
+      // LoadInitialStateTransposed). Wait for the MTE3 read to finish before
+      // returning so none of those writers can overwrite unread data.
+      PipeBarrier<PIPE_ALL>();
       return;
     }
 
