@@ -15,15 +15,18 @@ Ascend A2 280T 实测；测试用例的完整说明在
 
 ## 0. 部署环境
 
-| 组件 | 验证版本 | 说明 |
+| 组件 | 版本要求 | 说明 |
 |------|----------|------|
 | 硬件 | Ascend A2 280T | 1P 单卡放 19 GiB 权重；TP-2 / CP-2 用双卡 |
 | CANN | **9.2.0** | 8.5.2 缺少 decode 路径用到的 `aclnnRecurrentGatedDeltaRule` 参数，第一个 decode step 报 `gk parameter is not supported` |
-| Python | 3.12 | |
-| PyTorch | 2.10.0 | |
-| torch_npu | 2.10.0.post6 | |
-| transformers | 5.19.0 | 需要 `Qwen3_5ForConditionalGeneration` 与 `eager` attention 实现 |
+| PyTorch | 2.13.0 | |
+| torch_npu | 2.13.0 | |
+| torchvision | 0.28.0 | |
+| numpy | 1.25.2 | |
+| transformers | 5.17.0 | 需要 `Qwen3_5ForConditionalGeneration` 与 `eager` attention 实现 |
 | lite_boost | 0.3.0（本仓库） | |
+
+上表为当前 CI 统一环境（与 `test/README.md`「环境」一节一致）。
 
 > 环境的构建与安装见 [lite_boost/CLAUDE.md](../../../CLAUDE.md)，本文不重复。
 
@@ -120,7 +123,8 @@ STARTUP: prefill_init=2.91s decode_init=0.30s wall=3.24s
 
 精度用例把加速路径的 pooled prefill 输出与**免 LiteBoost** 的离线参考数据
 逐位置比对；参考数据由 `accuracy_runner.py --mode reference` 生成一次（文本
-与图片两套键，约 25 MB，缺失时用例失败）。运行方式、参考数据内容和完整判据见
+与图片两套键，图片侧存视觉塔输出的 float32 embedding，约 20 MB，缺失时用例
+失败）。运行方式、参考数据内容和完整判据见
 [test/models/qwen3_5_9b/README.md](../../../test/models/qwen3_5_9b/README.md)。
 
 ```bash

@@ -14,11 +14,11 @@
 # ============================================================================
 """Build the processor tensors for one image request.
 
-The accuracy runner freezes these tensors into its fixture; the performance
-runner rebuilds them for each resolution it times.  Sharing the builder keeps
-the benchmark and the case that guards the same request from describing
-different inputs -- in particular the chat template, prompt and tensor set are
-defined once.
+The accuracy runner feeds these tensors to the vision tower once and freezes
+the tower's output into its fixture; the performance runner rebuilds them for
+each resolution it times.  Sharing the builder keeps the benchmark and the
+case that guards the same request from describing different inputs -- in
+particular the chat template, prompt and tensor set are defined once.
 """
 from __future__ import annotations
 
@@ -29,15 +29,23 @@ from __future__ import annotations
 # same activation range.
 DEFAULT_IMAGE_PROMPT = "Describe the main objects in the image in one sentence."
 
-# Fixture key for every tensor the image request hands to the model.  The keys
-# are prefixed so one npz can hold both request kinds; the processor's own
-# names stay visible after the prefix.
+# Everything the processor emits for one image request.  Only the reference
+# generator consumes this set: it is the input of the one vision-tower run.
+PROCESSOR_KEYS = ("input_ids", "attention_mask", "pixel_values",
+                  "image_grid_thw", "mm_token_type_ids")
+
+# Fixture key for every tensor a replayed image request hands to the model.
+# The keys are prefixed so one npz can hold both request kinds; the model's own
+# argument names stay visible after the prefix.  ``image_embeds`` is the vision
+# tower's output, not a processor tensor: both the reference and the fused run
+# splice it in and skip the tower, so the fixture does not pin a processor or
+# vision-weights version (neither side optimizes the tower).
 IMAGE_KEY_MAP = {
     "input_ids": "image_input_ids",
     "attention_mask": "image_attention_mask",
-    "pixel_values": "image_pixel_values",
     "image_grid_thw": "image_grid_thw",
     "mm_token_type_ids": "image_mm_token_type_ids",
+    "extra_token_embeds": "image_embeds",
 }
 
 
@@ -62,11 +70,10 @@ def build_image_request(processor, image, prompt=DEFAULT_IMAGE_PROMPT):
     text = processor.apply_chat_template(
         messages, tokenize=False, add_generation_prompt=True)
     inputs = processor(text=[text], images=[image], return_tensors="pt")
-    if set(inputs.keys()) != set(IMAGE_KEY_MAP):
+    if set(inputs.keys()) != set(PROCESSOR_KEYS):
         raise ValueError(
-            f"processor returned {sorted(inputs.keys())}, but the fixture only "
-            f"knows {sorted(IMAGE_KEY_MAP)}; update IMAGE_KEY_MAP and the "
-            f"fused path together")
+            f"processor returned {sorted(inputs.keys())}, but the reference "
+            f"generator expects {sorted(PROCESSOR_KEYS)}; update both together")
     return dict(inputs.items())
 
 
