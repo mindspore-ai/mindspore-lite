@@ -2,7 +2,7 @@
 __constant sampler_t smp_zero = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP | CLK_FILTER_NEAREST;
 
 #define BUF_to_IMG(src_dtype, dst_dtype, SRC_TYPE, DST_TYPE, WRITE_IMAGE_OUT)                                          \
-  __kernel void BUF_to_IMG_##src_dtype##_##dst_dtype(__global SRC_TYPE##4 * src_data, __write_only image2d_t dst_data, \
+  __kernel void BUF_to_IMG_##src_dtype##_##dst_dtype(__global SRC_TYPE * src_data, __write_only image2d_t dst_data, \
                                                      int4 size, int4 shape) {                                          \
     int X = get_global_id(0);                                                                                          \
     int Y = get_global_id(1);                                                                                          \
@@ -15,7 +15,7 @@ __constant sampler_t smp_zero = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP 
     __global SRC_TYPE *src_addr = (__global SRC_TYPE *)src_data;                                                       \
     src_addr += offset;                                                                                                \
     if ((Z + 1) * 4 <= shape.w) {                                                                                      \
-      data = convert_##DST_TYPE##4(((__global SRC_TYPE##4 *)src_addr)[0]);                                             \
+      data = convert_##DST_TYPE##4(vload4(0, src_addr));                                             \
     } else {                                                                                                           \
       if ((shape.w - Z * 4) >= 1) {                                                                                    \
         data.x = (DST_TYPE)src_addr[0];                                                                                \
@@ -42,7 +42,7 @@ BUF_to_IMG(uint32, uint32, int, int, write_imagei);
 BUF_to_IMG(int8, int8, char, int, write_imagei);
 
 #define IMG_to_BUF(src_dtype, dst_dtype, SRC_TYPE, DST_TYPE, READ_IMAGE_IN)                                           \
-  __kernel void IMG_to_BUF_##src_dtype##_##dst_dtype(__read_only image2d_t src_data, __global DST_TYPE##4 * dst_data, \
+  __kernel void IMG_to_BUF_##src_dtype##_##dst_dtype(__read_only image2d_t src_data, __global DST_TYPE * dst_data, \
                                                      int4 size, int4 shape) {                                         \
     int X = get_global_id(0);                                                                                         \
     int Y = get_global_id(1);                                                                                         \
@@ -59,7 +59,7 @@ BUF_to_IMG(int8, int8, char, int, write_imagei);
     __global DST_TYPE *dst_addr = (__global DST_TYPE *)dst_data;                                                      \
     dst_addr += offset;                                                                                               \
     if ((Z + 1) * 4 <= shape.w) {                                                                                     \
-      ((__global DST_TYPE##4 *)dst_addr)[0] = data;                                                                   \
+      vstore4(data, 0, dst_addr);                                                                   \
     } else {                                                                                                          \
       if (shape.w - Z * 4 >= 1) {                                                                                     \
         dst_addr[0] = data.x;                                                                                         \

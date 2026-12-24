@@ -35,6 +35,7 @@ class WinogradOpenCLKernel : public Conv2DOpenCLKernel {
   int SetConstArgs() override;
   int SetGlobalLocal() override;
   int Run() override;
+  bool SupportOversizeImageOutput() const override { return false; }
 
   std::vector<BaseTuningParameter> GenerateTuningParam() override { return {}; }
   int Tune() override { return RET_OK; }

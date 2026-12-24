@@ -18,7 +18,6 @@
 #include <cstring>
 #include <string>
 #include <algorithm>
-#include <set>
 #include "src/litert/kernel_registry.h"
 #include "src/litert/kernel/opencl/utils.h"
 
@@ -84,12 +83,11 @@ int ConcatOpenCLKernel::CheckSpecs() {
     MS_LOG(WARNING) << "in size: " << in_tensors_.size() << ", out size: " << out_tensors_.size();
     return RET_ERROR;
   }
-  std::set<lite::opencl::GpuType> mali_devices = {lite::opencl::MALI, lite::opencl::MALI_T, lite::opencl::MALI_G,
-                                                  lite::opencl::MALI_G78};
   auto cur_gpu_type = ocl_runtime_->GetGpuInfo().type;
-  if ((mali_devices.find(cur_gpu_type) != mali_devices.end()) && (in_tensors_.size() > INPUT_TENSOR_SIZE_16)) {
-    MS_LOG(WARNING) << "For MALI serial, the size of inputs should be no more than 16, but got " << in_tensors_.size()
-                    << "in Concat kernel.";
+  // Maleoon and other non-Mali GPUs are classified as OTHER; they hit CL_OUT_OF_RESOURCES as well when the
+  // generated Concat kernel takes more than 16 image inputs, so apply the same limit to every non-Adreno GPU.
+  if (cur_gpu_type != lite::opencl::ADRENO && in_tensors_.size() > INPUT_TENSOR_SIZE_16) {
+    MS_LOG(WARNING) << "Concat supports at most 16 inputs on non-Adreno GPUs.";
     return RET_ERROR;
   }
   auto param = reinterpret_cast<ConcatParameter *>(this->op_parameter_);

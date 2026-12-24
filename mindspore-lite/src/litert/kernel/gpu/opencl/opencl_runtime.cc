@@ -116,6 +116,9 @@ int OpenCLRuntime::InitGPUDevice(std::vector<cl::Platform> *platforms) {
                << max_work_item_sizes_[2];
 
   gpu_info_ = ParseGpuInfo(device_name, device_version);
+  if (device_name == "Maleoon 920") {
+    default_build_option_ += " -DMS_FP32_ACCUMULATION";
+  }
   // get cache size, compute units and frequency.
   ret = device_->getInfo(CL_DEVICE_GLOBAL_MEM_CACHE_SIZE, &global_memery_cachesize_);
   if (ret != CL_SUCCESS) {
@@ -136,24 +139,19 @@ int OpenCLRuntime::InitGPUDevice(std::vector<cl::Platform> *platforms) {
   ret = device_->getInfo(CL_DEVICE_SVM_CAPABILITIES, &svm_capabilities_);
   if (ret != CL_SUCCESS || svm_capabilities_ == 0) {
     svm_capabilities_ = 0;
-    MS_LOG(INFO) << "SVM capalibilties: "
-                 << "NONE";
+    MS_LOG(INFO) << "SVM capalibilties: " << "NONE";
   } else {
     if (svm_capabilities_ & CL_DEVICE_SVM_FINE_GRAIN_BUFFER) {
-      MS_LOG(INFO) << "SVM capalibilties: "
-                   << "SVM_FINE_GRAIN_BUFFER";
+      MS_LOG(INFO) << "SVM capalibilties: " << "SVM_FINE_GRAIN_BUFFER";
     }
     if (svm_capabilities_ & CL_DEVICE_SVM_COARSE_GRAIN_BUFFER) {
-      MS_LOG(INFO) << "SVM capalibilties: "
-                   << "SVM_COARSE_GRAIN_BUFFER";
+      MS_LOG(INFO) << "SVM capalibilties: " << "SVM_COARSE_GRAIN_BUFFER";
     }
     if (svm_capabilities_ & CL_DEVICE_SVM_FINE_GRAIN_SYSTEM) {
-      MS_LOG(INFO) << "SVM capalibilties: "
-                   << "SVM_COARSE_GRAIN_SYSTEM";
+      MS_LOG(INFO) << "SVM capalibilties: " << "SVM_COARSE_GRAIN_SYSTEM";
     }
     if (svm_capabilities_ & CL_DEVICE_SVM_ATOMICS) {
-      MS_LOG(INFO) << "SVM capalibilties: "
-                   << "SVM_ATOMICS";
+      MS_LOG(INFO) << "SVM capalibilties: " << "SVM_ATOMICS";
     }
   }
   global_memery_size_ = device_->getInfo<CL_DEVICE_GLOBAL_MEM_SIZE>();

@@ -30,6 +30,7 @@ class FullConnectionOpenCLKernel : public OpenCLKernel {
   int Run() override;
   int Prepare() override;
   int CheckSpecs() override;
+  bool SupportOversizeImageInput() const override { return true; }
   int InitWeights() override;
   int SetConstArgs() override;
   int SetGlobalLocal() override;

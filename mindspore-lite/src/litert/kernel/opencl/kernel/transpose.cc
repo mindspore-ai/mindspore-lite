@@ -82,6 +82,20 @@ void TransposeOpenCLKernel::BroadCastPerm() {
   }
 }
 
+bool TransposeOpenCLKernel::SupportOversizeImageInput() const {
+  const auto shape = in_tensors_[0]->shape();
+  if (shape.size() != DIMENSION_4D || shape[kNHWC_N] != 1) {
+    return false;
+  }
+  const auto *perm = reinterpret_cast<const int32_t *>(in_tensors_[1]->data());
+  if (perm == nullptr || in_tensors_[1]->DimensionSize(0) != DIMENSION_4D) {
+    return false;
+  }
+  const bool is_0312 = perm[0] == 0 && perm[1] == 3 && perm[2] == 1 && perm[3] == 2;
+  const bool is_0231 = perm[0] == 0 && perm[1] == 2 && perm[2] == 3 && perm[3] == 1;
+  return is_0312 || is_0231;
+}
+
 int TransposeOpenCLKernel::Prepare() {
   BroadCastPerm();
 

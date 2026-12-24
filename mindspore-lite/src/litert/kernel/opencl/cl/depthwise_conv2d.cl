@@ -529,6 +529,14 @@ __kernel void DepthwiseConv2d_IMG_NHWC4_b222(__write_only image2d_t dst_data, __
     }
   }
 }
+#if FP16_ENABLE && defined(MS_FP32_ACCUMULATION)
+typedef float4 Accum4;
+#define TO_ACCUM4 convert_float4
+#else
+typedef FLT4 Accum4;
+#define TO_ACCUM4(x) (x)
+#endif
+
 __kernel void DepthwiseConv2d_IMG_NHWC4_b221(__write_only image2d_t dst_data, __read_only image2d_t src_data,
                                              __global FLT4 *filter, __global FLT4 *bias, int2 kernel_size, int2 stride,
                                              int2 padding, int2 dilation, int4 src_size, int4 dst_size,
@@ -539,8 +547,7 @@ __kernel void DepthwiseConv2d_IMG_NHWC4_b221(__write_only image2d_t dst_data, __
   int Y = (get_global_id(2) * 2 - heightOfBlock * batch) + batch * dst_size.y;
   int Z = get_global_id(0);
   if (X >= dst_size.x || Y >= (dst_size.y * dst_size.w) || Z >= dst_size.z) return;
-  FLT4 r[4] = {(FLT4)(0.0f, 0.0f, 0.0f, 0.0f), (FLT4)(0.0f, 0.0f, 0.0f, 0.0f), (FLT4)(0.0f, 0.0f, 0.0f, 0.0f),
-               (FLT4)(0.0f, 0.0f, 0.0f, 0.0f)};
+  Accum4 sum[4] = {0};
   int x_offset = X * stride.x + padding.x;
   int y_offset = (Y - batch * dst_size.y) * stride.y + padding.y;
   int f_len = kernel_size.x * kernel_size.y;
@@ -558,29 +565,25 @@ __kernel void DepthwiseConv2d_IMG_NHWC4_b221(__write_only image2d_t dst_data, __
       int x_c_a1 = x_c + stride.x;
       int x_sign = x_c < 0 ? -1 : 1;
       int x_a1_sign = x_c_a1 < 0 ? -1 : 1;
-      FLT4 flt_p0 = filter[fx_c];
+      Accum4 weight = TO_ACCUM4(filter[fx_c]);
       FLT4 src_p00_c0 = READ_IMAGE(src_data, smp_zero, (int2)(Z * x_sign + x_c * src_size.z, y_c + batch * src_size.y));
-      r[0] += TO_FLT4(src_p00_c0 * flt_p0);
+      sum[0] += TO_ACCUM4(src_p00_c0) * weight;
       FLT4 src_p01_c0 =
         READ_IMAGE(src_data, smp_zero, (int2)(Z * x_a1_sign + x_c_a1 * src_size.z, y_c + batch * src_size.y));
-      r[1] += TO_FLT4(src_p01_c0 * flt_p0);
+      sum[1] += TO_ACCUM4(src_p01_c0) * weight;
       FLT4 src_p10_c0 = READ_IMAGE(src_data, smp_zero, (int2)(Z + x_c * src_size.z, y_c_a1 + batch * src_size.y));
-      r[2] += TO_FLT4(src_p10_c0 * flt_p0);
+      sum[2] += TO_ACCUM4(src_p10_c0) * weight;
       FLT4 src_p11_c0 =
         READ_IMAGE(src_data, smp_zero, (int2)(Z * x_a1_sign + x_c_a1 * src_size.z, y_c_a1 + batch * src_size.y));
-      r[3] += TO_FLT4(src_p11_c0 * flt_p0);
+      sum[3] += TO_ACCUM4(src_p11_c0) * weight;
 
       fx_c++;
     }
   }
-  r[0] += bias[Z];
-  r[1] += bias[Z];
-  r[2] += bias[Z];
-  r[3] += bias[Z];
-  r[0] = clamp(r[0], (FLT)(relu_clip_min), (FLT)(relu_clip_max));
-  r[1] = clamp(r[1], (FLT)(relu_clip_min), (FLT)(relu_clip_max));
-  r[2] = clamp(r[2], (FLT)(relu_clip_min), (FLT)(relu_clip_max));
-  r[3] = clamp(r[3], (FLT)(relu_clip_min), (FLT)(relu_clip_max));
+  FLT4 r[4];
+  for (int i = 0; i < 4; ++i) {
+    r[i] = clamp(TO_FLT4(sum[i] + TO_ACCUM4(bias[Z])), (FLT)(relu_clip_min), (FLT)(relu_clip_max));
+  }
   WRITE_IMAGE(dst_data, (int2)(X * dst_size.z + Z, Y), r[0]);
   if (!last_x) {
     WRITE_IMAGE(dst_data, (int2)((X + 1) * dst_size.z + Z, Y), r[1]);

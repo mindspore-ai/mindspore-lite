@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <algorithm>
 #include "src/litert/infer_manager.h"
 #include "src/litert/kernel/opencl/opencl_kernel.h"
 #include "src/litert/weight_decoder.h"
@@ -446,6 +447,19 @@ int OpenCLKernel::CheckSpecs() {
     if (!GpuTensorInfo::CreateGpuTensorInfo(out_tensors_[0])->IsImageSizeValid()) {
       return RET_ERROR;
     }
+  }
+  const auto is_oversize = [max_width = ocl_runtime_->GetMaxImage2DWidth()](const lite::Tensor *tensor) {
+    const GpuTensorInfo info(tensor);
+    return info.W * info.Slice > max_width;
+  };
+  if (!SupportOversizeImageInput() && std::any_of(in_tensors_.begin(), in_tensors_.end(), is_oversize)) {
+    MS_LOG(WARNING) << "Kernel " << this->name() << " does not support oversize image input, fallback to CPU.";
+    return RET_ERROR;
+  }
+  if (out_mem_type_ == lite::opencl::MemType::IMG && !SupportOversizeImageOutput() &&
+      std::any_of(out_tensors_.begin(), out_tensors_.end(), is_oversize)) {
+    MS_LOG(WARNING) << "Kernel " << this->name() << " does not support oversize image output, fallback to CPU.";
+    return RET_ERROR;
   }
   if (in_tensors_.size() > 0) {
     if (in_tensors_[0]->data_type() != kNumberTypeFloat32 && in_tensors_[0]->data_type() != kNumberTypeFloat16 &&

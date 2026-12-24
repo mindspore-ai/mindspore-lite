@@ -36,6 +36,9 @@ class ToFormatOpenCLKernel : public OpenCLKernel {
 
   int CheckSpecs() override;
   int CheckSpecsWithoutShape() override;
+  // BUF_to_IMG / IMG_to_BUF branch on MAX_IMAGE2D_WIDTH for the image side.
+  bool SupportOversizeImageInput() const override { return true; }
+  bool SupportOversizeImageOutput() const override { return true; }
   int SetConstArgs() override;
   int SetGlobalLocal() override;
   int InferShape() override;
