@@ -1,22 +1,24 @@
 # Kev-4B ONNX 模型导出与 MindSpore Lite 推理部署教程
 
-本教程介绍如何将 Kev-4B 导出为两张 ONNX 图，转换为 MindSpore Lite MindIR，并在 Atlas 800I A2 上推理与测速。
+本教程介绍如何将 Kev-4B 默认导出为两张 ONNX 图，转换为 MindSpore Lite MindIR，并在 Atlas 800I A2 上推理与测速；第 5 节介绍可选的 prefix / suffix 拆分形态。
 
 Kev-4B 不是文本生成模型。它把 Qwen3.5-4B-Base 的隐藏状态接到一个指针头（pointer head）上，对一个问题下的候选选项逐个打分并 softmax，因此服务侧需要的是"按行种类"拆分的两张图，而不是 prefill/decode：
 
 1. **State 图**（`kev_state.onnx`）：读入上下文状态行 `[<|fim_prefix|>] + state`，输出后面复用的三份 cache（conv_state / recurrent_state / KV cache），不输出 logits。
 2. **Branch 图**（`kev_branch.onnx`）：读入一个问句行（含各选项与 `<|fim_suffix|>`）和三份 cache，输出该行的 `last_hidden_state`；指针头在 Host 侧用 numpy 完成打分。
 
-两张图都是 batch=1。state 图的序列维是纯动态的；branch 图使用动态分档 + 固定 KV 容量（见第 3 节），同一份 MindIR 服务容量内的任意 state 长度，问题行长度则受档位上限约束（默认 2048）。
+两张图都是 batch=1。state 图的序列维是纯动态的；branch 图使用动态分档 + 固定 KV 容量（见第 3 节），同一份 MindIR 服务容量内的任意 state 长度，问题行长度则受档位上限约束（默认 2048）。如果一份 state 要搭配多个可复用的 branch 前缀，还可以选择导出 prefix / suffix 两张图（见第 5 节）。
 
 ## 示例文件
 
 | 文件 | 作用 |
 |------|------|
-| `export_kev_4b_onnx.py` | 把合并后的 checkpoint 导出成 state / branch 两张 ONNX（第 2 节） |
-| `infer_kev_4b_mslite.py` | 端到端推理与 `--perf` 形状扫描（第 4、5 节） |
+| `export_kev_4b_onnx.py` | 把合并后的 checkpoint 导出成 state / branch，或可选的 prefix / suffix ONNX（第 2、5 节） |
+| `infer_kev_4b_mslite.py` | 端到端推理与 `--perf` 形状扫描（第 4、5、6 节） |
 | `configs/config_state.ini` | state 图的转换配置（第 3 节） |
 | `configs/config_branch_gear.ini` | branch 图的动态分档 + KV 容量转换配置（第 3 节） |
+| `configs/config_prefix.ini` | 可选 prefix 图的转换配置（第 5 节） |
+| `configs/config_suffix.ini` | 可选 suffix 图的转换配置（第 5 节） |
 
 ## 模型架构
 
@@ -117,14 +119,20 @@ python -I "$KEV_ROOT/scripts/merge_lora.py" \
 
 ### Custom 算子与 vendor 安装
 
-24 层线性注意力导出为 `InnerChunkGatedDeltaRule` Custom 节点。它是 MindSpore Lite 仓库自研的 Ascend 扩展算子，源码位于 `mindspore-lite/tools/custom_kernels/ascend_ops`，转换与推理进程通过 `ASCEND_CUSTOM_OPP_PATH` 发现它，MindIR 推理时按算子名加载。同一个目录下还有四个本模型使用的 vendor 算子，同样需要安装并加入 `ASCEND_CUSTOM_OPP_PATH`：
+部署图里出现的 Custom 算子分两类：MindSpore Lite 自研的融合算子（源码位于 `mindspore-lite/tools/custom_kernels/ascend_ops`，需要通过 vendor 安装并加入 `ASCEND_CUSTOM_OPP_PATH`）和 CANN 内置算子。
 
-- `FusedCausalConvSilu`：线性注意力的因果 depthwise conv + SiLU，branch 图通过第 5 个输入 `conv_state_in` 左侧上下文，省掉图内 cache 拼接；
-- `InnerGemmaRmsNorm`：zero-centred RMSNorm，其 add 模式同时吞掉残差加法；
-- `FusedRmsNormGatedMul`：线性注意力的 gated norm；
-- `FusedQKNormRopeBSH`：q/k 逐头 norm + 部分 RoPE。
+| 算子 | 来源 | 作用 |
+|------|------|------|
+| `InnerChunkGatedDeltaRule` | MindSpore Lite 自研 | 线性注意力的 chunked gated delta rule，支持动态序列长度（参考实现会在 trace 期展开 chunk，把 dummy 长度固化进图） |
+| `FusedCausalConvSilu` | MindSpore Lite 自研 | 线性注意力的因果 depthwise conv + SiLU；branch / prefix / suffix 通过 `conv_state_in` 直接读左侧上下文，省掉图内 cache 拼接 |
+| `InnerGemmaRmsNorm` | MindSpore Lite 自研 | zero-centred RMSNorm；add 模式同时吞掉残差加法 |
+| `FusedRmsNormGatedMul` | MindSpore Lite 自研 | 线性注意力的 gated RMSNorm（RMSNorm × SiLU(gate)） |
+| `FusedQKNormRopeBSH` | MindSpore Lite 自研 | q/k 逐头 zero-centred norm + 部分 RoPE |
+| `Swish` | CANN 内置 | MLP 的 SiLU 激活 |
+| `PromptFlashAttention` | CANN 内置 | 全注意力（state 图的因果自注意力；branch / prefix / suffix 图上对 state / 前缀的续读注意力） |
+| `L2Normalize` | CANN 内置 | delta rule 的 q/k 归一化 |
 
-其余 Custom 节点（`Swish` / `PromptFlashAttention` / `L2Normalize`）映射的都是 CANN 自带算子，不需要额外安装。
+这 5 个自研融合算子由 `ascend_ops` 构建到 `mslite_custom_ops` vendor 包，安装后加入 `ASCEND_CUSTOM_OPP_PATH` 即可；3 个 CANN 内置算子无需额外安装。各图的节点数见第 2 节导出日志。
 
 ```bash
 source /path/to/CANN/set_env.sh
@@ -165,13 +173,16 @@ python -I export_kev_4b_onnx.py \
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
 | `--merged` | 合并后的 fp32 checkpoint 目录 | 必填 |
-| `--output-dir` | ONNX 输出目录（state/branch 各一个子目录） | `outputs/onnx` |
+| `--output-dir` | ONNX 输出目录（每张图一个子目录） | `outputs/onnx` |
+| `--graphs` | 要导出的图；默认 `state branch`，可选 `prefix suffix`（第 5 节） | `state branch` |
 | `--device` | 导出设备（`cpu` / `cuda`） | `cpu` |
 | `--dummy-state-len` | state 图 trace 用长度 | `64` |
 | `--dummy-branch-len` | branch 图 trace 用长度 | `16` |
-| `--dummy-past-len` | branch 图 trace 用的 cache 长度 | 与 `--dummy-state-len` 相同 |
+| `--dummy-past-len` | branch / prefix 图 trace 用的 cache 长度 | 与 `--dummy-state-len` 相同 |
+| `--dummy-prefix-len` | prefix 图 trace 用行长度 | `16` |
+| `--dummy-delta-len` | suffix 图 trace 用 prefix 增量 KV 长度 | `16` |
 
-部署图的融合默认全部开启，导出时不需要设置任何环境变量：`InnerChunkGatedDeltaRule`、`FusedCausalConvSilu`、`InnerGemmaRmsNorm`（含 add 模式）、`FusedRmsNormGatedMul`、`FusedQKNormRopeBSH`、`Swish`、`PromptFlashAttention`、`L2Normalize`，以及 3-D 线性层摊平成 2-D MatMul 的改写。需要 A/B 或调试 vendor 算子时，构造 `FusionConfig` 并把对应字段设为 `False`，再传给 `main(argv, fusions=...)` / `export_graphs(..., fusions=...)`，该部分就回退到普通小算子链；`fused_conv_branch`、`add_rms_norm_builtin` 分别控制 branch 图 conv 与内置 `AddRmsNorm` 两条独立的回退路径。默认路径的端到端精度直接对齐 Kev 的 torch fp32 实现（第 5 节），融合若改变结果就是 bug，而不是一个可选配置。
+部署图的融合默认全部开启，导出时不需要设置任何环境变量：`InnerChunkGatedDeltaRule`、`FusedCausalConvSilu`、`InnerGemmaRmsNorm`（含 add 模式）、`FusedRmsNormGatedMul`、`FusedQKNormRopeBSH`、`Swish`、`PromptFlashAttention`、`L2Normalize`，以及 3-D 线性层摊平成 2-D MatMul 的改写。需要 A/B 或调试 vendor 算子时，构造 `FusionConfig` 并把对应字段设为 `False`，再传给 `main(argv, fusions=...)` / `export_graphs(..., fusions=...)`，该部分就回退到普通小算子链；`fused_conv_branch`、`add_rms_norm_builtin` 分别控制续读 cache 的图（branch / prefix / suffix）conv 与内置 `AddRmsNorm` 两条独立的回退路径。默认路径的端到端精度直接对齐 Kev 的 torch fp32 实现（第 6 节），融合若改变结果就是 bug，而不是一个可选配置。
 
 `--merged` 必须是 `merge_lora.py` 写出的**本地目录**。脚本会先检查该目录下有没有 `config.json`，找不到就直接报错退出；否则 `transformers` 会把不存在的路径当成 Hub 仓库名，去访问 `huggingface.co`（典型报错 `HEAD https://huggingface.co/<路径>/resolve/main/config.json`、`[Errno 101] Network is unreachable`）。相对路径按**当前工作目录**解析，建议照上文用 `"$KEV_ROOT/..."` 的绝对路径。导出本身不需要联网。
 
@@ -221,7 +232,7 @@ $KEV_ROOT/outputs/onnx/
 
 两个图都不输出 logits/lm_head，指针头权重不进图。
 
-导出时还有三条与动态 shape 有关的约定：线性注意力必须走 `InnerChunkGatedDeltaRule`（参考实现会在 trace 期展开 chunk，把 dummy 长度固化进图）；mask 由 Host 构造后作为输入，不在图内用 `torch.arange` 生成；全注意力用 `PromptFlashAttention`，并显式写满 `pre_tokens` / `next_tokens`（见第 6 节）。
+导出时还有三条与动态 shape 有关的约定：线性注意力必须走 `InnerChunkGatedDeltaRule`（参考实现会在 trace 期展开 chunk，把 dummy 长度固化进图）；mask 由 Host 构造后作为输入，不在图内用 `torch.arange` 生成；全注意力用 `PromptFlashAttention`，并显式写满 `pre_tokens` / `next_tokens`（见第 7 节）。
 
 ---
 
@@ -275,6 +286,8 @@ input_format="ND"
 input_shape="input_ids:1,-1;position_ids:1,-1;attention_mask:1,1,-1,-1;past_conv_states:24,1,8192,4;past_recurrent_states:24,1,32,128,128;past_kv_cache:16,1,4,-1,256"
 ge.dynamicDims="128,128,128,3200,3072;256,256,256,3328,3072;512,512,512,3584,3072;1024,1024,1024,4096,3072;1536,1536,1536,4608,3072;2048,2048,2048,5120,3072"
 ```
+
+> 可选 prefix / suffix 形态使用另外两份纯动态配置，见第 5 节。
 
 `ge.dynamicDims` 按 `input_shape` 中 `-1` 出现的顺序逐档给值，列的依次含义是：
 
@@ -376,7 +389,7 @@ python -I infer_kev_4b_mslite.py \
   --device-id 0
 ```
 
-打分模式只输出选项概率，不做计时；时延统一由 `--perf` 测（见第 5 节）。`--perf` 不需要 tokenizer、指针头和记录，只要求两张 MindIR、测试长度与分档参数：
+打分模式只输出选项概率，不做计时；时延统一由 `--perf` 测（见第 6 节）。`--perf` 不需要 tokenizer、指针头和记录，只要求两张 MindIR、测试长度与分档参数：
 
 ```bash
 python -I infer_kev_4b_mslite.py \
@@ -390,8 +403,10 @@ python -I infer_kev_4b_mslite.py \
 
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
-| `--state-mindir` | state 图 MindIR（指向 `*_graph.mindir`） | 必填 |
-| `--branch-mindir` | branch 图 MindIR（指向 `*_graph.mindir`） | 必填 |
+| `--state-mindir` | state 图 MindIR（指向 `*_graph.mindir`）；与 `--branch-mindir` 成对，和 `--prefix-mindir/--suffix-mindir` 互斥 | 默认形态必填 |
+| `--branch-mindir` | branch 图 MindIR（指向 `*_graph.mindir`）；与 `--state-mindir` 成对，和 `--prefix-mindir/--suffix-mindir` 互斥 | 默认形态必填 |
+| `--prefix-mindir` | prefix 图 MindIR（拆分形态，指向 `*_graph.mindir`）；与 `--suffix-mindir` 成对，和 `--state-mindir/--branch-mindir` 互斥 | 拆分形态必填 |
+| `--suffix-mindir` | suffix 图 MindIR（拆分形态，指向 `*_graph.mindir`）；与 `--prefix-mindir` 成对，和 `--state-mindir/--branch-mindir` 互斥 | 拆分形态必填 |
 | `--head-npz` | 指针头数组（`--perf` 时不需要） | 打分时必填 |
 | `--tokenizer` | tokenizer 目录（`--perf` 时不需要） | 打分时必填 |
 | `--record-json` | Kev 记录（`.json` 或 `.jsonl`）；不给则用内置 demo | — |
@@ -399,8 +414,8 @@ python -I infer_kev_4b_mslite.py \
 | `--score-all` | 流式打分 JSONL 的每条记录；state 行未变时复用上一次的 state pass | 关 |
 | `--branch-gears` | branch 图的行长度档位，必须与转换配置第 1~3 列一致（与 `--past-capacity` 成对给出） | — |
 | `--past-capacity` | branch 图的 KV 固定容量，必须与转换配置第 5 列一致（与 `--branch-gears` 成对给出） | — |
-| `--no-zero-copy` | 每次 branch pass 重建 mask 与输入张量，用于排查 | 免拷贝开启 |
-| `--no-prefix-cache` | 每条记录都重算 state pass，用于排查 | 状态复用开启 |
+| `--no-zero-copy` | 每次 branch pass 重建 mask 与输入张量，用于排查；仅默认 state/branch 形态可用，拆分形态拒绝 | 免拷贝开启 |
+| `--no-state-cache` | 每条记录都重算 state pass，不复用共享 state cache，用于排查 | 状态复用开启 |
 | `--max-state` | state 行最大 token 数，超出截断 | `8192` |
 | `--max-branch` | `state + branch` 行最大 token 数，超出报错 | `16384` |
 | `--device-id` | Ascend 设备 ID | `0` |
@@ -409,6 +424,8 @@ python -I infer_kev_4b_mslite.py \
 | `--branch-lengths` | `--perf` 的问题行 token 长度 | `128 256 512 1024 2048` |
 
 `--state-mindir/--branch-mindir` 必须写成 `kev_state_graph.mindir` 这样的**文件路径**；`mindspore_lite.model.build_from_file` 会做 `os.path.exists` 检查，传目录或前缀会直接报 `model_path does not exist`。
+
+> 旧版本脚本里的 `--no-prefix-cache` 已更名为 `--no-state-cache`（语义不变：关闭共享 state cache 复用）；为统一参数命名，不保留旧别名。
 
 MindIR 的整型输入是 int32（converter 会把 ONNX 声明的 int64 统一改写），推理脚本按图声明自动 cast，喂 int64 也可以。
 
@@ -423,7 +440,7 @@ MindIR 的整型输入是 int32（converter 会把 ONNX 声明的 int64 统一�
      0.01306  verify_source_of_funds
 ```
 
-打分路径不做计时：同一条记录首次运行时，state pass 包含 `resize` 与形状准备，单次值没有代表性。要看时延请用第 5 节的 `--perf`，它每档预热后再取平均。
+打分路径不做计时：同一条记录首次运行时，state pass 包含 `resize` 与形状准备，单次值没有代表性。要看时延请用第 6 节的 `--perf`，它每档预热后再取平均。
 
 ### 推理流程
 
@@ -447,15 +464,88 @@ T_request ≈ T_state(S) + n × T_branch(Lb)
 - **branch 图按档位 + 固定容量**：只接受 `ge.dynamicDims` 列出的行长度，`past_kv_cache` 固定为容量长度；脚本负责填充、切回与容量内的 KV 零填充。需要更长的问题行或更长的 state 时，按第 3 节修改配置并重新转换。
 - **batch 固定为 1**：与 Kev 的单请求路径一致。
 
-打分循环默认复用设备侧 buffer：branch 的输入/输出按 `(档位, 容量)` 缓存在 device 上，mask 只创建一次；state 的三份 cache 按 state token id 缓存，同一个 record 的多个问题、以及 `--score-all` 下相邻的同 state 记录都直接复用。排查问题时可用 `--no-zero-copy` / `--no-prefix-cache` 关掉。
+打分循环默认复用设备侧 buffer：branch 的输入/输出按 `(档位, 容量)` 缓存在 device 上，mask 只创建一次；state 的三份 cache 按 state token id 缓存，同一个 record 的多个问题、以及 `--score-all` 下相邻的同 state 记录都直接复用。排查问题时可用 `--no-zero-copy` / `--no-state-cache` 关掉。
 
 ---
 
-## 5. 性能数据
+## 5. 可选形态：prefix / suffix 拆分
+
+默认的 state / branch 已经覆盖离线单次打分：每个请求建一次 state，再跑若干 question 行。如果有一份**共享 state**，且 branch 行前部还有**可复用的固定前缀**（例如固定 instruction 或若干固定文本片段），可以在 state 和问题行之间再拆一层。本节区分两个概念：
+
+- **共享 state cache**：上下文 state 的三份 cache（conv / recurrent / KV），由 `kev_state`，或 `kev_prefix` 从全零 past 跑一遍生成；它为所有问题共用，suffix 图通过单独的 `past_state_kv` 读取其中的 KV。
+- **prefix cache 条目**：`kev_prefix` 读完一条前缀行后输出的三份张量（更新后的 conv / recurrent 状态 + **仅属于这条前缀行自己的增量 KV**）。复用的对象是这个条目，它不复制共享 state KV。
+
+两张可选图：
+
+- **Prefix 图**（`kev_prefix.onnx`）：输入一条前缀行和已有三份 cache，输出更新后的 conv / recurrent 状态，以及仅属于这条前缀行自己的增量 KV（不是与 past 拼接后的完整 KV）。用全零 past（conv / recurrent 为零，KV 给一列零并由 mask 隐藏）跑同一张图，也能构造共享 state cache，因此拆分形态不需要额外的 state 图。
+- **Suffix 图**（`kev_suffix.onnx`）：输入问题行的后缀部分、一个 prefix cache 条目（`past_conv_states` / `past_recurrent_states` / `past_kv_cache`）和共享 state 的 `past_state_kv`；全注意力层在图内把 `past_state_kv` 与 prefix cache 条目的增量 KV 拼接后做 attention，输出 hidden 交给指针头。
+
+适用场景：
+
+- 同一份 state 下有多条请求 / 多个问题，且问题行前部有稳定的共享前缀，值得缓存该前缀的 prefix cache 条目；
+- 需要避免每个 prefix cache 条目重复携带共享 state KV（state 越长，省下的显存越多）；
+- 如果每个 state 只跑一条 branch 行，或前缀不稳定、几乎不复用，直接用默认 state / branch 更简单：拆分反而多一次 prefix 图调用。
+
+时延方面，prefix / suffix 两张图都是纯动态形状，耗时取决于 state 长度、prefix / suffix 切分位置以及前缀复用率，不存在单一的固定形状可代表；第 6 节性能表仅对应默认 state / branch 图。拆分形态是否划算，需按实际长度分布和复用率单独计时。
+
+### 导出
+
+```bash
+python -I export_kev_4b_onnx.py \
+  --merged "$KEV_ROOT/outputs/merged_fp32" \
+  --output-dir "$KEV_ROOT/outputs/onnx" \
+  --graphs prefix suffix
+```
+
+产物为 `outputs/onnx/prefix/kev_prefix.onnx` 与 `outputs/onnx/suffix/kev_suffix.onnx`；`--graphs state branch prefix suffix` 可一次导出四张图。默认融合配置下，`kev_prefix` 与 `kev_state` 一样含 229 个 Custom 节点，`kev_suffix` 与 `kev_branch` 一样含 233 个，导出日志会逐类打印计数并断言。
+
+I/O 与默认两图的关系：
+
+- `kev_prefix` 的输入与 `kev_branch` 相同（`input_ids`、`position_ids`、`attention_mask`、`past_conv_states`、`past_recurrent_states`、`past_kv_cache`），输出 `present_conv_states`、`present_recurrent_states`、`present_kv_cache`；其中 `present_kv_cache` 的长度等于本行 token 数（增量 KV），`present_conv_states` 固定 4 列。
+- `kev_suffix` 在 `kev_branch` 的 6 个输入之后追加 `past_state_kv[16,1,4,state_len,256]`；`past_kv_cache` 传 prefix 的输出（长度 `prefix_len`），`past_state_kv` 传共享 state 的 KV；输出仍为 `last_hidden_state`。
+
+### 转换
+
+```bash
+$Convert --fmk=ONNX \
+  --modelFile="$KEV_ROOT/outputs/onnx/prefix/kev_prefix.onnx" \
+  --outputFile="$KEV_ROOT/outputs/mindir/kev_prefix" \
+  --optimize=ascend_oriented \
+  --saveType=MINDIR \
+  --configFile=./configs/config_prefix.ini
+
+$Convert --fmk=ONNX \
+  --modelFile="$KEV_ROOT/outputs/onnx/suffix/kev_suffix.onnx" \
+  --outputFile="$KEV_ROOT/outputs/mindir/kev_suffix" \
+  --optimize=ascend_oriented \
+  --saveType=MINDIR \
+  --configFile=./configs/config_suffix.ini
+```
+
+两份配置都是纯动态序列维，不需要 `--branch-gears` / `--past-capacity`；配置项与 `config_state.ini` 一致，不启用额外的 `plugin_custom_ops` 改写。
+
+### 推理
+
+`infer_kev_4b_mslite.py` 的输入不变，仍按 question 记录打分；脚本把每条 question 行在 instruction 末尾（`<|fim_middle|> + instr` 与 `<|box_start|>...` 之间）拆成 prefix 和 suffix：
+
+```bash
+python -I infer_kev_4b_mslite.py \
+  --prefix-mindir "$KEV_ROOT/outputs/mindir/kev_prefix_graph.mindir" \
+  --suffix-mindir "$KEV_ROOT/outputs/mindir/kev_suffix_graph.mindir" \
+  --head-npz "$KEV_ROOT/outputs/ref/head.npz" \
+  --tokenizer "$KEV_ROOT/outputs/merged_fp32" \
+  --record-json "$KEV_ROOT/record.json" --device-id 0
+```
+
+一次请求先用 `kev_prefix` 从全零 past 建一次共享 state cache 并常驻 device；对每个 question，先用 `kev_prefix` 跑 prefix 得到该前缀的 prefix cache 条目（三份输出张量同样常驻 device），再用 `kev_suffix` 跑 suffix 并打分。该脚本只做基础串联；`kev_prefix` 输出的三份张量（一个 prefix cache 条目）可按需复用。`--no-zero-copy` 仅用于默认 state / branch 形态，拆分模式下传入会直接报错。用同一 record 验证时，拆分形态与默认 state / branch 的 argmax 一致（内置 demo record 上约为 `0.97124` 对 `0.97134`）。
+
+---
+
+## 6. 性能数据
 
 测试环境：Atlas 800I A2（Ascend A2 280T），CANN 9.0.0，MindSpore Lite 2.12.0，空闲卡独占。
 
-图级时延（State / Branch / 端到端）全部由本目录的 `infer_kev_4b_mslite.py --perf` 产出，可直接复现：
+以下均为默认 state / branch 两图的图级时延（State / Branch / 端到端），全部由本目录的 `infer_kev_4b_mslite.py --perf` 产出，可直接复现；第 5 节的可选 prefix / suffix 拆分不在本表范围内：
 
 ```bash
 python -I infer_kev_4b_mslite.py \
@@ -522,11 +612,11 @@ Kev-4B 是非生成式打分模型，端到端产物是每个选项的 softmax �
 | L1 | torch fp16（导出器自身的包装器） | 0.9999997 | 0.9999995 | 0.9999995 | 0.9999990 / 0.9999989 / 0.9999992 | 4.1e-4 / 4.7e-4 / 1.1e-3 | 一致 |
 | L2 | MindIR @A2（部署图） | 0.9999994 | 0.9999994 | 0.9999993 | 0.9999990 / 0.9999989 / 0.9999986 | 2.3e-4 / 9.8e-5 / 5.0e-4 | 一致 |
 
-表中 conv / recurrent / kv / hidden 均为余弦相似度。判定容差：L1 cos ≥ 0.9999、Δp ≤ 2e-3；L2 cos ≥ 0.999、Δp ≤ 2e-2。两档 top-1 全部一致。部署图不需要任何精度模式：RMSNorm 融合后方差在算子内部按 fp32 计算，收尾 norm 的 `|h|²` 溢出问题不复存在（见第 6 节）。
+表中 conv / recurrent / kv / hidden 均为余弦相似度。判定容差：L1 cos ≥ 0.9999、Δp ≤ 2e-3；L2 cos ≥ 0.999、Δp ≤ 2e-2。两档 top-1 全部一致。部署图不需要任何精度模式：RMSNorm 融合后方差在算子内部按 fp32 计算，收尾 norm 的 `|h|²` 溢出问题不复存在（见第 7 节）。
 
 ---
 
-## 6. 常见问题
+## 7. 常见问题
 
 1. 现象：MindIR 图能跑通，三份 cache 的余弦都在 0.99999，但 branch 的 hidden 与 fp32 参考差得很远，选项概率随之偏移
     - 原因：末尾 RMSNorm 是 fp32 区间（Cast → Pow → ReduceMean → rsqrt → Mul），GE 默认 `allow_fp32_to_fp16` 把它降到 fp16。该层输入是最后一层的 hidden，本 checkpoint 上 `|h|` 最大到 282，`h² = 79524` 超过 fp16 上限 65504，对应 token 的方差变成 `inf`。**默认配置不会出现**：RMSNorm 已导出为 `InnerGemmaRmsNorm` / `FusedRmsNormGatedMul`，方差与 rsqrt 在 kernel 内按 fp32 计算。只有自己改回 eager norm 导出（早期版本的写法）时才需要处理。
@@ -579,7 +669,7 @@ Kev-4B 是非生成式打分模型，端到端产物是每个选项的 softmax �
 
 ---
 
-## 7. 参考资源
+## 8. 参考资源
 
 - 上游模型仓库：[jaredpalmer/kev](https://github.com/jaredpalmer/kev)
 - Kev-4B：[ModelScope](https://modelscope.cn/models/jaredpalmer/kev-4b) ｜ [Hugging Face](https://huggingface.co/jaredpalmer/kev-4b)
@@ -590,7 +680,7 @@ Kev-4B 是非生成式打分模型，端到端产物是每个选项的 softmax �
 
 ---
 
-## 8. 许可证
+## 9. 许可证
 
 - 本目录脚本遵循 MindSpore Lite 仓库许可证要求（Apache-2.0）。
 - 上游 Kev 代码与权重的许可证以其仓库为准（Apache-2.0），基座 Qwen3.5-4B-Base 为 Apache-2.0。

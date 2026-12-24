@@ -14,19 +14,26 @@
 # limitations under the License.
 # ============================================================================
 """
-Export Kev-4B (Qwen3.5-4B-Base with the Kev LoRA merged in) to two ONNX graphs.
+Export Kev-4B (Qwen3.5-4B-Base with the Kev LoRA merged in) to its ONNX graphs.
 
-Kev is not a text generator. It is a causal backbone whose hidden states feed a pointer head
-that scores the options of a question, so serving needs one graph per *row kind*, not
-prefill/decode:
+``--graphs`` selects what to write. The default ``state`` + ``branch`` pair is the offline
+example; ``prefix`` + ``suffix`` is the optional split form for sharing a state and reusable
+branch prefixes:
 
   kev_state   state row ``[<|fim_prefix|>] + state``  ->  conv / recurrent / KV caches
   kev_branch  one question row + those caches         ->  hidden states for the pointer head
+  kev_prefix  one row continuing state caches          ->  the caches those tokens add
+  kev_suffix  one row over separate state / prefix KV  ->  hidden states for the pointer head
 
-The pointer head itself stays in numpy on the host (``head.npz``); both graphs end at the
+``kev_prefix`` outputs the updated conv / recurrent states and only the KV its own row adds,
+so a stored prefix cache entry does not repeat the shared state KV. It can also build the shared
+state caches by continuing a one-column zero past that the mask hides. ``kev_suffix`` takes the
+state KV and the prefix delta KV as separate inputs and concatenates them inside the graph.
+
+The pointer head itself stays in numpy on the host (``head.npz``); the graphs end at the
 last hidden state the head reads, so the exported graphs contain no head weights.
 
-Both graphs are batch-1 and fully dynamic in their sequence dimensions, which holds because
+All graphs are batch-1 and fully dynamic in their sequence dimensions, which holds because
 every expensive subgraph is exported as the CANN operator that does the same arithmetic:
 
 * linear attention -> ``InnerChunkGatedDeltaRule``. The reference chunked delta rule unrolls
@@ -42,12 +49,12 @@ every expensive subgraph is exported as the CANN operator that does the same ari
 * the MLP's silu -> ``Swish``. The gate and up projections stay two separate MatMuls on purpose:
   merging them into one 18432-wide matmul makes GE fall back from MatMulV3 to MatMulV2, which
   costs more than the elementwise kernels it saves.
-* full attention -> ``PromptFlashAttention`` on both graphs, replacing the eager
+* full attention -> ``PromptFlashAttention`` on every graph, replacing the eager
   mask-add / softmax / matmul chain. The operator has to be given ``pre_tokens`` /
-  ``next_tokens`` explicitly: without them a cross-attention call (branch: query length ``Lb``
-  against key length ``Ls + Lb``) only matches the reference while the key length is at most 64,
-  and computes something else above that. With both windows open the bool mask alone decides
-  what is visible, which is what the branch needs (see the class docstring).
+  ``next_tokens`` explicitly: without them a cross-attention call (branch / prefix / suffix:
+  query length ``Lb`` against an extended key length) only matches the reference while the key
+  length is at most 64, and computes something else above that. With both windows open the bool
+  mask alone decides what is visible, which is what these graphs need (see the class docstring).
 * the delta rule's q/k normalization -> ``L2Normalize``, one kernel instead of ``Square`` plus a
   fused reduce/rsqrt/multiply.
 
@@ -132,9 +139,10 @@ class FusionConfig:
                           through; its conv-state output dangles because the graphs keep
                           extracting the cache from the fp16 projection (identical rows, no
                           dtype churn on the serving-visible cache tensors).
-    fused_conv_branch     the branch graph's conv through the same op, with the left context in
-                          conv_state_in (rows 1..k-1 of the [B, k, C] cache), so the fallback's
-                          in-graph cache concat and dropped output rows are gone.
+    fused_conv_branch     the conv of the graphs continuing from cached state (branch / prefix /
+                          suffix) through the same op, with the left context in conv_state_in
+                          (rows 1..k-1 of the [B, k, C] cache), so the fallback's in-graph cache
+                          concat and dropped output rows are gone.
     fused_qk_norm_rope    q/k per-head norm + partial NeoX RoPE in one AIV kernel over flat BSH
                           rows ([..., H*D]) with half-form cos/sin tables, the same interface as
                           the FusedQKNormRopeBSH kernel; replaces both per-head norms and the
@@ -190,7 +198,7 @@ class FusionConfig:
 
 # "No window limit" for PromptFlashAttention's pre_tokens / next_tokens. The operator's defaults
 # truncate cross-attention past 64 key columns; at or below 64 both settings agree, which is why
-# only the branch graph can tell them apart.
+# only graphs continuing a past KV (branch / prefix / suffix) can tell them apart.
 INT_MAX = 2147483647
 # Linear-attention key head dim, set from the loaded config; the Custom op scales q by 1/sqrt(d).
 KEY_HEAD_DIM = 128
@@ -891,12 +899,20 @@ def _linear_attn_state(layer, hidden_states, fusions):
     return out, conv_state, recurrent_state
 
 
-def _linear_attn_branch(layer, hidden_states, conv_state, recurrent_state, fusions):
-    """Branch graph: one Gated DeltaNet layer continuing from the cached conv/recurrent state."""
+def _linear_attn_branch(layer, hidden_states, conv_state, recurrent_state, fusions,
+                        need_caches=False):
+    """One Gated DeltaNet layer continuing from caches; returns output and optional caches.
+
+    The prefix graph asks for the updated caches that form its prefix cache entry; the branch and
+    suffix graphs only read the output. ``conv_state`` holds the last ``k`` raw projection tokens
+    of the preceding row, so the last ``k`` columns of the concatenated projection are the next
+    row's cache.
+    """
     batch_size, seq_len = hidden_states.shape[0], hidden_states.shape[1]
     projected = layer.in_proj_qkv(hidden_states)
     z = layer.in_proj_z(hidden_states).reshape(batch_size, seq_len, -1, layer.head_v_dim)
     gates = _linear_attn_gates(layer, hidden_states)
+    full_qkv = None
     if fusions.fused_conv_branch:
         # The op takes the k-1 left-context rows from its conv_state_in (rows 1..k-1 of the
         # [B, k, C] cache; row 0 only feeds the following step's cache), so the in-graph
@@ -910,13 +926,21 @@ def _linear_attn_branch(layer, hidden_states, conv_state, recurrent_state, fusio
         # dropping both padded ends yields exactly one output per new token.
         full_qkv = torch.cat([conv_state, projected.transpose(1, 2)], dim=-1).to(layer.conv1d.weight.dtype)
         mixed_qkv = F.silu(_causal_conv(layer, full_qkv, conv_state.shape[-1]))
-    out, _ = _delta_rule(layer, mixed_qkv, z, gates, recurrent_state,
-                         fused_conv=fusions.fused_conv_branch)
-    return out
+    out, recurrent_state = _delta_rule(layer, mixed_qkv, z, gates, recurrent_state,
+                                       fused_conv=fusions.fused_conv_branch)
+    if not need_caches:
+        return out, None, None
+    if full_qkv is None:
+        # The fused conv only emits the attention input; its dead cache output is replaced
+        # here by the raw projection tail the state graph already uses.
+        full_qkv = torch.cat([conv_state, projected.transpose(1, 2)], dim=-1).to(
+            layer.conv1d.weight.dtype)
+    conv_state = full_qkv[:, :, -layer.conv_kernel_size:]
+    return out, conv_state, recurrent_state
 
 
 def _full_attn_forward(layer, hidden_states, position_embeddings, attention_mask, fusions, past=None):
-    """Full-attention layer; ``past`` is the cached (key, value) on the branch graph."""
+    """Full-attention layer over ``past``; returns output and this row's own (key, value)."""
     batch_size, seq_len = hidden_states.shape[0], hidden_states.shape[1]
     head_dim = layer.head_dim
     num_heads = layer.config.num_attention_heads
@@ -945,19 +969,20 @@ def _full_attn_forward(layer, hidden_states, position_embeddings, attention_mask
         query_states = layer.q_norm(query_states).transpose(1, 2)
         key_states = layer.k_norm(key_states).transpose(1, 2)
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
+    key_delta, value_delta = key_states, value_states
     if past is not None:
         key_states = torch.cat([past[0], key_states], dim=2)
         value_states = torch.cat([past[1], value_states], dim=2)
     scaling = getattr(layer, "scaling", 1.0 / (head_dim ** 0.5))
     # The additive mask turns into the operator's bool form; -10000 is the only value the mask
-    # builder writes, so any negative entry means masked. ``past`` only decides how long the key
-    # axis is: the operator takes the concatenated caches like the eager path.
+    # builder writes, so any negative entry means masked. The operator takes the concatenated
+    # keys and values like the eager path; the returned key/value stay the row's own delta.
     attn_output = PromptFlashAttentionFunction.apply(
         query_states, key_states, value_states, attention_mask < -1,
         num_heads, num_kv_heads, scaling)
     attn_output = attn_output.transpose(1, 2).reshape(batch_size, seq_len, -1).contiguous()
     attn_output = attn_output * torch.sigmoid(gate)
-    return layer.o_proj(attn_output), key_states, value_states
+    return layer.o_proj(attn_output), key_delta, value_delta
 
 
 def _layer_map(layers):
@@ -1060,14 +1085,129 @@ class KevBranchModel(torch.nn.Module):
                 hidden_states = hidden_states + mlp_out
                 attn_in = layer.input_layernorm(hidden_states)
             if kind == LINEAR_ATTENTION:
-                attn_out = _linear_attn_branch(layer.linear_attn, attn_in,
-                                               past_conv_states[slot], past_recurrent_states[slot],
-                                               self.fusions)
+                attn_out, _, _ = _linear_attn_branch(layer.linear_attn, attn_in,
+                                                     past_conv_states[slot],
+                                                     past_recurrent_states[slot],
+                                                     self.fusions)
             else:
                 past = (past_kv_cache[2 * slot], past_kv_cache[2 * slot + 1])
                 attn_out, _, _ = _full_attn_forward(layer.self_attn, attn_in,
                                                     position_embeddings, attention_mask,
                                                     self.fusions, past)
+            if self.fusions.fused_add:
+                hidden_states, mlp_in = _add_rms_norm(layer.post_attention_layernorm,
+                                                      hidden_states, attn_out, self.fusions)
+            else:
+                hidden_states = hidden_states + attn_out
+                mlp_in = layer.post_attention_layernorm(hidden_states)
+            mlp_out = layer.mlp(mlp_in)
+        if self.fusions.fused_add:
+            # The tail residual add rides inside the final norm's add-norm node; the graph
+            # output is the normed value, not the carried residual.
+            _, hidden_states = _add_rms_norm(self.text_model.norm, hidden_states, mlp_out,
+                                             self.fusions)
+        else:
+            hidden_states = hidden_states + mlp_out
+            hidden_states = self.text_model.norm(hidden_states)
+        return hidden_states
+
+
+class KevPrefixModel(torch.nn.Module):
+    """Prefix graph: one row continuing past caches, out come the caches it adds.
+
+    With a zero past (conv / recurrent zeros and one zero KV column hidden by the mask) this
+    graph builds the shared state caches exactly like the state graph. With that state as past,
+    it returns the row's end conv / recurrent state and only the KV its own tokens add.
+    """
+
+    def __init__(self, text_model, fusions):
+        super().__init__()
+        self.text_model = text_model
+        self.fusions = fusions
+        self.layer_map = _layer_map(text_model.layers)
+
+    def forward(self, input_ids, position_ids, attention_mask,
+                past_conv_states, past_recurrent_states, past_kv_cache):
+        """Run one row over the past caches and stack the caches it leaves."""
+        hidden_states = self.text_model.embed_tokens(input_ids)
+        position_embeddings = self.text_model.rotary_emb(hidden_states, position_ids)
+        caches = {"conv": [], "recurrent": [], "kv": []}
+        mlp_out = None  # the previous layer's MLP output, still awaiting its residual add
+        for index, layer in enumerate(self.text_model.layers):
+            kind, slot = self.layer_map[index]
+            if mlp_out is None:
+                attn_in = layer.input_layernorm(hidden_states)
+            elif self.fusions.fused_add:
+                hidden_states, attn_in = _add_rms_norm(layer.input_layernorm, hidden_states,
+                                                       mlp_out, self.fusions)
+            else:
+                hidden_states = hidden_states + mlp_out
+                attn_in = layer.input_layernorm(hidden_states)
+            if kind == LINEAR_ATTENTION:
+                attn_out, conv_state, recurrent_state = _linear_attn_branch(
+                    layer.linear_attn, attn_in, past_conv_states[slot],
+                    past_recurrent_states[slot], self.fusions, need_caches=True)
+                caches["conv"].append(conv_state)
+                caches["recurrent"].append(recurrent_state)
+            else:
+                past = (past_kv_cache[2 * slot], past_kv_cache[2 * slot + 1])
+                attn_out, key_states, value_states = _full_attn_forward(
+                    layer.self_attn, attn_in, position_embeddings, attention_mask,
+                    self.fusions, past)
+                caches["kv"].extend([key_states, value_states])
+            if self.fusions.fused_add:
+                hidden_states, mlp_in = _add_rms_norm(layer.post_attention_layernorm,
+                                                      hidden_states, attn_out, self.fusions)
+            else:
+                hidden_states = hidden_states + attn_out
+                mlp_in = layer.post_attention_layernorm(hidden_states)
+            mlp_out = layer.mlp(mlp_in)
+        return (torch.stack(caches["conv"]), torch.stack(caches["recurrent"]),
+                torch.stack(caches["kv"]))
+
+
+class KevSuffixModel(torch.nn.Module):
+    """Suffix graph: one row over separately supplied state KV and prefix delta KV.
+
+    The raw branch graph takes a single past KV, so every stored prefix cache entry would carry
+    a copy of the shared state KV. This graph takes the state KV and the prefix delta separately
+    and concatenates them per full-attention layer, so the shared state is stored once and each
+    prefix cache entry holds only its own tokens' KV.
+    """
+
+    def __init__(self, text_model, fusions):
+        super().__init__()
+        self.text_model = text_model
+        self.fusions = fusions
+        self.layer_map = _layer_map(text_model.layers)
+
+    def forward(self, input_ids, position_ids, attention_mask, past_conv_states,
+                past_recurrent_states, past_kv_cache, past_state_kv):
+        """Run the suffix row over state KV + prefix delta, returning final hidden states."""
+        hidden_states = self.text_model.embed_tokens(input_ids)
+        position_embeddings = self.text_model.rotary_emb(hidden_states, position_ids)
+        mlp_out = None  # the previous layer's MLP output, still awaiting its residual add
+        for index, layer in enumerate(self.text_model.layers):
+            kind, slot = self.layer_map[index]
+            if mlp_out is None:
+                attn_in = layer.input_layernorm(hidden_states)
+            elif self.fusions.fused_add:
+                hidden_states, attn_in = _add_rms_norm(layer.input_layernorm, hidden_states,
+                                                       mlp_out, self.fusions)
+            else:
+                hidden_states = hidden_states + mlp_out
+                attn_in = layer.input_layernorm(hidden_states)
+            if kind == LINEAR_ATTENTION:
+                attn_out, _, _ = _linear_attn_branch(
+                    layer.linear_attn, attn_in, past_conv_states[slot],
+                    past_recurrent_states[slot], self.fusions)
+            else:
+                past = (torch.cat([past_state_kv[2 * slot], past_kv_cache[2 * slot]], dim=2),
+                        torch.cat([past_state_kv[2 * slot + 1], past_kv_cache[2 * slot + 1]],
+                                  dim=2))
+                attn_out, _, _ = _full_attn_forward(
+                    layer.self_attn, attn_in, position_embeddings, attention_mask,
+                    self.fusions, past)
             if self.fusions.fused_add:
                 hidden_states, mlp_in = _add_rms_norm(layer.post_attention_layernorm,
                                                       hidden_states, attn_out, self.fusions)
@@ -1102,10 +1242,14 @@ def _dummies(args):
     The branch row continues a state of ``past_len`` tokens that starts at position 0, so its
     positions start at ``past_len`` and its mask has ``past_len`` prefix columns -- which is why
     ``--dummy-past-len`` defaults to ``--dummy-state-len`` rather than to an unrelated length.
+    The prefix row continues the same past; the suffix row continues a state plus a prefix delta
+    of ``--dummy-delta-len`` tokens, whose columns it sees as past.
     """
     device = args.device
     state_len, branch_len = args.dummy_state_len, args.dummy_branch_len
+    prefix_len, delta_len = args.dummy_prefix_len, args.dummy_delta_len
     past_len = args.dummy_past_len if args.dummy_past_len is not None else state_len
+    suffix_past_len = past_len + delta_len
     return {
         "state_ids": torch.randint(0, args.vocab_size, (1, state_len),
                                    dtype=torch.int64, device=device),
@@ -1116,12 +1260,22 @@ def _dummies(args):
         "branch_pos": torch.arange(past_len, past_len + branch_len,
                                    device=device).unsqueeze(0),
         "branch_mask": _causal_mask(branch_len, past_len, device=device),
+        "prefix_ids": torch.randint(0, args.vocab_size, (1, prefix_len),
+                                    dtype=torch.int64, device=device),
+        "prefix_pos": torch.arange(past_len, past_len + prefix_len,
+                                   device=device).unsqueeze(0),
+        "prefix_mask": _causal_mask(prefix_len, past_len, device=device),
+        "suffix_pos": torch.arange(suffix_past_len, suffix_past_len + branch_len,
+                                   device=device).unsqueeze(0),
+        "suffix_mask": _causal_mask(branch_len, suffix_past_len, device=device),
         "past_conv": torch.randn(args.num_linear, 1, args.conv_dim, args.conv_kernel_size,
                                  dtype=torch.float16, device=device),
         "past_recurrent": torch.randn(args.num_linear, 1, args.num_v_heads,
                                       args.key_head_dim, args.value_head_dim, device=device),
         "past_kv": torch.randn(2 * args.num_full, 1, args.num_kv_heads, past_len,
                                args.head_dim, dtype=torch.float16, device=device),
+        "delta_kv": torch.randn(2 * args.num_full, 1, args.num_kv_heads, delta_len,
+                                args.head_dim, dtype=torch.float16, device=device),
     }
 
 
@@ -1181,87 +1335,124 @@ def _check_custom_nodes(path, expected, pure_norm_op):
 
 
 def _dynamic_axes():
-    """Symbolic sequence axes of both graphs."""
+    """Symbolic sequence axes of the four graphs."""
     state = {"input_ids": {1: "seq_len"}, "position_ids": {1: "seq_len"},
              "attention_mask": {2: "seq_len", 3: "seq_len"},
              "present_kv_cache": {3: "seq_len"}}
     branch = {"input_ids": {1: "branch_len"}, "position_ids": {1: "branch_len"},
               "attention_mask": {2: "branch_len", 3: "total_len"},
               "past_kv_cache": {3: "past_len"}, "last_hidden_state": {1: "branch_len"}}
-    return state, branch
+    prefix = {"input_ids": {1: "prefix_len"}, "position_ids": {1: "prefix_len"},
+              "attention_mask": {2: "prefix_len", 3: "total_len"},
+              "past_kv_cache": {3: "state_len"}, "present_kv_cache": {3: "prefix_len"}}
+    suffix = {"input_ids": {1: "branch_len"}, "position_ids": {1: "branch_len"},
+              "attention_mask": {2: "branch_len", 3: "total_len"},
+              "past_kv_cache": {3: "delta_len"}, "past_state_kv": {3: "state_len"},
+              "last_hidden_state": {1: "branch_len"}}
+    return state, branch, prefix, suffix
+
+
+def _graph_specs(dummies):
+    """Example inputs and I/O names of every graph, keyed by graph name."""
+    return {
+        "state": {
+            "inputs": (dummies["state_ids"], dummies["state_pos"], dummies["state_mask"]),
+            "input_names": ["input_ids", "position_ids", "attention_mask"],
+            "output_names": ["present_conv_states", "present_recurrent_states",
+                             "present_kv_cache"],
+        },
+        "branch": {
+            "inputs": (dummies["branch_ids"], dummies["branch_pos"], dummies["branch_mask"],
+                       dummies["past_conv"], dummies["past_recurrent"], dummies["past_kv"]),
+            "input_names": ["input_ids", "position_ids", "attention_mask",
+                            "past_conv_states", "past_recurrent_states", "past_kv_cache"],
+            "output_names": ["last_hidden_state"],
+        },
+        "prefix": {
+            "inputs": (dummies["prefix_ids"], dummies["prefix_pos"], dummies["prefix_mask"],
+                       dummies["past_conv"], dummies["past_recurrent"], dummies["past_kv"]),
+            "input_names": ["input_ids", "position_ids", "attention_mask",
+                            "past_conv_states", "past_recurrent_states", "past_kv_cache"],
+            "output_names": ["present_conv_states", "present_recurrent_states",
+                             "present_kv_cache"],
+        },
+        "suffix": {
+            "inputs": (dummies["branch_ids"], dummies["suffix_pos"], dummies["suffix_mask"],
+                       dummies["past_conv"], dummies["past_recurrent"], dummies["delta_kv"],
+                       dummies["past_kv"]),
+            "input_names": ["input_ids", "position_ids", "attention_mask", "past_conv_states",
+                            "past_recurrent_states", "past_kv_cache", "past_state_kv"],
+            "output_names": ["last_hidden_state"],
+        },
+    }
+
+
+def _expected_custom_nodes(kind, args, fusions):
+    """Exact non-pure Custom node counts for one exported graph.
+
+    The state and prefix graphs output caches, not hidden states, so their last layer's MLP
+    is dead code -- and so is that layer's attention when it is a full-attention one, whose
+    KV cache comes from the projections before the attention itself. Branch and suffix keep
+    every layer. When that dead last layer is a linear one, the gated norm after the delta
+    rule goes with it: the rule still runs for the recurrent cache, but nothing reads its
+    output.
+    """
+    cache_only = kind in ("state", "prefix")
+    live_linear = args.num_linear - (args.last_linear if cache_only else 0)
+    expected = {INNER_CHUNK_GATED_DELTA_RULE_OP: args.num_linear,
+                RMS_NORM_OP: 0 if fusions.fused_gated_norm else live_linear,
+                SWISH_OP: args.num_layers - int(cache_only),
+                PROMPT_FLASH_ATTENTION_OP: args.num_full - (
+                    args.last_full if cache_only else 0),
+                L2_NORMALIZE_OP: 2 * args.num_linear}
+    if fusions.fused_gated_norm:
+        expected[GATED_NORM_OP] = live_linear
+    if fusions.fused_qk_norm_rope:
+        # Unlike the attention op, this node stays live in the cache-only graphs' dead last
+        # layer: the KV cache stores k after its norm and rotary, so k_out is consumed
+        # even when the attention itself is pruned.
+        expected[QK_NORM_ROPE_OP] = args.num_full
+    conv_fused = fusions.fused_conv if kind == "state" else fusions.fused_conv_branch
+    if conv_fused:
+        expected[FUSED_CAUSAL_CONV_SILU_OP] = args.num_linear
+    if fusions.fused_add:
+        # One node per post-attention pair plus one per input pair after the first layer.
+        # The cache-only graphs' dead last layer prunes its own sites (2N-2); the hidden
+        # graphs' tail pair lands in the final norm (2N).
+        expected[fusions.add_norm_op] = 2 * args.num_layers - (2 if cache_only else 0)
+    if fusions.inner_gemma:
+        # Sites the add fusion leaves as pure norms: the first layer's input norm always
+        # (no residual waiting), plus all layer norms and the final norm when the add fusion
+        # is off. The per-head q/k norms stay live in the cache-only graphs even on their
+        # dead last layer, because the KV cache consumes k after them.
+        pure = 1 if fusions.fused_add else 2 * args.num_layers + (-1 if cache_only else 1)
+        if not fusions.fused_qk_norm_rope:
+            pure += 2 * args.num_full
+        expected[INNER_GEMMA_RMS_NORM_OP] = expected.get(INNER_GEMMA_RMS_NORM_OP, 0) + pure
+    return expected
 
 
 def export_graphs(models, dummies, args, fusions=None):
-    """Export both graphs, one subdirectory each, and check their Custom node count.
+    """Export the selected graphs, one subdirectory each, and check Custom node counts.
 
-    The graphs must not share a directory: both write their large weights as external data
-    files named after the tensor, and the two graphs reuse the same traced MatMul numbers for
-    different shapes, so one export would silently overwrite the other's weights. ``fusions``
-    defaults to every fusion on; pass a :class:`FusionConfig` to A/B a fallback chain.
+    The graphs must not share a directory: each writes its large weights as external data
+    files named after the tensor, and graphs with the same shapes reuse the same traced MatMul
+    numbers, so one export would silently overwrite another's weights. ``fusions`` defaults to
+    every fusion on; pass a :class:`FusionConfig` to A/B a fallback chain.
     """
     fusions = FusionConfig() if fusions is None else fusions
-    state_path = args.output_dir / "state" / "kev_state.onnx"
-    branch_path = args.output_dir / "branch" / "kev_branch.onnx"
-    for path in (state_path, branch_path):
+    graphs = list(dict.fromkeys(args.graphs))
+    specs = _graph_specs(dummies)
+    axes = dict(zip(("state", "branch", "prefix", "suffix"), _dynamic_axes()))
+    paths = {}
+    for kind in graphs:
+        path = args.output_dir / kind / f"kev_{kind}.onnx"
         path.parent.mkdir(parents=True, exist_ok=True)
-    state_dynamic, branch_dynamic = _dynamic_axes()
-    state_spec = {
-        "inputs": (dummies["state_ids"], dummies["state_pos"], dummies["state_mask"]),
-        "input_names": ["input_ids", "position_ids", "attention_mask"],
-        "output_names": ["present_conv_states", "present_recurrent_states", "present_kv_cache"],
-    }
-    branch_spec = {
-        "inputs": (dummies["branch_ids"], dummies["branch_pos"], dummies["branch_mask"],
-                   dummies["past_conv"], dummies["past_recurrent"], dummies["past_kv"]),
-        "input_names": ["input_ids", "position_ids", "attention_mask",
-                        "past_conv_states", "past_recurrent_states", "past_kv_cache"],
-        "output_names": ["last_hidden_state"],
-    }
-    _export(models["state"], state_path, state_spec, state_dynamic)
-    _export(models["branch"], branch_path, branch_spec, branch_dynamic)
-    # The state graph outputs caches, not hidden states, so its last layer's MLP is dead code --
-    # and so is that layer's attention when it is a full-attention one, whose KV cache comes from
-    # the projections before the attention itself. The branch graph keeps every layer.
-    mlp_counts = {"state": args.num_layers - 1, "branch": args.num_layers}
-    pfa_counts = {"state": args.num_full - args.last_full, "branch": args.num_full}
-    # When that dead last layer is a linear one, the gated norm after the delta rule goes with
-    # it: the rule still runs for the recurrent cache, but nothing reads its output.
-    gated_counts = {"state": args.num_linear - args.last_linear, "branch": args.num_linear}
-    for kind, path in (("state", state_path), ("branch", branch_path)):
-        expected = {INNER_CHUNK_GATED_DELTA_RULE_OP: args.num_linear,
-                    RMS_NORM_OP: 0 if fusions.fused_gated_norm else gated_counts[kind],
-                    SWISH_OP: mlp_counts[kind],
-                    PROMPT_FLASH_ATTENTION_OP: pfa_counts[kind]}
-        if fusions.fused_gated_norm:
-            expected[GATED_NORM_OP] = gated_counts[kind]
-        if fusions.fused_qk_norm_rope:
-            # Unlike the attention op, this node stays live in the state graph's dead last
-            # layer: the KV cache stores k after its norm and rotary, so k_out is consumed
-            # even when the attention itself is pruned.
-            expected[QK_NORM_ROPE_OP] = args.num_full
-        expected[L2_NORMALIZE_OP] = 2 * args.num_linear
-        if (kind == "state" and fusions.fused_conv) or (
-                kind == "branch" and fusions.fused_conv_branch):
-            expected[FUSED_CAUSAL_CONV_SILU_OP] = args.num_linear
-        if fusions.fused_add:
-            # One node per post-attention pair plus one per input pair after the first layer.
-            # The state graph's dead last layer prunes its own sites (2N-2); the branch graph's
-            # tail pair lands in the final norm (2N).
-            add_counts = (2 * args.num_layers - 2 if kind == "state" else 2 * args.num_layers)
-            expected[fusions.add_norm_op] = add_counts
-        if fusions.inner_gemma:
-            # Sites the add fusion leaves as pure norms: the first layer's input norm always
-            # (no residual waiting), plus all layer norms and the final norm when the add fusion
-            # is off. The per-head q/k norms stay live in the state graph even on its dead last
-            # layer, because the KV cache consumes k after them.
-            if fusions.fused_add:
-                pure = 1
-            else:
-                pure = 2 * args.num_layers - 1 if kind == "state" else 2 * args.num_layers + 1
-            if not fusions.fused_qk_norm_rope:
-                pure += 2 * args.num_full
-            expected[INNER_GEMMA_RMS_NORM_OP] = expected.get(INNER_GEMMA_RMS_NORM_OP, 0) + pure
-        _check_custom_nodes(path, expected, fusions.gemma_norm_op)
+        _export(models[kind], path, specs[kind], axes[kind])
+        paths[kind] = path
+    for kind in graphs:
+        expected = _expected_custom_nodes(kind, args, fusions)
+        _check_custom_nodes(paths[kind], expected, fusions.gemma_norm_op)
 
 
 def _model_meta(text_model, args):
@@ -1293,16 +1484,30 @@ def parse_args(argv=None):
     parser.add_argument("--merged", type=Path, required=True,
                         help="merged fp32 checkpoint directory (scripts/merge_lora.py output)")
     parser.add_argument("--output-dir", type=Path, default=Path("outputs/onnx"))
+    parser.add_argument("--graphs", nargs="+", choices=("state", "branch", "prefix", "suffix"),
+                        default=["state", "branch"],
+                        help="graphs to export; prefix/suffix is the optional split form")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--dummy-state-len", type=int, default=64)
     parser.add_argument("--dummy-branch-len", type=int, default=16)
     parser.add_argument("--dummy-past-len", type=int, default=None,
-                        help="cache length for the branch trace (default: --dummy-state-len)")
-    return parser.parse_args(argv)
+                        help="cache length for branch / prefix traces "
+                             "(default: --dummy-state-len)")
+    parser.add_argument("--dummy-prefix-len", type=int, default=16,
+                        help="prefix row length for the prefix trace")
+    parser.add_argument("--dummy-delta-len", type=int, default=16,
+                        help="prefix delta KV length for the suffix trace")
+    args = parser.parse_args(argv)
+    if any(length < 1 for length in (args.dummy_state_len, args.dummy_branch_len,
+                                     args.dummy_prefix_len, args.dummy_delta_len)):
+        parser.error("dummy lengths must be positive")
+    if args.dummy_past_len is not None and args.dummy_past_len < 1:
+        parser.error("--dummy-past-len must be positive")
+    return args
 
 
 def main(argv=None, fusions=None):
-    """Load the merged checkpoint in fp16 and export both graphs."""
+    """Load the merged checkpoint in fp16 and export the selected graphs."""
     args = parse_args(argv)
     fusions = FusionConfig() if fusions is None else fusions
     if fusions.flat_linear:
@@ -1322,8 +1527,10 @@ def main(argv=None, fusions=None):
     text_model.eval().to(args.device)
     _model_meta(text_model, args)
     _install_mlp_ops(text_model)
-    models = {"state": KevStateModel(text_model, fusions).to(args.device).eval(),
-              "branch": KevBranchModel(text_model, fusions).to(args.device).eval()}
+    classes = {"state": KevStateModel, "branch": KevBranchModel,
+               "prefix": KevPrefixModel, "suffix": KevSuffixModel}
+    models = {kind: classes[kind](text_model, fusions).to(args.device).eval()
+              for kind in dict.fromkeys(args.graphs)}
     export_graphs(models, _dummies(args), args, fusions)
     gc.collect()
     return 0

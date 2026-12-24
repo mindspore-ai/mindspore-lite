@@ -32,17 +32,28 @@ device, so a question costs exactly one branch pass.
          --branch-gears 128 256 512 1024 1536 2048 --past-capacity 3072 \\
          --state-lengths 128 256 512 1024 2048 --branch-lengths 128 256 512 1024 2048
 
+  # optional prefix / suffix split (export with --graphs prefix suffix)
+  python -I infer_kev_4b_mslite.py --prefix-mindir DIR/kev_prefix_graph.mindir \\
+         --suffix-mindir DIR/kev_suffix_graph.mindir --head-npz head.npz \\
+         --tokenizer MERGED [--record-json record.json]
+
 Every request is one branch pass on top of a state the script already holds. Two deployment
 optimizations keep that pass cheap and are on unless turned off:
 
-* the state pass is cached by its token ids (``--score-all`` streams a JSONL and reuses the state
-  whenever the next record repeats it; ``--no-prefix-cache`` recomputes it, for an A/B) and the
-  branch inputs / mask / output buffers stay on the device between passes (``--no-zero-copy``
-  rebuilds them per call, for the same reason);
+* the shared state caches are cached by the state row's token ids (``--score-all`` streams a
+  JSONL and reuses them whenever the next record repeats the state; ``--no-state-cache``
+  recomputes the state pass, for an A/B) and the branch inputs / mask / output buffers stay on
+  the device between passes (``--no-zero-copy`` rebuilds them per call, for the same reason);
 * a gear-converted branch graph (``--branch-gears``) only takes the row lengths it was compiled
   for, so a row is right-padded to its bucket and the output sliced back; the same graph pins
   the KV length to ``--past-capacity``, which makes the branch static in the state length. Both
   flags describe one converted graph and are required together.
+
+The optional prefix / suffix split uses two graphs in place of state / branch. ``kev_prefix``
+builds the shared state caches from zero past and, for each question, reads the instruction
+part over the shared state to produce that prefix's cache entry (updated conv / recurrent end
+states and its own delta KV); the remaining option row runs through ``kev_suffix`` over the
+shared state KV plus that prefix delta KV.
 """
 
 import argparse
@@ -69,11 +80,17 @@ except ImportError:
 
 # Kev's delimiters: state row opener, question opener, option opener/closer and the readout token.
 SPECIAL = ["<|fim_prefix|>", "<|fim_middle|>", "<|box_start|>", "<|box_end|>", "<|fim_suffix|>"]
+# Cache inputs shared by the prefix graph's state pass and prefix pass.
+SPLIT_CACHE_INPUTS = ("past_conv_states", "past_recurrent_states", "past_kv_cache")
+# Cache outputs the prefix graph emits for a state pass or a prefix pass.
+SPLIT_CACHE_OUTPUTS = ("present_conv_states", "present_recurrent_states", "present_kv_cache")
 # Additive mask fill: finite in fp16 (-65504 is the smallest, and a masked pair must not sum to -inf).
 MASK_FILL = -10000.0
 NUMPY_OF_DTYPE = {mslite.DataType.FLOAT16: np.float16, mslite.DataType.FLOAT32: np.float32,
                   mslite.DataType.FLOAT64: np.float64, mslite.DataType.INT32: np.int32,
                   mslite.DataType.INT64: np.int64}
+MSLITE_OF_NUMPY = {np.dtype(numpy_dtype): mslite_dtype
+                   for mslite_dtype, numpy_dtype in NUMPY_OF_DTYPE.items()}
 _SPECIAL_RE = re.compile(r"<\|([A-Za-z0-9_]+)\|>")
 
 # Demo record used when the caller gives no --record-json.
@@ -110,7 +127,7 @@ def encode(tok, rec, max_state, max_branch):
     state_len = len(ids)
     pos = list(range(state_len))
     q_id, o_id, c_id, d_id = (tok.convert_tokens_to_ids(token) for token in SPECIAL[1:])
-    decide_idx, opt_idx = [], []
+    decide_idx, opt_idx, split_idx = [], [], []
     for question in rec["questions"]:
         instr = [q_id] + user_tokens(tok, question["instr"])
         spans = [[o_id] + user_tokens(tok, option) + [c_id] for option in question["options"]]
@@ -126,34 +143,43 @@ def encode(tok, rec, max_state, max_branch):
         pos += list(range(state_len, state_len + len(branch)))
         decide_idx.append(base + len(branch) - 1)
         opt_idx.append([base + end for end in ends])
+        split_idx.append(len(instr))
     return {"ids": ids, "pos": pos, "state_len": state_len, "decide_idx": decide_idx,
-            "opt_idx": opt_idx}
+            "opt_idx": opt_idx, "split_idx": split_idx}
 
 
 def rows_of(enc):
-    """Split the packed encoding into the state row and the per-question rows (Kev's rows_of)."""
+    """Split the packed encoding into the state row and the per-question rows (Kev's rows_of).
+
+    ``split`` is the instruction length inside the row: the optional prefix / suffix path runs
+    ``[0:split]`` as the prefix and ``[split:]`` as the suffix.
+    """
     state_len = enc["state_len"]
     rows, start = [], state_len
-    for decide, opts in zip(enc["decide_idx"], enc["opt_idx"]):
+    for split, decide, opts in zip(enc["split_idx"], enc["decide_idx"], enc["opt_idx"]):
         end = decide + 1
         rows.append({"ids": enc["ids"][start:end], "pos": enc["pos"][start:end],
-                     "decide": decide - start, "opts": [opt - start for opt in opts]})
+                     "split": split, "decide": decide - start,
+                     "opts": [opt - start for opt in opts]})
         start = end
     return enc["ids"][:state_len], enc["pos"][:state_len], rows
 
 
-def additive_mask(rows, past, capacity=None):
+def additive_mask(rows, past, capacity=None, hidden_past=False):
     """[1, 1, rows, width + rows]: cached prefix visible, new row causal, pad slots hidden.
 
     ``width`` is ``past`` when every cached column holds a real token. When the KV cache is
     zero-padded to a fixed ``capacity`` (see ``--past-capacity``) the columns between the real
-    prefix and the new row are fillers that must never be attended.
+    prefix and the new row are fillers that must never be attended. ``hidden_past`` hides the
+    cached columns themselves, for the prefix graph's zero-past state build.
     """
     width = past if capacity is None else capacity
     column = np.arange(width + rows)[None, :]
     row = np.arange(rows)[:, None]
     allowed = column <= (width + row)
-    if width > past:
+    if hidden_past:
+        allowed &= column >= width
+    elif width > past:
         allowed &= (column < past) | (column >= width)
     return np.where(allowed, 0.0, MASK_FILL)[None, None].astype(np.float16)
 
@@ -218,6 +244,31 @@ def _input_dtype(model, name):
     return None
 
 
+def _build_model(path, context):
+    """Load one MindIR graph."""
+    model = mslite.Model()
+    model.build_from_file(str(path), mslite.ModelType.MINDIR, context)
+    return model
+
+
+def _cache_to_device(array, dtype, device):
+    """Copy one host cache array into a device tensor.
+
+    ``predict`` hands back host tensors unless device output buffers are supplied, and the
+    following graph would then copy the caches to the device on every call. Pinning them once
+    here keeps the shared state caches and prefix cache entries resident on the device.
+    """
+    buffer = mslite.Tensor(shape=list(array.shape), dtype=dtype, device=device)
+    buffer.set_data_from_numpy(array)
+    return buffer
+
+
+def _pin_caches(caches, device):
+    """Copy predict's host cache outputs into device tensors, keeping order and dtypes."""
+    return [_cache_to_device(cache.get_data_to_numpy(), cache.dtype, device)
+            for cache in caches]
+
+
 class BranchBuffers:
     """Device input / output buffers of one branch row shape, rewritten in place every call.
 
@@ -262,8 +313,8 @@ class Kev4BInferencer:
         self.context = mslite.Context()
         self.context.target = ["ascend"]
         self.context.ascend.device_id = args.device_id
-        self.state_model = self._build(args.state_mindir)
-        self.branch_model = self._build(args.branch_mindir)
+        self.state_model = _build_model(args.state_mindir, self.context)
+        self.branch_model = _build_model(args.branch_mindir, self.context)
         self.conv_width = self._input_width("past_conv_states")
         self.head, self.temperature = load_head(args.head_npz) if args.head_npz else (None, None)
         self.tokenizer = AutoTokenizer.from_pretrained(str(args.tokenizer)) if args.tokenizer else None
@@ -277,17 +328,11 @@ class Kev4BInferencer:
         # per state pass and the mask hides the tail, so the graph is static in the state length.
         self.past_capacity = getattr(args, "past_capacity", None)
         self.zero_copy = getattr(args, "zero_copy", True)
-        self.use_prefix = getattr(args, "prefix_cache", True)
+        self.use_state_cache = getattr(args, "state_cache", True)
         self.device = f"ascend:{args.device_id}"
         self._buffers = {}
-        self._prefix_key = None
-        self._caches = None
-
-    def _build(self, path):
-        """Load one MindIR graph."""
-        model = mslite.Model()
-        model.build_from_file(str(path), mslite.ModelType.MINDIR, self.context)
-        return model
+        self._state_key = None
+        self._state_caches = None
 
     def _input_width(self, name):
         """Last dim the branch graph declares for ``name``, or None when it is dynamic."""
@@ -310,18 +355,7 @@ class Kev4BInferencer:
             return conv
         array = np.pad(conv.get_data_to_numpy(), ((0, 0), (0, 0), (0, 0),
                                                   (self.conv_width - width, 0)))
-        return self._cache_to_device(array, conv.dtype)
-
-    def _cache_to_device(self, array, dtype):
-        """Copy one state-cache array into a device tensor.
-
-        ``predict`` hands back host tensors unless device output buffers are supplied, and the
-        branch graph would then copy the conv / recurrent caches to the device on every call.
-        The caches are pinned once here instead.
-        """
-        buffer = mslite.Tensor(shape=list(array.shape), dtype=dtype, device=self.device)
-        buffer.set_data_from_numpy(array)
-        return buffer
+        return _cache_to_device(array, conv.dtype, self.device)
 
     def _pad_kv(self, kv):
         """Zero-pad the state KV to the branch graph's fixed capacity, once per state pass.
@@ -340,14 +374,11 @@ class Kev4BInferencer:
             return kv
         array = np.pad(kv.get_data_to_numpy(),
                        ((0, 0), (0, 0), (0, 0), (0, self.past_capacity - past_len), (0, 0)))
-        buffer = mslite.Tensor(shape=list(array.shape), dtype=kv.dtype, device=self.device)
-        buffer.set_data_from_numpy(array)
-        return buffer
+        return _cache_to_device(array, kv.dtype, self.device)
 
     def _promote_caches(self, caches):
         """Pin both recurrent caches and pad the KV to the branch capacity."""
-        return [self._cache_to_device(cache.get_data_to_numpy(), cache.dtype)
-                for cache in caches[:2]] + [self._pad_kv(caches[2])]
+        return _pin_caches(caches[:2], self.device) + [self._pad_kv(caches[2])]
 
     def state_pass(self, ids, pos):
         """Read the state row and leave its three caches on the device."""
@@ -356,22 +387,22 @@ class Kev4BInferencer:
         _resize(self.state_model, feed)
         return self._promote_caches(self.state_model.predict(_feed(self.state_model, feed)))
 
-    def prefix_caches(self, ids, pos):
-        """The state caches for this exact state row, computed again only when the state changes.
+    def state_caches(self, ids, pos):
+        """The shared state caches for this exact state row, recomputed only when it changes.
 
         Every question of a record runs on the same caches; a JSONL stream usually repeats one
         public state as well, and then only the first record pays the state pass. The branch
         buffers are tied to a state's length, so they are dropped whenever the state changes
-        (not when ``--no-prefix-cache`` merely recomputes the same row).
+        (not when ``--no-state-cache`` merely recomputes the same row).
         """
         key = tuple(ids)
-        changed = self._caches is None or key != self._prefix_key
+        changed = self._state_caches is None or key != self._state_key
         if changed:
             self._buffers.clear()
-        if changed or not self.use_prefix:
-            self._caches = self.state_pass(ids, pos)
-            self._prefix_key = key
-        return self._caches
+        if changed or not self.use_state_cache:
+            self._state_caches = self.state_pass(ids, pos)
+            self._state_key = key
+        return self._state_caches
 
     def _pad_id(self):
         """Token id used to right-pad a gear-mode row: the eos id when defined, else 0.
@@ -490,11 +521,158 @@ class Kev4BInferencer:
         """Score every question of a record, returning the option probabilities per question."""
         state_ids, state_pos, rows = rows_of(encode(self.tokenizer, rec, self.max_state,
                                                    self.max_branch))
-        caches = self.prefix_caches(state_ids, state_pos)
+        caches = self.state_caches(state_ids, state_pos)
         answers = []
         for row in rows:
             hidden = self.branch_pass(row, caches, len(state_ids))[0]
             answers.append(score_options(self.head, self.temperature, hidden, row))
+        return answers
+
+
+class Kev4BPrefixInferencer:
+    """The optional prefix / suffix graphs plus the pointer head.
+
+    The shared state caches are built once by running ``kev_prefix`` from a zero past whose
+    placeholder KV column the mask hides. Each question is split at the end of its instruction:
+    the instruction runs through ``kev_prefix`` over the shared state and produces the row's
+    prefix cache entry (updated conv / recurrent states plus its own delta KV), and the remaining
+    option row runs through ``kev_suffix`` over the shared state KV plus that entry.
+    """
+
+    def __init__(self, args):
+        """Build both split graphs for the requested device."""
+        self.context = mslite.Context()
+        self.context.target = ["ascend"]
+        self.context.ascend.device_id = args.device_id
+        self.prefix_model = _build_model(args.prefix_mindir, self.context)
+        self.suffix_model = _build_model(args.suffix_mindir, self.context)
+        self.head, self.temperature = load_head(args.head_npz)
+        self.tokenizer = AutoTokenizer.from_pretrained(str(args.tokenizer))
+        self.max_state = args.max_state
+        self.max_branch = args.max_branch
+        self.use_state_cache = getattr(args, "state_cache", True)
+        self.device = f"ascend:{args.device_id}"
+        self.past_dtypes, self.past_shapes = self._past_decls()
+        self._state_key = None
+        self._state_caches = None
+        self._state_outputs = {}
+        self._prefix_outputs = {}
+
+    def _past_decls(self):
+        """Declared dtype and shape of the three cache inputs; KV past is one column."""
+        dtypes, shapes = {}, {}
+        declared = []
+        for tensor in self.prefix_model.get_inputs():
+            name = getattr(tensor, "name", None)
+            declared.append(name)
+            if name not in SPLIT_CACHE_INPUTS:
+                continue
+            shape = [int(dim) for dim in tensor.shape]
+            if name == "past_kv_cache":
+                shape[3] = 1
+            if any(dim <= 0 for dim in shape):
+                raise RuntimeError(f"prefix graph input {name} must have fixed cache shapes, "
+                                   f"got {tensor.shape}")
+            dtypes[name] = NUMPY_OF_DTYPE.get(tensor.dtype, np.float16)
+            shapes[name] = shape
+        missing = [name for name in SPLIT_CACHE_INPUTS if name not in dtypes]
+        if missing:
+            raise RuntimeError(f"prefix graph is missing cache inputs {missing}; "
+                               f"declared inputs: {declared}")
+        return dtypes, shapes
+
+    def _zero_past(self):
+        """The zero-initialised caches the shared-state pass starts from."""
+        return {name: np.zeros(shape, dtype=self.past_dtypes[name])
+                for name, shape in self.past_shapes.items()}
+
+    def _split_outputs(self, row_len, cache):
+        """Device output buffers of one prefix pass, reused for this row length.
+
+        Supplying ``outputs=`` to ``predict`` keeps the three cache outputs on the device;
+        without them ``predict`` would hand back host tensors and the next graph would have to
+        copy them back to the device on every pass. State and prefix passes use separate buffer
+        sets so a prefix row cannot overwrite the shared state caches.
+        """
+        buffers = cache.get(row_len)
+        if buffers is not None:
+            return buffers
+        shapes = {name: list(self.past_shapes["past_" + name[len("present_"):]])
+                  for name in SPLIT_CACHE_OUTPUTS}
+        shapes["present_kv_cache"][3] = row_len
+        by_name = {}
+        for name, shape in shapes.items():
+            past_name = "past_" + name[len("present_"):]
+            by_name[name] = mslite.Tensor(
+                shape=shape, dtype=MSLITE_OF_NUMPY[np.dtype(self.past_dtypes[past_name])],
+                device=self.device)
+        ordered = []
+        for tensor in self.prefix_model.get_outputs():
+            name = getattr(tensor, "name", None)
+            if name not in by_name:
+                raise RuntimeError(f"prefix graph output {name!r} is not one of "
+                                   f"{list(SPLIT_CACHE_OUTPUTS)}")
+            ordered.append(by_name.pop(name))
+        if by_name:
+            raise RuntimeError(f"prefix graph is missing cache outputs {sorted(by_name)}")
+        cache[row_len] = ordered
+        return ordered
+
+    def state_pass(self, ids, pos):
+        """Build the shared state caches from zero past through ``kev_prefix``."""
+        feed = {"input_ids": np.asarray(ids)[None], "position_ids": np.asarray(pos)[None],
+                "attention_mask": additive_mask(len(ids), 1, hidden_past=True)}
+        feed.update(self._zero_past())
+        _resize(self.prefix_model, feed)
+        outputs = self._split_outputs(len(ids), self._state_outputs)
+        return self.prefix_model.predict(_feed(self.prefix_model, feed), outputs=outputs)
+
+    def state_caches(self, ids, pos):
+        """The shared state caches for this exact state row, reused while the row repeats."""
+        key = tuple(ids)
+        if self._state_caches is None or key != self._state_key or not self.use_state_cache:
+            self._state_caches = self.state_pass(ids, pos)
+            self._state_key = key
+        return self._state_caches
+
+    def prefix_pass(self, ids, pos, past_len, state_caches):
+        """Read one prefix row over the shared state, returning its prefix cache entry."""
+        feed = {"input_ids": np.asarray(ids)[None], "position_ids": np.asarray(pos)[None],
+                "attention_mask": additive_mask(len(ids), past_len),
+                "past_conv_states": state_caches[0],
+                "past_recurrent_states": state_caches[1],
+                "past_kv_cache": state_caches[2]}
+        _resize(self.prefix_model, feed)
+        outputs = self._split_outputs(len(ids), self._prefix_outputs)
+        return self.prefix_model.predict(_feed(self.prefix_model, feed), outputs=outputs)
+
+    def suffix_pass(self, ids, pos, past_len, prefix_outputs, state_caches):
+        """Read one suffix row over the shared state and prefix cache entry, returning hidden."""
+        feed = {"input_ids": np.asarray(ids)[None], "position_ids": np.asarray(pos)[None],
+                "attention_mask": additive_mask(len(ids), past_len),
+                "past_conv_states": prefix_outputs[0],
+                "past_recurrent_states": prefix_outputs[1],
+                "past_kv_cache": prefix_outputs[2],
+                "past_state_kv": state_caches[2]}
+        _resize(self.suffix_model, feed)
+        return self.suffix_model.predict(_feed(self.suffix_model, feed))[0].get_data_to_numpy()
+
+    def answer(self, rec):
+        """Score every question of a record through the prefix / suffix split."""
+        state_ids, state_pos, rows = rows_of(encode(self.tokenizer, rec, self.max_state,
+                                                   self.max_branch))
+        state_caches = self.state_caches(state_ids, state_pos)
+        state_len = len(state_ids)
+        answers = []
+        for row in rows:
+            split = row["split"]
+            prefix_outputs = self.prefix_pass(row["ids"][:split], row["pos"][:split],
+                                              state_len, state_caches)
+            hidden = self.suffix_pass(row["ids"][split:], row["pos"][split:],
+                                      state_len + split, prefix_outputs, state_caches)[0]
+            suffix_row = {"opts": [index - split for index in row["opts"]],
+                          "decide": row["decide"] - split}
+            answers.append(score_options(self.head, self.temperature, hidden, suffix_row))
         return answers
 
 
@@ -529,12 +707,74 @@ def print_answers(rec, answers):
             print(f"  {mark} {prob:8.5f}  {option[:100]}")
 
 
+def _validate_lengths(parser, args):
+    """Validate --iters and the synthetic length lists."""
+    if args.iters < 1:
+        parser.error("--iters must be at least 1")
+    lengths = list(args.state_lengths) + list(args.branch_lengths)
+    if any(length <= 0 for length in lengths):
+        parser.error("--state-lengths/--branch-lengths must be positive")
+
+
+def _validate_split_mindirs(parser, args):
+    """Validate the extra constraints of the prefix / suffix split mode."""
+    if args.prefix_mindir is None or args.suffix_mindir is None:
+        parser.error("--prefix-mindir and --suffix-mindir go together")
+    if args.branch_gears is not None or args.past_capacity is not None:
+        parser.error("--branch-gears/--past-capacity describe a gear-mode branch graph and "
+                     "cannot be used with --prefix-mindir/--suffix-mindir")
+    if not args.zero_copy:
+        parser.error("--no-zero-copy only applies to the state/branch graphs; prefix/suffix "
+                     "mode always keeps its cache buffers on the device")
+    if args.perf:
+        parser.error("--perf needs --state-mindir and --branch-mindir")
+
+
+def _validate_mindirs(parser, args):
+    """Validate state / branch versus prefix / suffix MindIR selection."""
+    split = args.prefix_mindir is not None or args.suffix_mindir is not None
+    standard = args.state_mindir is not None or args.branch_mindir is not None
+    if split and standard:
+        parser.error("choose either --state-mindir/--branch-mindir or "
+                     "--prefix-mindir/--suffix-mindir")
+    if split:
+        _validate_split_mindirs(parser, args)
+    elif not standard or args.state_mindir is None or args.branch_mindir is None:
+        parser.error("give --state-mindir and --branch-mindir, or --prefix-mindir and "
+                     "--suffix-mindir")
+
+
+def _validate_gear_args(parser, args):
+    """Validate the gear-mode branch shape flags."""
+    if (args.branch_gears is None) != (args.past_capacity is None):
+        parser.error("--branch-gears and --past-capacity go together: the gear-mode graph compiles "
+                     "both the row buckets and the KV capacity in one ge.dynamicDims list, so "
+                     "padding rows without pinning the cache feeds lengths it never compiled")
+    if args.branch_gears is not None:
+        if any(gear < 1 for gear in args.branch_gears):
+            parser.error("--branch-gears must be positive")
+        if args.past_capacity < 1:
+            parser.error("--past-capacity must be at least 1")
+
+
+def _validate_score_args(parser, args):
+    """Validate inputs needed by scoring runs and --score-all."""
+    if not args.perf and (args.head_npz is None or args.tokenizer is None):
+        parser.error("--head-npz and --tokenizer are required unless --perf is given")
+    if args.score_all and (args.record_json is None or args.record_json.suffix != ".jsonl"):
+        parser.error("--score-all needs a .jsonl --record-json")
+
+
 def parse_args(argv=None):
     """Command line interface."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--state-mindir", type=Path, required=True, help="kev_state MindIR")
-    parser.add_argument("--branch-mindir", type=Path, required=True, help="kev_branch MindIR")
+    parser.add_argument("--state-mindir", type=Path, default=None, help="kev_state MindIR")
+    parser.add_argument("--branch-mindir", type=Path, default=None, help="kev_branch MindIR")
+    parser.add_argument("--prefix-mindir", type=Path, default=None,
+                        help="kev_prefix MindIR (optional split form, with --suffix-mindir)")
+    parser.add_argument("--suffix-mindir", type=Path, default=None,
+                        help="kev_suffix MindIR (optional split form, with --prefix-mindir)")
     parser.add_argument("--head-npz", type=Path, default=None,
                         help="pointer head arrays (not needed with --perf)")
     parser.add_argument("--tokenizer", type=Path, default=None,
@@ -546,9 +786,9 @@ def parse_args(argv=None):
     parser.add_argument("--score-all", action="store_true",
                         help="score every line of a JSONL --record-json, reusing the state pass "
                              "when consecutive records share the same state")
-    parser.add_argument("--no-prefix-cache", dest="prefix_cache", action="store_false",
-                        help="recompute the state pass for every record instead of keeping it "
-                             "when the state row repeats")
+    parser.add_argument("--no-state-cache", dest="state_cache", action="store_false",
+                        help="recompute the state pass for every record instead of reusing the "
+                             "shared state caches when the state row repeats")
     parser.add_argument("--max-state", type=int, default=8192)
     parser.add_argument("--max-branch", type=int, default=16384)
     parser.add_argument("--branch-gears", type=int, nargs="+", default=None,
@@ -571,30 +811,18 @@ def parse_args(argv=None):
                         help="branch lengths for --perf")
     parser.add_argument("--iters", type=int, default=5, help="timed calls per --perf point (>= 1)")
     args = parser.parse_args(argv)
-    if args.iters < 1:
-        parser.error("--iters must be at least 1")
-    if any(length <= 0 for length in list(args.state_lengths) + list(args.branch_lengths)):
-        parser.error("--state-lengths/--branch-lengths must be positive")
-    if not args.perf and (args.head_npz is None or args.tokenizer is None):
-        parser.error("--head-npz and --tokenizer are required unless --perf is given")
-    if (args.branch_gears is None) != (args.past_capacity is None):
-        parser.error("--branch-gears and --past-capacity go together: the gear-mode graph compiles "
-                     "both the row buckets and the KV capacity in one ge.dynamicDims list, so "
-                     "padding rows without pinning the cache feeds lengths it never compiled")
-    if args.branch_gears is not None:
-        if any(gear < 1 for gear in args.branch_gears):
-            parser.error("--branch-gears must be positive")
-        if args.past_capacity < 1:
-            parser.error("--past-capacity must be at least 1")
-    if args.score_all and (args.record_json is None or args.record_json.suffix != ".jsonl"):
-        parser.error("--score-all needs a .jsonl --record-json")
+    _validate_lengths(parser, args)
+    _validate_mindirs(parser, args)
+    _validate_gear_args(parser, args)
+    _validate_score_args(parser, args)
     return args
 
 
 def main(argv=None):
     """Score a record (or the demo), or sweep synthetic lengths."""
     args = parse_args(argv)
-    inferencer = Kev4BInferencer(args)
+    inferencer = (Kev4BPrefixInferencer(args) if args.prefix_mindir is not None
+                  else Kev4BInferencer(args))
     if args.perf:
         inferencer.perf(args.state_lengths, args.branch_lengths, args.iters)
         return 0
